@@ -52,6 +52,25 @@ To decompile a CRUSH map, execute the following::
 
 	crushtool -d {compiled-crushmap-filename} -o {decompiled-crushmap-filename}
 
+.. _compilecrushmap:
+
+Recompile a CRUSH Map
+---------------------
+
+To compile a CRUSH map, execute the following::
+
+	crushtool -c {decompiled-crushmap-filename} -o {compiled-crushmap-filename}
+
+.. _setcrushmap:
+
+Set the CRUSH Map
+-----------------
+
+To set the CRUSH map for your cluster, execute the following::
+
+	ceph osd setcrushmap -i {compiled-crushmap-filename}
+
+Ceph will load (-i) a compiled CRUSH map from the filename you specified.
 
 Sections
 --------
@@ -73,7 +92,7 @@ There are six main sections to a CRUSH Map.
 
 #. **buckets:** Once you define bucket types, you must define each node
    in the hierarchy, its type, and which devices or other nodes it
-   containes.
+   contains.
 
 #. **rules:** Rules define policy about how data is distributed across
    devices in the hierarchy.
@@ -95,7 +114,7 @@ cluster.  Devices are identified by an id (a non-negative integer) and
 a name, normally ``osd.N`` where ``N`` is the device id.
 
 Devices may also have a *device class* associated with them (e.g.,
-``hdd`` or ``ssd``), allowing them to be conveniently targetted by a
+``hdd`` or ``ssd``), allowing them to be conveniently targeted by a
 crush rule.
 
 ::
@@ -154,8 +173,9 @@ For example::
 	type 6 pod
 	type 7 room
 	type 8 datacenter
-	type 9 region
-	type 10 root
+	type 9 zone
+	type 10 region
+	type 11 root
 
 
 
@@ -223,7 +243,7 @@ result in bringing down numerous hosts/nodes and their OSDs.
 When declaring a bucket instance, you must specify its type, give it a unique
 name (string), assign it a unique ID expressed as a negative integer (optional),
 specify a weight relative to the total capacity/capability of its item(s),
-specify the bucket algorithm (usually ``straw``), and the hash (usually ``0``,
+specify the bucket algorithm (usually ``straw2``), and the hash (usually ``0``,
 reflecting hash algorithm ``rjenkins1``). A bucket may have one or more items.
 The items may consist of node buckets or leaves. Items may have a weight that
 reflects the relative weight of the item.
@@ -233,7 +253,7 @@ You may declare a node bucket with the following syntax::
 	[bucket-type] [bucket-name] {
 		id [a unique negative numeric ID]
 		weight [the relative capacity/capability of the item(s)]
-		alg [the bucket type: uniform | list | tree | straw ]
+		alg [the bucket type: uniform | list | tree | straw | straw2 ]
 		hash [the hash type: 0 by default]
 		item [item-name] weight [weight]
 	}
@@ -243,7 +263,7 @@ and one rack bucket. The OSDs are declared as items within the host buckets::
 
 	host node1 {
 		id -1
-		alg straw
+		alg straw2
 		hash 0
 		item osd.0 weight 1.00
 		item osd.1 weight 1.00
@@ -251,7 +271,7 @@ and one rack bucket. The OSDs are declared as items within the host buckets::
 
 	host node2 {
 		id -2
-		alg straw
+		alg straw2
 		hash 0
 		item osd.2 weight 1.00
 		item osd.3 weight 1.00
@@ -259,7 +279,7 @@ and one rack bucket. The OSDs are declared as items within the host buckets::
 
 	rack rack1 {
 		id -3
-		alg straw
+		alg straw2
 		hash 0
 		item node1 weight 2.00
 		item node2 weight 2.00
@@ -271,14 +291,14 @@ and one rack bucket. The OSDs are declared as items within the host buckets::
 
 .. topic:: Bucket Types
 
-   Ceph supports four bucket types, each representing a tradeoff between
+   Ceph supports five bucket types, each representing a tradeoff between
    performance and reorganization efficiency. If you are unsure of which bucket
-   type to use, we recommend using a ``straw`` bucket.  For a detailed
+   type to use, we recommend using a ``straw2`` bucket.  For a detailed
    discussion of bucket types, refer to
    `CRUSH - Controlled, Scalable, Decentralized Placement of Replicated Data`_,
    and more specifically to **Section 3.4**. The bucket types are:
 
-	#. **Uniform:** Uniform buckets aggregate devices with **exactly** the same
+	#. **uniform**: Uniform buckets aggregate devices with **exactly** the same
 	   weight. For example, when firms commission or decommission hardware, they
 	   typically do so with many machines that have exactly the same physical
 	   configuration (e.g., bulk purchases). When storage devices have exactly
@@ -286,7 +306,7 @@ and one rack bucket. The OSDs are declared as items within the host buckets::
 	   CRUSH to map replicas into uniform buckets in constant time. With
 	   non-uniform weights, you should use another bucket algorithm.
 
-	#. **List**: List buckets aggregate their content as linked lists. Based on
+	#. **list**: List buckets aggregate their content as linked lists. Based on
 	   the :abbr:`RUSH (Replication Under Scalable Hashing)` :sub:`P` algorithm,
 	   a list is a natural and intuitive choice for an **expanding cluster**:
 	   either an object is relocated to the newest device with some appropriate
@@ -296,13 +316,13 @@ and one rack bucket. The OSDs are declared as items within the host buckets::
 	   amount of unnecessary movement, making list buckets most suitable for
 	   circumstances in which they **never (or very rarely) shrink**.
 
-	#. **Tree**: Tree buckets use a binary search tree. They are more efficient
+	#. **tree**: Tree buckets use a binary search tree. They are more efficient
 	   than list buckets when a bucket contains a larger set of items. Based on
 	   the :abbr:`RUSH (Replication Under Scalable Hashing)` :sub:`R` algorithm,
 	   tree buckets reduce the placement time to O(log :sub:`n`), making them
 	   suitable for managing much larger sets of devices or nested buckets.
 
-	#. **Straw:** List and Tree buckets use a divide and conquer strategy
+	#. **straw**: List and Tree buckets use a divide and conquer strategy
 	   in a way that either gives certain items precedence (e.g., those
 	   at the beginning of a list) or obviates the need to consider entire
 	   subtrees of items at all. That improves the performance of the replica
@@ -311,6 +331,12 @@ and one rack bucket. The OSDs are declared as items within the host buckets::
 	   or re-weighting of an item. The straw bucket type allows all items to
 	   fairly “compete” against each other for replica placement through a
 	   process analogous to a draw of straws.
+
+        #. **straw2**: Straw2 buckets improve Straw to correctly avoid any data
+           movement between items when neighbor weights change.
+
+           For example the weight of item A including adding it anew or removing
+           it completely, there will be data movement only to or from item A.
 
 .. topic:: Hash
 
@@ -366,21 +392,19 @@ A rule takes the following form::
 
 	rule <rulename> {
 
-		ruleset <ruleset>
+		id [a unique whole numeric ID]
 		type [ replicated | erasure ]
 		min_size <min-size>
 		max_size <max-size>
 		step take <bucket-name> [class <device-class>]
-		step [choose|chooseleaf] [firstn|indep] <N> <bucket-type>
+		step [choose|chooseleaf] [firstn|indep] <N> type <bucket-type>
 		step emit
 	}
 
 
-``ruleset``
+``id``
 
-:Description: A unique whole number for identifying the rule. The name ``ruleset``
-              is a carry-over from the past, when it was possible to have multiple
-              CRUSH rules per pool.
+:Description: A unique whole number for identifying the rule.
 
 :Purpose: A component of the rule mask.
 :Type: Integer
@@ -433,8 +457,9 @@ A rule takes the following form::
 
 ``step choose firstn {num} type {bucket-type}``
 
-:Description: Selects the number of buckets of the given type. The number is
-              usually the number of replicas in the pool (i.e., pool size).
+:Description: Selects the number of buckets of the given type from within the
+	      current bucket. The number is usually the number of replicas in
+	      the pool (i.e., pool size).
 
               - If ``{num} == 0``, choose ``pool-num-replicas`` buckets (all available).
               - If ``{num} > 0 && < pool-num-replicas``, choose that many buckets.
@@ -448,8 +473,8 @@ A rule takes the following form::
 ``step chooseleaf firstn {num} type {bucket-type}``
 
 :Description: Selects a set of buckets of ``{bucket-type}`` and chooses a leaf
-              node from the subtree of each bucket in the set of buckets. The
-              number of buckets in the set is usually the number of replicas in
+              node (that is, an OSD) from the subtree of each bucket in the set of buckets.
+              The number of buckets in the set is usually the number of replicas in
               the pool (i.e., pool size).
 
               - If ``{num} == 0``, choose ``pool-num-replicas`` buckets (all available).
@@ -459,7 +484,6 @@ A rule takes the following form::
 :Purpose: A component of the rule. Usage removes the need to select a device using two steps.
 :Prerequisite: Follows ``step take`` or ``step choose``.
 :Example: ``step chooseleaf firstn 0 type row``
-
 
 
 ``step emit``
@@ -475,6 +499,29 @@ A rule takes the following form::
 .. important:: A given CRUSH rule may be assigned to multiple pools, but it
    is not possible for a single pool to have multiple CRUSH rules.
 
+``firstn`` versus ``indep``
+
+:Description: Controls the replacement strategy CRUSH uses when items (OSDs)
+	      are marked down in the CRUSH map. If this rule is to be used with
+	      replicated pools it should be ``firstn`` and if it's for
+	      erasure-coded pools it should be ``indep``.
+
+	      The reason has to do with how they behave when a
+	      previously-selected device fails. Let's say you have a PG stored
+	      on OSDs 1, 2, 3, 4, 5. Then 3 goes down.
+	      
+	      With the "firstn" mode, CRUSH simply adjusts its calculation to
+	      select 1 and 2, then selects 3 but discovers it's down, so it
+	      retries and selects 4 and 5, and then goes on to select a new
+	      OSD 6. So the final CRUSH mapping change is
+	      1, 2, 3, 4, 5 -> 1, 2, 4, 5, 6.
+
+	      But if you're storing an EC pool, that means you just changed the
+	      data mapped to OSDs 4, 5, and 6! So the "indep" mode attempts to
+	      not do that. You can instead expect it, when it selects the failed
+	      OSD 3, to try again and pick out 6, for a final transformation of:
+	      1, 2, 3, 4, 5 -> 1, 2, 6, 4, 5
+	      
 .. _crush-reclassify:
 
 Migrating from a legacy SSD rule to device classes
@@ -541,16 +588,16 @@ There are three types of transformations possible:
    since the previous rule distributed across devices of multiple
    classes but the adjusted rules will only map to devices of the
    specified *device-class*, but that often is an accepted level of
-   data movement when the nubmer of outlier devices is small.
+   data movement when the number of outlier devices is small.
 
 #. ``--reclassify-bucket <match-pattern> <device-class> <default-parent>``
 
-   This will allow you to merge a parallel type-specific hiearchy with the normal hierarchy.  For example, many users have maps like::
+   This will allow you to merge a parallel type-specific hierarchy with the normal hierarchy.  For example, many users have maps like::
 
      host node1 {
         id -2           # do not change unnecessarily
         # weight 109.152
-        alg straw
+        alg straw2
         hash 0  # rjenkins1
         item osd.0 weight 9.096
         item osd.1 weight 9.096
@@ -564,7 +611,7 @@ There are three types of transformations possible:
      host node1-ssd {
         id -10          # do not change unnecessarily
         # weight 2.000
-        alg straw
+        alg straw2
         hash 0  # rjenkins1
         item osd.80 weight 2.000
 	...
@@ -572,7 +619,7 @@ There are three types of transformations possible:
 
      root default {
         id -1           # do not change unnecessarily
-        alg straw
+        alg straw2
         hash 0  # rjenkins1
         item node1 weight 110.967
         ...
@@ -581,7 +628,7 @@ There are three types of transformations possible:
      root ssd {
         id -18          # do not change unnecessarily
         # weight 16.000
-        alg straw
+        alg straw2
         hash 0  # rjenkins1
         item node1-ssd weight 2.000
 	...
@@ -666,3 +713,5 @@ Again, the special ``--enable-unsafe-tunables`` option is required.
 Further, as noted above, be careful running old versions of the
 ``ceph-osd`` daemon after reverting to legacy values as the feature
 bit is not perfectly enforced.
+
+.. _CRUSH - Controlled, Scalable, Decentralized Placement of Replicated Data: https://ceph.com/wp-content/uploads/2016/08/weil-crush-sc06.pdf

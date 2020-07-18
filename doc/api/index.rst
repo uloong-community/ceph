@@ -11,8 +11,8 @@ See `Ceph Storage Cluster APIs`_.
 .. _Ceph Storage Cluster APIs: ../rados/api/
 
 
-Ceph Filesystem APIs
-====================
+Ceph File System APIs
+=====================
 
 See `libcephfs (javadoc)`_.
 
@@ -24,7 +24,7 @@ Ceph Block Device APIs
 
 See `librbdpy`_.
 
-.. _librbdpy: ../rbd/librbdpy
+.. _librbdpy: ../rbd/api/librbdpy
 
 Ceph RADOS Gateway APIs
 =======================

@@ -49,10 +49,11 @@ function _common_test() {
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
     export CEPH_ARGS
+    export EXTRA_OPTS=" $extra_opts"
 
     for osd in $(seq 0 $(expr $OSDS - 1))
     do
-      run_osd $dir $osd $extra_opts || return 1
+      run_osd $dir $osd || return 1
     done
 
     create_pool test 1 1
@@ -63,7 +64,7 @@ function _common_test() {
     done
 
     # Mark out all OSDs for this pool
-    ceph osd out $(ceph pg dump pgs --format=json | jq '.[0].up[]')
+    ceph osd out $(ceph pg dump pgs --format=json | jq '.pg_stats[0].up[]')
     if [ "$moreobjects" != "0" ]; then
       for j in $(seq 1 $moreobjects)
       do
@@ -73,7 +74,9 @@ function _common_test() {
     sleep 1
     wait_for_clean
 
-    newprimary=$(ceph pg dump pgs --format=json | jq '.[0].up_primary')
+    flush_pg_stats
+
+    newprimary=$(ceph pg dump pgs --format=json | jq '.pg_stats[0].up_primary')
     kill_daemons
 
     ERRORS=0
@@ -101,7 +104,7 @@ function _common_test() {
 function TEST_backfill_log_1() {
     local dir=$1
 
-    _common_test $dir "--osd_min_pg_log_entries=1 --osd_max_pg_log_entries=2 --osd_pg_log_dups_tracked=10" 1 9 150
+    _common_test $dir "--osd_min_pg_log_entries=1 --osd_max_pg_log_entries=2 --osd_pg_log_dups_tracked=10" 2 8 150
 }
 
 
@@ -109,7 +112,7 @@ function TEST_backfill_log_1() {
 function TEST_backfill_log_2() {
     local dir=$1
 
-    _common_test $dir "--osd_min_pg_log_entries=1 --osd_max_pg_log_entries=2" 1 149 150
+    _common_test $dir "--osd_min_pg_log_entries=1 --osd_max_pg_log_entries=2" 2 148 150
 }
 
 

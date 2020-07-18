@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
+// vim: ts=8 sw=2 smarttab ft=cpp
 
 #include "rgw_http_client_curl.h"
 #include <mutex>
@@ -21,13 +21,13 @@ class RGWSSLSetup
 {
   std::vector <std::mutex> locks;
 public:
-  RGWSSLSetup(int n) : locks (n){}
+  explicit RGWSSLSetup(int n) : locks (n){}
 
   void set_lock(int id){
     try {
       locks.at(id).lock();
     } catch (std::out_of_range& e) {
-      dout(0) << __func__ << "failed to set locks" << dendl;
+      dout(0) << __func__ << " failed to set locks" << dendl;
     }
   }
 
@@ -35,7 +35,7 @@ public:
     try {
       locks.at(id).unlock();
     } catch (std::out_of_range& e) {
-      dout(0) << __func__ << "failed to unlock" << dendl;
+      dout(0) << __func__ << " failed to unlock" << dendl;
     }
   }
 };

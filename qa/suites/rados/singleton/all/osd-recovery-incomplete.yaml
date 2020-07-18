@@ -14,6 +14,8 @@ openstack:
 tasks:
 - install:
 - ceph:
+    pre-mgr-commands:
+      - sudo ceph config set mgr mgr/devicehealth/enable_monitoring false --force
     log-whitelist:
       - but it is still running
       - overall HEALTH_
@@ -21,8 +23,6 @@ tasks:
       - \(OSD_
       - \(PG_
       - \(OBJECT_
-      - \(REQUEST_SLOW\)
-      - slow request
     conf:
       osd:
         osd min pg log entries: 5

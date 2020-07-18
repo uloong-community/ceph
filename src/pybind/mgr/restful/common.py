@@ -11,8 +11,8 @@ OSD_IMPLEMENTED_COMMANDS = [
 
 # Valid values for the 'var' argument to 'ceph osd pool set'
 POOL_PROPERTIES_1 = [
-    'size', 'min_size', 'crash_replay_interval', 'pg_num',
-    'crush_rule', 'hashpspool', 'auid',
+    'size', 'min_size', 'pg_num',
+    'crush_rule', 'hashpspool',
 ]
 
 POOL_PROPERTIES_2 = [
@@ -34,7 +34,7 @@ POOL_ARGS = POOL_PROPERTIES + [x for x,_ in POOL_QUOTA_PROPERTIES]
 def humanify_command(command):
     out = [command['prefix']]
 
-    for arg, val in command.iteritems():
+    for arg, val in command.items():
         if arg != 'prefix':
             out.append("%s=%s" % (str(arg), str(val)))
 

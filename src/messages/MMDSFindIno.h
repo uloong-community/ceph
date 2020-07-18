@@ -18,27 +18,37 @@
 #include "msg/Message.h"
 #include "include/filepath.h"
 
-struct MMDSFindIno : public Message {
-  ceph_tid_t tid;
+class MMDSFindIno : public SafeMessage {
+  static const int HEAD_VERSION = 1;
+  static const int COMPAT_VERSION = 1;
+public:
+  ceph_tid_t tid {0};
   inodeno_t ino;
 
-  MMDSFindIno() : Message(MSG_MDS_FINDINO) {}
-  MMDSFindIno(ceph_tid_t t, inodeno_t i) : Message(MSG_MDS_FINDINO), tid(t), ino(i) {}
+protected:
+  MMDSFindIno() : SafeMessage{MSG_MDS_FINDINO, HEAD_VERSION, COMPAT_VERSION} {}
+  MMDSFindIno(ceph_tid_t t, inodeno_t i) : SafeMessage{MSG_MDS_FINDINO, HEAD_VERSION, COMPAT_VERSION}, tid(t), ino(i) {}
+  ~MMDSFindIno() override {}
 
-  const char *get_type_name() const override { return "findino"; }
+public:
+  std::string_view get_type_name() const override { return "findino"; }
   void print(ostream &out) const override {
     out << "findino(" << tid << " " << ino << ")";
   }
 
   void encode_payload(uint64_t features) override {
-    ::encode(tid, payload);
-    ::encode(ino, payload);
+    using ceph::encode;
+    encode(tid, payload);
+    encode(ino, payload);
   }
   void decode_payload() override {
-    bufferlist::iterator p = payload.begin();
-    ::decode(tid, p);
-    ::decode(ino, p);
+    auto p = payload.cbegin();
+    decode(tid, p);
+    decode(ino, p);
   }
+private:
+  template<class T, typename... Args>
+  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

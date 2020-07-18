@@ -9,7 +9,7 @@
 #include <ostream>
 #include <set>
 #include <map>
-#include <boost/utility/string_view.hpp>
+#include <string_view>
 
 #include "common/config.h"
 #include "common/Clock.h"
@@ -28,7 +28,7 @@
 
 #include <boost/spirit/include/qi.hpp>
 #include <boost/pool/pool.hpp>
-#include "include/assert.h"
+#include "include/ceph_assert.h"
 #include <boost/serialization/strong_typedef.hpp>
 
 #define CEPH_FS_ONDISK_MAGIC "ceph fs volume v011"
@@ -45,6 +45,8 @@
 // No longer created but recognised in existing filesystems
 // so that we don't try to fragment it.
 #define MDS_INO_CEPH              2
+
+#define MDS_INO_GLOBAL_SNAPREALM  3
 
 #define MDS_INO_MDSDIR_OFFSET     (1*MAX_MDS)
 #define MDS_INO_STRAY_OFFSET      (6*MAX_MDS)
@@ -63,39 +65,29 @@
 #define MDS_INO_IS_STRAY(i)  ((i) >= MDS_INO_STRAY_OFFSET  && (i) < (MDS_INO_STRAY_OFFSET+(MAX_MDS*NUM_STRAY)))
 #define MDS_INO_IS_MDSDIR(i) ((i) >= MDS_INO_MDSDIR_OFFSET && (i) < (MDS_INO_MDSDIR_OFFSET+MAX_MDS))
 #define MDS_INO_MDSDIR_OWNER(i) (signed ((unsigned (i)) - MDS_INO_MDSDIR_OFFSET))
-#define MDS_INO_IS_BASE(i)   (MDS_INO_ROOT == (i) || MDS_INO_IS_MDSDIR(i))
+#define MDS_INO_IS_BASE(i)   ((i) == MDS_INO_ROOT || (i) == MDS_INO_GLOBAL_SNAPREALM || MDS_INO_IS_MDSDIR(i))
 #define MDS_INO_STRAY_OWNER(i) (signed (((unsigned (i)) - MDS_INO_STRAY_OFFSET) / NUM_STRAY))
 #define MDS_INO_STRAY_INDEX(i) (((unsigned (i)) - MDS_INO_STRAY_OFFSET) % NUM_STRAY)
 
-#define MDS_TRAVERSE_FORWARD       1
-#define MDS_TRAVERSE_DISCOVER      2    // skips permissions checks etc.
-#define MDS_TRAVERSE_DISCOVERXLOCK 3    // succeeds on (foreign?) null, xlocked dentries.
-
-
 typedef int32_t mds_rank_t;
-typedef int32_t fs_cluster_id_t;
+constexpr mds_rank_t MDS_RANK_NONE = -1;
 
 BOOST_STRONG_TYPEDEF(uint64_t, mds_gid_t)
 extern const mds_gid_t MDS_GID_NONE;
-constexpr fs_cluster_id_t FS_CLUSTER_ID_NONE = {-1};
+
+typedef int32_t fs_cluster_id_t;
+constexpr fs_cluster_id_t FS_CLUSTER_ID_NONE = -1;
 // The namespace ID of the anonymous default filesystem from legacy systems
-constexpr fs_cluster_id_t FS_CLUSTER_ID_ANONYMOUS = {0};
-extern const mds_rank_t MDS_RANK_NONE;
+constexpr fs_cluster_id_t FS_CLUSTER_ID_ANONYMOUS = 0;
 
-class mds_role_t
-{
-  public:
-  fs_cluster_id_t fscid;
-  mds_rank_t rank;
-
+class mds_role_t {
+public:
   mds_role_t(fs_cluster_id_t fscid_, mds_rank_t rank_)
     : fscid(fscid_), rank(rank_)
   {}
-  mds_role_t()
-    : fscid(FS_CLUSTER_ID_NONE), rank(MDS_RANK_NONE)
-  {}
-  bool operator<(mds_role_t const &rhs) const
-  {
+  mds_role_t() {}
+
+  bool operator<(mds_role_t const &rhs) const {
     if (fscid < rhs.fscid) {
       return true;
     } else if (fscid == rhs.fscid) {
@@ -105,16 +97,18 @@ class mds_role_t
     }
   }
 
-  bool is_none() const
-  {
+  bool is_none() const {
     return (rank == MDS_RANK_NONE);
   }
-};
-std::ostream& operator<<(std::ostream &out, const mds_role_t &role);
 
+  fs_cluster_id_t fscid = FS_CLUSTER_ID_NONE;
+  mds_rank_t rank = MDS_RANK_NONE;
+};
+inline std::ostream& operator<<(std::ostream& out, const mds_role_t& role) {
+  return out << role.fscid << ":" << role.rank;
+}
 
 // CAPS
-
 inline string gcap_string(int cap)
 {
   string s;
@@ -150,22 +144,11 @@ inline string ccap_string(int cap)
   return s;
 }
 
-
 struct scatter_info_t {
   version_t version = 0;
-
-  scatter_info_t() {}
 };
 
 struct frag_info_t : public scatter_info_t {
-  // this frag
-  utime_t mtime;
-  uint64_t change_attr = 0;
-  int64_t nfiles = 0;        // files
-  int64_t nsubdirs = 0;      // subdirs
-
-  frag_info_t() {}
-
   int64_t size() const { return nfiles + nsubdirs; }
 
   void zero() {
@@ -204,9 +187,15 @@ struct frag_info_t : public scatter_info_t {
   }
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<frag_info_t*>& ls);
+  static void generate_test_instances(std::list<frag_info_t*>& ls);
+
+  // this frag
+  utime_t mtime;
+  uint64_t change_attr = 0;
+  int64_t nfiles = 0;        // files
+  int64_t nsubdirs = 0;      // subdirs
 };
 WRITE_CLASS_ENCODER(frag_info_t)
 
@@ -221,16 +210,7 @@ std::ostream& operator<<(std::ostream &out, const frag_info_t &f);
 
 
 struct nest_info_t : public scatter_info_t {
-  // this frag + children
-  utime_t rctime;
-  int64_t rbytes = 0;
-  int64_t rfiles = 0;
-  int64_t rsubdirs = 0;
   int64_t rsize() const { return rfiles + rsubdirs; }
-
-  int64_t rsnaprealms = 0;
-
-  nest_info_t() {}
 
   void zero() {
     *this = nest_info_t();
@@ -245,7 +225,7 @@ struct nest_info_t : public scatter_info_t {
     rbytes += fac*other.rbytes;
     rfiles += fac*other.rfiles;
     rsubdirs += fac*other.rsubdirs;
-    rsnaprealms += fac*other.rsnaprealms;
+    rsnaps += fac*other.rsnaps;
   }
 
   // *this += cur - acc;
@@ -255,7 +235,7 @@ struct nest_info_t : public scatter_info_t {
     rbytes += cur.rbytes - acc.rbytes;
     rfiles += cur.rfiles - acc.rfiles;
     rsubdirs += cur.rsubdirs - acc.rsubdirs;
-    rsnaprealms += cur.rsnaprealms - acc.rsnaprealms;
+    rsnaps += cur.rsnaps - acc.rsnaps;
   }
 
   bool same_sums(const nest_info_t &o) const {
@@ -263,13 +243,20 @@ struct nest_info_t : public scatter_info_t {
         rbytes == o.rbytes &&
         rfiles == o.rfiles &&
         rsubdirs == o.rsubdirs &&
-        rsnaprealms == o.rsnaprealms;
+        rsnaps == o.rsnaps;
   }
 
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<nest_info_t*>& ls);
+  static void generate_test_instances(std::list<nest_info_t*>& ls);
+
+  // this frag + children
+  utime_t rctime;
+  int64_t rbytes = 0;
+  int64_t rfiles = 0;
+  int64_t rsubdirs = 0;
+  int64_t rsnaps = 0;
 };
 WRITE_CLASS_ENCODER(nest_info_t)
 
@@ -282,21 +269,23 @@ inline bool operator!=(const nest_info_t &l, const nest_info_t &r) {
 
 std::ostream& operator<<(std::ostream &out, const nest_info_t &n);
 
-
 struct vinodeno_t {
-  inodeno_t ino;
-  snapid_t snapid;
   vinodeno_t() {}
   vinodeno_t(inodeno_t i, snapid_t s) : ino(i), snapid(s) {}
 
   void encode(bufferlist& bl) const {
-    ::encode(ino, bl);
-    ::encode(snapid, bl);
+    using ceph::encode;
+    encode(ino, bl);
+    encode(snapid, bl);
   }
-  void decode(bufferlist::iterator& p) {
-    ::decode(ino, p);
-    ::decode(snapid, p);
+  void decode(bufferlist::const_iterator& p) {
+    using ceph::decode;
+    decode(ino, p);
+    decode(snapid, p);
   }
+
+  inodeno_t ino;
+  snapid_t snapid;
 };
 WRITE_CLASS_ENCODER(vinodeno_t)
 
@@ -314,26 +303,21 @@ inline bool operator<(const vinodeno_t &l, const vinodeno_t &r) {
 
 struct quota_info_t
 {
-  int64_t max_bytes = 0;
-  int64_t max_files = 0;
- 
-  quota_info_t() {}
-
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
-    ::encode(max_bytes, bl);
-    ::encode(max_files, bl);
+    encode(max_bytes, bl);
+    encode(max_files, bl);
     ENCODE_FINISH(bl);
   }
-  void decode(bufferlist::iterator& p) {
+  void decode(bufferlist::const_iterator& p) {
     DECODE_START_LEGACY_COMPAT_LEN(1, 1, 1, p);
-    ::decode(max_bytes, p);
-    ::decode(max_files, p);
+    decode(max_bytes, p);
+    decode(max_files, p);
     DECODE_FINISH(p);
   }
 
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<quota_info_t *>& ls);
+  static void generate_test_instances(std::list<quota_info_t *>& ls);
 
   bool is_valid() const {
     return max_bytes >=0 && max_files >=0;
@@ -341,6 +325,9 @@ struct quota_info_t
   bool is_enable() const {
     return max_bytes || max_files;
   }
+
+  int64_t max_bytes = 0;
+  int64_t max_files = 0;
 };
 WRITE_CLASS_ENCODER(quota_info_t)
 
@@ -358,10 +345,7 @@ namespace std {
       return H(vino.ino) ^ I(vino.snapid);
     }
   };
-} // namespace std
-
-
-
+}
 
 inline std::ostream& operator<<(std::ostream &out, const vinodeno_t &vino) {
   out << vino.ino;
@@ -372,30 +356,23 @@ inline std::ostream& operator<<(std::ostream &out, const vinodeno_t &vino) {
   return out;
 }
 
-
-/*
- * client_writeable_range_t
- */
 struct client_writeable_range_t {
   struct byte_range_t {
     uint64_t first = 0, last = 0;    // interval client can write to
-    byte_range_t() {}
   };
+
+  void encode(bufferlist &bl) const;
+  void decode(bufferlist::const_iterator& bl);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(std::list<client_writeable_range_t*>& ls);
 
   byte_range_t range;
   snapid_t follows = 0;     // aka "data+metadata flushed thru"
-
-  client_writeable_range_t() {}
-
-  void encode(bufferlist &bl) const;
-  void decode(bufferlist::iterator& bl);
-  void dump(Formatter *f) const;
-  static void generate_test_instances(std::list<client_writeable_range_t*>& ls);
 };
 
-inline void decode(client_writeable_range_t::byte_range_t& range, bufferlist::iterator& bl) {
-  ::decode(range.first, bl);
-  ::decode(range.last, bl);
+inline void decode(client_writeable_range_t::byte_range_t& range, bufferlist::const_iterator& bl) {
+  decode(range.first, bl);
+  decode(range.last, bl);
 }
 
 WRITE_CLASS_ENCODER(client_writeable_range_t)
@@ -409,21 +386,7 @@ inline bool operator==(const client_writeable_range_t& l,
 }
 
 struct inline_data_t {
-private:
-  std::unique_ptr<bufferlist> blp;
 public:
-  version_t version = 1;
-
-  void free_data() {
-    blp.reset();
-  }
-  bufferlist& get_data() {
-    if (!blp)
-      blp.reset(new bufferlist);
-    return *blp;
-  }
-  size_t length() const { return blp ? blp->length() : 0; }
-
   inline_data_t() {}
   inline_data_t(const inline_data_t& o) : version(o.version) {
     if (o.blp)
@@ -437,6 +400,17 @@ public:
       free_data();
     return *this;
   }
+
+  void free_data() {
+    blp.reset();
+  }
+  bufferlist& get_data() {
+    if (!blp)
+      blp.reset(new bufferlist);
+    return *blp;
+  }
+  size_t length() const { return blp ? blp->length() : 0; }
+
   bool operator==(const inline_data_t& o) const {
    return length() == o.length() &&
 	  (length() == 0 ||
@@ -446,7 +420,12 @@ public:
     return !(*this == o);
   }
   void encode(bufferlist &bl) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
+
+  version_t version = 1;
+
+private:
+  std::unique_ptr<bufferlist> blp;
 };
 WRITE_CLASS_ENCODER(inline_data_t)
 
@@ -457,9 +436,6 @@ enum {
 };
 typedef uint32_t damage_flags_t;
 
-/*
- * inode_t
- */
 template<template<typename> class Allocator = std::allocator>
 struct inode_t {
   /**
@@ -467,70 +443,11 @@ struct inode_t {
    * Do not forget to add any new fields to the compare() function.
    * ***************
    */
-  // base (immutable)
-  inodeno_t ino = 0;
-  uint32_t   rdev = 0;    // if special file
-
-  // affected by any inode change...
-  utime_t    ctime;   // inode change time
-  utime_t    btime;   // birth time
-
-  // perm (namespace permissions)
-  uint32_t   mode = 0;
-  uid_t      uid = 0;
-  gid_t      gid = 0;
-
-  // nlink
-  int32_t    nlink = 0;
-
-  // file (data access)
-  ceph_dir_layout  dir_layout;    // [dir only]
-  file_layout_t layout;
-  compact_set<int64_t, std::less<int64_t>, Allocator<int64_t>> old_pools;
-  uint64_t   size = 0;        // on directory, # dentries
-  uint64_t   max_size_ever = 0; // max size the file has ever been
-  uint32_t   truncate_seq = 0;
-  uint64_t   truncate_size = 0, truncate_from = 0;
-  uint32_t   truncate_pending = 0;
-  utime_t    mtime;   // file data modify time.
-  utime_t    atime;   // file data access time.
-  uint32_t   time_warp_seq = 0;  // count of (potential) mtime/atime timewarps (i.e., utimes())
-  inline_data_t inline_data; // FIXME check
-
-  // change attribute
-  uint64_t   change_attr = 0;
-
   using client_range_map = std::map<client_t,client_writeable_range_t,std::less<client_t>,Allocator<std::pair<const client_t,client_writeable_range_t>>>;
-  client_range_map client_ranges;  // client(s) can write to these ranges
-
-  // dirfrag, recursive accountin
-  frag_info_t dirstat;         // protected by my filelock
-  nest_info_t rstat;           // protected by my nestlock
-  nest_info_t accounted_rstat; // protected by parent's nestlock
-
-  quota_info_t quota;
-
-  mds_rank_t export_pin = MDS_RANK_NONE;
- 
-  // special stuff
-  version_t version = 0;           // auth only
-  version_t file_data_version = 0; // auth only
-  version_t xattr_version = 0;
-
-  utime_t last_scrub_stamp;    // start time of last complete scrub
-  version_t last_scrub_version = 0;// (parent) start version of last complete scrub
-
-  version_t backtrace_version = 0;
-
-  snapid_t oldest_snap;
-
-  std::basic_string<char,std::char_traits<char>,Allocator<char>> stray_prior_path; //stores path before unlink
 
   inode_t()
   {
     clear_layout();
-    memset(&dir_layout, 0, sizeof(dir_layout));
-    memset(&quota, 0, sizeof(quota));
   }
 
   // file type
@@ -540,7 +457,7 @@ struct inode_t {
 
   bool is_truncating() const { return (truncate_pending > 0); }
   void truncate(uint64_t old_size, uint64_t new_size) {
-    assert(new_size < old_size);
+    ceph_assert(new_size < old_size);
     if (old_size > max_size_ever)
       max_size_ever = old_size;
     truncate_from = old_size;
@@ -608,7 +525,7 @@ struct inode_t {
   }
 
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(std::list<inode_t*>& ls);
   /**
@@ -624,6 +541,65 @@ struct inode_t {
    * @returns 1 if we are newer than the other, 0 if equal, -1 if older.
    */
   int compare(const inode_t &other, bool *divergent) const;
+
+  // base (immutable)
+  inodeno_t ino = 0;
+  uint32_t   rdev = 0;    // if special file
+
+  // affected by any inode change...
+  utime_t    ctime;   // inode change time
+  utime_t    btime;   // birth time
+
+  // perm (namespace permissions)
+  uint32_t   mode = 0;
+  uid_t      uid = 0;
+  gid_t      gid = 0;
+
+  // nlink
+  int32_t    nlink = 0;
+
+  // file (data access)
+  ceph_dir_layout dir_layout = {};    // [dir only]
+  file_layout_t layout;
+  compact_set<int64_t, std::less<int64_t>, Allocator<int64_t>> old_pools;
+  uint64_t   size = 0;        // on directory, # dentries
+  uint64_t   max_size_ever = 0; // max size the file has ever been
+  uint32_t   truncate_seq = 0;
+  uint64_t   truncate_size = 0, truncate_from = 0;
+  uint32_t   truncate_pending = 0;
+  utime_t    mtime;   // file data modify time.
+  utime_t    atime;   // file data access time.
+  uint32_t   time_warp_seq = 0;  // count of (potential) mtime/atime timewarps (i.e., utimes())
+  inline_data_t inline_data; // FIXME check
+
+  // change attribute
+  uint64_t   change_attr = 0;
+
+  client_range_map client_ranges;  // client(s) can write to these ranges
+
+  // dirfrag, recursive accountin
+  frag_info_t dirstat;         // protected by my filelock
+  nest_info_t rstat;           // protected by my nestlock
+  nest_info_t accounted_rstat; // protected by parent's nestlock
+
+  quota_info_t quota;
+
+  mds_rank_t export_pin = MDS_RANK_NONE;
+
+  // special stuff
+  version_t version = 0;           // auth only
+  version_t file_data_version = 0; // auth only
+  version_t xattr_version = 0;
+
+  utime_t last_scrub_stamp;    // start time of last complete scrub
+  version_t last_scrub_version = 0;// (parent) start version of last complete scrub
+
+  version_t backtrace_version = 0;
+
+  snapid_t oldest_snap;
+
+  std::basic_string<char,std::char_traits<char>,Allocator<char>> stray_prior_path; //stores path before unlink
+
 private:
   bool older_is_consistent(const inode_t &other) const;
 };
@@ -634,147 +610,149 @@ void inode_t<Allocator>::encode(bufferlist &bl, uint64_t features) const
 {
   ENCODE_START(15, 6, bl);
 
-  ::encode(ino, bl);
-  ::encode(rdev, bl);
-  ::encode(ctime, bl);
+  encode(ino, bl);
+  encode(rdev, bl);
+  encode(ctime, bl);
 
-  ::encode(mode, bl);
-  ::encode(uid, bl);
-  ::encode(gid, bl);
+  encode(mode, bl);
+  encode(uid, bl);
+  encode(gid, bl);
 
-  ::encode(nlink, bl);
+  encode(nlink, bl);
   {
     // removed field
     bool anchored = 0;
-    ::encode(anchored, bl);
+    encode(anchored, bl);
   }
 
-  ::encode(dir_layout, bl);
-  ::encode(layout, bl, features);
-  ::encode(size, bl);
-  ::encode(truncate_seq, bl);
-  ::encode(truncate_size, bl);
-  ::encode(truncate_from, bl);
-  ::encode(truncate_pending, bl);
-  ::encode(mtime, bl);
-  ::encode(atime, bl);
-  ::encode(time_warp_seq, bl);
-  ::encode(client_ranges, bl);
+  encode(dir_layout, bl);
+  encode(layout, bl, features);
+  encode(size, bl);
+  encode(truncate_seq, bl);
+  encode(truncate_size, bl);
+  encode(truncate_from, bl);
+  encode(truncate_pending, bl);
+  encode(mtime, bl);
+  encode(atime, bl);
+  encode(time_warp_seq, bl);
+  encode(client_ranges, bl);
 
-  ::encode(dirstat, bl);
-  ::encode(rstat, bl);
-  ::encode(accounted_rstat, bl);
+  encode(dirstat, bl);
+  encode(rstat, bl);
+  encode(accounted_rstat, bl);
 
-  ::encode(version, bl);
-  ::encode(file_data_version, bl);
-  ::encode(xattr_version, bl);
-  ::encode(backtrace_version, bl);
-  ::encode(old_pools, bl);
-  ::encode(max_size_ever, bl);
-  ::encode(inline_data, bl);
-  ::encode(quota, bl);
+  encode(version, bl);
+  encode(file_data_version, bl);
+  encode(xattr_version, bl);
+  encode(backtrace_version, bl);
+  encode(old_pools, bl);
+  encode(max_size_ever, bl);
+  encode(inline_data, bl);
+  encode(quota, bl);
 
-  ::encode(stray_prior_path, bl);
+  encode(stray_prior_path, bl);
 
-  ::encode(last_scrub_version, bl);
-  ::encode(last_scrub_stamp, bl);
+  encode(last_scrub_version, bl);
+  encode(last_scrub_stamp, bl);
 
-  ::encode(btime, bl);
-  ::encode(change_attr, bl);
+  encode(btime, bl);
+  encode(change_attr, bl);
 
-  ::encode(export_pin, bl);
+  encode(export_pin, bl);
 
   ENCODE_FINISH(bl);
 }
 
 template<template<typename> class Allocator>
-void inode_t<Allocator>::decode(bufferlist::iterator &p)
+void inode_t<Allocator>::decode(bufferlist::const_iterator &p)
 {
   DECODE_START_LEGACY_COMPAT_LEN(15, 6, 6, p);
 
-  ::decode(ino, p);
-  ::decode(rdev, p);
-  ::decode(ctime, p);
+  decode(ino, p);
+  decode(rdev, p);
+  decode(ctime, p);
 
-  ::decode(mode, p);
-  ::decode(uid, p);
-  ::decode(gid, p);
+  decode(mode, p);
+  decode(uid, p);
+  decode(gid, p);
 
-  ::decode(nlink, p);
+  decode(nlink, p);
   {
     bool anchored;
-    ::decode(anchored, p);
+    decode(anchored, p);
   }
 
   if (struct_v >= 4)
-    ::decode(dir_layout, p);
-  else
+    decode(dir_layout, p);
+  else {
+    // FIPS zeroization audit 20191117: this memset is not security related.
     memset(&dir_layout, 0, sizeof(dir_layout));
-  ::decode(layout, p);
-  ::decode(size, p);
-  ::decode(truncate_seq, p);
-  ::decode(truncate_size, p);
-  ::decode(truncate_from, p);
+  }
+  decode(layout, p);
+  decode(size, p);
+  decode(truncate_seq, p);
+  decode(truncate_size, p);
+  decode(truncate_from, p);
   if (struct_v >= 5)
-    ::decode(truncate_pending, p);
+    decode(truncate_pending, p);
   else
     truncate_pending = 0;
-  ::decode(mtime, p);
-  ::decode(atime, p);
-  ::decode(time_warp_seq, p);
+  decode(mtime, p);
+  decode(atime, p);
+  decode(time_warp_seq, p);
   if (struct_v >= 3) {
-    ::decode(client_ranges, p);
+    decode(client_ranges, p);
   } else {
     map<client_t, client_writeable_range_t::byte_range_t> m;
-    ::decode(m, p);
+    decode(m, p);
     for (map<client_t, client_writeable_range_t::byte_range_t>::iterator
 	q = m.begin(); q != m.end(); ++q)
       client_ranges[q->first].range = q->second;
   }
 
-  ::decode(dirstat, p);
-  ::decode(rstat, p);
-  ::decode(accounted_rstat, p);
+  decode(dirstat, p);
+  decode(rstat, p);
+  decode(accounted_rstat, p);
 
-  ::decode(version, p);
-  ::decode(file_data_version, p);
-  ::decode(xattr_version, p);
+  decode(version, p);
+  decode(file_data_version, p);
+  decode(xattr_version, p);
   if (struct_v >= 2)
-    ::decode(backtrace_version, p);
+    decode(backtrace_version, p);
   if (struct_v >= 7)
-    ::decode(old_pools, p);
+    decode(old_pools, p);
   if (struct_v >= 8)
-    ::decode(max_size_ever, p);
+    decode(max_size_ever, p);
   if (struct_v >= 9) {
-    ::decode(inline_data, p);
+    decode(inline_data, p);
   } else {
     inline_data.version = CEPH_INLINE_NONE;
   }
   if (struct_v < 10)
     backtrace_version = 0; // force update backtrace
   if (struct_v >= 11)
-    ::decode(quota, p);
+    decode(quota, p);
 
   if (struct_v >= 12) {
     std::string tmp;
-    ::decode(tmp, p);
-    stray_prior_path = std::basic_string<char,std::char_traits<char>,Allocator<char>>(boost::string_view(tmp));
+    decode(tmp, p);
+    stray_prior_path = std::string_view(tmp);
   }
 
   if (struct_v >= 13) {
-    ::decode(last_scrub_version, p);
-    ::decode(last_scrub_stamp, p);
+    decode(last_scrub_version, p);
+    decode(last_scrub_stamp, p);
   }
   if (struct_v >= 14) {
-    ::decode(btime, p);
-    ::decode(change_attr, p);
+    decode(btime, p);
+    decode(change_attr, p);
   } else {
     btime = utime_t();
     change_attr = 0;
   }
 
   if (struct_v >= 15) {
-    ::decode(export_pin, p);
+    decode(export_pin, p);
   } else {
     export_pin = MDS_RANK_NONE;
   }
@@ -844,10 +822,18 @@ void inode_t<Allocator>::dump(Formatter *f) const
   f->dump_unsigned("backtrace_version", backtrace_version);
 
   f->dump_string("stray_prior_path", stray_prior_path);
+  f->dump_unsigned("max_size_ever", max_size_ever);
+
+  f->open_object_section("quota");
+  quota.dump(f);
+  f->close_section();
+
+  f->dump_stream("last_scrub_stamp") << last_scrub_stamp;
+  f->dump_unsigned("last_scrub_version", last_scrub_version);
 }
 
 template<template<typename> class Allocator>
-void inode_t<Allocator>::generate_test_instances(list<inode_t*>& ls)
+void inode_t<Allocator>::generate_test_instances(std::list<inode_t*>& ls)
 {
   ls.push_back(new inode_t<Allocator>);
   ls.push_back(new inode_t<Allocator>);
@@ -858,7 +844,7 @@ void inode_t<Allocator>::generate_test_instances(list<inode_t*>& ls)
 template<template<typename> class Allocator>
 int inode_t<Allocator>::compare(const inode_t<Allocator> &other, bool *divergent) const
 {
-  assert(ino == other.ino);
+  ceph_assert(ino == other.ino);
   *divergent = false;
   if (version == other.version) {
     if (rdev != other.rdev ||
@@ -896,7 +882,7 @@ int inode_t<Allocator>::compare(const inode_t<Allocator> &other, bool *divergent
     *divergent = !older_is_consistent(other);
     return 1;
   } else {
-    assert(version < other.version);
+    ceph_assert(version < other.version);
     *divergent = !other.older_is_consistent(*this);
     return -1;
   }
@@ -928,7 +914,7 @@ inline void encode(const inode_t<Allocator> &c, ::ceph::bufferlist &bl, uint64_t
   ENCODE_DUMP_POST(cl);
 }
 template<template<typename> class Allocator>
-inline void decode(inode_t<Allocator> &c, ::ceph::bufferlist::iterator &p)
+inline void decode(inode_t<Allocator> &c, ::ceph::bufferlist::const_iterator &p)
 {
   c.decode(p);
 }
@@ -939,9 +925,6 @@ using alloc_string = std::basic_string<char,std::char_traits<char>,Allocator<cha
 template<template<typename> class Allocator>
 using xattr_map = compact_map<alloc_string<Allocator>, bufferptr, std::less<alloc_string<Allocator>>, Allocator<std::pair<const alloc_string<Allocator>, bufferptr>>>; // FIXME bufferptr not in mempool
 
-/*
- * old_inode_t
- */
 template<template<typename> class Allocator = std::allocator>
 struct old_inode_t {
   snapid_t first;
@@ -949,7 +932,7 @@ struct old_inode_t {
   xattr_map<Allocator> xattrs;
 
   void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(std::list<old_inode_t*>& ls);
 };
@@ -959,19 +942,19 @@ template<template<typename> class Allocator>
 void old_inode_t<Allocator>::encode(bufferlist& bl, uint64_t features) const
 {
   ENCODE_START(2, 2, bl);
-  ::encode(first, bl);
-  ::encode(inode, bl, features);
-  ::encode(xattrs, bl);
+  encode(first, bl);
+  encode(inode, bl, features);
+  encode(xattrs, bl);
   ENCODE_FINISH(bl);
 }
 
 template<template<typename> class Allocator>
-void old_inode_t<Allocator>::decode(bufferlist::iterator& bl)
+void old_inode_t<Allocator>::decode(bufferlist::const_iterator& bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
-  ::decode(first, bl);
-  ::decode(inode, bl);
-  ::decode(xattrs, bl);
+  decode(first, bl);
+  decode(inode, bl);
+  decode(xattrs, bl);
   DECODE_FINISH(bl);
 }
 
@@ -1009,16 +992,20 @@ inline void encode(const old_inode_t<Allocator> &c, ::ceph::bufferlist &bl, uint
   ENCODE_DUMP_POST(cl);
 }
 template<template<typename> class Allocator>
-inline void decode(old_inode_t<Allocator> &c, ::ceph::bufferlist::iterator &p)
+inline void decode(old_inode_t<Allocator> &c, ::ceph::bufferlist::const_iterator &p)
 {
   c.decode(p);
 }
-
 
 /*
  * like an inode, but for a dir frag 
  */
 struct fnode_t {
+  void encode(bufferlist &bl) const;
+  void decode(bufferlist::const_iterator& bl);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(std::list<fnode_t*>& ls);
+
   version_t version = 0;
   snapid_t snap_purged_thru;   // the max_last_destroy snapid we've been purged thru
   frag_info_t fragstat, accounted_fragstat;
@@ -1031,24 +1018,18 @@ struct fnode_t {
   // version at which we last scrubbed our personal data structures
   version_t localized_scrub_version = 0;
   utime_t localized_scrub_stamp;
-
-  void encode(bufferlist &bl) const;
-  void decode(bufferlist::iterator& bl);
-  void dump(Formatter *f) const;
-  static void generate_test_instances(list<fnode_t*>& ls);
-  fnode_t() {}
 };
 WRITE_CLASS_ENCODER(fnode_t)
 
 
 struct old_rstat_t {
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator& p);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(std::list<old_rstat_t*>& ls);
+
   snapid_t first;
   nest_info_t rstat, accounted_rstat;
-
-  void encode(bufferlist& bl) const;
-  void decode(bufferlist::iterator& p);
-  void dump(Formatter *f) const;
-  static void generate_test_instances(list<old_rstat_t*>& ls);
 };
 WRITE_CLASS_ENCODER(old_rstat_t)
 
@@ -1056,21 +1037,149 @@ inline std::ostream& operator<<(std::ostream& out, const old_rstat_t& o) {
   return out << "old_rstat(first " << o.first << " " << o.rstat << " " << o.accounted_rstat << ")";
 }
 
+class feature_bitset_t {
+public:
+  typedef uint64_t block_type;
+  static const size_t bits_per_block = sizeof(block_type) * 8;
+
+  feature_bitset_t(const feature_bitset_t& other) : _vec(other._vec) {}
+  feature_bitset_t(feature_bitset_t&& other) : _vec(std::move(other._vec)) {}
+  feature_bitset_t(unsigned long value = 0);
+  feature_bitset_t(const vector<size_t>& array);
+  feature_bitset_t& operator=(const feature_bitset_t& other) {
+    _vec = other._vec;
+    return *this;
+  }
+  feature_bitset_t& operator=(feature_bitset_t&& other) {
+    _vec = std::move(other._vec);
+    return *this;
+  }
+  feature_bitset_t& operator-=(const feature_bitset_t& other);
+  bool empty() const {
+    //block_type is a uint64_t. If the vector is only composed of 0s, then it's still "empty"
+    for (auto& v : _vec) {
+      if (v)
+	return false;
+    }
+    return true;
+  }
+  bool test(size_t bit) const {
+    if (bit >= bits_per_block * _vec.size())
+      return false;
+    return _vec[bit / bits_per_block] & ((block_type)1 << (bit % bits_per_block));
+  }
+  void clear() {
+    _vec.clear();
+  }
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator &p);
+  void dump(Formatter *f) const;
+  void print(ostream& out) const;
+private:
+  vector<block_type> _vec;
+};
+WRITE_CLASS_ENCODER(feature_bitset_t)
+
+inline std::ostream& operator<<(std::ostream& out, const feature_bitset_t& s) {
+  s.print(out);
+  return out;
+}
+
+struct metric_spec_t {
+  metric_spec_t() {}
+  metric_spec_t(const metric_spec_t& other) :
+    metric_flags(other.metric_flags) {}
+  metric_spec_t(metric_spec_t&& other) :
+    metric_flags(std::move(other.metric_flags)) {}
+  metric_spec_t(const feature_bitset_t& mf) :
+    metric_flags(mf) {}
+  metric_spec_t(feature_bitset_t&& mf) :
+    metric_flags(std::move(mf)) {}
+
+  metric_spec_t& operator=(const metric_spec_t& other) {
+    metric_flags = other.metric_flags;
+    return *this;
+  }
+  metric_spec_t& operator=(metric_spec_t&& other) {
+    metric_flags = std::move(other.metric_flags);
+    return *this;
+  }
+
+  bool empty() const {
+    return metric_flags.empty();
+  }
+
+  void clear() {
+    metric_flags.clear();
+  }
+
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator& p);
+  void dump(Formatter *f) const;
+  void print(ostream& out) const;
+
+  // set of metrics that a client is capable of forwarding
+  feature_bitset_t metric_flags;
+};
+WRITE_CLASS_ENCODER(metric_spec_t)
+
+inline std::ostream& operator<<(std::ostream& out, const metric_spec_t& mst) {
+  mst.print(out);
+  return out;
+}
 
 /*
- * session_info_t
+ * client_metadata_t
  */
+struct client_metadata_t {
+  using kv_map_t = std::map<std::string,std::string>;
+  using iterator = kv_map_t::const_iterator;
 
+  client_metadata_t() {}
+  client_metadata_t(const kv_map_t& kv, const feature_bitset_t &f, const metric_spec_t &mst) :
+    kv_map(kv),
+    features(f),
+    metric_spec(mst) {}
+  client_metadata_t& operator=(const client_metadata_t& other) {
+    kv_map = other.kv_map;
+    features = other.features;
+    metric_spec = other.metric_spec;
+    return *this;
+  }
+
+  bool empty() const { return kv_map.empty() && features.empty() && metric_spec.empty(); }
+  iterator find(const std::string& key) const { return kv_map.find(key); }
+  iterator begin() const { return kv_map.begin(); }
+  iterator end() const { return kv_map.end(); }
+  void erase(iterator it) { kv_map.erase(it); }
+  std::string& operator[](const std::string& key) { return kv_map[key]; }
+  void merge(const client_metadata_t& other) {
+    kv_map.insert(other.kv_map.begin(), other.kv_map.end());
+    features = other.features;
+    metric_spec = other.metric_spec;
+  }
+  void clear() {
+    kv_map.clear();
+    features.clear();
+    metric_spec.clear();
+  }
+
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator& p);
+  void dump(Formatter *f) const;
+
+  kv_map_t kv_map;
+  feature_bitset_t features;
+  metric_spec_t metric_spec;
+};
+WRITE_CLASS_ENCODER(client_metadata_t)
+
+/*
+ * session_info_t - durable part of a Session
+ */
 struct session_info_t {
-  entity_inst_t inst;
-  std::map<ceph_tid_t,inodeno_t> completed_requests;
-  interval_set<inodeno_t> prealloc_inos;   // preallocated, ready to use.
-  interval_set<inodeno_t> used_inos;       // journaling use
-  std::map<std::string, std::string> client_metadata;
-  std::set<ceph_tid_t> completed_flushes;
-  EntityName auth_name;
-
   client_t get_client() const { return client_t(inst.name.num()); }
+  bool has_feature(size_t bit) const { return client_metadata.features.test(bit); }
   const entity_name_t& get_source() const { return inst.name; }
 
   void clear_meta() {
@@ -1078,25 +1187,28 @@ struct session_info_t {
     used_inos.clear();
     completed_requests.clear();
     completed_flushes.clear();
+    client_metadata.clear();
   }
 
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::iterator& p);
+  void decode(bufferlist::const_iterator& p);
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<session_info_t*>& ls);
+  static void generate_test_instances(std::list<session_info_t*>& ls);
+
+  entity_inst_t inst;
+  std::map<ceph_tid_t,inodeno_t> completed_requests;
+  interval_set<inodeno_t> prealloc_inos;   // preallocated, ready to use.
+  interval_set<inodeno_t> used_inos;       // journaling use
+  client_metadata_t client_metadata;
+  std::set<ceph_tid_t> completed_flushes;
+  EntityName auth_name;
 };
 WRITE_CLASS_ENCODER_FEATURES(session_info_t)
 
-
-// =======
 // dentries
-
 struct dentry_key_t {
-  snapid_t snapid = 0;
-  boost::string_view name;
-  __u32 hash = 0;
   dentry_key_t() {}
-  dentry_key_t(snapid_t s, boost::string_view n, __u32 h=0) :
+  dentry_key_t(snapid_t s, std::string_view n, __u32 h=0) :
     snapid(s), name(n), hash(h) {}
 
   bool is_valid() { return name.length() || snapid; }
@@ -1106,7 +1218,8 @@ struct dentry_key_t {
   void encode(bufferlist& bl) const {
     string key;
     encode(key);
-    ::encode(key, bl);
+    using ceph::encode;
+    encode(key, bl);
   }
   void encode(string& key) const {
     char b[20];
@@ -1120,15 +1233,15 @@ struct dentry_key_t {
     oss << name << "_" << b;
     key = oss.str();
   }
-  static void decode_helper(bufferlist::iterator& bl, string& nm, snapid_t& sn) {
+  static void decode_helper(bufferlist::const_iterator& bl, string& nm, snapid_t& sn) {
     string key;
-    ::decode(key, bl);
+    decode(key, bl);
     decode_helper(key, nm, sn);
   }
-  static void decode_helper(boost::string_view key, string& nm, snapid_t& sn) {
+  static void decode_helper(std::string_view key, string& nm, snapid_t& sn) {
     size_t i = key.find_last_of('_');
-    assert(i != string::npos);
-    if (key.compare(i+1, boost::string_view::npos, "head") == 0) {
+    ceph_assert(i != string::npos);
+    if (key.compare(i+1, std::string_view::npos, "head") == 0) {
       // name_head
       sn = CEPH_NOSNAP;
     } else {
@@ -1137,9 +1250,13 @@ struct dentry_key_t {
       std::string x_str(key.substr(i+1));
       sscanf(x_str.c_str(), "%llx", &x);
       sn = x;
-    }  
-    nm = std::string(key.substr(0, i));
+    }
+    nm = key.substr(0, i);
   }
+
+  snapid_t snapid = 0;
+  std::string_view name;
+  __u32 hash = 0;
 };
 
 inline std::ostream& operator<<(std::ostream& out, const dentry_key_t &k)
@@ -1161,21 +1278,20 @@ inline bool operator<(const dentry_key_t& k1, const dentry_key_t& k2)
   return k1.snapid < k2.snapid;
 }
 
-
 /*
  * string_snap_t is a simple (string, snapid_t) pair
  */
 struct string_snap_t {
-  string name;
-  snapid_t snapid;
   string_snap_t() {}
-  string_snap_t(boost::string_view n, snapid_t s) : name(n), snapid(s) {}
-  string_snap_t(const char *n, snapid_t s) : name(n), snapid(s) {}
+  string_snap_t(std::string_view n, snapid_t s) : name(n), snapid(s) {}
 
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::iterator& p);
+  void decode(bufferlist::const_iterator& p);
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<string_snap_t*>& ls);
+  static void generate_test_instances(std::list<string_snap_t*>& ls);
+
+  string name;
+  snapid_t snapid;
 };
 WRITE_CLASS_ENCODER(string_snap_t)
 
@@ -1192,38 +1308,38 @@ inline std::ostream& operator<<(std::ostream& out, const string_snap_t &k)
 /*
  * mds_table_pending_t
  *
- * mds's requesting any pending ops.  child needs to encode the corresponding
+ * For mds's requesting any pending ops, child needs to encode the corresponding
  * pending mutation state in the table.
  */
 struct mds_table_pending_t {
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator& bl);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(std::list<mds_table_pending_t*>& ls);
+
   uint64_t reqid = 0;
   __s32 mds = 0;
   version_t tid = 0;
-  mds_table_pending_t() {}
-  void encode(bufferlist& bl) const;
-  void decode(bufferlist::iterator& bl);
-  void dump(Formatter *f) const;
-  static void generate_test_instances(list<mds_table_pending_t*>& ls);
 };
 WRITE_CLASS_ENCODER(mds_table_pending_t)
 
-
-// =========
 // requests
-
 struct metareqid_t {
-  entity_name_t name;
-  uint64_t tid = 0;
   metareqid_t() {}
   metareqid_t(entity_name_t n, ceph_tid_t t) : name(n), tid(t) {}
   void encode(bufferlist& bl) const {
-    ::encode(name, bl);
-    ::encode(tid, bl);
+    using ceph::encode;
+    encode(name, bl);
+    encode(tid, bl);
   }
-  void decode(bufferlist::iterator &p) {
-    ::decode(name, p);
-    ::decode(tid, p);
+  void decode(bufferlist::const_iterator &p) {
+    using ceph::decode;
+    decode(name, p);
+    decode(tid, p);
   }
+
+  entity_name_t name;
+  uint64_t tid = 0;
 };
 WRITE_CLASS_ENCODER(metareqid_t)
 
@@ -1257,19 +1373,10 @@ namespace std {
   };
 } // namespace std
 
-
 // cap info for client reconnect
 struct cap_reconnect_t {
-  string path;
-  mutable ceph_mds_cap_reconnect capinfo;
-  snapid_t snap_follows;
-  bufferlist flockbl;
-
-  cap_reconnect_t() {
-    memset(&capinfo, 0, sizeof(capinfo));
-    snap_follows = 0;
-  }
-  cap_reconnect_t(uint64_t cap_id, inodeno_t pino, boost::string_view p, int w, int i,
+  cap_reconnect_t() {}
+  cap_reconnect_t(uint64_t cap_id, inodeno_t pino, std::string_view p, int w, int i,
 		  inodeno_t sr, snapid_t sf, bufferlist& lb) :
     path(p) {
     capinfo.cap_id = cap_id;
@@ -1282,32 +1389,52 @@ struct cap_reconnect_t {
     flockbl.claim(lb);
   }
   void encode(bufferlist& bl) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
   void encode_old(bufferlist& bl) const;
-  void decode_old(bufferlist::iterator& bl);
+  void decode_old(bufferlist::const_iterator& bl);
 
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<cap_reconnect_t*>& ls);
+  static void generate_test_instances(std::list<cap_reconnect_t*>& ls);
+
+  string path;
+  mutable ceph_mds_cap_reconnect capinfo = {};
+  snapid_t snap_follows = 0;
+  bufferlist flockbl;
 };
 WRITE_CLASS_ENCODER(cap_reconnect_t)
 
+struct snaprealm_reconnect_t {
+  snaprealm_reconnect_t() {}
+  snaprealm_reconnect_t(inodeno_t ino, snapid_t seq, inodeno_t parent) {
+    realm.ino = ino;
+    realm.seq = seq;
+    realm.parent = parent;
+  }
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator& bl);
+  void encode_old(bufferlist& bl) const;
+  void decode_old(bufferlist::const_iterator& bl);
+
+  void dump(Formatter *f) const;
+  static void generate_test_instances(std::list<snaprealm_reconnect_t*>& ls);
+
+  mutable ceph_mds_snaprealm_reconnect realm = {};
+};
+WRITE_CLASS_ENCODER(snaprealm_reconnect_t)
 
 // compat for pre-FLOCK feature
 struct old_ceph_mds_cap_reconnect {
-	__le64 cap_id;
-	__le32 wanted;
-	__le32 issued;
-  __le64 old_size;
+	ceph_le64 cap_id;
+	ceph_le32 wanted;
+	ceph_le32 issued;
+  ceph_le64 old_size;
   struct ceph_timespec old_mtime, old_atime;
-	__le64 snaprealm;
-	__le64 pathbase;        /* base ino for our path to this ino */
+	ceph_le64 snaprealm;
+	ceph_le64 pathbase;        /* base ino for our path to this ino */
 } __attribute__ ((packed));
 WRITE_RAW_ENCODER(old_ceph_mds_cap_reconnect)
 
 struct old_cap_reconnect_t {
-  string path;
-  old_ceph_mds_cap_reconnect capinfo;
-
   const old_cap_reconnect_t& operator=(const cap_reconnect_t& n) {
     path = n.path;
     capinfo.cap_id = n.capinfo.cap_id;
@@ -1329,38 +1456,41 @@ struct old_cap_reconnect_t {
   }
 
   void encode(bufferlist& bl) const {
-    ::encode(path, bl);
-    ::encode(capinfo, bl);
+    using ceph::encode;
+    encode(path, bl);
+    encode(capinfo, bl);
   }
-  void decode(bufferlist::iterator& bl) {
-    ::decode(path, bl);
-    ::decode(capinfo, bl);
+  void decode(bufferlist::const_iterator& bl) {
+    using ceph::decode;
+    decode(path, bl);
+    decode(capinfo, bl);
   }
+
+  string path;
+  old_ceph_mds_cap_reconnect capinfo;
 };
 WRITE_CLASS_ENCODER(old_cap_reconnect_t)
 
-
-// ================================================================
 // dir frag
-
 struct dirfrag_t {
-  inodeno_t ino = 0;
-  frag_t    frag;
-
   dirfrag_t() {}
   dirfrag_t(inodeno_t i, frag_t f) : ino(i), frag(f) { }
 
   void encode(bufferlist& bl) const {
-    ::encode(ino, bl);
-    ::encode(frag, bl);
+    using ceph::encode;
+    encode(ino, bl);
+    encode(frag, bl);
   }
-  void decode(bufferlist::iterator& bl) {
-    ::decode(ino, bl);
-    ::decode(frag, bl);
+  void decode(bufferlist::const_iterator& bl) {
+    using ceph::decode;
+    decode(ino, bl);
+    decode(frag, bl);
   }
+
+  inodeno_t ino = 0;
+  frag_t frag;
 };
 WRITE_CLASS_ENCODER(dirfrag_t)
-
 
 inline std::ostream& operator<<(std::ostream& out, const dirfrag_t &df) {
   out << df.ino;
@@ -1386,10 +1516,7 @@ namespace std {
   };
 } // namespace std
 
-
-
 // ================================================================
-
 #define META_POP_IRD     0
 #define META_POP_IWR     1
 #define META_POP_READDIR 2
@@ -1398,150 +1525,146 @@ namespace std {
 #define META_NPOP        5
 
 class inode_load_vec_t {
-  static const int NUM = 2;
-  std::array<DecayCounter, NUM> vec;
 public:
-  explicit inode_load_vec_t(const utime_t &now)
-     : vec{DecayCounter(now), DecayCounter(now)}
-  {}
-  // for dencoder infrastructure
-  inode_load_vec_t() {}
+  using time = DecayCounter::time;
+  using clock = DecayCounter::clock;
+  static const size_t NUM = 2;
+
+  inode_load_vec_t() : vec{DecayCounter(DecayRate()), DecayCounter(DecayRate())} {}
+  inode_load_vec_t(const DecayRate &rate) : vec{DecayCounter(rate), DecayCounter(rate)} {}
+
   DecayCounter &get(int t) { 
-    assert(t < NUM);
     return vec[t]; 
   }
-  void zero(utime_t now) {
-    for (int i=0; i<NUM; i++) 
-      vec[i].reset(now);
+  void zero() {
+    for (auto &d : vec) {
+      d.reset();
+    }
   }
   void encode(bufferlist &bl) const;
-  void decode(const utime_t &t, bufferlist::iterator &p);
-  // for dencoder
-  void decode(bufferlist::iterator& p) { utime_t sample; decode(sample, p); }
-  void dump(Formatter *f);
-  static void generate_test_instances(list<inode_load_vec_t*>& ls);
+  void decode(bufferlist::const_iterator& p);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(std::list<inode_load_vec_t*>& ls);
+
+private:
+  std::array<DecayCounter, NUM> vec;
 };
-inline void encode(const inode_load_vec_t &c, bufferlist &bl) { c.encode(bl); }
-inline void decode(inode_load_vec_t & c, const utime_t &t, bufferlist::iterator &p) {
-  c.decode(t, p);
+inline void encode(const inode_load_vec_t &c, bufferlist &bl) {
+  c.encode(bl);
 }
-// for dencoder
-inline void decode(inode_load_vec_t & c, bufferlist::iterator &p) {
-  utime_t sample;
-  c.decode(sample, p);
+inline void decode(inode_load_vec_t & c, bufferlist::const_iterator &p) {
+  c.decode(p);
 }
 
 class dirfrag_load_vec_t {
 public:
-  static const int NUM = 5;
-  std::array<DecayCounter, NUM> vec;
-  explicit dirfrag_load_vec_t(const utime_t &now)
-     : vec{
-         DecayCounter(now),
-         DecayCounter(now),
-         DecayCounter(now),
-         DecayCounter(now),
-         DecayCounter(now)
-       }
+  using time = DecayCounter::time;
+  using clock = DecayCounter::clock;
+  static const size_t NUM = 5;
+
+  dirfrag_load_vec_t() :
+      vec{DecayCounter(DecayRate()),
+          DecayCounter(DecayRate()),
+          DecayCounter(DecayRate()),
+          DecayCounter(DecayRate()),
+          DecayCounter(DecayRate())
+         }
   {}
-  // for dencoder infrastructure
-  dirfrag_load_vec_t() {}
+  dirfrag_load_vec_t(const DecayRate &rate) : 
+      vec{DecayCounter(rate), DecayCounter(rate), DecayCounter(rate), DecayCounter(rate), DecayCounter(rate)}
+  {}
+
   void encode(bufferlist &bl) const {
     ENCODE_START(2, 2, bl);
     for (const auto &i : vec) {
-      ::encode(i, bl);
+      encode(i, bl);
     }
     ENCODE_FINISH(bl);
   }
-  void decode(const utime_t &t, bufferlist::iterator &p) {
+  void decode(bufferlist::const_iterator &p) {
     DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, p);
     for (auto &i : vec) {
-      ::decode(i, t, p);
+      decode(i, p);
     }
     DECODE_FINISH(p);
   }
-  // for dencoder infrastructure
-  void decode(bufferlist::iterator& p) {
-    utime_t sample;
-    decode(sample, p);
-  }
   void dump(Formatter *f) const;
-  void dump(Formatter *f, utime_t now, const DecayRate& rate);
-  static void generate_test_instances(list<dirfrag_load_vec_t*>& ls);
+  void dump(Formatter *f, const DecayRate& rate) const;
+  static void generate_test_instances(std::list<dirfrag_load_vec_t*>& ls);
 
-  DecayCounter &get(int t) { 
-    assert(t < NUM);
-    return vec[t]; 
+  const DecayCounter &get(int t) const {
+    return vec[t];
   }
-  void adjust(utime_t now, const DecayRate& rate, double d) {
+  DecayCounter &get(int t) {
+    return vec[t];
+  }
+  void adjust(double d) {
     for (auto &i : vec) {
-      i.adjust(now, rate, d);
+      i.adjust(d);
     }
   }
-  void zero(utime_t now) {
+  void zero() {
     for (auto &i : vec) {
-      i.reset(now);
+      i.reset();
     }
-  }
-  double meta_load(utime_t now, const DecayRate& rate) {
-    return 
-      1*vec[META_POP_IRD].get(now, rate) + 
-      2*vec[META_POP_IWR].get(now, rate) +
-      1*vec[META_POP_READDIR].get(now, rate) +
-      2*vec[META_POP_FETCH].get(now, rate) +
-      4*vec[META_POP_STORE].get(now, rate);
   }
   double meta_load() const {
     return 
-      1*vec[META_POP_IRD].get_last() + 
-      2*vec[META_POP_IWR].get_last() +
-      1*vec[META_POP_READDIR].get_last() +
-      2*vec[META_POP_FETCH].get_last() +
-      4*vec[META_POP_STORE].get_last();
+      1*vec[META_POP_IRD].get() + 
+      2*vec[META_POP_IWR].get() +
+      1*vec[META_POP_READDIR].get() +
+      2*vec[META_POP_FETCH].get() +
+      4*vec[META_POP_STORE].get();
   }
 
-  void add(utime_t now, DecayRate& rate, dirfrag_load_vec_t& r) {
-    for (int i=0; i<dirfrag_load_vec_t::NUM; i++)
-      vec[i].adjust(r.vec[i].get(now, rate));
+  void add(dirfrag_load_vec_t& r) {
+    for (size_t i=0; i<dirfrag_load_vec_t::NUM; i++)
+      vec[i].adjust(r.vec[i].get());
   }
-  void sub(utime_t now, DecayRate& rate, dirfrag_load_vec_t& r) {
-    for (int i=0; i<dirfrag_load_vec_t::NUM; i++)
-      vec[i].adjust(-r.vec[i].get(now, rate));
+  void sub(dirfrag_load_vec_t& r) {
+    for (size_t i=0; i<dirfrag_load_vec_t::NUM; i++)
+      vec[i].adjust(-r.vec[i].get());
   }
   void scale(double f) {
-    for (int i=0; i<dirfrag_load_vec_t::NUM; i++)
+    for (size_t i=0; i<dirfrag_load_vec_t::NUM; i++)
       vec[i].scale(f);
   }
+
+private:
+  friend inline std::ostream& operator<<(std::ostream& out, const dirfrag_load_vec_t& dl);
+  std::array<DecayCounter, NUM> vec;
 };
 
-inline void encode(const dirfrag_load_vec_t &c, bufferlist &bl) { c.encode(bl); }
-inline void decode(dirfrag_load_vec_t& c, const utime_t &t, bufferlist::iterator &p) {
-  c.decode(t, p);
+inline void encode(const dirfrag_load_vec_t &c, bufferlist &bl) {
+  c.encode(bl);
 }
-// this for dencoder
-inline void decode(dirfrag_load_vec_t& c, bufferlist::iterator &p) {
-  utime_t sample;
-  c.decode(sample, p);
+inline void decode(dirfrag_load_vec_t& c, bufferlist::const_iterator &p) {
+  c.decode(p);
 }
 
 inline std::ostream& operator<<(std::ostream& out, const dirfrag_load_vec_t& dl)
 {
-  return out << "[" << dl.vec[0].get_last() << "," << dl.vec[1].get_last()
-	     << " " << dl.meta_load() << "]";
+  std::ostringstream ss;
+  ss << std::setprecision(1) << std::fixed
+     << "[pop"
+        " IRD:" << dl.vec[0]
+     << " IWR:" << dl.vec[1]
+     << " RDR:" << dl.vec[2]
+     << " FET:" << dl.vec[3]
+     << " STR:" << dl.vec[4]
+     << " *LOAD:" << dl.meta_load() << "]";
+  return out << ss.str() << std::endl;
 }
 
-
-
-
-
-
-/* mds_load_t
- * mds load
- */
-
 struct mds_load_t {
+  using clock = dirfrag_load_vec_t::clock;
+  using time = dirfrag_load_vec_t::time;
+
   dirfrag_load_vec_t auth;
   dirfrag_load_vec_t all;
+
+  mds_load_t() : auth(DecayRate()), all(DecayRate()) {}
+  mds_load_t(const DecayRate &rate) : auth(rate), all(rate) {}
 
   double req_rate = 0.0;
   double cache_hit_rate = 0.0;
@@ -1549,26 +1672,17 @@ struct mds_load_t {
 
   double cpu_load_avg = 0.0;
 
-  explicit mds_load_t(const utime_t &t) : auth(t), all(t) {}
-  // mostly for the dencoder infrastructure
-  mds_load_t() : auth(), all() {}
-  
-  double mds_load();  // defiend in MDBalancer.cc
+  double mds_load() const;  // defiend in MDBalancer.cc
   void encode(bufferlist& bl) const;
-  void decode(const utime_t& now, bufferlist::iterator& bl);
-  //this one is for dencoder infrastructure
-  void decode(bufferlist::iterator& bl) { utime_t sample; decode(sample, bl); }
+  void decode(bufferlist::const_iterator& bl);
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<mds_load_t*>& ls);
+  static void generate_test_instances(std::list<mds_load_t*>& ls);
 };
-inline void encode(const mds_load_t &c, bufferlist &bl) { c.encode(bl); }
-inline void decode(mds_load_t &c, const utime_t &t, bufferlist::iterator &p) {
-  c.decode(t, p);
+inline void encode(const mds_load_t &c, bufferlist &bl) {
+  c.encode(bl);
 }
-// this one is for dencoder
-inline void decode(mds_load_t &c, bufferlist::iterator &p) {
-  utime_t sample;
-  c.decode(sample, p);
+inline void decode(mds_load_t &c, bufferlist::const_iterator &p) {
+  c.decode(p);
 }
 
 inline std::ostream& operator<<(std::ostream& out, const mds_load_t& load)
@@ -1583,19 +1697,16 @@ inline std::ostream& operator<<(std::ostream& out, const mds_load_t& load)
 
 class load_spread_t {
 public:
+  using time = DecayCounter::time;
+  using clock = DecayCounter::clock;
   static const int MAX = 4;
-  int last[MAX];
-  int p = 0, n = 0;
-  DecayCounter count;
 
-public:
-  load_spread_t() : count(ceph_clock_now())
-  {
-    for (int i=0; i<MAX; i++)
-      last[i] = -1;
-  } 
+  load_spread_t(const DecayRate &rate) : count(rate)
+  {}
 
-  double hit(utime_t now, const DecayRate& rate, int who) {
+  load_spread_t() = delete;
+
+  double hit(int who) {
     for (int i=0; i<n; i++)
       if (last[i] == who) 
 	return count.get_last();
@@ -1607,14 +1718,16 @@ public:
 
     if (p == MAX) p = 0;
 
-    return count.hit(now, rate);
+    return count.hit();
   }
-  double get(utime_t now, const DecayRate& rate) {
-    return count.get(now, rate);
+  double get() const {
+    return count.get();
   }
+
+  std::array<int, MAX> last = {-1, -1, -1, -1};
+  int p = 0, n = 0;
+  DecayCounter count;
 };
-
-
 
 // ================================================================
 typedef std::pair<mds_rank_t, mds_rank_t> mds_authority_t;
@@ -1630,17 +1743,15 @@ typedef std::pair<mds_rank_t, mds_rank_t> mds_authority_t;
 
 class MDSCacheObjectInfo {
 public:
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator& bl);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(std::list<MDSCacheObjectInfo*>& ls);
+
   inodeno_t ino = 0;
   dirfrag_t dirfrag;
   string dname;
   snapid_t snapid;
-
-  MDSCacheObjectInfo() {}
-
-  void encode(bufferlist& bl) const;
-  void decode(bufferlist::iterator& bl);
-  void dump(Formatter *f) const;
-  static void generate_test_instances(list<MDSCacheObjectInfo*>& ls);
 };
 
 inline std::ostream& operator<<(std::ostream& out, const MDSCacheObjectInfo &info) {
@@ -1657,7 +1768,6 @@ inline bool operator==(const MDSCacheObjectInfo& l, const MDSCacheObjectInfo& r)
     return l.dirfrag == r.dirfrag && l.dname == r.dname;
 }
 WRITE_CLASS_ENCODER(MDSCacheObjectInfo)
-
 
 // parse a map of keys/values.
 namespace qi = boost::spirit::qi;

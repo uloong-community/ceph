@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 import os
 import time
 import sys
@@ -26,26 +28,28 @@ A standard-label MUST begin with a capital letter and must not exceed
 63 characters.
 key name: A standard-label
 '''
-known_failed_cases = ['tc_ffp_15_2', 'tc_ffp_29_2', 'tc_ffp_29_3',
+known_failed_cases = ['tc_ffp_15_2', 'tc_ffp_29_2', 'tc_ffp_29_3', 'tc_ffp_29_4',
                       'tc_err_1_1', 'tc_err_1_2', 'tc_err_2_8',
                       'tc_err_3_1', 'tc_err_3_2', 'tc_err_3_3',
                       'tc_err_3_4', 'tc_err_5_1', 'tc_login_3_1',
                       'tc_login_11_2', 'tc_login_11_4', 'tc_login_2_2']
 
+
 def run_case(case, result_list, log_dir_path):
     try:
-        case_log = subprocess.check_output("{}/{}".format(CALSOFT_BIN_PATH, case), stderr=subprocess.STDOUT, shell=True)
+        case_log = subprocess.check_output("{}/{}".format(CALSOFT_BIN_PATH, case), stderr=subprocess.STDOUT, shell=True).decode('utf-8')
     except subprocess.CalledProcessError as e:
         result_list.append({"Name": case, "Result": "FAIL"})
-        case_log = e.output
+        case_log = e.output.decode('utf-8')
     else:
         result_list.append({"Name": case, "Result": "PASS"})
     with open(log_dir_path + case + '.txt', 'w') as f:
         f.write(case_log)
 
+
 def main():
     if not os.path.exists(CALSOFT_BIN_PATH):
-        print "The Calsoft test suite is not available on this machine."
+        print("The Calsoft test suite is not available on this machine.")
         sys.exit(1)
 
     output_dir = sys.argv[1]
@@ -66,7 +70,7 @@ def main():
     if not os.path.exists(log_dir):
         os.mkdir(log_dir)
     for case in known_failed_cases:
-        print "Skipping %s. It is known to fail." % (case)
+        print("Skipping %s. It is known to fail." % (case))
         case_result_list.append({"Name": case, "Result": "SKIP"})
 
     thread_objs = []
@@ -94,7 +98,7 @@ def main():
         else:
             break
     else:
-        print "Thread timeout"
+        print("Thread timeout")
         exit(1)
     with open(output_file, 'w') as f:
         json.dump(obj=result, fp=f, indent=2)
@@ -102,9 +106,10 @@ def main():
     failed = 0
     for x in case_result_list:
         if x["Result"] == "FAIL":
-            print "Test case %s failed." % (x["Name"])
+            print("Test case %s failed." % (x["Name"]))
             failed = 1
     exit(failed)
+
 
 if __name__ == '__main__':
     main()

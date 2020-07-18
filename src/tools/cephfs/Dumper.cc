@@ -34,7 +34,7 @@
 
 #define HEADER_LEN 4096
 
-int Dumper::init(mds_role_t role_)
+int Dumper::init(mds_role_t role_, const std::string &type)
 {
   role = role_;
 
@@ -44,26 +44,32 @@ int Dumper::init(mds_role_t role_)
   }
 
   auto fs =  fsmap->get_filesystem(role.fscid);
-  assert(fs != nullptr);
+  ceph_assert(fs != nullptr);
 
-  JournalPointer jp(role.rank, fs->mds_map.get_metadata_pool());
-  int jp_load_result = jp.load(objecter);
-  if (jp_load_result != 0) {
-    std::cerr << "Error loading journal: " << cpp_strerror(jp_load_result) << std::endl;
-    return jp_load_result;
+  if (type == "mdlog") {
+    JournalPointer jp(role.rank, fs->mds_map.get_metadata_pool());
+    int jp_load_result = jp.load(objecter);
+    if (jp_load_result != 0) {
+      std::cerr << "Error loading journal: " << cpp_strerror(jp_load_result) << std::endl;
+      return jp_load_result;
+    } else {
+      ino = jp.front;
+    }
+  } else if (type == "purge_queue") {
+    ino = MDS_INO_PURGE_QUEUE + role.rank;
   } else {
-    ino = jp.front;
-    return 0;
+    ceph_abort(); // should not get here 
   }
+  return 0;
 }
 
 
 int Dumper::recover_journal(Journaler *journaler)
 {
   C_SaferCond cond;
-  lock.Lock();
+  lock.lock();
   journaler->recover(&cond);
-  lock.Unlock();
+  lock.unlock();
   const int r = cond.wait();
 
   if (r < 0) { // Error
@@ -81,7 +87,7 @@ int Dumper::dump(const char *dump_file)
   int r = 0;
 
   auto fs =  fsmap->get_filesystem(role.fscid);
-  assert(fs != nullptr);
+  ceph_assert(fs != nullptr);
 
   Journaler journaler("dumper", ino, fs->mds_map.get_metadata_pool(),
                       CEPH_FS_ONDISK_MAGIC, objecter, 0, 0,
@@ -146,13 +152,13 @@ int Dumper::dump(const char *dump_file)
       bufferlist bl;
       dout(10) << "Reading at pos=0x" << std::hex << pos << std::dec << dendl;
 
-      const uint32_t read_size = MIN(chunk_size, end - pos);
+      const uint32_t read_size = std::min<uint64_t>(chunk_size, end - pos);
 
       C_SaferCond cond;
-      lock.Lock();
+      lock.lock();
       filer.read(ino, &journaler.get_layout(), CEPH_NOSNAP,
                  pos, read_size, &bl, 0, &cond);
-      lock.Unlock();
+      lock.unlock();
       r = cond.wait();
       if (r < 0) {
         derr << "Error " << r << " (" << cpp_strerror(r) << ") reading "
@@ -195,7 +201,7 @@ int Dumper::undump(const char *dump_file, bool force)
   cout << "undump " << dump_file << std::endl;
   
   auto fs =  fsmap->get_filesystem(role.fscid);
-  assert(fs != nullptr);
+  ceph_assert(fs != nullptr);
 
   int r = 0;
   // try get layout info from cluster
@@ -237,7 +243,7 @@ int Dumper::undump(const char *dump_file, bool force)
     if (strstr(buf, "fsid")) {
       uuid_d fsid;
       char fsid_str[40];
-      sscanf(strstr(buf, "fsid"), "fsid %s", fsid_str);
+      sscanf(strstr(buf, "fsid"), "fsid %39s", fsid_str);
       r = fsid.parse(fsid_str);
       if (!r) {
 	derr  << "Invalid fsid" << dendl;
@@ -325,7 +331,7 @@ int Dumper::undump(const char *dump_file, bool force)
   h.layout.pool_id = fs->mds_map.get_metadata_pool();
   
   bufferlist hbl;
-  ::encode(h, hbl);
+  encode(h, hbl);
 
   object_t oid = file_object_t(ino, 0);
   object_locator_t oloc(fs->mds_map.get_metadata_pool());
@@ -333,11 +339,11 @@ int Dumper::undump(const char *dump_file, bool force)
 
   cout << "writing header " << oid << std::endl;
   C_SaferCond header_cond;
-  lock.Lock();
+  lock.lock();
   objecter->write_full(oid, oloc, snapc, hbl,
 		       ceph::real_clock::now(), 0,
 		       &header_cond);
-  lock.Unlock();
+  lock.unlock();
 
   r = header_cond.wait();
   if (r != 0) {
@@ -355,7 +361,7 @@ int Dumper::undump(const char *dump_file, bool force)
    * prezeroing behaviour */
   {
     uint32_t const object_size = h.layout.object_size;
-    assert(object_size > 0);
+    ceph_assert(object_size > 0);
     uint64_t last_obj = h.write_pos / object_size;
     uint64_t purge_count = 2;
     /* When the length is zero, the last_obj should be zeroed 
@@ -367,10 +373,10 @@ int Dumper::undump(const char *dump_file, bool force)
     }
     C_SaferCond purge_cond;
     cout << "Purging " << purge_count << " objects from " << last_obj << std::endl;
-    lock.Lock();
+    lock.lock();
     filer.purge_range(ino, &h.layout, snapc, last_obj, purge_count,
 		      ceph::real_clock::now(), 0, &purge_cond);
-    lock.Unlock();
+    lock.unlock();
     purge_cond.wait();
   }
   /* When the length is zero, zero the last object 
@@ -382,9 +388,9 @@ int Dumper::undump(const char *dump_file, bool force)
     C_SaferCond zero_cond;
     cout << "Zeroing " << len << " bytes in the last object." << std::endl;
     
-    lock.Lock();
+    lock.lock();
     filer.zero(ino, &h.layout, snapc, h.write_pos, len, ceph::real_clock::now(), 0, &zero_cond);
-    lock.Unlock();
+    lock.unlock();
     zero_cond.wait();
   }
 
@@ -395,16 +401,16 @@ int Dumper::undump(const char *dump_file, bool force)
     // Read
     bufferlist j;
     lseek64(fd, pos, SEEK_SET);
-    uint64_t l = MIN(left, 1024*1024);
+    uint64_t l = std::min<uint64_t>(left, 1024*1024);
     j.read_fd(fd, l);
 
     // Write
     cout << " writing " << pos << "~" << l << std::endl;
     C_SaferCond write_cond;
-    lock.Lock();
+    lock.lock();
     filer.write(ino, &h.layout, snapc, pos, l, j,
 		ceph::real_clock::now(), 0, &write_cond);
-    lock.Unlock();
+    lock.unlock();
 
     r = write_cond.wait();
     if (r != 0) {

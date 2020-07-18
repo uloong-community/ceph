@@ -1,3 +1,7 @@
+openstack:
+- volumes: # attached to each instance
+    count: 3
+    size: 10 # GB
 roles:
 - [mon.a, mgr.x, osd.0, osd.1, osd.2, mds.a, client.a]
 tasks:
@@ -9,6 +13,7 @@ tasks:
       - \(PG_
       - \(OSD_
       - \(OBJECT_
+      - \(OSDMAP_FLAGS\)
 - exec:
     mon.a:
       - ceph restful create-key admin

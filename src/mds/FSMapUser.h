@@ -16,30 +16,25 @@
 
 #include <map>
 #include <string>
-#include <boost/utility/string_view.hpp>
+#include <string_view>
 
 #include "mds/mdstypes.h"
 
 class FSMapUser {
 public:
   struct fs_info_t {
-    fs_cluster_id_t cid;
-    std::string name;
-    fs_info_t() : cid(FS_CLUSTER_ID_NONE) {}
+    fs_info_t() {}
     void encode(bufferlist& bl, uint64_t features) const;
-    void decode(bufferlist::iterator &bl);
+    void decode(bufferlist::const_iterator &bl);
+    std::string name;
+    fs_cluster_id_t cid = FS_CLUSTER_ID_NONE;
   };
 
-  epoch_t epoch;
-  fs_cluster_id_t legacy_client_fscid;
-  std::map<fs_cluster_id_t, fs_info_t> filesystems;
-
-  FSMapUser()
-    : epoch(0), legacy_client_fscid(FS_CLUSTER_ID_NONE) { }
+  FSMapUser() {}
 
   epoch_t get_epoch() const { return epoch; }
 
-  fs_cluster_id_t get_fs_cid(boost::string_view name) const {
+  fs_cluster_id_t get_fs_cid(std::string_view name) const {
     for (auto &p : filesystems) {
       if (p.second.name == name)
 	return p.first;
@@ -48,12 +43,16 @@ public:
   }
 
   void encode(bufferlist& bl, uint64_t features) const;
-  void decode(bufferlist::iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
 
   void print(ostream& out) const;
   void print_summary(Formatter *f, ostream *out);
 
-  static void generate_test_instances(list<FSMapUser*>& ls);
+  static void generate_test_instances(std::list<FSMapUser*>& ls);
+
+  std::map<fs_cluster_id_t, fs_info_t> filesystems;
+  fs_cluster_id_t legacy_client_fscid = FS_CLUSTER_ID_NONE;
+  epoch_t epoch = 0;
 };
 WRITE_CLASS_ENCODER_FEATURES(FSMapUser::fs_info_t)
 WRITE_CLASS_ENCODER_FEATURES(FSMapUser)

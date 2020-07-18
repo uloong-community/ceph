@@ -19,11 +19,11 @@ inline interval_t _align2units(uint64_t offset, uint64_t len, uint64_t min_lengt
 {
   interval_t res;
   if (len >= min_length) {
-    res.offset = P2ROUNDUP(offset, min_length);
+    res.offset = p2roundup(offset, min_length);
     auto delta_off = res.offset - offset;
     if (len > delta_off) {
       res.length = len - delta_off;
-      res.length = P2ALIGN(res.length, min_length);
+      res.length = p2align<uint64_t>(res.length, min_length);
       if (res.length) {
 	return res;
       }
@@ -43,8 +43,8 @@ interval_t AllocatorLevel01Loose::_get_longest_from_l0(uint64_t pos0,
 
   interval_t res_candidate;
   if (tail->length != 0) {
-    assert((tail->offset % l0_granularity) == 0);
-    assert((tail->length % l0_granularity) == 0);
+    ceph_assert((tail->offset % l0_granularity) == 0);
+    ceph_assert((tail->length % l0_granularity) == 0);
     res_candidate.offset = tail->offset / l0_granularity;
     res_candidate.length = tail->length / l0_granularity;
   }
@@ -129,11 +129,11 @@ void AllocatorLevel01Loose::_analyze_partials(uint64_t pos_start,
   uint64_t pos_end, uint64_t length, uint64_t min_length, int mode,
   search_ctx_t* ctx)
 {
-  auto d = CHILD_PER_SLOT;
-  assert((pos_start % d) == 0);
-  assert((pos_end % d) == 0);
+  auto d = L1_ENTRIES_PER_SLOT;
+  ceph_assert((pos_start % d) == 0);
+  ceph_assert((pos_end % d) == 0);
 
-  uint64_t l0_w = slotset_width * CHILD_PER_SLOT_L0;
+  uint64_t l0_w = slots_per_slotset * L0_ENTRIES_PER_SLOT;
 
   uint64_t l1_pos = pos_start;
   const interval_t empty_tail;
@@ -189,7 +189,7 @@ void AllocatorLevel01Loose::_analyze_partials(uint64_t pos_start,
 	    (ctx->min_affordable_len == 0 ||
 	      (longest.length < ctx->min_affordable_len))) {
 
-          ctx->min_affordable_len = P2ALIGN(longest.length, min_length);
+          ctx->min_affordable_len = p2align<uint64_t>(longest.length, min_length);
 	  ctx->min_affordable_offs = longest.offset;
         }
         if (mode == STOP_ON_PARTIAL) {
@@ -210,10 +210,10 @@ void AllocatorLevel01Loose::_mark_l1_on_l0(int64_t l0_pos, int64_t l0_pos_end)
     return;
   }
   auto d0 = bits_per_slotset;
-  uint64_t l1_w = CHILD_PER_SLOT;
+  uint64_t l1_w = L1_ENTRIES_PER_SLOT;
   // this should be aligned with slotset boundaries
-  assert(0 == (l0_pos % d0));
-  assert(0 == (l0_pos_end % d0));
+  ceph_assert(0 == (l0_pos % d0));
+  ceph_assert(0 == (l0_pos_end % d0));
 
   int64_t idx = l0_pos / bits_per_slot;
   int64_t idx_end = l0_pos_end / bits_per_slot;
@@ -229,7 +229,7 @@ void AllocatorLevel01Loose::_mark_l1_on_l0(int64_t l0_pos, int64_t l0_pos_end)
       if (mask_to_apply == L1_ENTRY_NOT_USED) {
 	mask_to_apply = L1_ENTRY_FULL;
       } else if (mask_to_apply != L1_ENTRY_FULL) {
-	idx = P2ROUNDUP(idx, int64_t(slotset_width));
+	idx = p2roundup(idx, int64_t(slots_per_slotset));
         mask_to_apply = L1_ENTRY_PARTIAL;
       }
     } else if (l0[idx] == all_slot_set) {
@@ -239,17 +239,17 @@ void AllocatorLevel01Loose::_mark_l1_on_l0(int64_t l0_pos, int64_t l0_pos_end)
       if (mask_to_apply == L1_ENTRY_NOT_USED) {
 	mask_to_apply = L1_ENTRY_FREE;
       } else if (mask_to_apply != L1_ENTRY_FREE) {
-	idx = P2ROUNDUP(idx, int64_t(slotset_width));
+	idx = p2roundup(idx, int64_t(slots_per_slotset));
         mask_to_apply = L1_ENTRY_PARTIAL;
       }
     } else {
       // no need to check the current slot set, it's partial
       mask_to_apply = L1_ENTRY_PARTIAL;
       ++idx;
-      idx = P2ROUNDUP(idx, int64_t(slotset_width));
+      idx = p2roundup(idx, int64_t(slots_per_slotset));
     }
-    if ((idx % slotset_width) == 0) {
-      assert(mask_to_apply != L1_ENTRY_NOT_USED);
+    if ((idx % slots_per_slotset) == 0) {
+      ceph_assert(mask_to_apply != L1_ENTRY_NOT_USED);
       uint64_t shift = (l1_pos % l1_w) * L1_ENTRY_WIDTH;
       slot_t& slot_val = l1[l1_pos / l1_w];
       auto mask = slot_t(L1_ENTRY_MASK) << shift;
@@ -282,18 +282,18 @@ void AllocatorLevel01Loose::_mark_l1_on_l0(int64_t l0_pos, int64_t l0_pos_end)
 void AllocatorLevel01Loose::_mark_alloc_l0(int64_t l0_pos_start,
   int64_t l0_pos_end)
 {
-  auto d0 = CHILD_PER_SLOT_L0;
+  auto d0 = L0_ENTRIES_PER_SLOT;
 
   int64_t pos = l0_pos_start;
   slot_t bits = (slot_t)1 << (l0_pos_start % d0);
-  slot_t* val_s = &l0[pos / d0];
-  int64_t pos_e = std::min(l0_pos_end, P2ROUNDUP(l0_pos_start + 1, d0));
+  slot_t* val_s = l0.data() + (pos / d0);
+  int64_t pos_e = std::min(l0_pos_end, p2roundup<int64_t>(l0_pos_start + 1, d0));
   while (pos < pos_e) {
     (*val_s) &= ~bits;
     bits <<= 1;
     pos++;
   }
-  pos_e = std::min(l0_pos_end, P2ALIGN(l0_pos_end, d0));
+  pos_e = std::min(l0_pos_end, p2align<int64_t>(l0_pos_end, d0));
   while (pos < pos_e) {
     *(++val_s) = all_slot_clear;
     pos += d0;
@@ -312,7 +312,7 @@ interval_t AllocatorLevel01Loose::_allocate_l1_contiguous(uint64_t length,
   uint64_t pos_start, uint64_t pos_end)
 {
   interval_t res = { 0, 0 };
-  uint64_t l0_w = slotset_width * CHILD_PER_SLOT_L0;
+  uint64_t l0_w = slots_per_slotset * L0_ENTRIES_PER_SLOT;
 
   if (unlikely(length <= l0_granularity)) {
     search_ctx_t ctx;
@@ -323,7 +323,7 @@ interval_t AllocatorLevel01Loose::_allocate_l1_contiguous(uint64_t length,
     // full length match required.
     if (ctx.affordable_len) {
       // allocate as specified
-      assert(ctx.affordable_len >= length);
+      ceph_assert(ctx.affordable_len >= length);
       auto pos = ctx.affordable_offs / l0_granularity;
       _mark_alloc_l1_l0(pos, pos + 1);
       res = interval_t(ctx.affordable_offs, length);
@@ -333,7 +333,7 @@ interval_t AllocatorLevel01Loose::_allocate_l1_contiguous(uint64_t length,
     // allocate from free slot sets
     if (ctx.free_count) {
       auto l = std::min(length, ctx.free_count * l1_granularity);
-      assert((l % l0_granularity) == 0);
+      ceph_assert((l % l0_granularity) == 0);
       auto pos_end = ctx.free_l1_pos * l0_w + l / l0_granularity;
 
       _mark_alloc_l1_l0(ctx.free_l1_pos * l0_w, pos_end);
@@ -348,7 +348,7 @@ interval_t AllocatorLevel01Loose::_allocate_l1_contiguous(uint64_t length,
     if (ctx.free_count) {
 
       auto l = std::min(length, ctx.free_count * l1_granularity);
-      assert((l % l0_granularity) == 0);
+      ceph_assert((l % l0_granularity) == 0);
       auto pos_end = ctx.free_l1_pos * l0_w + l / l0_granularity;
 
       _mark_alloc_l1_l0(ctx.free_l1_pos * l0_w, pos_end);
@@ -358,13 +358,13 @@ interval_t AllocatorLevel01Loose::_allocate_l1_contiguous(uint64_t length,
     }
 
     // we can terminate earlier on free entry only
-    assert(ctx.fully_processed);
+    ceph_assert(ctx.fully_processed);
 
     // check partially free slot sets first (including neighboring),
     // full length match required.
     if (ctx.affordable_len) {
-      assert(ctx.affordable_len >= length);
-      assert((length % l0_granularity) == 0);
+      ceph_assert(ctx.affordable_len >= length);
+      ceph_assert((length % l0_granularity) == 0);
       auto pos_start = ctx.affordable_offs / l0_granularity;
       auto pos_end = (ctx.affordable_offs + length) / l0_granularity;
       _mark_alloc_l1_l0(pos_start, pos_end);
@@ -380,12 +380,12 @@ interval_t AllocatorLevel01Loose::_allocate_l1_contiguous(uint64_t length,
   } else {
     search_ctx_t ctx;
     _analyze_partials(pos_start, pos_end, length, min_length, NO_STOP, &ctx);
-    assert(ctx.fully_processed);
+    ceph_assert(ctx.fully_processed);
     // check partially free slot sets first (including neighboring),
     // full length match required.
     if (ctx.affordable_len) {
-      assert(ctx.affordable_len >= length);
-      assert((length % l0_granularity) == 0);
+      ceph_assert(ctx.affordable_len >= length);
+      ceph_assert((length % l0_granularity) == 0);
       auto pos_start = ctx.affordable_offs / l0_granularity;
       auto pos_end = (ctx.affordable_offs + length) / l0_granularity;
       _mark_alloc_l1_l0(pos_start, pos_end);
@@ -401,8 +401,8 @@ interval_t AllocatorLevel01Loose::_allocate_l1_contiguous(uint64_t length,
       if (aligned_extent.length > 0) {
 	aligned_extent.length = std::min(length,
 	  uint64_t(aligned_extent.length));
-	assert((aligned_extent.offset % l0_granularity) == 0);
-	assert((aligned_extent.length % l0_granularity) == 0);
+	ceph_assert((aligned_extent.offset % l0_granularity) == 0);
+	ceph_assert((aligned_extent.length % l0_granularity) == 0);
 
 	auto pos_start = aligned_extent.offset / l0_granularity;
 	auto pos_end = (aligned_extent.offset + aligned_extent.length) / l0_granularity;
@@ -427,11 +427,11 @@ bool AllocatorLevel01Loose::_allocate_l1(uint64_t length,
   uint64_t* allocated,
   interval_vector_t* res)
 {
-  uint64_t d0 = CHILD_PER_SLOT_L0;
-  uint64_t d1 = CHILD_PER_SLOT;
+  uint64_t d0 = L0_ENTRIES_PER_SLOT;
+  uint64_t d1 = L1_ENTRIES_PER_SLOT;
 
-  assert(0 == (l1_pos_start % (slotset_width * d1)));
-  assert(0 == (l1_pos_end % (slotset_width * d1)));
+  ceph_assert(0 == (l1_pos_start % (slots_per_slotset * d1)));
+  ceph_assert(0 == (l1_pos_end % (slots_per_slotset * d1)));
   if (min_length != l0_granularity) {
     // probably not the most effecient way but
     // don't care much about that at the moment
@@ -448,7 +448,7 @@ bool AllocatorLevel01Loose::_allocate_l1(uint64_t length,
       }
     }
   } else {
-    uint64_t l0_w = slotset_width * d0;
+    uint64_t l0_w = slots_per_slotset * d0;
 
     for (auto idx = l1_pos_start / d1;
       idx < l1_pos_end / d1 && length > *allocated;
@@ -468,9 +468,9 @@ bool AllocatorLevel01Loose::_allocate_l1(uint64_t length,
         continue;
       }
       auto free_pos = find_next_set_bit(slot_val, 0);
-      assert(free_pos < bits_per_slot);
+      ceph_assert(free_pos < bits_per_slot);
       do {
-        assert(length > *allocated);
+        ceph_assert(length > *allocated);
 
         bool empty;
         empty = _allocate_l0(length, max_length,
@@ -516,7 +516,7 @@ void AllocatorLevel01Loose::collect_stats(
   size_t free_seq_cnt = 0;
   for (auto slot : l0) {
     if (slot == all_slot_set) {
-      free_seq_cnt += CHILD_PER_SLOT_L0;
+      free_seq_cnt += L0_ENTRIES_PER_SLOT;
     } else if(slot != all_slot_clear) {
       size_t pos = 0;
       do {

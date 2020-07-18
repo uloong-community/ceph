@@ -31,16 +31,24 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include "spdk/stdinc.h"
+
+#include "spdk/log.h"
+#include "spdk/thread.h"
+
 #include "spdk_internal/event.h"
+#include "spdk/env.h"
 
-#include <stddef.h>
-#include <stdbool.h>
-#include <string.h>
-
-static TAILQ_HEAD(spdk_subsystem_list, spdk_subsystem) g_subsystems =
-	TAILQ_HEAD_INITIALIZER(g_subsystems);
-static TAILQ_HEAD(subsystem_depend, spdk_subsystem_depend) g_depends =
-	TAILQ_HEAD_INITIALIZER(g_depends);
+struct spdk_subsystem_list g_subsystems = TAILQ_HEAD_INITIALIZER(g_subsystems);
+struct spdk_subsystem_depend_list g_subsystems_deps = TAILQ_HEAD_INITIALIZER(g_subsystems_deps);
+static struct spdk_subsystem *g_next_subsystem;
+static bool g_subsystems_initialized = false;
+static bool g_subsystems_init_interrupted = false;
+static spdk_msg_fn g_app_start_fn = NULL;
+static void *g_app_start_arg = NULL;
+static spdk_msg_fn g_app_stop_fn = NULL;
+static void *g_app_stop_arg = NULL;
+static struct spdk_thread *g_fini_thread = NULL;
 
 void
 spdk_add_subsystem(struct spdk_subsystem *subsystem)
@@ -51,10 +59,10 @@ spdk_add_subsystem(struct spdk_subsystem *subsystem)
 void
 spdk_add_subsystem_depend(struct spdk_subsystem_depend *depend)
 {
-	TAILQ_INSERT_TAIL(&g_depends, depend, tailq);
+	TAILQ_INSERT_TAIL(&g_subsystems_deps, depend, tailq);
 }
 
-static struct spdk_subsystem *
+struct spdk_subsystem *
 spdk_subsystem_find(struct spdk_subsystem_list *list, const char *name)
 {
 	struct spdk_subsystem *iter;
@@ -80,12 +88,13 @@ subsystem_sort(void)
 	while (!TAILQ_EMPTY(&g_subsystems)) {
 		TAILQ_FOREACH_SAFE(subsystem, &g_subsystems, tailq, subsystem_tmp) {
 			depends_on = false;
-			TAILQ_FOREACH(subsystem_dep, &g_depends, tailq) {
+			TAILQ_FOREACH(subsystem_dep, &g_subsystems_deps, tailq) {
 				if (strcmp(subsystem->name, subsystem_dep->name) == 0) {
 					depends_on = true;
 					depends_on_sorted = !!spdk_subsystem_find(&subsystems_list, subsystem_dep->depends_on);
-					if (depends_on_sorted)
+					if (depends_on_sorted) {
 						continue;
+					}
 					break;
 				}
 			}
@@ -108,56 +117,118 @@ subsystem_sort(void)
 	}
 }
 
-int
-spdk_subsystem_init(void)
+void
+spdk_subsystem_init_next(int rc)
 {
-	int rc = 0;
-	struct spdk_subsystem *subsystem;
+	/* The initialization is interrupted by the spdk_subsystem_fini, so just return */
+	if (g_subsystems_init_interrupted) {
+		return;
+	}
+
+	if (rc) {
+		SPDK_ERRLOG("Init subsystem %s failed\n", g_next_subsystem->name);
+		spdk_app_stop(rc);
+		return;
+	}
+
+	if (!g_next_subsystem) {
+		g_next_subsystem = TAILQ_FIRST(&g_subsystems);
+	} else {
+		g_next_subsystem = TAILQ_NEXT(g_next_subsystem, tailq);
+	}
+
+	if (!g_next_subsystem) {
+		g_subsystems_initialized = true;
+		g_app_start_fn(g_app_start_arg);
+		return;
+	}
+
+	if (g_next_subsystem->init) {
+		g_next_subsystem->init();
+	} else {
+		spdk_subsystem_init_next(0);
+	}
+}
+
+void
+spdk_subsystem_init(spdk_msg_fn cb_fn, void *cb_arg)
+{
 	struct spdk_subsystem_depend *dep;
 
+	g_app_start_fn = cb_fn;
+	g_app_start_arg = cb_arg;
+
 	/* Verify that all dependency name and depends_on subsystems are registered */
-	TAILQ_FOREACH(dep, &g_depends, tailq) {
+	TAILQ_FOREACH(dep, &g_subsystems_deps, tailq) {
 		if (!spdk_subsystem_find(&g_subsystems, dep->name)) {
-			fprintf(stderr, "subsystem %s is missing\n", dep->name);
-			return -1;
+			SPDK_ERRLOG("subsystem %s is missing\n", dep->name);
+			spdk_app_stop(-1);
+			return;
 		}
 		if (!spdk_subsystem_find(&g_subsystems, dep->depends_on)) {
-			fprintf(stderr, "subsystem %s dependency %s is missing\n",
-				dep->name, dep->depends_on);
-			return -1;
+			SPDK_ERRLOG("subsystem %s dependency %s is missing\n",
+				    dep->name, dep->depends_on);
+			spdk_app_stop(-1);
+			return;
 		}
 	}
 
 	subsystem_sort();
 
-	TAILQ_FOREACH(subsystem, &g_subsystems, tailq) {
-		if (subsystem->init) {
-			rc = subsystem->init();
-			if (rc)
-				return rc;
-		}
-	}
-	return rc;
+	spdk_subsystem_init_next(0);
 }
 
-int
-spdk_subsystem_fini(void)
+static void
+_spdk_subsystem_fini_next(void *arg1)
 {
-	int rc = 0;
-	struct spdk_subsystem *cur;
+	assert(g_fini_thread == spdk_get_thread());
 
-	cur = TAILQ_LAST(&g_subsystems, spdk_subsystem_list);
-
-	while (cur) {
-		if (cur->fini) {
-			rc = cur->fini();
-			if (rc)
-				return rc;
+	if (!g_next_subsystem) {
+		/* If the initialized flag is false, then we've failed to initialize
+		 * the very first subsystem and no de-init is needed
+		 */
+		if (g_subsystems_initialized) {
+			g_next_subsystem = TAILQ_LAST(&g_subsystems, spdk_subsystem_list);
 		}
-		cur = TAILQ_PREV(cur, spdk_subsystem_list, tailq);
+	} else {
+		if (g_subsystems_initialized || g_subsystems_init_interrupted) {
+			g_next_subsystem = TAILQ_PREV(g_next_subsystem, spdk_subsystem_list, tailq);
+		} else {
+			g_subsystems_init_interrupted = true;
+		}
 	}
 
-	return rc;
+	while (g_next_subsystem) {
+		if (g_next_subsystem->fini) {
+			g_next_subsystem->fini();
+			return;
+		}
+		g_next_subsystem = TAILQ_PREV(g_next_subsystem, spdk_subsystem_list, tailq);
+	}
+
+	g_app_stop_fn(g_app_stop_arg);
+	return;
+}
+
+void
+spdk_subsystem_fini_next(void)
+{
+	if (g_fini_thread != spdk_get_thread()) {
+		spdk_thread_send_msg(g_fini_thread, _spdk_subsystem_fini_next, NULL);
+	} else {
+		_spdk_subsystem_fini_next(NULL);
+	}
+}
+
+void
+spdk_subsystem_fini(spdk_msg_fn cb_fn, void *cb_arg)
+{
+	g_app_stop_fn = cb_fn;
+	g_app_stop_arg = cb_arg;
+
+	g_fini_thread = spdk_get_thread();
+
+	spdk_subsystem_fini_next();
 }
 
 void
@@ -166,7 +237,18 @@ spdk_subsystem_config(FILE *fp)
 	struct spdk_subsystem *subsystem;
 
 	TAILQ_FOREACH(subsystem, &g_subsystems, tailq) {
-		if (subsystem->config)
+		if (subsystem->config) {
 			subsystem->config(fp);
+		}
+	}
+}
+
+void
+spdk_subsystem_config_json(struct spdk_json_write_ctx *w, struct spdk_subsystem *subsystem)
+{
+	if (subsystem && subsystem->write_config_json) {
+		subsystem->write_config_json(w);
+	} else {
+		spdk_json_write_null(w);
 	}
 }

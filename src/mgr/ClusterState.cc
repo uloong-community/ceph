@@ -30,35 +30,33 @@ ClusterState::ClusterState(
   const MgrMap& mgrmap)
   : monc(monc_),
     objecter(objecter_),
-    lock("ClusterState"),
     mgr_map(mgrmap),
-    pgservice(pg_map),
     asok_hook(NULL)
 {}
 
 void ClusterState::set_objecter(Objecter *objecter_)
 {
-  Mutex::Locker l(lock);
+  std::lock_guard l(lock);
 
   objecter = objecter_;
 }
 
 void ClusterState::set_fsmap(FSMap const &new_fsmap)
 {
-  Mutex::Locker l(lock);
+  std::lock_guard l(lock);
 
   fsmap = new_fsmap;
 }
 
 void ClusterState::set_mgr_map(MgrMap const &new_mgrmap)
 {
-  Mutex::Locker l(lock);
+  std::lock_guard l(lock);
   mgr_map = new_mgrmap;
 }
 
 void ClusterState::set_service_map(ServiceMap const &new_service_map)
 {
-  Mutex::Locker l(lock);
+  std::lock_guard l(lock);
   servicemap = new_service_map;
 }
 
@@ -68,13 +66,12 @@ void ClusterState::load_digest(MMgrDigest *m)
   mon_status_json = std::move(m->mon_status_json);
 }
 
-void ClusterState::ingest_pgstats(MPGStats *stats)
+void ClusterState::ingest_pgstats(ref_t<MPGStats> stats)
 {
-  Mutex::Locker l(lock);
+  std::lock_guard l(lock);
 
   const int from = stats->get_orig_source().num();
-
-  pending_inc.update_stat(from, stats->epoch, std::move(stats->osd_stat));
+  pending_inc.update_stat(from, std::move(stats->osd_stat));
 
   for (auto p : stats->pg_stat) {
     pg_t pgid = p.first;
@@ -82,12 +79,22 @@ void ClusterState::ingest_pgstats(MPGStats *stats)
 
     // In case we're hearing about a PG that according to last
     // OSDMap update should not exist
-    if (existing_pools.count(pgid.pool()) == 0) {
+    auto r = existing_pools.find(pgid.pool());
+    if (r == existing_pools.end()) {
       dout(15) << " got " << pgid
 	       << " reported at " << pg_stats.reported_epoch << ":"
                << pg_stats.reported_seq
                << " state " << pg_state_string(pg_stats.state)
                << " but pool not in " << existing_pools
+               << dendl;
+      continue;
+    }
+    if (pgid.ps() >= r->second) {
+      dout(15) << " got " << pgid
+	       << " reported at " << pg_stats.reported_epoch << ":"
+               << pg_stats.reported_seq
+               << " state " << pg_state_string(pg_stats.state)
+               << " but > pg_num " << r->second
                << dendl;
       continue;
     }
@@ -98,11 +105,14 @@ void ClusterState::ingest_pgstats(MPGStats *stats)
 	q->second.get_version_pair() > pg_stats.get_version_pair()) {
       dout(15) << " had " << pgid << " from "
 	       << q->second.reported_epoch << ":"
-               << q->second.reported_seq << dendl;
+	       << q->second.reported_seq << dendl;
       continue;
     }
 
     pending_inc.pg_stat_updates[pgid] = pg_stats;
+  }
+  for (auto p : stats->pool_stat) {
+    pending_inc.pool_statfs_updates[std::make_pair(p.first, from)] = p.second;
   }
 }
 
@@ -122,14 +132,13 @@ void ClusterState::update_delta_stats()
   jf.dump_object("pending_inc", pending_inc);
   jf.flush(*_dout);
   *_dout << dendl;
-
   pg_map.apply_incremental(g_ceph_context, pending_inc);
   pending_inc = PGMap::Incremental();
 }
 
 void ClusterState::notify_osdmap(const OSDMap &osd_map)
 {
-  assert(lock.is_locked_by_me());
+  assert(ceph_mutex_is_locked(lock));
 
   pending_inc.stamp = ceph_clock_now();
   pending_inc.version = pg_map.version + 1; // to make apply_incremental happy
@@ -141,7 +150,7 @@ void ClusterState::notify_osdmap(const OSDMap &osd_map)
   // in synchrony with this OSDMap.
   existing_pools.clear();
   for (auto& p : osd_map.get_pools()) {
-    existing_pools.insert(p.first);
+    existing_pools[p.first] = p.second.get_pg_num();
   }
 
   // brute force this for now (don't bother being clever by only
@@ -172,11 +181,19 @@ class ClusterSocketHook : public AdminSocketHook {
   ClusterState *cluster_state;
 public:
   explicit ClusterSocketHook(ClusterState *o) : cluster_state(o) {}
-  bool call(std::string admin_command, cmdmap_t& cmdmap,
-	    std::string format, bufferlist& out) override {
-    stringstream ss;
-    bool r = cluster_state->asok_command(admin_command, cmdmap, format, ss);
-    out.append(ss);
+  int call(std::string_view admin_command, const cmdmap_t& cmdmap,
+	   Formatter *f,
+	   std::ostream& errss,
+	   bufferlist& out) override {
+    stringstream outss;
+    int r = 0;
+    try {
+      r = cluster_state->asok_command(admin_command, cmdmap, f, outss);
+      out.append(outss);
+    } catch (const TOPNSPC::common::bad_cmd_get& e) {
+      errss << e.what();
+      r = -EINVAL;
+    }
     return r;
   }
 };
@@ -185,34 +202,36 @@ void ClusterState::final_init()
 {
   AdminSocket *admin_socket = g_ceph_context->get_admin_socket();
   asok_hook = new ClusterSocketHook(this);
-  int r = admin_socket->register_command("dump_osd_network",
-		      "dump_osd_network name=value,type=CephInt,req=false", asok_hook,
-		      "Dump osd heartbeat network ping times");
+  int r = admin_socket->register_command(
+    "dump_osd_network name=value,type=CephInt,req=false", asok_hook,
+    "Dump osd heartbeat network ping times");
   ceph_assert(r == 0);
 }
 
 void ClusterState::shutdown()
 {
   // unregister commands
-  g_ceph_context->get_admin_socket()->unregister_command("dump_osd_network");
+  g_ceph_context->get_admin_socket()->unregister_commands(asok_hook);
   delete asok_hook;
   asok_hook = NULL;
 }
 
-bool ClusterState::asok_command(std::string admin_command, const cmdmap_t& cmdmap,
-		       std::string format, ostream& ss)
+bool ClusterState::asok_command(
+  std::string_view admin_command,
+  const cmdmap_t& cmdmap,
+  Formatter *f,
+  ostream& ss)
 {
-  Mutex::Locker l(lock);
-  Formatter *f = Formatter::create(format, "json-pretty", "json-pretty");
+  std::lock_guard l(lock);
   if (admin_command == "dump_osd_network") {
     int64_t value = 0;
     // Default to health warning level if nothing specified
-    if (!(cmd_getval(g_ceph_context, cmdmap, "value", value))) {
+    if (!(TOPNSPC::common::cmd_getval(cmdmap, "value", value))) {
       // Convert milliseconds to microseconds
-      value = static_cast<int64_t>(g_ceph_context->_conf->get_val<double>("mon_warn_on_slow_ping_time")) * 1000;
+      value = static_cast<int64_t>(g_ceph_context->_conf.get_val<double>("mon_warn_on_slow_ping_time")) * 1000;
       if (value == 0) {
-        double ratio = g_conf->get_val<double>("mon_warn_on_slow_ping_ratio");
-	value = g_conf->get_val<int64_t>("osd_heartbeat_grace");
+        double ratio = g_conf().get_val<double>("mon_warn_on_slow_ping_ratio");
+	value = g_conf().get_val<int64_t>("osd_heartbeat_grace");
 	value *= 1000000 * ratio; // Seconds of grace to microseconds at ratio
       }
     } else {
@@ -257,7 +276,7 @@ bool ClusterState::asok_command(std::string admin_command, const cmdmap_t& cmdma
 
 	if (j.second.last_update == 0)
 	  continue;
-	auto stale_time = g_ceph_context->_conf->get_val<int64_t>("osd_mon_heartbeat_stat_stale");
+	auto stale_time = g_ceph_context->_conf.get_val<int64_t>("osd_mon_heartbeat_stat_stale");
 	if (now.sec() - j.second.last_update > stale_time) {
 	  dout(20) << __func__ << " time out heartbeat for osd " << i.first
 	           << " last_update " << j.second.last_update << dendl;
@@ -321,7 +340,7 @@ bool ClusterState::asok_command(std::string admin_command, const cmdmap_t& cmdma
       char buffer[26];
       string lustr(ctime_r(&lu, buffer));
       lustr.pop_back();   // Remove trailing \n
-      auto stale = g_ceph_context->_conf->get_val<int64_t>("osd_heartbeat_stale");
+      auto stale = g_ceph_context->_conf.get_val<int64_t>("osd_heartbeat_stale");
       f->dump_string("last update", lustr);
       f->dump_bool("stale", ceph_clock_now().sec() - sitem.last_update > stale);
       f->dump_int("from osd", sitem.from);
@@ -348,9 +367,7 @@ bool ClusterState::asok_command(std::string admin_command, const cmdmap_t& cmdma
     f->close_section(); // entries
     f->close_section(); // network_ping_times
   } else {
-    ceph_abort();
+    ceph_abort_msg("broken asok registration");
   }
-  f->flush(ss);
-  delete f;
   return true;
 }

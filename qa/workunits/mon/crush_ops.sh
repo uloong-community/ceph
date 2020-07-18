@@ -1,6 +1,6 @@
-#!/bin/bash -x
+#!/usr/bin/env bash
 
-set -e
+set -ex
 
 function expect_false()
 {
@@ -19,8 +19,6 @@ ceph osd crush rule create-simple foo default host
 ceph osd crush rule create-simple foo default host
 ceph osd crush rule create-simple bar default host
 
-# make sure we're at luminous+ before using crush device classes
-ceph osd require-osd-release luminous
 ceph osd crush rm-device-class all
 ceph osd crush set-device-class ssd osd.0
 ceph osd crush set-device-class hdd osd.1
@@ -90,9 +88,20 @@ ceph osd tree | grep -c host1 | grep -q 1   # now an orphan
 ceph osd crush rm osd.$o1 host1
 ceph osd crush rm host1
 ceph osd tree | grep -c host1 | grep -q 0
+expect_false ceph osd tree-from host1
+ceph osd tree-from host2
+expect_false ceph osd tree-from osd.$o2
 
 expect_false ceph osd crush rm bar   # not empty
 ceph osd crush unlink host2
+
+ceph osd crush add-bucket host-for-test host root=root-for-test rack=rack-for-test
+ceph osd tree | grep host-for-test
+ceph osd tree | grep rack-for-test
+ceph osd tree | grep root-for-test
+ceph osd crush rm host-for-test
+ceph osd crush rm rack-for-test
+ceph osd crush rm root-for-test
 
 # reference foo and bar with a rule
 ceph osd crush rule create-simple foo-rule foo host firstn
@@ -215,11 +224,9 @@ ceph osd crush weight-set rm-compat
 
 # this sequence would crash at one point
 ceph osd crush weight-set create-compat
-ceph osd crush add-bucket r1 rack
-ceph osd crush move r1 root=default
+ceph osd crush add-bucket r1 rack root=default
 for f in `seq 1 32`; do
-    ceph osd crush add-bucket h$f host
-    ceph osd crush move h$f rack=r1
+    ceph osd crush add-bucket h$f host rack=r1
 done
 for f in `seq 1 32`; do
     ceph osd crush rm h$f

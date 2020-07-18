@@ -19,34 +19,89 @@
 
 #include "include/types.h"
 
-class MMDSResolve : public Message {
+#include "mds/Capability.h"
+
+class MMDSResolve : public SafeMessage {
+  static const int HEAD_VERSION = 1;
+  static const int COMPAT_VERSION = 1;
+
 public:
   map<dirfrag_t, vector<dirfrag_t> > subtrees;
   map<dirfrag_t, vector<dirfrag_t> > ambiguous_imports;
+
+  class slave_inode_cap {
+  public:
+    inodeno_t ino;
+    map<client_t,Capability::Export> cap_exports;
+    slave_inode_cap() {}
+    slave_inode_cap(inodeno_t a, map<client_t, Capability::Export> b) : ino(a), cap_exports(b) {}
+    void encode(bufferlist &bl) const 
+    {
+      ENCODE_START(1, 1, bl);
+      encode(ino, bl);
+      encode(cap_exports, bl);
+      ENCODE_FINISH(bl);
+    }
+    void decode(bufferlist::const_iterator &blp)
+    {
+      DECODE_START(1, blp);
+      decode(ino, blp);
+      decode(cap_exports, blp);
+      DECODE_FINISH(blp);
+    }
+  };
+  WRITE_CLASS_ENCODER(slave_inode_cap)
 
   struct slave_request {
     bufferlist inode_caps;
     bool committing;
     slave_request() : committing(false) {}
     void encode(bufferlist &bl) const {
-      ::encode(inode_caps, bl);
-      ::encode(committing, bl);
+      ENCODE_START(1, 1, bl);
+      encode(inode_caps, bl);
+      encode(committing, bl);
+      ENCODE_FINISH(bl);
     }
-    void decode(bufferlist::iterator &bl) {
-      ::decode(inode_caps, bl);
-      ::decode(committing, bl);
+    void decode(bufferlist::const_iterator &blp) {
+      DECODE_START(1, blp);
+      decode(inode_caps, blp);
+      decode(committing, blp);
+      DECODE_FINISH(blp);
     }
   };
-  WRITE_CLASS_ENCODER(slave_request)
 
   map<metareqid_t, slave_request> slave_requests;
 
-  MMDSResolve() : Message(MSG_MDS_RESOLVE) {}
-private:
+  // table client information
+  struct table_client {
+    __u8 type;
+    set<version_t> pending_commits;
+
+    table_client() : type(0) {}
+    table_client(int _type, const set<version_t>& commits)
+      : type(_type), pending_commits(commits) {}
+
+    void encode(bufferlist& bl) const {
+      using ceph::encode;
+      encode(type, bl);
+      encode(pending_commits, bl);
+    }
+    void decode(bufferlist::const_iterator& bl) {
+      using ceph::decode;
+      decode(type, bl);
+      decode(pending_commits, bl);
+    }
+  };
+
+  list<table_client> table_clients;
+
+protected:
+  MMDSResolve() : SafeMessage{MSG_MDS_RESOLVE, HEAD_VERSION, COMPAT_VERSION}
+ {}
   ~MMDSResolve() override {}
 
 public:
-  const char *get_type_name() const override { return "mds_resolve"; }
+  std::string_view get_type_name() const override { return "mds_resolve"; }
 
   void print(ostream& out) const override {
     out << "mds_resolve(" << subtrees.size()
@@ -73,17 +128,28 @@ public:
     slave_requests[reqid].inode_caps.claim(bl);
   }
 
+  void add_table_commits(int table, const set<version_t>& pending_commits) {
+    table_clients.push_back(table_client(table, pending_commits));
+  }
+
   void encode_payload(uint64_t features) override {
-    ::encode(subtrees, payload);
-    ::encode(ambiguous_imports, payload);
-    ::encode(slave_requests, payload);
+    using ceph::encode;
+    encode(subtrees, payload);
+    encode(ambiguous_imports, payload);
+    encode(slave_requests, payload);
+    encode(table_clients, payload);
   }
   void decode_payload() override {
-    bufferlist::iterator p = payload.begin();
-    ::decode(subtrees, p);
-    ::decode(ambiguous_imports, p);
-    ::decode(slave_requests, p);
+    using ceph::decode;
+    auto p = payload.cbegin();
+    decode(subtrees, p);
+    decode(ambiguous_imports, p);
+    decode(slave_requests, p);
+    decode(table_clients, p);
   }
+private:
+  template<class T, typename... Args>
+  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 inline ostream& operator<<(ostream& out, const MMDSResolve::slave_request&) {
@@ -91,4 +157,6 @@ inline ostream& operator<<(ostream& out, const MMDSResolve::slave_request&) {
 }
 
 WRITE_CLASS_ENCODER(MMDSResolve::slave_request)
+WRITE_CLASS_ENCODER(MMDSResolve::table_client)
+WRITE_CLASS_ENCODER(MMDSResolve::slave_inode_cap)
 #endif

@@ -7,9 +7,10 @@
 #include "include/int_types.h"
 #include "include/Context.h"
 #include "include/interval_set.h"
+#include "include/rados/librados_fwd.hpp"
+#include "common/AsyncOpTracker.h"
 #include "common/Cond.h"
-#include "common/Mutex.h"
-#include "common/Cond.h"
+#include "common/RefCountedObj.h"
 #include "common/WorkQueue.h"
 #include "journal/Future.h"
 #include "journal/JournalMetadataListener.h"
@@ -29,19 +30,15 @@ class SafeTimer;
 namespace journal {
 class Journaler;
 }
-namespace librados {
-  class IoCtx;
-}
 
 namespace librbd {
 
 class ImageCtx;
 
-namespace io { struct ObjectRequestHandle; }
 namespace journal { template <typename> class Replay; }
 
 template <typename ImageCtxT = ImageCtx>
-class Journal {
+class Journal : public RefCountedObject {
 public:
   /**
    * @verbatim
@@ -91,8 +88,6 @@ public:
   static const std::string LOCAL_MIRROR_UUID;
   static const std::string ORPHAN_MIRROR_UUID;
 
-  typedef std::list<io::ObjectRequestHandle *> IOObjectRequests;
-
   Journal(ImageCtxT &image_ctx);
   ~Journal();
 
@@ -135,12 +130,12 @@ public:
 
   void flush_commit_position(Context *on_finish);
 
+  void user_flushed();
+
   uint64_t append_write_event(uint64_t offset, size_t length,
                               const bufferlist &bl,
-                              const IOObjectRequests &requests,
                               bool flush_entry);
   uint64_t append_io_event(journal::EventEntry &&event_entry,
-                           const IOObjectRequests &requests,
                            uint64_t offset, size_t length,
                            bool flush_entry, int filter_ret_val);
   void commit_io_event(uint64_t tid, int r);
@@ -157,7 +152,7 @@ public:
 
   uint64_t allocate_op_tid() {
     uint64_t op_tid = ++m_op_tid;
-    assert(op_tid != 0);
+    ceph_assert(op_tid != 0);
     return op_tid;
   }
 
@@ -190,7 +185,6 @@ private:
 
   struct Event {
     Futures futures;
-    IOObjectRequests aio_object_requests;
     Contexts on_safe_contexts;
     ExtentInterval pending_extents;
     int filter_ret_val = 0;
@@ -200,10 +194,9 @@ private:
 
     Event() {
     }
-    Event(const Futures &_futures, const IOObjectRequests &_requests,
-          uint64_t offset, size_t length, int filter_ret_val)
-      : futures(_futures), aio_object_requests(_requests),
-        filter_ret_val(filter_ret_val) {
+    Event(const Futures &_futures, uint64_t offset, size_t length,
+          int filter_ret_val)
+      : futures(_futures), filter_ret_val(filter_ret_val) {
       if (length > 0) {
         pending_extents.insert(offset, length);
       }
@@ -262,13 +255,6 @@ private:
     ReplayHandler(Journal *_journal) : journal(_journal) {
     }
 
-    void get() override {
-      // TODO
-    }
-    void put() override {
-      // TODO
-    }
-
     void handle_entries_available() override {
       journal->handle_replay_ready();
     }
@@ -279,10 +265,10 @@ private:
 
   ContextWQ *m_work_queue = nullptr;
   SafeTimer *m_timer = nullptr;
-  Mutex *m_timer_lock = nullptr;
+  ceph::mutex *m_timer_lock = nullptr;
 
   Journaler *m_journaler;
-  mutable Mutex m_lock;
+  mutable ceph::mutex m_lock = ceph::make_mutex("Journal<I>::m_lock");
   State m_state;
   uint64_t m_max_append_size = 0;
   uint64_t m_tag_class = 0;
@@ -296,9 +282,11 @@ private:
   ReplayHandler m_replay_handler;
   bool m_close_pending;
 
-  Mutex m_event_lock;
+  ceph::mutex m_event_lock = ceph::make_mutex("Journal<I>::m_event_lock");
   uint64_t m_event_tid;
   Events m_events;
+
+  std::atomic<bool> m_user_flushed = false;
 
   std::atomic<uint64_t> m_op_tid = { 0 };
   TidToFutures m_op_futures;
@@ -308,7 +296,7 @@ private:
 
   journal::Replay<ImageCtxT> *m_journal_replay;
 
-  util::AsyncOpTracker m_async_journal_op_tracker;
+  AsyncOpTracker m_async_journal_op_tracker;
 
   struct MetadataListener : public ::journal::JournalMetadataListener {
     Journal<ImageCtxT> *journal;
@@ -316,7 +304,7 @@ private:
     MetadataListener(Journal<ImageCtxT> *journal) : journal(journal) { }
 
     void handle_update(::journal::JournalMetadata *) override {
-      FunctionContext *ctx = new FunctionContext([this](int r) {
+      auto ctx = new LambdaContext([this](int r) {
         journal->handle_metadata_updated();
       });
       journal->m_work_queue->queue(ctx, 0);
@@ -325,20 +313,19 @@ private:
 
   typedef std::set<journal::Listener *> Listeners;
   Listeners m_listeners;
-  Cond m_listener_cond;
+  ceph::condition_variable m_listener_cond;
   bool m_listener_notify = false;
 
   uint64_t m_refresh_sequence = 0;
 
-  bool is_journal_replaying(const Mutex &) const;
-  bool is_tag_owner(const Mutex &) const;
+  bool is_journal_replaying(const ceph::mutex &) const;
+  bool is_tag_owner(const ceph::mutex &) const;
 
   uint64_t append_io_events(journal::EventType event_type,
                             const Bufferlists &bufferlists,
-                            const IOObjectRequests &requests,
                             uint64_t offset, size_t length, bool flush_entry,
                             int filter_ret_val);
-  Future wait_event(Mutex &lock, uint64_t tid, Context *on_safe);
+  Future wait_event(ceph::mutex &lock, uint64_t tid, Context *on_safe);
 
   void create_journaler();
   void destroy_journaler(int r);

@@ -19,11 +19,11 @@ namespace io {
 struct ReadResult::SetClipLengthVisitor : public boost::static_visitor<void> {
   size_t length;
 
-  SetClipLengthVisitor(size_t length) : length(length) {
+  explicit SetClipLengthVisitor(size_t length) : length(length) {
   }
 
   void operator()(Linear &linear) const {
-    assert(length <= linear.buf_len);
+    ceph_assert(length <= linear.buf_len);
     linear.buf_len = length;
   }
 
@@ -62,11 +62,11 @@ struct ReadResult::AssembleResultVisitor : public boost::static_visitor<void> {
     size_t offset = 0;
     int idx = 0;
     for (; offset < length && idx < vector.iov_count; idx++) {
-      size_t len = MIN(vector.iov[idx].iov_len, length - offset);
+      size_t len = std::min(vector.iov[idx].iov_len, length - offset);
       it.copy(len, static_cast<char *>(vector.iov[idx].iov_base));
       offset += len;
     }
-    assert(offset == bl.length());
+    ceph_assert(offset == bl.length());
   }
 
   void operator()(Bufferlist &bufferlist) const {
@@ -77,15 +77,24 @@ struct ReadResult::AssembleResultVisitor : public boost::static_visitor<void> {
                    << "bytes to bl " << reinterpret_cast<void*>(bufferlist.bl)
                    << dendl;
   }
+
+  void operator()(SparseBufferlist &sparse_bufferlist) const {
+    sparse_bufferlist.extent_map->clear();
+    sparse_bufferlist.bl->clear();
+    destriper.assemble_result(cct, sparse_bufferlist.extent_map,
+                              sparse_bufferlist.bl);
+
+    ldout(cct, 20) << "moved resulting " << sparse_bufferlist.extent_map->size()
+                   << " extents of total " << sparse_bufferlist.bl->length()
+                   << " bytes to bl "
+                   << reinterpret_cast<void*>(sparse_bufferlist.bl) << dendl;
+  }
 };
 
-ReadResult::C_ReadRequest::C_ReadRequest(AioCompletion *aio_completion)
-  : aio_completion(aio_completion) {
+ReadResult::C_ImageReadRequest::C_ImageReadRequest(
+    AioCompletion *aio_completion, const Extents image_extents)
+  : aio_completion(aio_completion), image_extents(image_extents) {
   aio_completion->add_request();
-}
-
-void ReadResult::C_ReadRequest::finish(int r) {
-  aio_completion->complete_request(r);
 }
 
 void ReadResult::C_ImageReadRequest::finish(int r) {
@@ -97,47 +106,53 @@ void ReadResult::C_ImageReadRequest::finish(int r) {
     for (auto &image_extent : image_extents) {
       length += image_extent.second;
     }
-    assert(length == bl.length());
+    ceph_assert(length == bl.length());
 
-    aio_completion->lock.Lock();
+    aio_completion->lock.lock();
     aio_completion->read_result.m_destriper.add_partial_result(
       cct, bl, image_extents);
-    aio_completion->lock.Unlock();
+    aio_completion->lock.unlock();
     r = length;
   }
 
-  C_ReadRequest::finish(r);
+  aio_completion->complete_request(r);
 }
 
-void ReadResult::C_SparseReadRequestBase::finish(ExtentMap &extent_map,
-                                                 const Extents &buffer_extents,
-                                                 uint64_t offset, size_t length,
-                                                 bufferlist &bl, int r) {
+ReadResult::C_ObjectReadRequest::C_ObjectReadRequest(
+    AioCompletion *aio_completion, uint64_t object_off, uint64_t object_len,
+    LightweightBufferExtents&& buffer_extents)
+  : aio_completion(aio_completion), object_off(object_off),
+    object_len(object_len), buffer_extents(std::move(buffer_extents)) {
+  aio_completion->add_request();
+}
+
+void ReadResult::C_ObjectReadRequest::finish(int r) {
   CephContext *cct = aio_completion->ictx->cct;
-  ldout(cct, 10) << "C_SparseReadRequestBase: r = " << r
+  ldout(cct, 10) << "C_ObjectReadRequest: r=" << r
                  << dendl;
 
-  if (ignore_enoent && r == -ENOENT) {
+  if (r == -ENOENT) {
     r = 0;
   }
   if (r >= 0) {
     ldout(cct, 10) << " got " << extent_map
                    << " for " << buffer_extents
                    << " bl " << bl.length() << dendl;
-    // handle the case where a sparse-read wasn't issued
-    if (extent_map.empty()) {
-      extent_map[offset] = bl.length();
+    aio_completion->lock.lock();
+    if (!extent_map.empty()) {
+      aio_completion->read_result.m_destriper.add_partial_sparse_result(
+        cct, bl, extent_map, object_off, buffer_extents);
+    } else {
+      // handle the case where a sparse-read wasn't issued
+      aio_completion->read_result.m_destriper.add_partial_result(
+        cct, std::move(bl), buffer_extents);
     }
+    aio_completion->lock.unlock();
 
-    aio_completion->lock.Lock();
-    aio_completion->read_result.m_destriper.add_partial_sparse_result(
-      cct, bl, extent_map, offset, buffer_extents);
-    aio_completion->lock.Unlock();
-
-    r = length;
+    r = object_len;
   }
 
-  C_ReadRequest::finish(r);
+  aio_completion->complete_request(r);
 }
 
 ReadResult::ReadResult() : m_buffer(Empty()) {
@@ -153,6 +168,11 @@ ReadResult::ReadResult(const struct iovec *iov, int iov_count)
 
 ReadResult::ReadResult(ceph::bufferlist *bl)
   : m_buffer(Bufferlist(bl)) {
+}
+
+ReadResult::ReadResult(std::map<uint64_t, uint64_t> *extent_map,
+                       ceph::bufferlist *bl)
+  : m_buffer(SparseBufferlist(extent_map, bl)) {
 }
 
 void ReadResult::set_clip_length(size_t length) {

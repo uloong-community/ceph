@@ -37,13 +37,19 @@ include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
 HEADERS := $(wildcard $(SPDK_ROOT_DIR)/include/spdk/*.h)
 CXX_SRCS := $(patsubst %.h,%.cpp,$(notdir $(HEADERS)))
 
+install : all
+
 %.cpp: $(SPDK_ROOT_DIR)/include/spdk/%.h
 	$(Q)echo "  TEST_HEADER include/spdk/$(notdir $<)"; \
 	echo '#include "spdk/$(notdir $<)"' > $@
 
 all : $(CXX_SRCS) $(OBJS)
+	@:
 
 clean :
 	$(CLEAN_C) $(CXX_SRCS)
 
 include $(SPDK_ROOT_DIR)/mk/spdk.deps.mk
+
+uninstall:
+	@:

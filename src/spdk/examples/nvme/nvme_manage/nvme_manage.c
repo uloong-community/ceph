@@ -31,33 +31,28 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <ctype.h>
-#include <string.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <unistd.h>
-#include <inttypes.h>
-#include <stdlib.h>
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <fcntl.h>
+#include "spdk/stdinc.h"
 
 #include "spdk/nvme.h"
 #include "spdk/env.h"
+#include "spdk/string.h"
 #include "spdk/util.h"
+#include "spdk/opal.h"
 
 #define MAX_DEVS 64
 
 struct dev {
 	struct spdk_pci_addr			pci_addr;
-	struct spdk_nvme_ctrlr 			*ctrlr;
+	struct spdk_nvme_ctrlr			*ctrlr;
 	const struct spdk_nvme_ctrlr_data	*cdata;
 	struct spdk_nvme_ns_data		*common_ns_data;
 	int					outstanding_admin_cmds;
+	struct spdk_opal_dev			*opal_dev;
 };
 
 static struct dev devs[MAX_DEVS];
 static int num_devs = 0;
+static int g_shm_id = -1;
 
 #define foreach_dev(iter) \
 	for (iter = devs; iter - devs < num_devs; iter++)
@@ -89,7 +84,7 @@ identify_common_ns_cb(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 
 	if (cpl->status.sc != SPDK_NVME_SC_SUCCESS) {
 		/* Identify Namespace for NSID = FFFFFFFFh is optional, so failure is not fatal. */
-		spdk_free(dev->common_ns_data);
+		spdk_dma_free(dev->common_ns_data);
 		dev->common_ns_data = NULL;
 	}
 
@@ -111,7 +106,7 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 	/* Retrieve controller data */
 	dev->cdata = spdk_nvme_ctrlr_get_data(dev->ctrlr);
 
-	dev->common_ns_data = spdk_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
+	dev->common_ns_data = spdk_dma_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
 	if (dev->common_ns_data == NULL) {
 		fprintf(stderr, "common_ns_data allocation failure\n");
 		return;
@@ -127,7 +122,7 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 	if (spdk_nvme_ctrlr_cmd_admin_raw(ctrlr, &cmd, dev->common_ns_data,
 					  sizeof(struct spdk_nvme_ns_data), identify_common_ns_cb, dev) != 0) {
 		dev->outstanding_admin_cmds--;
-		spdk_free(dev->common_ns_data);
+		spdk_dma_free(dev->common_ns_data);
 		dev->common_ns_data = NULL;
 	}
 
@@ -147,7 +142,8 @@ static void usage(void)
 	printf("\t[5: detach namespace from controller]\n");
 	printf("\t[6: format namespace or controller]\n");
 	printf("\t[7: firmware update]\n");
-	printf("\t[8: quit]\n");
+	printf("\t[8: opal]\n");
+	printf("\t[9: quit]\n");
 }
 
 static void
@@ -202,8 +198,9 @@ display_namespace(struct spdk_nvme_ns *ns)
 	       (long long)nsdata->nuse / 1024 / 1024);
 	printf("Format Progress Indicator:   %s\n",
 	       nsdata->fpi.fpi_supported ? "Supported" : "Not Supported");
-	if (nsdata->fpi.fpi_supported && nsdata->fpi.percentage_remaining)
+	if (nsdata->fpi.fpi_supported && nsdata->fpi.percentage_remaining) {
 		printf("Formatted Percentage:	%d%%\n", 100 - nsdata->fpi.percentage_remaining);
+	}
 	printf("Number of LBA Formats:       %d\n", nsdata->nlbaf + 1);
 	printf("Current LBA Format:          LBA Format #%02d\n",
 	       nsdata->flbas.format);
@@ -229,7 +226,7 @@ display_controller(struct dev *dev, int model)
 	struct spdk_nvme_ns			*ns;
 	const struct spdk_nvme_ctrlr_data	*cdata;
 	uint8_t					str[128];
-	uint32_t				i;
+	uint32_t				nsid;
 
 	cdata = spdk_nvme_ctrlr_get_data(dev->ctrlr);
 
@@ -270,11 +267,10 @@ display_controller(struct dev *dev, int model)
 	printf("\n");
 	printf("Namespace Attributes\n");
 	printf("============================\n");
-	for (i = 1; i <= spdk_nvme_ctrlr_get_num_ns(dev->ctrlr); i++) {
-		ns = spdk_nvme_ctrlr_get_ns(dev->ctrlr, i);
-		if (ns == NULL) {
-			continue;
-		}
+	for (nsid = spdk_nvme_ctrlr_get_first_active_ns(dev->ctrlr);
+	     nsid != 0; nsid = spdk_nvme_ctrlr_get_next_active_ns(dev->ctrlr, nsid)) {
+		ns = spdk_nvme_ctrlr_get_ns(dev->ctrlr, nsid);
+		assert(ns != NULL);
 		display_namespace(ns);
 	}
 }
@@ -287,6 +283,24 @@ display_controller_list(void)
 	foreach_dev(iter) {
 		display_controller(iter, CONTROLLER_DISPLAY_ALL);
 	}
+}
+
+static char *
+get_line(char *buf, int buf_size, FILE *f)
+{
+	char *ret;
+	size_t len;
+
+	ret = fgets(buf, buf_size, f);
+	if (ret == NULL) {
+		return NULL;
+	}
+
+	len = strlen(buf);
+	if (len > 0 && buf[len - 1] == '\n') {
+		buf[len - 1] = '\0';
+	}
+	return buf;
 }
 
 static struct dev *
@@ -304,10 +318,10 @@ get_controller(void)
 		display_controller(iter, CONTROLLER_DISPLAY_SIMPLISTIC);
 	}
 
-	printf("Please Input PCI Address(domain:bus:dev.func): \n");
+	printf("Please Input PCI Address(domain:bus:dev.func):\n");
 
 	while ((ch = getchar()) != '\n' && ch != EOF);
-	p = fgets(address, 64, stdin);
+	p = get_line(address, 64, stdin);
 	if (p == NULL) {
 		return NULL;
 	}
@@ -366,7 +380,7 @@ get_allocated_nsid(struct dev *dev)
 	struct spdk_nvme_ns_list *ns_list;
 	struct spdk_nvme_cmd cmd = {0};
 
-	ns_list = spdk_zmalloc(sizeof(*ns_list), 4096, NULL);
+	ns_list = spdk_dma_zmalloc(sizeof(*ns_list), 4096, NULL);
 	if (ns_list == NULL) {
 		printf("Allocation error\n");
 		return 0;
@@ -380,7 +394,7 @@ get_allocated_nsid(struct dev *dev)
 	if (spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd, ns_list, sizeof(*ns_list),
 					  identify_allocated_ns_cb, dev)) {
 		printf("Identify command failed\n");
-		spdk_free(ns_list);
+		spdk_dma_free(ns_list);
 		return 0;
 	}
 
@@ -396,9 +410,9 @@ get_allocated_nsid(struct dev *dev)
 		printf("%u\n", ns_list->ns_list[i]);
 	}
 
-	spdk_free(ns_list);
+	spdk_dma_free(ns_list);
 
-	printf("Please Input Namespace ID: \n");
+	printf("Please Input Namespace ID:\n");
 	if (!scanf("%u", &nsid)) {
 		printf("Invalid Namespace ID\n");
 		nsid = 0;
@@ -413,8 +427,8 @@ ns_attach(struct dev *device, int attachment_op, int ctrlr_id, int ns_id)
 	int ret = 0;
 	struct spdk_nvme_ctrlr_list *ctrlr_list;
 
-	ctrlr_list = spdk_zmalloc(sizeof(struct spdk_nvme_ctrlr_list),
-				  4096, NULL);
+	ctrlr_list = spdk_dma_zmalloc(sizeof(struct spdk_nvme_ctrlr_list),
+				      4096, NULL);
 	if (ctrlr_list == NULL) {
 		printf("Allocation error (controller list)\n");
 		exit(1);
@@ -433,7 +447,7 @@ ns_attach(struct dev *device, int attachment_op, int ctrlr_id, int ns_id)
 		fprintf(stdout, "ns attach: Failed\n");
 	}
 
-	spdk_free(ctrlr_list);
+	spdk_dma_free(ctrlr_list);
 }
 
 static void
@@ -443,7 +457,7 @@ ns_manage_add(struct dev *device, uint64_t ns_size, uint64_t ns_capacity, int ns
 	uint32_t nsid;
 	struct spdk_nvme_ns_data *ndata;
 
-	ndata = spdk_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
+	ndata = spdk_dma_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
 	if (ndata == NULL) {
 		printf("Allocation error (namespace data)\n");
 		exit(1);
@@ -464,7 +478,7 @@ ns_manage_add(struct dev *device, uint64_t ns_size, uint64_t ns_capacity, int ns
 		printf("Created namespace ID %u\n", nsid);
 	}
 
-	spdk_free(ndata);
+	spdk_dma_free(ndata);
 }
 
 static void
@@ -529,9 +543,9 @@ add_ns(void)
 	uint64_t	ns_size		= 0;
 	uint64_t	ns_capacity	= 0;
 	int		ns_lbasize;
-	int 		ns_dps_type  	= 0;
-	int 		ns_dps_location = 0;
-	int	 	ns_nmic 	= 0;
+	int		ns_dps_type	= 0;
+	int		ns_dps_location	= 0;
+	int		ns_nmic		= 0;
 	struct dev	*ctrlr		= NULL;
 
 	ctrlr = get_controller();
@@ -556,21 +570,21 @@ add_ns(void)
 		return;
 	}
 
-	printf("Please Input Namespace Size (in LBAs): \n");
-	if (!scanf("%" SCNi64, &ns_size)) {
+	printf("Please Input Namespace Size (in LBAs):\n");
+	if (!scanf("%" SCNu64, &ns_size)) {
 		printf("Invalid Namespace Size\n");
 		while (getchar() != '\n');
 		return;
 	}
 
-	printf("Please Input Namespace Capacity (in LBAs): \n");
-	if (!scanf("%" SCNi64, &ns_capacity)) {
+	printf("Please Input Namespace Capacity (in LBAs):\n");
+	if (!scanf("%" SCNu64, &ns_capacity)) {
 		printf("Invalid Namespace Capacity\n");
 		while (getchar() != '\n');
 		return;
 	}
 
-	printf("Please Input Data Protection Type (0 - 3): \n");
+	printf("Please Input Data Protection Type (0 - 3):\n");
 	if (!scanf("%d", &ns_dps_type)) {
 		printf("Invalid Data Protection Type\n");
 		while (getchar() != '\n');
@@ -578,7 +592,7 @@ add_ns(void)
 	}
 
 	if (SPDK_NVME_FMT_NVM_PROTECTION_DISABLE != ns_dps_type) {
-		printf("Please Input Data Protection Location (1: Head; 0: Tail): \n");
+		printf("Please Input Data Protection Location (1: Head; 0: Tail):\n");
 		if (!scanf("%d", &ns_dps_location)) {
 			printf("Invalid Data Protection Location\n");
 			while (getchar() != '\n');
@@ -586,7 +600,7 @@ add_ns(void)
 		}
 	}
 
-	printf("Please Input Multi-path IO and Sharing Capabilities (1: Share; 0: Private): \n");
+	printf("Please Input Multi-path IO and Sharing Capabilities (1: Share; 0: Private):\n");
 	if (!scanf("%d", &ns_nmic)) {
 		printf("Invalid Multi-path IO and Sharing Capabilities\n");
 		while (getchar() != '\n');
@@ -600,7 +614,7 @@ add_ns(void)
 static void
 delete_ns(void)
 {
-	int 					ns_id;
+	int					ns_id;
 	struct dev				*ctrlr;
 
 	ctrlr = get_controller();
@@ -614,7 +628,7 @@ delete_ns(void)
 		return;
 	}
 
-	printf("Please Input Namespace ID: \n");
+	printf("Please Input Namespace ID:\n");
 	if (!scanf("%d", &ns_id)) {
 		printf("Invalid Namespace ID\n");
 		while (getchar() != '\n');
@@ -627,7 +641,7 @@ delete_ns(void)
 static void
 format_nvm(void)
 {
-	int 					ns_id;
+	int					ns_id;
 	int					ses;
 	int					pil;
 	int					pi;
@@ -656,7 +670,7 @@ format_nvm(void)
 		ns_id = SPDK_NVME_GLOBAL_NS_TAG;
 		ns = spdk_nvme_ctrlr_get_ns(ctrlr->ctrlr, 1);
 	} else {
-		printf("Please Input Namespace ID (1 - %d): \n", cdata->nn);
+		printf("Please Input Namespace ID (1 - %d):\n", cdata->nn);
 		if (!scanf("%d", &ns_id)) {
 			printf("Invalid Namespace ID\n");
 			while (getchar() != '\n');
@@ -673,7 +687,7 @@ format_nvm(void)
 
 	nsdata = spdk_nvme_ns_get_data(ns);
 
-	printf("Please Input Secure Erase Setting: \n");
+	printf("Please Input Secure Erase Setting:\n");
 	printf("	0: No secure erase operation requested\n");
 	printf("	1: User data erase\n");
 	if (cdata->fna.crypto_erase_supported) {
@@ -692,7 +706,7 @@ format_nvm(void)
 	}
 
 	if (nsdata->lbaf[lbaf].ms) {
-		printf("Please Input Protection Information: \n");
+		printf("Please Input Protection Information:\n");
 		printf("	0: Protection information is not enabled\n");
 		printf("	1: Protection information is enabled, Type 1\n");
 		printf("	2: Protection information is enabled, Type 2\n");
@@ -704,7 +718,7 @@ format_nvm(void)
 		}
 
 		if (pi) {
-			printf("Please Input Protection Information Location: \n");
+			printf("Please Input Protection Information Location:\n");
 			printf("	0: Protection information transferred as the last eight bytes of metadata\n");
 			printf("	1: Protection information transferred as the first eight bytes of metadata\n");
 			if (!scanf("%d", &pil)) {
@@ -716,7 +730,7 @@ format_nvm(void)
 			pil = 0;
 		}
 
-		printf("Please Input Metadata Setting: \n");
+		printf("Please Input Metadata Setting:\n");
 		printf("	0: Metadata is transferred as part of a separate buffer\n");
 		printf("	1: Metadata is transferred as part of an extended data LBA\n");
 		if (!scanf("%d", &ms)) {
@@ -762,6 +776,8 @@ update_firmware_image(void)
 	void					*fw_image;
 	struct dev				*ctrlr;
 	const struct spdk_nvme_ctrlr_data	*cdata;
+	enum spdk_nvme_fw_commit_action		commit_action;
+	struct spdk_nvme_status			status;
 
 	ctrlr = get_controller();
 	if (ctrlr == NULL) {
@@ -778,7 +794,7 @@ update_firmware_image(void)
 
 	printf("Please Input The Path Of Firmware Image\n");
 
-	if (fgets(path, 256, stdin) == NULL) {
+	if (get_line(path, sizeof(path), stdin) == NULL) {
 		printf("Invalid path setting\n");
 		while (getchar() != '\n');
 		return;
@@ -804,7 +820,7 @@ update_firmware_image(void)
 
 	size = fw_stat.st_size;
 
-	fw_image = spdk_zmalloc(size, 4096, NULL);
+	fw_image = spdk_dma_zmalloc(size, 4096, NULL);
 	if (fw_image == NULL) {
 		printf("Allocation error\n");
 		close(fd);
@@ -814,37 +830,311 @@ update_firmware_image(void)
 	if (read(fd, fw_image, size) != ((ssize_t)(size))) {
 		printf("Read firmware image failed\n");
 		close(fd);
-		spdk_free(fw_image);
+		spdk_dma_free(fw_image);
 		return;
 	}
 	close(fd);
 
-	printf("Please Input Slot(0 - 7): \n");
+	printf("Please Input Slot(0 - 7):\n");
 	if (!scanf("%d", &slot)) {
 		printf("Invalid Slot\n");
-		spdk_free(fw_image);
+		spdk_dma_free(fw_image);
 		while (getchar() != '\n');
 		return;
 	}
 
-	rc = spdk_nvme_ctrlr_update_firmware(ctrlr->ctrlr, fw_image, size, slot);
-	if (rc) {
+	commit_action = SPDK_NVME_FW_COMMIT_REPLACE_AND_ENABLE_IMG;
+	rc = spdk_nvme_ctrlr_update_firmware(ctrlr->ctrlr, fw_image, size, slot, commit_action, &status);
+	if (rc == -ENXIO && status.sct == SPDK_NVME_SCT_COMMAND_SPECIFIC &&
+	    status.sc == SPDK_NVME_SC_FIRMWARE_REQ_CONVENTIONAL_RESET) {
+		printf("conventional reset is needed to enable firmware !\n");
+	} else if (rc) {
 		printf("spdk_nvme_ctrlr_update_firmware failed\n");
 	} else {
 		printf("spdk_nvme_ctrlr_update_firmware success\n");
 	}
-	spdk_free(fw_image);
+	spdk_dma_free(fw_image);
+}
+
+static void
+opal_dump_info(struct spdk_opal_info *opal)
+{
+	if (!opal->opal_ssc_dev) {
+		SPDK_ERRLOG("This device is not Opal enabled. Not Supported!\n");
+		return;
+	}
+
+	if (opal->tper) {
+		printf("\nOpal TPer feature:\n");
+		printf("ACKNACK = %s", (opal->tper_acknack ? "Y, " : "N, "));
+		printf("ASYNC = %s", (opal->tper_async ? "Y, " : "N, "));
+		printf("BufferManagement = %s\n", (opal->tper_buffer_mgt ? "Y, " : "N, "));
+		printf("ComIDManagement = %s", (opal->tper_comid_mgt ? "Y, " : "N, "));
+		printf("Streaming = %s", (opal->tper_streaming ? "Y, " : "N, "));
+		printf("Sync = %s\n", (opal->tper_sync ? "Y" : "N"));
+		printf("\n");
+	}
+
+	if (opal->locking) {
+		printf("Opal Locking feature:\n");
+		printf("Locked = %s", (opal->locking_locked ? "Y, " : "N, "));
+		printf("Locking Enabled = %s", (opal->locking_locking_enabled ? "Y, " : "N, "));
+		printf("Locking supported = %s\n", (opal->locking_locking_supported ? "Y" : "N"));
+
+		printf("MBR done = %s", (opal->locking_mbr_done ? "Y, " : "N, "));
+		printf("MBR enabled = %s", (opal->locking_mbr_enabled ? "Y, " : "N, "));
+		printf("Media encrypt = %s\n", (opal->locking_media_encrypt ? "Y" : "N"));
+		printf("\n");
+	}
+
+	if (opal->geometry) {
+		printf("Opal Geometry feature:\n");
+		printf("Align = %s", (opal->geometry_align ? "Y, " : "N, "));
+		printf("Logical block size = %d, ", opal->geometry_logical_block_size);
+		printf("Lowest aligned LBA = %ld\n", opal->geometry_lowest_aligned_lba);
+		printf("\n");
+	}
+
+	if (opal->single_user_mode) {
+		printf("Opal Single User Mode feature:\n");
+		printf("Any in SUM = %s", (opal->single_user_any ? "Y, " : "N, "));
+		printf("All in SUM = %s", (opal->single_user_all ? "Y, " : "N, "));
+		printf("Policy: %s Authority,\n", (opal->single_user_policy ? "Admin" : "Users"));
+		printf("Number of locking objects = %d\n ", opal->single_user_locking_objects);
+		printf("\n");
+	}
+
+	if (opal->datastore) {
+		printf("Opal DataStore feature:\n");
+		printf("Table alignment = %d, ", opal->datastore_alignment);
+		printf("Max number of tables = %d, ", opal->datastore_max_tables);
+		printf("Max size of tables = %d\n", opal->datastore_max_table_size);
+		printf("\n");
+	}
+
+	if (opal->opal_v100) {
+		printf("Opal V100 feature:\n");
+		printf("Base comID = %d, ", opal->opal_v100_base_comid);
+		printf("Number of comIDs = %d, ", opal->opal_v100_num_comid);
+		printf("Range crossing = %s\n", (opal->opal_v100_range_crossing ? "N" : "Y"));
+		printf("\n");
+	}
+
+	if (opal->opal_v200) {
+		printf("Opal V200 feature:\n");
+		printf("Base comID = %d, ", opal->opal_v200_base_comid);
+		printf("Number of comIDs = %d, ", opal->opal_v200_num_comid);
+		printf("Initial PIN = %d,\n", opal->opal_v200_initial_pin);
+		printf("Reverted PIN = %d, ", opal->opal_v200_reverted_pin);
+		printf("Number of admins = %d, ", opal->opal_v200_num_admin);
+		printf("Number of users = %d\n", opal->opal_v200_num_user);
+		printf("\n\n");
+	}
+}
+
+static void
+opal_usage(void)
+{
+	printf("Opal General Usage:\n");
+	printf("\n");
+	printf("\t[1: scan device]\n");
+	printf("\t[2: take ownership]\n");
+	printf("\t[3: revert tper]\n");
+	printf("\t[0: quit]\n");
+}
+
+static void
+opal_scan(struct dev *iter)
+{
+	if (spdk_nvme_ctrlr_get_flags(iter->ctrlr) & SPDK_NVME_CTRLR_SECURITY_SEND_RECV_SUPPORTED) {
+		iter->opal_dev = spdk_opal_init_dev(iter->ctrlr);
+		if (iter->opal_dev == NULL) {
+			return;
+		}
+
+		if (spdk_opal_supported(iter->opal_dev)) {
+			printf("\n\nOpal Supported:\n");
+			display_controller(iter, CONTROLLER_DISPLAY_SIMPLISTIC);
+			spdk_opal_cmd_scan(iter->opal_dev);
+			opal_dump_info(spdk_opal_get_info(iter->opal_dev));
+		}
+		spdk_opal_close(iter->opal_dev);
+	} else {
+		printf("%04x:%02x:%02x.%02x: NVMe Security Support/Receive Not supported.\n",
+		       iter->pci_addr.domain, iter->pci_addr.bus, iter->pci_addr.dev, iter->pci_addr.func);
+		printf("%04x:%02x:%02x.%02x: Opal Not Supported\n\n\n",
+		       iter->pci_addr.domain, iter->pci_addr.bus, iter->pci_addr.dev, iter->pci_addr.func);
+	}
+}
+
+static void
+opal_take_ownership(struct dev *iter)
+{
+	char new_passwd[MAX_PASSWORD_SIZE] = {0};
+	char *passwd_p;
+	int ret;
+	int ch;
+
+	if (spdk_nvme_ctrlr_get_flags(iter->ctrlr) & SPDK_NVME_CTRLR_SECURITY_SEND_RECV_SUPPORTED) {
+		iter->opal_dev = spdk_opal_init_dev(iter->ctrlr);
+		if (iter->opal_dev == NULL) {
+			return;
+		}
+		if (spdk_opal_supported(iter->opal_dev)) {
+			printf("Please input the new password for ownership:\n");
+			while ((ch = getchar()) != '\n' && ch != EOF);
+			passwd_p = get_line(new_passwd, MAX_PASSWORD_SIZE, stdin);
+			if (passwd_p) {
+				ret = spdk_opal_cmd_take_ownership(iter->opal_dev, passwd_p);
+				if (ret) {
+					printf("Take ownership failure: %d\n", ret);
+					return;
+				}
+				printf("...\n...\nTake Ownership Success\n");
+			} else {
+				printf("Input password invalid. Take ownership failure\n");
+			}
+		}
+		spdk_opal_close(iter->opal_dev);
+	} else {
+		printf("%04x:%02x:%02x.%02x: NVMe Security Support/Receive Not supported.\nOpal Not Supported\n\n\n",
+		       iter->pci_addr.domain, iter->pci_addr.bus, iter->pci_addr.dev, iter->pci_addr.func);
+	}
+}
+
+static void
+opal_revert_tper(struct dev *iter)
+{
+	char passwd[MAX_PASSWORD_SIZE] = {0};
+	char *passwd_p;
+	int ret;
+	int ch;
+
+	if (spdk_nvme_ctrlr_get_flags(iter->ctrlr) & SPDK_NVME_CTRLR_SECURITY_SEND_RECV_SUPPORTED) {
+		iter->opal_dev = spdk_opal_init_dev(iter->ctrlr);
+		if (iter->opal_dev == NULL) {
+			return;
+		}
+		if (spdk_opal_supported(iter->opal_dev)) {
+			printf("Please be noted this operation will erase ALL DATA on this drive\n");
+			printf("Please input password for revert TPer:\n");
+			while ((ch = getchar()) != '\n' && ch != EOF);
+			passwd_p = get_line(passwd, MAX_PASSWORD_SIZE, stdin);
+			if (passwd_p) {
+				ret = spdk_opal_cmd_revert_tper(iter->opal_dev, passwd_p);
+				if (ret) {
+					printf("Revert TPer failure: %d\n", ret);
+					return;
+				}
+				printf("...\n...\nRevert TPer Success\n");
+			} else {
+				printf("Input password invalid. Revert TPer failure\n");
+			}
+		}
+		spdk_opal_close(iter->opal_dev);
+	} else {
+		printf("%04x:%02x:%02x.%02x: NVMe Security Support/Receive Not supported.\nOpal Not Supported\n\n\n",
+		       iter->pci_addr.domain, iter->pci_addr.bus, iter->pci_addr.dev, iter->pci_addr.func);
+	}
+}
+
+static void
+test_opal(void)
+{
+	int exit_flag = false;
+	struct dev *ctrlr;
+
+	ctrlr = get_controller();
+	if (ctrlr == NULL) {
+		printf("Invalid controller PCI Address.\n");
+		return;
+	}
+
+	opal_usage();
+	while (!exit_flag) {
+		int cmd;
+		if (!scanf("%d", &cmd)) {
+			printf("Invalid Command: command must be number 0-2\n");
+			while (getchar() != '\n');
+			opal_usage();
+			continue;
+		}
+
+		switch (cmd) {
+		case 0:
+			exit_flag = true;
+			continue;
+		case 1:
+			opal_scan(ctrlr);
+			break;
+		case 2:
+			opal_take_ownership(ctrlr);
+			break;
+		case 3:
+			opal_revert_tper(ctrlr);
+			break;
+
+		default:
+			printf("Invalid option\n");
+		}
+
+		while (getchar() != '\n');
+		printf("press Enter to display Opal cmd menu ...\n");
+		while (getchar() != '\n');
+		opal_usage();
+	}
+}
+
+static void
+args_usage(const char *program_name)
+{
+	printf("%s [options]", program_name);
+	printf("\n");
+	printf("options:\n");
+	printf(" -i         shared memory group ID\n");
+}
+
+static int
+parse_args(int argc, char **argv)
+{
+	int op;
+
+	while ((op = getopt(argc, argv, "i:")) != -1) {
+		switch (op) {
+		case 'i':
+			g_shm_id = spdk_strtol(optarg, 10);
+			if (g_shm_id < 0) {
+				fprintf(stderr, "Invalid shared memory ID\n");
+				return g_shm_id;
+			}
+			break;
+		default:
+			args_usage(argv[0]);
+			return 1;
+		}
+	}
+
+	return 0;
 }
 
 int main(int argc, char **argv)
 {
-	int		i;
+	int			i, rc;
 	struct spdk_env_opts	opts;
+
+	rc = parse_args(argc, argv);
+	if (rc != 0) {
+		return rc;
+	}
 
 	spdk_env_opts_init(&opts);
 	opts.name = "nvme_manage";
 	opts.core_mask = "0x1";
-	spdk_env_init(&opts);
+	opts.shm_id = g_shm_id;
+	if (spdk_env_init(&opts) < 0) {
+		fprintf(stderr, "Unable to initialize SPDK env\n");
+		return 1;
+	}
 
 	if (spdk_nvme_probe(NULL, NULL, probe_cb, attach_cb, NULL) != 0) {
 		fprintf(stderr, "spdk_nvme_probe() failed\n");
@@ -860,9 +1150,10 @@ int main(int argc, char **argv)
 		bool exit_flag = false;
 
 		if (!scanf("%d", &cmd)) {
-			printf("Invalid Command\n");
+			printf("Invalid Command: command must be number 1-8\n");
 			while (getchar() != '\n');
-			return 0;
+			usage();
+			continue;
 		}
 		switch (cmd) {
 		case 1:
@@ -887,6 +1178,9 @@ int main(int argc, char **argv)
 			update_firmware_image();
 			break;
 		case 8:
+			test_opal();
+			break;
+		case 9:
 			exit_flag = true;
 			break;
 		default:
@@ -894,8 +1188,9 @@ int main(int argc, char **argv)
 			break;
 		}
 
-		if (exit_flag)
+		if (exit_flag) {
 			break;
+		}
 
 		while (getchar() != '\n');
 		printf("press Enter to display cmd menu ...\n");

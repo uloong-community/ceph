@@ -26,9 +26,18 @@
 #define dout_prefix *_dout << "mds." << mds->get_nodeid() << " RecoveryQueue::" << __func__ << " "
 
 class C_MDC_Recover : public MDSIOContextBase {
+public:
+  C_MDC_Recover(RecoveryQueue *rq_, CInode *i) :
+    MDSIOContextBase(false), rq(rq_), in(i) {
+    ceph_assert(rq != NULL);
+  }
+  void print(ostream& out) const override {
+    out << "file_recover(" << in->ino() << ")";
+  }
+
+  uint64_t size = 0;
+  utime_t mtime;
 protected:
-  RecoveryQueue *rq;
-  CInode *in;
   void finish(int r) override {
     rq->_recovered(in, r, size, mtime);
   }
@@ -37,26 +46,15 @@ protected:
     return rq->mds;
   }
 
-public:
-  uint64_t size;
-  utime_t mtime;
-
-  C_MDC_Recover(RecoveryQueue *rq_, CInode *i) :
-    MDSIOContextBase(false), rq(rq_), in(i), size(0) {
-    assert(rq != NULL);
-  }
-  void print(ostream& out) const override {
-    out << "file_recover(" << in->ino() << ")";
-  }
+  RecoveryQueue *rq;
+  CInode *in;
 };
-
 
 RecoveryQueue::RecoveryQueue(MDSRank *mds_) :
   file_recover_queue(member_offset(CInode, item_dirty_dirfrag_dir)),
   file_recover_queue_front(member_offset(CInode, item_dirty_dirfrag_nest)),
-  mds(mds_), logger(NULL), filer(mds_->objecter, mds_->finisher)
+  mds(mds_), filer(mds_->objecter, mds_->finisher)
 { }
-
 
 /**
  * Progress the queue.  Call this after enqueuing something or on
@@ -68,7 +66,7 @@ void RecoveryQueue::advance()
 	   << file_recover_queue_front_size << " prioritized, "
 	   << file_recovering.size() << " recovering" << dendl;
 
-  while (file_recovering.size() < g_conf->mds_max_file_recover) {
+  while (file_recovering.size() < g_conf()->mds_max_file_recover) {
     if (!file_recover_queue_front.empty()) {
       CInode *in = file_recover_queue_front.front();
       in->item_recover_queue_front.remove_myself();
@@ -134,7 +132,7 @@ void RecoveryQueue::prioritize(CInode *in)
   if (!in->item_recover_queue_front.is_on_list()) {
     dout(20) << *in << dendl;
 
-    assert(in->item_recover_queue.is_on_list());
+    ceph_assert(in->item_recover_queue.is_on_list());
     in->item_recover_queue.remove_myself();
     file_recover_queue_size--;
 
@@ -161,8 +159,8 @@ static bool _is_in_any_recover_queue(CInode *in)
 void RecoveryQueue::enqueue(CInode *in)
 {
   dout(15) << "RecoveryQueue::enqueue " << *in << dendl;
-  assert(logger);  // Caller should have done set_logger before using me
-  assert(in->is_auth());
+  ceph_assert(logger);  // Caller should have done set_logger before using me
+  ceph_assert(in->is_auth());
 
   in->state_clear(CInode::STATE_NEEDSRECOVER);
   if (!in->state_test(CInode::STATE_RECOVERING)) {
@@ -198,14 +196,14 @@ void RecoveryQueue::_recovered(CInode *in, int r, uint64_t size, utime_t mtime)
       // of per-inode damage, but it's actually more likely that
       // this indicates something wrong with the MDS (like maybe
       // it has the wrong auth caps?)
-      mds->clog->error() << " OSD read error while recovering size for inode 0x"
-                         << std::hex << in->ino() << std::dec;
+      mds->clog->error() << " OSD read error while recovering size"
+          " for inode " << in->ino();
       mds->damaged();
     }
   }
 
   auto p = file_recovering.find(in);
-  assert(p != file_recovering.end());
+  ceph_assert(p != file_recovering.end());
   bool restart = p->second;
   file_recovering.erase(p);
 

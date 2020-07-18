@@ -120,7 +120,7 @@ pools; it only runs simulations by mapping values in the range
 
 .. option:: --show-utilization
 
-   Displays the expected and actual utilisation for each device, for
+   Displays the expected and actual utilization for each device, for
    each number of replicas. For instance::
 
      device 0: stored : 951      expected : 853.333
@@ -202,7 +202,7 @@ grouped.
 
 Each layer consists of::
 
-       bucket ( uniform | list | tree | straw ) size
+       bucket ( uniform | list | tree | straw | straw2 ) size
 
 The **bucket** is the type of the buckets in the layer
 (e.g. "rack"). Each bucket name will be built by appending a unique

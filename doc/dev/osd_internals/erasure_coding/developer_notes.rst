@@ -147,7 +147,7 @@ chunks are lost, it is not possible to recover the object.
 Reading the original content of object O can be a simple
 concatenation of O1, O2, ... OM, because the plugins are using
 `systematic codes
-<http://en.wikipedia.org/wiki/Systematic_code>`_. Otherwise the chunks
+<https://en.wikipedia.org/wiki/Systematic_code>`_. Otherwise the chunks
 must be given to the erasure code library *decode* method to retrieve
 the content of the object.
 
@@ -174,7 +174,7 @@ key=value pairs stored in an `erasure code profile`_.
  plugin=jerasure
  technique=reed_sol_van
  crush-failure-domain=osd
- $ ceph osd pool create ecpool 12 12 erasure myprofile
+ $ ceph osd pool create ecpool erasure myprofile
 
 The *plugin* is dynamically loaded from *directory*  and expected to
 implement the *int __erasure_code_init(char *plugin_name, char *directory)* function 
@@ -207,9 +207,9 @@ set in the erasure code profile, before the pool was created.
   ceph osd erasure-code-profile set myprofile \
      directory=<dir>         \ # mandatory
      plugin=jerasure         \ # mandatory
-     m=10                    \ # optional and plugin dependant
-     k=3                     \ # optional and plugin dependant
-     technique=reed_sol_van  \ # optional and plugin dependant
+     m=10                    \ # optional and plugin dependent
+     k=3                     \ # optional and plugin dependent
+     technique=reed_sol_van  \ # optional and plugin dependent
 
 Notes
 -----
