@@ -1,0 +1,34 @@
+  * New release candidate for next stable release.
+  * Sync packaging changes with upstream:
+    - d/control,python3-*,rules: Add Python 3 support
+    - d/control,python-rgw.*: Add Python rgw module.
+    - d/control,ceph-mgr.*,rules: Add ceph-mgr binary packages.
+    - d/*.symbols: Update for new release.
+    - d/control,rules,*.install: Switch buildsystem to cmake.
+    - d/control,rados-objclass-dev.*: Add rados-objclass-dev
+      binary package.
+    - d/control,ceph-fs-common.install: Drop ceph-fs-common, fold
+      binaries into ceph-common.
+    - d/control,ceph-common.install: Move radosgw-admin to
+      ceph-common package.
+    - d/ceph-common.install: Install crypto modules on amd64 only.
+    - d/*: wrap-and-sort.
+    - d/p/*: Drop existing patches, either upstream or obsolete due
+      to switch to cmake build.
+    - d/control,rules: Drop use of dh-autoreconf.
+  * Use distro provided boost libraries:
+    - d/rules: Enable use of system boost instead of vendored copy.
+    - d/control: Add required boost dependencies >= 1.61.
+  * Support build on s390x:
+    - d/rules: Disable RGW Beast frontend on s390x architecture.
+    - d/control: Scope libboost-{context,coroutine}-dev to exclude
+      s390x.
+  * Support build on i386:
+    - d/p/0001-CoreLocalArray-class.patch,
+      d/p/0002-core-local-array-type-conversions.patch,
+      d/p/0003-Core-local-statistics.patch: Cherry pick rocksdb commits
+      to resolve compatibility with gcc-6 on i386.
+  * d/p/ec-isa-module.patch: Drop versioning of libec_isa.so to ensure
+    that it gets installed as part of the package.
+  * d/control,rules: Workaround arm64 compilation segfault by forcing
+    use of gcc-7 toolchain for this architecture.
