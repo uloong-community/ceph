@@ -41,7 +41,7 @@ static char *mount_resolve_src(const char *orig_str)
 	char *src;
 	char *buf = strdup(orig_str);
 
-	mount_path = strrchr(buf, ':');
+	mount_path = strstr(buf, ":/");
 	if (!mount_path) {
 		printf("source mount path was not specified\n");
 		free(buf);
@@ -63,7 +63,6 @@ static char *mount_resolve_src(const char *orig_str)
 	}
 
 	src = resolve_addrs(buf);
-	free(buf);
 	if (!src)
 		return NULL;
 
@@ -71,6 +70,7 @@ static char *mount_resolve_src(const char *orig_str)
 	pos = safe_cat(&src, &len, len, ":");
 	safe_cat(&src, &len, pos, mount_path);
 
+	free(buf);
 	return src;
 }
 
@@ -298,7 +298,9 @@ static void modprobe(void) {
 	int status;
 	status = system("/sbin/modprobe ceph");
 	if (status < 0) {
-		fprintf(stderr, "mount.ceph: cannot run modprobe: %s\n", strerror(errno));
+		char error_buf[80];
+		fprintf(stderr, "mount.ceph: cannot run modprobe: %s\n",
+				strerror_r(errno, error_buf, sizeof(error_buf)));
 	} else if (WIFEXITED(status)) {
 		status = WEXITSTATUS(status);
 		if (status != 0) {

@@ -19,6 +19,8 @@
 
 #define LARGE_SIZE 8192
 
+#define DOUT_SUBSYS rgw
+
 RGWFormatter_Plain::RGWFormatter_Plain()
   : buf(NULL), len(0), max_len(0), min_stack_level(0)
 {
@@ -116,6 +118,7 @@ void RGWFormatter_Plain::dump_format(const char *name, const char *fmt, ...)
 {
   char buf[LARGE_SIZE];
   va_list ap;
+  const char *format;
 
   struct plain_stack_entry& entry = stack.back();
 
@@ -123,6 +126,7 @@ void RGWFormatter_Plain::dump_format(const char *name, const char *fmt, ...)
     min_stack_level = stack.size();
 
   bool should_print = (stack.size() == min_stack_level && !entry.size);
+
   entry.size++;
 
   if (!should_print)
@@ -131,7 +135,12 @@ void RGWFormatter_Plain::dump_format(const char *name, const char *fmt, ...)
   va_start(ap, fmt);
   vsnprintf(buf, LARGE_SIZE, fmt, ap);
   va_end(ap);
-  write_data("%s\n", buf);
+  if (len)
+    format = "\n%s";
+  else
+    format = "%s";
+
+  write_data(format, buf);
 }
 
 int RGWFormatter_Plain::get_len() const
@@ -191,7 +200,7 @@ done:
     buf = (char *)realloc(buf, max_len);
   }
   if (!buf) {
-    RGW_LOG(0) << "RGWFormatter_Plain::write_data: failed allocating " << max_len << " bytes" << dendl;
+    dout(0) << "RGWFormatter_Plain::write_data: failed allocating " << max_len << " bytes" << dendl;
     goto done_free;
   }
   pos = len;
@@ -199,7 +208,7 @@ done:
     pos--; // squash null termination
   strcpy(buf + pos, p);
   len = pos + strlen(p) + 1;
-  RGW_LOG(20) << "RGWFormatter_Plain::write_data: len= " << len << " bytes" << dendl;
+  dout(20) << "RGWFormatter_Plain::write_data: len= " << len << " bytes" << dendl;
 done_free:
   if (!p_on_stack)
     free(p);
@@ -215,6 +224,7 @@ void RGWFormatter_Plain::dump_value_int(const char *name, const char *fmt, ...)
 
   struct plain_stack_entry& entry = stack.back();
   bool should_print = (stack.size() == min_stack_level && !entry.size);
+
   entry.size++;
 
   if (!should_print)
@@ -223,5 +233,12 @@ void RGWFormatter_Plain::dump_value_int(const char *name, const char *fmt, ...)
   va_start(ap, fmt);
   vsnprintf(buf, LARGE_SIZE, fmt, ap);
   va_end(ap);
-  write_data("%s\n", buf);
+
+  const char *eol;
+  if (len)
+    eol = "\n";
+  else
+    eol = "";
+
+  write_data("%s%s", eol, buf);
 }

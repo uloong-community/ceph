@@ -20,17 +20,18 @@ public:
   RGWListBuckets_REST_S3() {}
   ~RGWListBuckets_REST_S3() {}
 
+  int get_params() { return 0; }
   void send_response();
 };
 
 class RGWListBucket_REST_S3 : public RGWListBucket_REST {
 public:
   RGWListBucket_REST_S3() {
-    limit_opt_name ="max-keys";
     default_max = 1000;
   }
   ~RGWListBucket_REST_S3() {}
 
+  int get_params();
   void send_response();
 };
 
@@ -140,8 +141,6 @@ protected:
   RGWOp *get_create_op();
   RGWOp *get_delete_op();
   RGWOp *get_post_op();
-
-  bool expect100cont;
 
 public:
   RGWHandler_REST_S3() : RGWHandler_REST() {}

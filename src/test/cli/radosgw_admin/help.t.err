@@ -1,3 +1,0 @@
-  $ radosgw_admin --help
-  /bin/sh: line 3: radosgw_admin: command not found
-  [127]

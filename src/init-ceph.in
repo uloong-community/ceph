@@ -99,6 +99,7 @@ allhosts=0
 debug=0
 monaddr=
 dobtrfs=1
+dobtrfsumount=0
 verbose=0
 
 while echo $1 | grep -q '^-'; do     # FIXME: why not '^-'?
@@ -132,6 +133,9 @@ case $1 in
 	    ;;
     --nobtrfs)
 	    dobtrfs=0
+	    ;;
+    --btrfsumount)
+	    dobtrfsumount=1
 	    ;;
     --conf | -c)
 	    [ -z "$2" ] && usage_exit
@@ -186,14 +190,14 @@ for name in $what; do
 
     # start, and already running?  (do this check early to avoid unnecessary work!)
     if [ "$command" = "start" ]; then
-	if daemon_is_running $name c$type $id $pid_file; then
+	if daemon_is_running $name ceph-$type $id $pid_file; then
 	    echo "Starting Ceph $name on $host...already running"
 	    continue
 	fi
     fi
 
     # binary?
-    binary="$BINDIR/c$type"
+    binary="$BINDIR/ceph-$type"
     if [ "$command" = "start" ]; then
 	get_conf copy_executable_to "" "copy executable to"
 	if [ -n "$copy_executable_to" ]; then
@@ -249,7 +253,7 @@ for name in $what; do
 	    runarg=""
 	    
 	    [ -z "$crun" ] && get_conf_bool crun "0" "restart on core dump"
-	    [ "$crun" -eq 1 ] && wrap="$BINDIR/crun"
+	    [ "$crun" -eq 1 ] && wrap="$BINDIR/ceph-run"
 	    
 	    [ -z "$dovalgrind" ] && get_conf_bool valgrind "" "valgrind"
 	    [ -n "$valgrind" ] && wrap="$wrap valgrind $valgrind"
@@ -281,17 +285,17 @@ for name in $what; do
 	    get_conf pre_stop "" "pre stop command"
 	    get_conf post_stop "" "post stop command"
 	    [ -n "$pre_stop" ] && do_cmd "$pre_stop"
-	    stop_daemon $name c$type $pid_file
+	    stop_daemon $name ceph-$type $pid_file
 	    [ -n "$post_stop" ] && do_cmd "$post_stop"
 	    [ -n "$lockfile" ] && [ "$?" -eq 0 ] && rm -f $lockfile
-	    if [ $dobtrfs -eq 1 ] && [ -n "$btrfs_devs" ]; then
+	    if [ $dobtrfsumount -eq 1 ] && [ -n "$btrfs_devs" ]; then
 		echo Unmounting Btrfs on $host:$btrfs_path
 		do_root_cmd "umount $btrfs_path || true"
 	    fi
 	    ;;
 
 	status)
-	    if daemon_is_running $name c$type $id $pid_file; then
+	    if daemon_is_running $name ceph-$type $id $pid_file; then
                 echo "$name: running..."
             else
                 echo "$name: dead."
@@ -307,19 +311,19 @@ for name in $what; do
 	    get_conf pre_forcestop "" "pre forcestop command"
 	    get_conf post_forcestop "" "post forcestop command"
 	    [ -n "$pre_forcestop" ] && do_cmd "$pre_forcestop"
-	    stop_daemon $name c$type $pid_file -9
+	    stop_daemon $name ceph-$type $pid_file -9
 	    [ -n "$post_forcestop" ] && do_cmd "$post_forcestop"
 	    [ -n "$lockfile" ] && [ "$?" -eq 0 ] && rm -f $lockfile
 	    ;;
 	    
 	killall)
-	    echo "killall c$type on $host"
-	    do_cmd "pkill ^c$type || true"
+	    echo "killall ceph-$type on $host"
+	    do_cmd "pkill ^ceph-$type || true"
 	    [ -n "$lockfile" ] && [ "$?" -eq 0 ] && rm -f $lockfile
 	    ;;
 	
 	force-reload | reload)
-	    signal_daemon $name c$type $pid_file -1 "Reloading"
+	    signal_daemon $name ceph-$type $pid_file -1 "Reloading"
 	    ;;
 
 	restart)

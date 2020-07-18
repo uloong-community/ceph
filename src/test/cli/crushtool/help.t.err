@@ -1,4 +1,0 @@
-# TODO help should not fail
-  $ crushtool --help
-  /bin/sh: line 3: crushtool: command not found
-  [127]

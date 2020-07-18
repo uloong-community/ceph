@@ -6,17 +6,20 @@
 #include <stdlib.h>
 #include <string>
 #include <time.h>
+#include <unistd.h>
 
 using namespace librados;
 
 std::string get_temp_pool_name()
 {
-  char out[17];
+  char hostname[80];
+  char out[80];
+  memset(hostname, 0, sizeof(hostname));
   memset(out, 0, sizeof(out));
-  srand(time(NULL));
-  for (size_t i = 0; i < sizeof(out) - 1; ++i) {
-    out[i] = 'A' + (rand() % 26);
-  }
+  gethostname(hostname, sizeof(hostname)-1);
+  static int num = 1;
+  sprintf(out, "%s-%d-%d", hostname, getpid(), num);
+  num++;
   std::string prefix("test-rados-api-");
   prefix += out;
   return prefix;
@@ -58,8 +61,11 @@ std::string create_one_pool(const std::string &pool_name, rados_t *cluster)
 
 std::string create_one_pool_pp(const std::string &pool_name, Rados &cluster)
 {
+  char *id = getenv("CEPH_CLIENT_ID");
+  if (id) std::cerr << "Client id is: " << id << std::endl;
+
   int ret;
-  ret = cluster.init(NULL);
+  ret = cluster.init(id);
   if (ret) {
     std::ostringstream oss;
     oss << "cluster.init failed with error " << ret;

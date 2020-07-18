@@ -6,13 +6,15 @@
 
 #include "auth/Crypto.h"
 
+#define DOUT_SUBSYS rgw
+
 using namespace ceph::crypto;
 
 static RGW_SWIFT_Auth_Get rgw_swift_auth_get;
 
-static int build_token(string& os_user, string& key, uint64_t nonce, utime_t& expiration, bufferlist& bl)
+static int build_token(string& swift_user, string& key, uint64_t nonce, utime_t& expiration, bufferlist& bl)
 {
-  ::encode(os_user, bl);
+  ::encode(swift_user, bl);
   ::encode(nonce, bl);
   ::encode(expiration, bl);
 
@@ -20,7 +22,7 @@ static int build_token(string& os_user, string& key, uint64_t nonce, utime_t& ex
 
   char buf[bl.length() * 2 + 1];
   buf_to_hex((const unsigned char *)bl.c_str(), bl.length(), buf);
-  RGW_LOG(20) << "build_token token=" << buf << dendl;
+  dout(20) << "build_token token=" << buf << dendl;
 
   char k[CEPH_CRYPTO_HMACSHA1_DIGESTSIZE];
   memset(k, 0, sizeof(k));
@@ -36,7 +38,7 @@ static int build_token(string& os_user, string& key, uint64_t nonce, utime_t& ex
 
 }
 
-static int encode_token(string& os_user, string& key, bufferlist& bl)
+static int encode_token(string& swift_user, string& key, bufferlist& bl)
 {
   uint64_t nonce;
 
@@ -47,7 +49,7 @@ static int encode_token(string& os_user, string& key, bufferlist& bl)
   utime_t expiration = ceph_clock_now(g_ceph_context);
   expiration += RGW_SWIFT_TOKEN_EXPIRATION; // 15 minutes
 
-  ret = build_token(os_user, key, nonce, expiration, bl);
+  ret = build_token(swift_user, key, nonce, expiration, bl);
 
   return ret;
 }
@@ -61,7 +63,7 @@ int rgw_swift_verify_signed_token(const char *token, RGWUserInfo& info)
 
   int len = strlen(token);
   if (len & 1) {
-    RGW_LOG(0) << "failed to verify token: invalid token length len=" << len << dendl;
+    dout(0) << "failed to verify token: invalid token length len=" << len << dendl;
     return -EINVAL;
   }
 
@@ -77,40 +79,45 @@ int rgw_swift_verify_signed_token(const char *token, RGWUserInfo& info)
 
   uint64_t nonce;
   utime_t expiration;
-  string os_user;
+  string swift_user;
 
   try {
-    ::decode(os_user, iter);
+    ::decode(swift_user, iter);
     ::decode(nonce, iter);
     ::decode(expiration, iter);
   } catch (buffer::error& err) {
-    RGW_LOG(0) << "failed to decode token: caught exception" << dendl;
+    dout(0) << "failed to decode token: caught exception" << dendl;
     return -EINVAL;
   }
   if (expiration < ceph_clock_now(g_ceph_context)) {
-    RGW_LOG(0) << "old timed out token was used now=" << ceph_clock_now(g_ceph_context) << " token.expiration=" << expiration << dendl;
+    dout(0) << "old timed out token was used now=" << ceph_clock_now(g_ceph_context) << " token.expiration=" << expiration << dendl;
     return -EPERM;
   }
 
-  if ((ret = rgw_get_user_info_by_swift(os_user, info)) < 0)
+  if ((ret = rgw_get_user_info_by_swift(swift_user, info)) < 0)
     return ret;
 
-  RGW_LOG(10) << "os_user=" << os_user << dendl;
+  dout(10) << "swift_user=" << swift_user << dendl;
+
+  map<string, RGWAccessKey>::iterator siter = info.swift_keys.find(swift_user);
+  if (siter == info.swift_keys.end())
+    return -EPERM;
+  RGWAccessKey& swift_key = siter->second;
 
   bufferlist tok;
-  ret = build_token(os_user, info.swift_key, nonce, expiration, tok);
+  ret = build_token(swift_user, swift_key.key, nonce, expiration, tok);
   if (ret < 0)
     return ret;
 
   if (tok.length() != bl.length()) {
-    RGW_LOG(0) << "tokens length mismatch: bl.length()=" << bl.length() << " tok.length()=" << tok.length() << dendl;
+    dout(0) << "tokens length mismatch: bl.length()=" << bl.length() << " tok.length()=" << tok.length() << dendl;
     return -EPERM;
   }
 
   if (memcmp(tok.c_str(), bl.c_str(), tok.length()) != 0) {
     char buf[tok.length() * 2 + 1];
     buf_to_hex((const unsigned char *)tok.c_str(), tok.length(), buf);
-    RGW_LOG(0) << "WARNING: tokens mismatch tok=" << buf << dendl;
+    dout(0) << "WARNING: tokens mismatch tok=" << buf << dendl;
     return -EPERM;
   }
 
@@ -121,19 +128,20 @@ void RGW_SWIFT_Auth_Get::execute()
 {
   int ret = -EPERM;
 
-  RGW_LOG(20) << "RGW_SWIFT_Auth_Get::execute()" << dendl;
+  dout(20) << "RGW_SWIFT_Auth_Get::execute()" << dendl;
 
   const char *key = s->env->get("HTTP_X_AUTH_KEY");
   const char *user = s->env->get("HTTP_X_AUTH_USER");
-  const char *url_prefix = s->env->get("RGW_SWIFT_URL_PREFIX");
-  const char *os_url = s->env->get("RGW_SWIFT_URL");
 
   string user_str = user;
   RGWUserInfo info;
   bufferlist bl;
+  RGWAccessKey *swift_key;
+  map<string, RGWAccessKey>::iterator siter;
 
-  if (!os_url || !url_prefix) {
-    RGW_LOG(0) << "server is misconfigured, missing RGW_SWIFT_URL_PREFIX or RGW_SWIFT_URL" << dendl;
+  if (g_conf->rgw_swift_url.length() == 0 ||
+      g_conf->rgw_swift_url_prefix.length() == 0) {
+    dout(0) << "server is misconfigured, missing rgw_swift_url_prefix or rgw_swift_url" << dendl;
     ret = -EINVAL;
     goto done;
   }
@@ -144,15 +152,23 @@ void RGW_SWIFT_Auth_Get::execute()
   if ((ret = rgw_get_user_info_by_swift(user_str, info)) < 0)
     goto done;
 
-  if (info.swift_key.compare(key) != 0) {
-    RGW_LOG(0) << "RGW_SWIFT_Auth_Get::execute(): bad swift key" << dendl;
+  siter = info.swift_keys.find(user_str);
+  if (siter == info.swift_keys.end()) {
+    ret = -EPERM;
+    goto done;
+  }
+  swift_key = &siter->second;
+
+  if (swift_key->key.compare(key) != 0) {
+    dout(0) << "RGW_SWIFT_Auth_Get::execute(): bad swift key" << dendl;
     ret = -EPERM;
     goto done;
   }
 
-  CGI_PRINTF(s, "X-Storage-Url: %s/%s/v1/AUTH_rgw\n", os_url, url_prefix);
+  CGI_PRINTF(s, "X-Storage-Url: %s/%s/v1\n", g_conf->rgw_swift_url.c_str(),
+	     g_conf->rgw_swift_url_prefix.c_str());
 
-  if ((ret = encode_token(info.swift_name, info.swift_key, bl)) < 0)
+  if ((ret = encode_token(swift_key->id, swift_key->key, bl)) < 0)
     goto done;
 
   {
@@ -162,7 +178,7 @@ void RGW_SWIFT_Auth_Get::execute()
     CGI_PRINTF(s, "X-Storage-Token: AUTH_rgwtk%s\n", buf);
   }
 
-  ret = 204;
+  ret = STATUS_NO_CONTENT;
 
 done:
   set_req_state_err(s, ret);
