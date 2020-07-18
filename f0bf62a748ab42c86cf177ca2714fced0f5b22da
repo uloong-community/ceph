@@ -1,0 +1,2 @@
+  * d/control: Add libcephfs1 to Depends of python-ceph, ensure that
+    binary versions of librbd1, librados2 and libcephfs1 match. 
