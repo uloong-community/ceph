@@ -1,0 +1,2 @@
+  * d/ceph.install: Drop ceph-deploy manpage from packaging, provided
+    by ceph-deploy itself (LP: #1475910).
