@@ -1,0 +1,4 @@
+  * d/p/rocksdb-fallthrough-i386.patch: Mark intentional fallthroughs
+    for compatibility with gcc-7.
+  * d/p/32bit-compat-service-daemon.patch: Fix implicit type conversion
+    for Boost variant types on 32 bit architectures (LP: #1709396).
