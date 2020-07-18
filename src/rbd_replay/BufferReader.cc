@@ -4,7 +4,6 @@
 #include "rbd_replay/BufferReader.h"
 #include "include/assert.h"
 #include "include/intarith.h"
-#include "include/page.h"
 
 namespace rbd_replay {
 

@@ -37,6 +37,7 @@
 // when the caller is daemonized but it will show if not (-f)
 //
 #define dout_prefix *_dout
+#define dout_subsys ceph_subsys_
 
 struct pidfh {
   int pf_fd;
@@ -66,7 +67,7 @@ struct pidfh {
   int write();
 };
 
-static pidfh *pfh = NULL;
+static pidfh *pfh = nullptr;
 
 int pidfh::verify() {
   // check that the file we opened still is the same
@@ -197,16 +198,19 @@ int pidfh::write()
 
 void pidfile_remove()
 {
-  delete pfh;
-  pfh = NULL;
+  if (pfh != nullptr)
+    delete pfh;
+  pfh = nullptr;
 }
 
 int pidfile_write(const md_config_t *conf)
 {
-  if (conf->pid_file.empty())
+  if (conf->pid_file.empty()) {
+    dout(0) << __func__ << ": ignore empty --pid-file" << dendl;
     return 0;
+  }
 
-  assert(!pfh);
+  assert(pfh == nullptr);
 
   pfh = new pidfh();
   if (atexit(pidfile_remove)) {
