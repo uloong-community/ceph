@@ -1,0 +1,2 @@
+  * d/rules: Don't switch to using clang for armhf on Ubuntu as g++
+    is just fine and does not produce an over linked set of binaries.
