@@ -1,0 +1,8 @@
+  * [a82967] Imported Upstream version 0.80.11
+  * [98a7fe] Remove patch bug-11860 applied upstream
+  * [07abd9] Remove patch CVE-2015-5245 applied upstream
+  * [3f7170] Remove patch boots-1.57_2 applied upstream
+  * [ee68c4] Remove patch boost-1.58 applied upstream
+  * [88a4ee] Remove patch fix-build-without-libatomic-ops
+             applied upstream
+  * [9a63ae] Refresh patches
