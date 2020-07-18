@@ -1,0 +1,3 @@
+  * New upstream release (LP: #1278466):
+    - d/p/modules.patch: Refreshed.
+    - d/ceph.install: Install all jerasure modules.
