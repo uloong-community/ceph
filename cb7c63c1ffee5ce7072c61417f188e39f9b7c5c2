@@ -1,0 +1,4 @@
+  * New upstream point release for Octopus (LP: #1873193):
+    - CVE-2020-1759: Fixed nonce reuse in msgr V2 secure mode.
+    - CVE-2020-1760: Fixed XSS due to RGW GetObject header-splitting.
+  * d/copyright: Restore excluded files.
