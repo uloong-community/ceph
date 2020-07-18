@@ -1,0 +1,3 @@
+  * d/p/pybind-auto-encode-decode-cstr.patch: Cherry pick fix to ensure
+    that encoding/decoding of strings is correctly performed under
+    Python 3 (LP: #1833079).
