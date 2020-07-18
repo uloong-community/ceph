@@ -1,0 +1,4 @@
+  * New upstream version (LP: #1585660).
+    - d/p/drop-user-group-osd-prestart.patch: Dropped, included upstream.
+  * d/rules,ceph-common.install: Ensure that /etc/default/ceph is a file
+    and not a directory (LP: #1587516).
