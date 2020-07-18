@@ -1,0 +1,5 @@
+  * d/rules: Disable SPDK support as this generates a build which
+    has a minimum CPU baseline of 'corei7' on x86_64 which is not
+    compatible with older CPU's (LP: #1842020).
+  * d/p/issue40781.patch: Cherry pick fix for py3 compatibility in ceph-
+    crash.
