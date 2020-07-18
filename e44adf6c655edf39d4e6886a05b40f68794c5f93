@@ -1,0 +1,5 @@
+  * New upstream Emperor stable release:
+    - d/patches/aarch64.diff: Dropped, equivalent included upstream.
+    - d/*: Synced with relevant upstream packaging changes.
+  * d/control,rules: Use dh-autoreconf to ensure clean package builds.
+  * d/ceph.install: Tweaked install path /usr/sbin -> /sbin.
