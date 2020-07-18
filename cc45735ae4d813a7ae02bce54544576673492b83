@@ -1,0 +1,3 @@
+  * New upstream stable release.
+  * d/tests/*: Added autopkgtests for librbd, librados, python-ceph
+    and the ceph CLI.
