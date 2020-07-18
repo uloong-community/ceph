@@ -1,0 +1,6 @@
+  * New upstream stable point release (LP: #1477174):
+    - d/ceph.install: Add manpage for ceph-disk.
+    - d/ceph-common.install: Replace ceph_filestore_* with
+      ceph-objectstore-tool.
+    - d/control: Ensure ceph-test-dbg depends on ceph-test only.
+    - d/p/fix-python-rados-memleak.patch: Dropped included upstream.
