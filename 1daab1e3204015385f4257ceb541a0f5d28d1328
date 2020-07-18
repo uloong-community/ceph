@@ -1,0 +1,5 @@
+  * New upstream point release.
+  * d/rules: Install missing init script for radosgw.
+  * d/orig-tar.sh: Just repack using bzip2; source format deals with
+    upstream debian directory. Fixup to work correctly when downloading
+    from github tags.
