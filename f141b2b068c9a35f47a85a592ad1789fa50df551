@@ -1,0 +1,4 @@
+  * Update Standards-Version to 3.9.4 .
+  [ Hilko Bengen <bengen@debian.org> ]
+  * Link with libboost_system, add necessary build-dependency
+    (closes: #720798).
