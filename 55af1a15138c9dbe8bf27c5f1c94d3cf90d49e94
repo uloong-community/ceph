@@ -1,0 +1,5 @@
+  * Make python-ceph installable again (LP: #981130):
+    - d/control: python-ceph - drop dependency on librgw1, no longer required,
+      and add missing dependency on librbd1.
+    - d/patches/disable-pyrgw.patch: Cherry picked patch from upstream VCS
+      to disable python rgw bindings - no longer required.
