@@ -1,0 +1,16 @@
+  * [8c74414] lower --max-parallel for >=16GB
+    g++ loves to eat ram
+  * [b15dcdd] Build-dep. on python3-dev instead python3-all-dev.
+    Thanks to Graham Inggs (Closes: #948021)
+  * [d481122] CI: build in experimental
+  * [4303a75] 32bit: fix more size_t vs uint64_t issues.
+  * [c98ea07] Install bash-completion in /usr again.
+    This change went missing somewhere during the import of the
+    changes done in Ubuntu between 12.2.11 and 14.2.4.
+    Thanks to Andreas Beckmann (Closes: #948165)
+  * [c7d90b9] Move manpages to ceph-common again.
+    This also went missing during the import.
+  * [3e5a680] Use a better way to check if we are on 32bit.
+  * [c03cd06] rm d/p/boost-py37-compat.patch.
+    Upstream renamed assert.h to ceph_assert.h, so this patch should not be
+    necessary anymore.
