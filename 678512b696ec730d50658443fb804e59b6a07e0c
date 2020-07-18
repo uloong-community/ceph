@@ -1,0 +1,12 @@
+  * d/control: switch from libcryptopp to libnss as libcryptopp is not
+  seeded. (LP: #932896)
+  * d/control,d/rules: move from python-support to dh_python2 per MIR
+    review.
+  * d/patches/manpage_updates*.patch: cherry picked upstream manpage
+    updates warning about lack of encryption, per MIR review.
+  * d/rules,d/control: Drop radosgw since libfcgi is not in main and
+    the code may not be suitable for LTS.
+  * d/rules,d/control: drop tcmalloc since google perftools is not
+    in main yet.
+  * d/rules,d/control: drop ceph-fuse entirely per MIR review
+    recommendation.
