@@ -1,0 +1,3 @@
+  * Start ceph-all after static-network-up (LP: #1636322).
+    - d/p/start-ceph-all-after-network.patch: add dependency on
+      the static-network-up event before starting ceph-all.
