@@ -1,0 +1,8 @@
+  * Uploading to unstable, including changes to make ceph
+    build on mipsel again (Closes: #948722).
+  * [1bac6f0] mgr/dashboard: fix improper URL checking.
+    This change disables up-level references beyond the HTTP base directory.
+    [CVE-2020-1699]
+    Upstream commit 0443e40c11280ba3b7efcba61522afa70c4f8158
+    Thanks to Salvatore Bonaccorso (Closes: #949206)
+  * [720ce76] Updating changelog (from experimental)
