@@ -1,0 +1,2 @@
+  * New upstream point release.
+    - d/ceph-test.install: Add new ceph_filestore_tool binary.
