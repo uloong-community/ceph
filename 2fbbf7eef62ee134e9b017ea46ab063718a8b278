@@ -1,0 +1,3 @@
+  * d/p/bug1871820.patch: Revert change in default concurrency for
+    rocksdb background compactions to avoid potential data loss
+    (LP: #1871820).
