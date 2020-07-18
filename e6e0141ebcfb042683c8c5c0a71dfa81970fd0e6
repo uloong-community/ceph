@@ -1,0 +1,14 @@
+  * Uploading to unstable
+  * [010db9a] Fix ceph-mgr - indefinite queue growth hangs.
+    Applying the backport for the fix
+    https://github.com/ceph/ceph/pull/32466
+    Thanks to Milan Kupcevic (Closes: #947969)
+  * [b01de37] Merge branch 'debian/unstable' into debian/experimental
+  * [c8f35e5] Add breaks/replaces for ceph-common - ceph mds.
+  * [ee905cb] Revert "Configure gbp for experimental"
+    This reverts commit 3bcd5ac5f416b902a868036c243d7f19752c82f8.
+  * [6303513] Revert "CI: build in experimental"
+    This reverts commit d481122833e611c69c28e2b381e1cc1c8f689385.
+  * [f1a9482] Snapshot changelog
+  * [6e955c8] Removing automatic Ubuntu header
+  * [b90d95a] Mark patch as forwarded
