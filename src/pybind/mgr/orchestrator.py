@@ -4,109 +4,24 @@ ceph-mgr orchestrator interface
 
 Please see the ceph-mgr module developer's guide for more information.
 """
-import functools
-import logging
 import sys
 import time
-from collections import namedtuple
-from functools import wraps
+import fnmatch
 import uuid
-import string
-import random
 import datetime
-import copy
-import re
+
 import six
-import errno
 
-from ceph.deployment import inventory
-
-from mgr_module import MgrModule, PersistentStoreDict, CLICommand, HandleCommandResult
+from mgr_module import MgrModule, PersistentStoreDict
 from mgr_util import format_bytes
 
 try:
-    from ceph.deployment.drive_group import DriveGroupSpec
-    from typing import TypeVar, Generic, List, Optional, Union, Tuple, Iterator, Callable, Any, \
-        Type, Sequence
+    from typing import TypeVar, Generic, List, Optional, Union, Tuple, Iterator
+
+    T = TypeVar('T')
+    G = Generic[T]
 except ImportError:
-    pass
-
-logger = logging.getLogger(__name__)
-
-
-class HostSpec(namedtuple('HostSpec', ['hostname', 'network', 'name'])):
-    def __str__(self):
-        res = ''
-        res += self.hostname
-        if self.network:
-            res += ':' + self.network
-        if self.name:
-            res += '=' + self.name
-        return res
-
-
-def parse_host_specs(host, require_network=True):
-    """
-    Split host into host, network, and (optional) daemon name parts.  The network
-    part can be an IP, CIDR, or ceph addrvec like '[v2:1.2.3.4:3300,v1:1.2.3.4:6789]'.
-    e.g.,
-      "myhost"
-      "myhost=name"
-      "myhost:1.2.3.4"
-      "myhost:1.2.3.4=name"
-      "myhost:1.2.3.0/24"
-      "myhost:1.2.3.0/24=name"
-      "myhost:[v2:1.2.3.4:3000]=name"
-      "myhost:[v2:1.2.3.4:3000,v1:1.2.3.4:6789]=name"
-    """
-    # Matches from start to : or = or until end of string
-    host_re = r'^(.*?)(:|=|$)'
-    # Matches from : to = or until end of string
-    ip_re = r':(.*?)(=|$)'
-    # Matches from = to end of string
-    name_re = r'=(.*?)$'
-
-    # assign defaults
-    host_spec = HostSpec('', '', '')
-
-    match_host = re.search(host_re, host)
-    if match_host:
-        host_spec = host_spec._replace(hostname=match_host.group(1))
-
-    name_match = re.search(name_re, host)
-    if name_match:
-        host_spec = host_spec._replace(name=name_match.group(1))
-
-    ip_match = re.search(ip_re, host)
-    if ip_match:
-        host_spec = host_spec._replace(network=ip_match.group(1))
-
-    if not require_network:
-        return host_spec
-
-    from ipaddress import ip_network, ip_address
-    networks = list()  # type: List[str]
-    network = host_spec.network
-    # in case we have [v2:1.2.3.4:3000,v1:1.2.3.4:6478]
-    if ',' in network:
-        networks = [x for x in network.split(',')]
-    else:
-        networks.append(network)
-    for network in networks:
-        # only if we have versioned network configs
-        if network.startswith('v') or network.startswith('[v'):
-            network = network.split(':')[1]
-        try:
-            # if subnets are defined, also verify the validity
-            if '/' in network:
-                ip_network(six.text_type(network))
-            else:
-                ip_address(six.text_type(network))
-        except ValueError as e:
-            # logging?
-            raise e
-
-    return host_spec
+    T, G = object, object
 
 
 class OrchestratorError(Exception):
@@ -133,455 +48,41 @@ class OrchestratorValidationError(OrchestratorError):
     """
 
 
-def handle_exception(prefix, cmd_args, desc, perm, func):
-    @wraps(func)
-    def wrapper(*args, **kwargs):
-        try:
-            return func(*args, **kwargs)
-        except (OrchestratorError, ImportError) as e:
-            # Do not print Traceback for expected errors.
-            return HandleCommandResult(-errno.ENOENT, stderr=str(e))
-        except NotImplementedError:
-            msg = 'This Orchestrator does not support `{}`'.format(prefix)
-            return HandleCommandResult(-errno.ENOENT, stderr=msg)
-
-    return CLICommand(prefix, cmd_args, desc, perm)(wrapper)
-
-
-def _cli_command(perm):
-    def inner_cli_command(prefix, cmd_args="", desc=""):
-        return lambda func: handle_exception(prefix, cmd_args, desc, perm, func)
-    return inner_cli_command
-
-
-_cli_read_command = _cli_command('r')
-_cli_write_command = _cli_command('rw')
-
-
-def _no_result():
-    return object()
-
-
-class _Promise(object):
-    """
-    A completion may need multiple promises to be fulfilled. `_Promise` is one
-    step.
-
-    Typically ``Orchestrator`` implementations inherit from this class to
-    build their own way of finishing a step to fulfil a future.
-
-    They are not exposed in the orchestrator interface and can be seen as a
-    helper to build orchestrator modules.
-    """
-    INITIALIZED = 1  # We have a parent completion and a next completion
-    RUNNING = 2
-    FINISHED = 3  # we have a final result
-
-    NO_RESULT = _no_result()  # type: None
-    ASYNC_RESULT = object()
-
-    def __init__(self,
-                 _first_promise=None,  # type: Optional["_Promise"]
-                 value=NO_RESULT,  # type: Optional[Any]
-                 on_complete=None,    # type: Optional[Callable]
-                 name=None,  # type: Optional[str]
-                 ):
-        self._on_complete_ = on_complete
-        self._name = name
-        self._next_promise = None  # type: Optional[_Promise]
-
-        self._state = self.INITIALIZED
-        self._exception = None  # type: Optional[Exception]
-
-        # Value of this _Promise. may be an intermediate result.
-        self._value = value
-
-        # _Promise is not a continuation monad, as `_result` is of type
-        # T instead of (T -> r) -> r. Therefore we need to store the first promise here.
-        self._first_promise = _first_promise or self  # type: '_Promise'
-
-    @property
-    def _on_complete(self):
-        # type: () -> Optional[Callable]
-        # https://github.com/python/mypy/issues/4125
-        return self._on_complete_
-
-    @_on_complete.setter
-    def _on_complete(self, val):
-        # type: (Optional[Callable]) -> None
-        self._on_complete_ = val
-
-
-    def __repr__(self):
-        name = self._name or getattr(self._on_complete, '__name__', '??') if self._on_complete else 'None'
-        val = repr(self._value) if self._value is not self.NO_RESULT else 'NA'
-        return '{}(_s={}, val={}, _on_c={}, id={}, name={}, pr={}, _next={})'.format(
-            self.__class__, self._state, val, self._on_complete, id(self), name, getattr(next, '_progress_reference', 'NA'), repr(self._next_promise)
-        )
-
-    def pretty_print_1(self):
-        if self._name:
-            name = self._name
-        elif self._on_complete is None:
-            name = 'lambda x: x'
-        elif hasattr(self._on_complete, '__name__'):
-            name = getattr(self._on_complete, '__name__')
-        else:
-            name = self._on_complete.__class__.__name__
-        val = repr(self._value) if self._value not in (self.NO_RESULT, self.ASYNC_RESULT) else '...'
-        prefix = {
-            self.INITIALIZED: '      ',
-            self.RUNNING:     '   >>>',
-            self.FINISHED:    '(done)'
-        }[self._state]
-        return '{} {}({}),'.format(prefix, name, val)
-
-    def then(self, on_complete):
-        # type: (Any, Callable) -> Any
-        """
-        Call ``on_complete`` as soon as this promise is finalized.
-        """
-        assert self._state in (self.INITIALIZED, self.RUNNING)
-        if self._on_complete is not None:
-            assert self._next_promise is None
-            self._set_next_promise(self.__class__(
-                _first_promise=self._first_promise,
-                on_complete=on_complete
-            ))
-            return self._next_promise
-
-        else:
-            self._on_complete = on_complete
-            self._set_next_promise(self.__class__(_first_promise=self._first_promise))
-            return self._next_promise
-
-    def _set_next_promise(self, next):
-        # type: (_Promise) -> None
-        assert self is not next
-        assert self._state in (self.INITIALIZED, self.RUNNING)
-
-        self._next_promise = next
-        assert self._next_promise is not None
-        for p in iter(self._next_promise):
-            p._first_promise = self._first_promise
-
-    def _finalize(self, value=NO_RESULT):
-        """
-        Sets this promise to complete.
-
-        Orchestrators may choose to use this helper function.
-
-        :param value: new value.
-        """
-        if self._state not in (self.INITIALIZED, self.RUNNING):
-            raise ValueError('finalize: {} already finished. {}'.format(repr(self), value))
-
-        self._state = self.RUNNING
-
-        if value is not self.NO_RESULT:
-            self._value = value
-        assert self._value is not self.NO_RESULT, repr(self)
-
-        if self._on_complete:
-            try:
-                next_result = self._on_complete(self._value)
-            except Exception as e:
-                self.fail(e)
-                return
-        else:
-            next_result = self._value
-
-        if isinstance(next_result, _Promise):
-            # hack: _Promise is not a continuation monad.
-            next_result = next_result._first_promise  # type: ignore
-            assert next_result not in self, repr(self._first_promise) + repr(next_result)
-            assert self not in next_result
-            next_result._append_promise(self._next_promise)
-            self._set_next_promise(next_result)
-            assert self._next_promise
-            if self._next_promise._value is self.NO_RESULT:
-                self._next_promise._value = self._value
-            self.propagate_to_next()
-        elif next_result is not self.ASYNC_RESULT:
-            # simple map. simply forward
-            if self._next_promise:
-                self._next_promise._value = next_result
-            else:
-                # Hack: next_result is of type U, _value is of type T
-                self._value = next_result  # type: ignore
-            self.propagate_to_next()
-        else:
-            # asynchronous promise
-            pass
-
-
-    def propagate_to_next(self):
-        self._state = self.FINISHED
-        logger.debug('finalized {}'.format(repr(self)))
-        if self._next_promise:
-            self._next_promise._finalize()
-
-    def fail(self, e):
-        # type: (Exception) -> None
-        """
-        Sets the whole completion to be faild with this exception and end the
-        evaluation.
-        """
-        if self._state == self.FINISHED:
-            raise ValueError(
-                'Invalid State: called fail, but Completion is already finished: {}'.format(str(e)))
-        assert self._state in (self.INITIALIZED, self.RUNNING)
-        logger.exception('_Promise failed')
-        self._exception = e
-        self._value = 'exception'
-        if self._next_promise:
-            self._next_promise.fail(e)
-        self._state = self.FINISHED
-
-    def __contains__(self, item):
-        return any(item is p for p in iter(self._first_promise))
-
-    def __iter__(self):
-        yield self
-        elem = self._next_promise
-        while elem is not None:
-            yield elem
-            elem = elem._next_promise
-
-    def _append_promise(self, other):
-        if other is not None:
-            assert self not in other
-            assert other not in self
-            self._last_promise()._set_next_promise(other)
-
-    def _last_promise(self):
-        # type: () -> _Promise
-        return list(iter(self))[-1]
-
-
-class ProgressReference(object):
-    def __init__(self,
-                 message,  # type: str
-                 mgr,
-                 completion=None  # type: Optional[Callable[[], Completion]]
-                ):
-        """
-        ProgressReference can be used within Completions::
-
-            +---------------+      +---------------------------------+
-            |               | then |                                 |
-            | My Completion | +--> | on_complete=ProgressReference() |
-            |               |      |                                 |
-            +---------------+      +---------------------------------+
-
-        See :func:`Completion.with_progress` for an easy way to create
-        a progress reference
-
-        """
-        super(ProgressReference, self).__init__()
-        self.progress_id = str(uuid.uuid4())
-        self.message = message
-        self.mgr = mgr
-
-        #: The completion can already have a result, before the write
-        #: operation is effective. progress == 1 means, the services are
-        #: created / removed.
-        self.completion = completion  # type: Optional[Callable[[], Completion]]
-
-        #: if a orchestrator module can provide a more detailed
-        #: progress information, it needs to also call ``progress.update()``.
-        self.progress = 0.0
-
-        self._completion_has_result = False
-        self.mgr.all_progress_references.append(self)
-
-    def __str__(self):
-        """
-        ``__str__()`` is used for determining the message for progress events.
-        """
-        return self.message or super(ProgressReference, self).__str__()
-
-    def __call__(self, arg):
-        self._completion_has_result = True
-        self.progress = 1.0
-        return arg
-
-    @property
-    def progress(self):
-        return self._progress
-
-    @progress.setter
-    def progress(self, progress):
-        assert progress <= 1.0
-        self._progress = progress
-        try:
-            if self.effective:
-                self.mgr.remote("progress", "complete", self.progress_id)
-                self.mgr.all_progress_references = [p for p in self.mgr.all_progress_references if p is not self]
-            else:
-                self.mgr.remote("progress", "update", self.progress_id, self.message,
-                                progress,
-                                [("origin", "orchestrator")])
-        except ImportError:
-            # If the progress module is disabled that's fine,
-            # they just won't see the output.
-            pass
-
-    @property
-    def effective(self):
-        return self.progress == 1 and self._completion_has_result
-
-    def update(self):
-        def progress_run(progress):
-            self.progress = progress
-        if self.completion:
-            c = self.completion().then(progress_run)
-            self.mgr.process([c._first_promise])
-        else:
-            self.progress = 1
-
-    def fail(self):
-        self._completion_has_result = True
-        self.progress = 1
-
-
-class Completion(_Promise):
-    """
-    Combines multiple promises into one overall operation.
-
-    Completions are composable by being able to
-    call one completion from another completion. I.e. making them re-usable
-    using Promises E.g.::
-
-        >>> return Orchestrator().get_hosts().then(self._create_osd)
-
-    where ``get_hosts`` returns a Completion of list of hosts and
-    ``_create_osd`` takes a list of hosts.
-
-    The concept behind this is to store the computation steps
-    explicit and then explicitly evaluate the chain:
-
-        >>> p = Completion(on_complete=lambda x: x*2).then(on_complete=lambda x: str(x))
-        ... p.finalize(2)
-        ... assert p.result = "4"
-
-    or graphically::
-
-        +---------------+      +-----------------+
-        |               | then |                 |
-        | lambda x: x*x | +--> | lambda x: str(x)|
-        |               |      |                 |
-        +---------------+      +-----------------+
-
-    """
-    def __init__(self,
-                 _first_promise=None,  # type: Optional["Completion"]
-                 value=_Promise.NO_RESULT,  # type: Any
-                 on_complete=None,  # type: Optional[Callable]
-                 name=None,  # type: Optional[str]
-                 ):
-        super(Completion, self).__init__(_first_promise, value, on_complete, name)
-
-    @property
-    def _progress_reference(self):
-        # type: () -> Optional[ProgressReference]
-        if hasattr(self._on_complete, 'progress_id'):
-            return self._on_complete  # type: ignore
-        return None
-
-    @property
-    def progress_reference(self):
-        # type: () -> Optional[ProgressReference]
-        """
-        ProgressReference. Marks this completion
-        as a write completeion.
-        """
-
-        references = [c._progress_reference for c in iter(self) if c._progress_reference is not None]
-        if references:
-            assert len(references) == 1
-            return references[0]
-        return None
-
-    @classmethod
-    def with_progress(cls,  # type: Any
-                      message,  # type: str
-                      mgr,
-                      _first_promise=None,  # type: Optional["Completion"]
-                      value=_Promise.NO_RESULT,  # type: Any
-                      on_complete=None,  # type: Optional[Callable]
-                      calc_percent=None  # type: Optional[Callable[[], Any]]
-                      ):
-        # type: (...) -> Any
-
-        c = cls(
-            _first_promise=_first_promise,
-            value=value,
-            on_complete=on_complete
-        ).add_progress(message, mgr, calc_percent)
-
-        return c._first_promise
-
-    def add_progress(self,
-                     message,  # type: str
-                     mgr,
-                     calc_percent=None  # type: Optional[Callable[[], Any]]
-                     ):
-        return self.then(
-            on_complete=ProgressReference(
-                message=message,
-                mgr=mgr,
-                completion=calc_percent
-            )
-        )
-
-    def fail(self, e):
-        super(Completion, self).fail(e)
-        if self._progress_reference:
-            self._progress_reference.fail()
-
-    def finalize(self, result=_Promise.NO_RESULT):
-        if self._first_promise._state == self.INITIALIZED:
-            self._first_promise._finalize(result)
-
+class _Completion(G):
     @property
     def result(self):
+        # type: () -> T
         """
-        The result of the operation that we were waited
-        for.  Only valid after calling Orchestrator.process() on this
+        Return the result of the operation that we were waited
+        for.  Only valid after calling Orchestrator.wait() on this
         completion.
         """
-        last = self._last_promise()
-        assert last._state == _Promise.FINISHED
-        return last._value
-
-    def result_str(self):
-        """Force a string."""
-        if self.result is None:
-            return ''
-        return str(self.result)
+        raise NotImplementedError()
 
     @property
     def exception(self):
         # type: () -> Optional[Exception]
-        return self._last_promise()._exception
+        """
+        Holds an exception object.
+        """
+        try:
+            return self.__exception
+        except AttributeError:
+            return None
+
+    @exception.setter
+    def exception(self, value):
+        self.__exception = value
 
     @property
-    def has_result(self):
+    def is_read(self):
         # type: () -> bool
-        """
-        Has the operation already a result?
+        raise NotImplementedError()
 
-        For Write operations, it can already have a
-        result, if the orchestrator's configuration is
-        persistently written. Typically this would
-        indicate that an update had been written to
-        a manifest, but that the update had not
-        necessarily been pushed out to the cluster.
-
-        :return:
-        """
-        return self._last_promise()._state == _Promise.FINISHED
+    @property
+    def is_complete(self):
+        # type: () -> bool
+        raise NotImplementedError()
 
     @property
     def is_errored(self):
@@ -593,38 +94,13 @@ class Completion(_Promise):
         return self.exception is not None
 
     @property
-    def needs_result(self):
+    def should_wait(self):
         # type: () -> bool
-        """
-        Could the external operation be deemed as complete,
-        or should we wait?
-        We must wait for a read operation only if it is not complete.
-        """
-        return not self.is_errored and not self.has_result
-
-    @property
-    def is_finished(self):
-        # type: () -> bool
-        """
-        Could the external operation be deemed as complete,
-        or should we wait?
-        We must wait for a read operation only if it is not complete.
-        """
-        return self.is_errored or (self.has_result)
-
-    def pretty_print(self):
-
-        reprs = '\n'.join(p.pretty_print_1() for p in iter(self._first_promise))
-        return """<{}>[\n{}\n]""".format(self.__class__.__name__, reprs)
-
-
-def pretty_print(completions):
-    # type: (Sequence[Completion]) -> str
-    return ', '.join(c.pretty_print() for c in completions)
+        raise NotImplementedError()
 
 
 def raise_if_exception(c):
-    # type: (Completion) -> None
+    # type: (_Completion) -> None
     """
     :raises OrchestratorError: Some user error or a config error.
     :raises Exception: Some internal error
@@ -633,41 +109,116 @@ def raise_if_exception(c):
         # This is something like `return pickle.loads(pickle.dumps(r_obj))`
         # Without importing anything.
         r_cls = r_obj.__class__
-        if r_cls.__module__ in ('__builtin__', 'builtins'):
+        if r_cls.__module__ == '__builtin__':
             return r_obj
         my_cls = getattr(sys.modules[r_cls.__module__], r_cls.__name__)
         if id(my_cls) == id(r_cls):
             return r_obj
-        if hasattr(r_obj, '__reduce__'):
-            reduce_tuple = r_obj.__reduce__()
-            if len(reduce_tuple) >= 2:
-                return my_cls(*[copy_to_this_subinterpreter(a) for a in reduce_tuple[1]])
         my_obj = my_cls.__new__(my_cls)
         for k,v in r_obj.__dict__.items():
             setattr(my_obj, k, copy_to_this_subinterpreter(v))
         return my_obj
 
     if c.exception is not None:
-        try:
-            e = copy_to_this_subinterpreter(c.exception)
-        except (KeyError, AttributeError):
-            raise Exception('{}: {}'.format(type(c.exception), c.exception))
-        raise e
+        raise copy_to_this_subinterpreter(c.exception)
 
 
-class TrivialReadCompletion(Completion):
+class ReadCompletion(_Completion):
+    """
+    ``Orchestrator`` implementations should inherit from this
+    class to implement their own handles to operations in progress, and
+    return an instance of their subclass from calls into methods.
+    """
+
+    def __init__(self):
+        pass
+
+    @property
+    def is_read(self):
+        return True
+
+    @property
+    def should_wait(self):
+        """Could the external operation be deemed as complete,
+        or should we wait?
+        We must wait for a read operation only if it is not complete.
+        """
+        return not self.is_complete
+
+
+class TrivialReadCompletion(ReadCompletion):
     """
     This is the trivial completion simply wrapping a result.
     """
     def __init__(self, result):
         super(TrivialReadCompletion, self).__init__()
-        if result:
-            self.finalize(result)
+        self._result = result
+
+    @property
+    def result(self):
+        return self._result
+
+    @property
+    def is_complete(self):
+        return True
 
 
-def _hide_in_features(f):
-    f._hide_in_features = True
-    return f
+class WriteCompletion(_Completion):
+    """
+    ``Orchestrator`` implementations should inherit from this
+    class to implement their own handles to operations in progress, and
+    return an instance of their subclass from calls into methods.
+    """
+
+    def __init__(self):
+        self.progress_id = str(uuid.uuid4())
+
+        #: if a orchestrator module can provide a more detailed
+        #: progress information, it needs to also call ``progress.update()``.
+        self.progress = 0.5
+
+    def __str__(self):
+        """
+        ``__str__()`` is used for determining the message for progress events.
+        """
+        return super(WriteCompletion, self).__str__()
+
+    @property
+    def is_persistent(self):
+        # type: () -> bool
+        """
+        Has the operation updated the orchestrator's configuration
+        persistently?  Typically this would indicate that an update
+        had been written to a manifest, but that the update
+        had not necessarily been pushed out to the cluster.
+        """
+        raise NotImplementedError()
+
+    @property
+    def is_effective(self):
+        """
+        Has the operation taken effect on the cluster?  For example,
+        if we were adding a service, has it come up and appeared
+        in Ceph's cluster maps?
+        """
+        raise NotImplementedError()
+
+    @property
+    def is_complete(self):
+        return self.is_errored or (self.is_persistent and self.is_effective)
+
+    @property
+    def is_read(self):
+        return False
+
+    @property
+    def should_wait(self):
+        """Could the external operation be deemed as complete,
+        or should we wait?
+        We must wait for a write operation only if we know
+        it is not persistent yet.
+        """
+        return not self.is_persistent
 
 
 class Orchestrator(object):
@@ -676,10 +227,6 @@ class Orchestrator(object):
     periods ranging from network latencies to package install latencies and large
     internet downloads.  For that reason, all are asynchronous, and return
     ``Completion`` objects.
-
-    Methods should only return the completion and not directly execute
-    anything, like network calls. Otherwise the purpose of
-    those completions is defeated.
 
     Implementations are not required to start work on an operation until
     the caller waits on the relevant Completion objects.  Callers making
@@ -693,7 +240,6 @@ class Orchestrator(object):
     while you scan hosts every time.
     """
 
-    @_hide_in_features
     def is_orchestrator_module(self):
         """
         Enable other modules to interrogate this module to discover
@@ -703,7 +249,6 @@ class Orchestrator(object):
         """
         return True
 
-    @_hide_in_features
     def available(self):
         # type: () -> Tuple[bool, str]
         """
@@ -717,8 +262,7 @@ class Orchestrator(object):
         (e.g. based on a periodic background ping of the orchestrator)
         if that's necessary to make this method fast.
 
-        .. note::
-            `True` doesn't mean that the desired functionality
+        ..note:: `True` doesn't mean that the desired functionality
             is actually available in the orchestrator. I.e. this
             won't work as expected::
 
@@ -729,61 +273,24 @@ class Orchestrator(object):
         """
         raise NotImplementedError()
 
-    @_hide_in_features
-    def process(self, completions):
-        # type: (List[Completion]) -> None
+    def wait(self, completions):
         """
-        Given a list of Completion instances, process any which are
-        incomplete.
+        Given a list of Completion instances, progress any which are
+        incomplete.  Return a true if everything is done.
 
         Callers should inspect the detail of each completion to identify
         partial completion/progress information, and present that information
         to the user.
 
-        This method should not block, as this would make it slow to query
-        a status, while other long running operations are in progress.
-        """
-        raise NotImplementedError()
+        For fast operations (e.g. reading from a database), implementations
+        may choose to do blocking IO in this call.
 
-    @_hide_in_features
-    def get_feature_set(self):
-        """Describes which methods this orchestrator implements
-
-        .. note::
-            `True` doesn't mean that the desired functionality
-            is actually possible in the orchestrator. I.e. this
-            won't work as expected::
-
-                >>> api = OrchestratorClientMixin()
-                ... if api.get_feature_set()['get_hosts']['available']:  # wrong.
-                ...     api.get_hosts()
-
-            It's better to ask for forgiveness instead::
-
-                >>> try:
-                ...     OrchestratorClientMixin().get_hosts()
-                ... except (OrchestratorError, NotImplementedError):
-                ...     ...
-
-        :returns: Dict of API method names to ``{'available': True or False}``
-        """
-        module = self.__class__
-        features = {a: {'available': getattr(Orchestrator, a, None) != getattr(module, a)}
-                    for a in Orchestrator.__dict__
-                    if not a.startswith('_') and not getattr(getattr(Orchestrator, a), '_hide_in_features', False)
-                    }
-        return features
-
-    @_hide_in_features
-    def cancel_completions(self):
-        # type: () -> None
-        """
-        Cancels ongoing completions. Unstuck the mgr.
+        :rtype: bool
         """
         raise NotImplementedError()
 
     def add_host(self, host):
-        # type: (str) -> Completion
+        # type: (str) -> WriteCompletion
         """
         Add a host to the orchestrator inventory.
 
@@ -792,7 +299,7 @@ class Orchestrator(object):
         raise NotImplementedError()
 
     def remove_host(self, host):
-        # type: (str) -> Completion
+        # type: (str) -> WriteCompletion
         """
         Remove a host from the orchestrator inventory.
 
@@ -801,7 +308,7 @@ class Orchestrator(object):
         raise NotImplementedError()
 
     def get_hosts(self):
-        # type: () -> Completion
+        # type: () -> ReadCompletion[List[InventoryNode]]
         """
         Report the hosts in the cluster.
 
@@ -811,22 +318,8 @@ class Orchestrator(object):
         """
         return self.get_inventory()
 
-    def add_host_label(self, host, label):
-        # type: (str, str) -> Completion
-        """
-        Add a host label
-        """
-        raise NotImplementedError()
-
-    def remove_host_label(self, host, label):
-        # type: (str, str) -> Completion
-        """
-        Remove a host label
-        """
-        raise NotImplementedError()
-
     def get_inventory(self, node_filter=None, refresh=False):
-        # type: (Optional[InventoryFilter], bool) -> Completion
+        # type: (InventoryFilter, bool) -> ReadCompletion[List[InventoryNode]]
         """
         Returns something that was created by `ceph-volume inventory`.
 
@@ -835,7 +328,7 @@ class Orchestrator(object):
         raise NotImplementedError()
 
     def describe_service(self, service_type=None, service_id=None, node_name=None, refresh=False):
-        # type: (Optional[str], Optional[str], Optional[str], bool) -> Completion
+        # type: (Optional[str], Optional[str], Optional[str], bool) -> ReadCompletion[List[ServiceDescription]]
         """
         Describe a service (of any kind) that is already configured in
         the orchestrator.  For example, when viewing an OSD in the dashboard
@@ -850,7 +343,7 @@ class Orchestrator(object):
         raise NotImplementedError()
 
     def service_action(self, action, service_type, service_name=None, service_id=None):
-        # type: (str, str, Optional[str], Optional[str]) -> Completion
+        # type: (str, str, str, str) -> WriteCompletion
         """
         Perform an action (start/stop/reload) on a service.
 
@@ -861,19 +354,19 @@ class Orchestrator(object):
         * If using service_id, perform the action on a single specific daemon
           instance.
 
-        :param action: one of "start", "stop", "restart", "redeploy", "reconfig"
+        :param action: one of "start", "stop", "reload"
         :param service_type: e.g. "mds", "rgw", ...
         :param service_name: name of logical service ("cephfs", "us-east", ...)
         :param service_id: service daemon instance (usually a short hostname)
-        :rtype: Completion
+        :rtype: WriteCompletion
         """
-        #assert action in ["start", "stop", "reload, "restart", "redeploy"]
-        #assert service_name or service_id
-        #assert not (service_name and service_id)
+        assert action in ["start", "stop", "reload"]
+        assert service_name or service_id
+        assert not (service_name and service_id)
         raise NotImplementedError()
 
-    def create_osds(self, drive_group):
-        # type: (DriveGroupSpec) -> Completion
+    def create_osds(self, drive_group, all_hosts):
+        # type: (DriveGroupSpec, List[str]) -> WriteCompletion
         """
         Create one or more OSDs within a single Drive Group.
 
@@ -890,30 +383,26 @@ class Orchestrator(object):
         """
         raise NotImplementedError()
 
+    def replace_osds(self, drive_group):
+        # type: (DriveGroupSpec) -> WriteCompletion
+        """
+        Like create_osds, but the osd_id_claims must be fully
+        populated.
+        """
+        raise NotImplementedError()
+
     def remove_osds(self, osd_ids):
-        # type: (List[str]) -> Completion
+        # type: (List[str]) -> WriteCompletion
         """
         :param osd_ids: list of OSD IDs
-        :param destroy: marks the OSD as being destroyed. See :ref:`orchestrator-osd-replace`
 
         Note that this can only remove OSDs that were successfully
         created (i.e. got an OSD ID).
         """
         raise NotImplementedError()
 
-    def blink_device_light(self, ident_fault, on, locations):
-        # type: (str, bool, List[DeviceLightLoc]) -> Completion
-        """
-        Instructs the orchestrator to enable or disable either the ident or the fault LED.
-
-        :param ident_fault: either ``"ident"`` or ``"fault"``
-        :param on: ``True`` = on.
-        :param locations: See :class:`orchestrator.DeviceLightLoc`
-        """
-        raise NotImplementedError()
-
-    def update_mgrs(self, spec):
-        # type: (StatefulServiceSpec) -> Completion
+    def update_mgrs(self, num, hosts):
+        # type: (int, List[str]) -> WriteCompletion
         """
         Update the number of cluster managers.
 
@@ -922,110 +411,50 @@ class Orchestrator(object):
         """
         raise NotImplementedError()
 
-    def update_mons(self, spec):
-        # type: (StatefulServiceSpec) -> Completion
+    def update_mons(self, num, hosts):
+        # type: (int, List[Tuple[str,str]]) -> WriteCompletion
         """
         Update the number of cluster monitors.
 
         :param num: requested number of monitors.
-        :param hosts: list of hosts + network + name (optional)
+        :param hosts: list of hosts + network (optional)
         """
         raise NotImplementedError()
 
-    def add_mds(self, spec):
-        # type: (StatelessServiceSpec) -> Completion
-        """Create a new MDS cluster"""
-        raise NotImplementedError()
-
-    def remove_mds(self, name):
-        # type: (str) -> Completion
-        """Remove an MDS cluster"""
-        raise NotImplementedError()
-
-    def update_mds(self, spec):
-        # type: (StatelessServiceSpec) -> Completion
+    def add_stateless_service(self, service_type, spec):
+        # type: (str, StatelessServiceSpec) -> WriteCompletion
         """
-        Update / redeploy existing MDS cluster
-        Like for example changing the number of service instances.
+        Installing and adding a completely new service to the cluster.
+
+        This is not about starting services.
         """
         raise NotImplementedError()
 
-    def add_rbd_mirror(self, spec):
-        # type: (StatelessServiceSpec) -> Completion
-        """Create rbd-mirror cluster"""
-        raise NotImplementedError()
-
-    def remove_rbd_mirror(self, name):
-        # type: (str) -> Completion
-        """Remove rbd-mirror cluster"""
-        raise NotImplementedError()
-
-    def update_rbd_mirror(self, spec):
-        # type: (StatelessServiceSpec) -> Completion
+    def update_stateless_service(self, service_type, spec):
+        # type: (str, StatelessServiceSpec) -> WriteCompletion
         """
-        Update / redeploy rbd-mirror cluster
-        Like for example changing the number of service instances.
+        This is about changing / redeploying existing services. Like for
+        example changing the number of service instances.
+
+        :rtype: WriteCompletion
         """
         raise NotImplementedError()
 
-    def add_nfs(self, spec):
-        # type: (NFSServiceSpec) -> Completion
-        """Create a new MDS cluster"""
-        raise NotImplementedError()
-
-    def remove_nfs(self, name):
-        # type: (str) -> Completion
-        """Remove a NFS cluster"""
-        raise NotImplementedError()
-
-    def update_nfs(self, spec):
-        # type: (NFSServiceSpec) -> Completion
+    def remove_stateless_service(self, service_type, id_):
+        # type: (str, str) -> WriteCompletion
         """
-        Update / redeploy existing NFS cluster
-        Like for example changing the number of service instances.
+        Uninstalls an existing service from the cluster.
+
+        This is not about stopping services.
         """
         raise NotImplementedError()
 
-    def add_rgw(self, spec):
-        # type: (RGWSpec) -> Completion
-        """Create a new MDS zone"""
-        raise NotImplementedError()
-
-    def remove_rgw(self, zone):
-        # type: (str) -> Completion
-        """Remove a RGW zone"""
-        raise NotImplementedError()
-
-    def update_rgw(self, spec):
-        # type: (RGWSpec) -> Completion
-        """
-        Update / redeploy existing RGW zone
-        Like for example changing the number of service instances.
-        """
-        raise NotImplementedError()
-
-    def upgrade_check(self, image, version):
-        # type: (Optional[str], Optional[str]) -> Completion
-        raise NotImplementedError()
-
-    def upgrade_start(self, image, version):
-        # type: (Optional[str], Optional[str]) -> Completion
-        raise NotImplementedError()
-
-    def upgrade_pause(self):
-        # type: () -> Completion
-        raise NotImplementedError()
-
-    def upgrade_resume(self):
-        # type: () -> Completion
-        raise NotImplementedError()
-
-    def upgrade_stop(self):
-        # type: () -> Completion
+    def upgrade_start(self, upgrade_spec):
+        # type: (UpgradeSpec) -> WriteCompletion
         raise NotImplementedError()
 
     def upgrade_status(self):
-        # type: () -> Completion
+        # type: () -> ReadCompletion[UpgradeStatusSpec]
         """
         If an upgrade is currently underway, report on where
         we are in the process, or if some error has occurred.
@@ -1034,9 +463,8 @@ class Orchestrator(object):
         """
         raise NotImplementedError()
 
-    @_hide_in_features
     def upgrade_available(self):
-        # type: () -> Completion
+        # type: () -> ReadCompletion[List[str]]
         """
         Report on what versions are available to upgrade to
 
@@ -1045,11 +473,17 @@ class Orchestrator(object):
         raise NotImplementedError()
 
 
+class UpgradeSpec(object):
+    # Request to orchestrator to initiate an upgrade to a particular
+    # version of Ceph
+    def __init__(self):
+        self.target_version = None
+
+
 class UpgradeStatusSpec(object):
     # Orchestrator's report on what's going on with any ongoing upgrade
     def __init__(self):
         self.in_progress = False  # Is an upgrade underway?
-        self.target_image = None
         self.services_complete = []  # Which daemon types are fully updated?
         self.message = ""  # Freeform description
 
@@ -1058,47 +492,8 @@ class PlacementSpec(object):
     """
     For APIs that need to specify a node subset
     """
-    def __init__(self, label=None, hosts=None, count=None):
-        # type: (Optional[str], Optional[List], Optional[int]) -> None
-        self.label = label
-        if hosts:
-            if all([isinstance(host, HostSpec) for host in hosts]):
-                self.hosts = hosts  # type: List[HostSpec]
-            else:
-                self.hosts = [parse_host_specs(x, require_network=False) for x in hosts if x]
-        else:
-            self.hosts = []
-
-        self.count = count  # type: Optional[int]
-
-    def set_hosts(self, hosts):
-        # To backpopulate the .hosts attribute when using labels or count
-        # in the orchestrator backend.
-        self.hosts = hosts
-
-    @classmethod
-    def from_dict(cls, data):
-        _cls = cls(**data)
-        _cls.validate()
-        return _cls
-
-    def validate(self):
-        if self.hosts and self.label:
-            # TODO: a less generic Exception
-            raise Exception('Node and label are mutually exclusive')
-        if self.count is not None and self.count <= 0:
-            raise Exception("num/count must be > 1")
-
-
-def handle_type_error(method):
-    @wraps(method)
-    def inner(cls, *args, **kwargs):
-        try:
-            return method(cls, *args, **kwargs)
-        except TypeError as e:
-            error_msg = '{}: {}'.format(cls.__name__, e)
-        raise OrchestratorValidationError(error_msg)
-    return inner
+    def __init__(self):
+        self.label = None
 
 
 class ServiceDescription(object):
@@ -1114,21 +509,15 @@ class ServiceDescription(object):
     has decided the service should run.
     """
 
-    def __init__(self, nodename=None,
-                 container_id=None, container_image_id=None,
-                 container_image_name=None,
-                 service=None, service_instance=None,
+    def __init__(self, nodename=None, container_id=None, service=None, service_instance=None,
                  service_type=None, version=None, rados_config_location=None,
                  service_url=None, status=None, status_desc=None):
         # Node is at the same granularity as InventoryNode
         self.nodename = nodename
 
         # Not everyone runs in containers, but enough people do to
-        # justify having the container_id (runtime id) and container_image
-        # (image name)
-        self.container_id = container_id                  # runtime id
-        self.container_image_id = container_image_id      # image hash
-        self.container_image_name = container_image_name  # image friendly name
+        # justify having this field here.
+        self.container_id = container_id
 
         # Some services can be deployed in groups. For example, mds's can
         # have an active and standby daemons, and nfs-ganesha can run daemons
@@ -1167,18 +556,6 @@ class ServiceDescription(object):
         # Service status description when status == -1.
         self.status_desc = status_desc
 
-        # datetime when this info was last refreshed
-        self.last_refresh = None   # type: Optional[datetime.datetime]
-
-    def name(self):
-        if self.service_instance:
-            return '%s.%s' % (self.service_type, self.service_instance)
-        return self.service_type
-
-    def __repr__(self):
-        return "<ServiceDescription>({n_name}:{s_type})".format(n_name=self.nodename,
-                                                                s_type=self.name())
-
     def to_json(self):
         out = {
             'nodename': self.nodename,
@@ -1195,25 +572,148 @@ class ServiceDescription(object):
         return {k: v for (k, v) in out.items() if v is not None}
 
     @classmethod
-    @handle_type_error
     def from_json(cls, data):
         return cls(**data)
 
 
-class StatefulServiceSpec(object):
-    """ Such as mgrs/mons
+class DeviceSelection(object):
     """
-    # TODO: create base class for Stateless/Stateful service specs and propertly inherit
-    def __init__(self, name=None, placement=None):
-        # type: (Optional[str], Optional[PlacementSpec]) -> None
-        self.placement = PlacementSpec() if placement is None else placement  # type: PlacementSpec
-        self.name = name
+    Used within :class:`myclass.DriveGroupSpec` to specify the devices
+    used by the Drive Group.
 
-        # for backwards-compatibility
-        if self.placement is not None and self.placement.count is not None:
-            self.count = self.placement.count
-        else:
-            self.count = 1
+    Any attributes (even none) can be included in the device
+    specification structure.
+    """
+
+    def __init__(self, paths=None, id_model=None, size=None, rotates=None, count=None):
+        # type: (List[str], str, str, bool, int) -> None
+        """
+        ephemeral drive group device specification
+
+        TODO: translate from the user interface (Drive Groups) to an actual list of devices.
+        """
+        if paths is None:
+            paths = []
+
+        #: List of absolute paths to the devices.
+        self.paths = paths  # type: List[str]
+
+        #: A wildcard string. e.g: "SDD*"
+        self.id_model = id_model
+
+        #: Size specification of format LOW:HIGH.
+        #: Can also take the the form :HIGH, LOW:
+        #: or an exact value (as ceph-volume inventory reports)
+        self.size = size
+
+        #: is the drive rotating or not
+        self.rotates = rotates
+
+        #: if this is present limit the number of drives to this number.
+        self.count = count
+        self.validate()
+
+    def validate(self):
+        props = [self.id_model, self.size, self.rotates, self.count]
+        if self.paths and any(p is not None for p in props):
+            raise DriveGroupValidationError('DeviceSelection: `paths` and other parameters are mutually exclusive')
+        if not any(p is not None for p in [self.paths] + props):
+            raise DriveGroupValidationError('DeviceSelection cannot be empty')
+
+    @classmethod
+    def from_json(cls, device_spec):
+        return cls(**device_spec)
+
+
+class DriveGroupValidationError(Exception):
+    """
+    Defining an exception here is a bit problematic, cause you cannot properly catch it,
+    if it was raised in a different mgr module.
+    """
+
+    def __init__(self, msg):
+        super(DriveGroupValidationError, self).__init__('Failed to validate Drive Group: ' + msg)
+
+class DriveGroupSpec(object):
+    """
+    Describe a drive group in the same form that ceph-volume
+    understands.
+    """
+    def __init__(self, host_pattern, data_devices=None, db_devices=None, wal_devices=None, journal_devices=None,
+                 data_directories=None, osds_per_device=None, objectstore='bluestore', encrypted=False,
+                 db_slots=None, wal_slots=None):
+        # type: (str, Optional[DeviceSelection], Optional[DeviceSelection], Optional[DeviceSelection], Optional[DeviceSelection], Optional[List[str]], int, str, bool, int, int) -> None
+
+        # concept of applying a drive group to a (set) of hosts is tightly
+        # linked to the drive group itself
+        #
+        #: An fnmatch pattern to select hosts. Can also be a single host.
+        self.host_pattern = host_pattern
+
+        #: A :class:`orchestrator.DeviceSelection`
+        self.data_devices = data_devices
+
+        #: A :class:`orchestrator.DeviceSelection`
+        self.db_devices = db_devices
+
+        #: A :class:`orchestrator.DeviceSelection`
+        self.wal_devices = wal_devices
+
+        #: A :class:`orchestrator.DeviceSelection`
+        self.journal_devices = journal_devices
+
+        #: Number of osd daemons per "DATA" device.
+        #: To fully utilize nvme devices multiple osds are required.
+        self.osds_per_device = osds_per_device
+
+        #: A list of strings, containing paths which should back OSDs
+        self.data_directories = data_directories
+
+        #: ``filestore`` or ``bluestore``
+        self.objectstore = objectstore
+
+        #: ``true`` or ``false``
+        self.encrypted = encrypted
+
+        #: How many OSDs per DB device
+        self.db_slots = db_slots
+
+        #: How many OSDs per WAL device
+        self.wal_slots = wal_slots
+
+        # FIXME: needs ceph-volume support
+        #: Optional: mapping of drive to OSD ID, used when the
+        #: created OSDs are meant to replace previous OSDs on
+        #: the same node.
+        self.osd_id_claims = {}
+
+    @classmethod
+    def from_json(self, json_drive_group):
+        """
+        Initialize 'Drive group' structure
+
+        :param json_drive_group: A valid json string with a Drive Group
+               specification
+        """
+        args = {k: (DeviceSelection.from_json(v) if k.endswith('_devices') else v) for k, v in
+                json_drive_group.items()}
+        return DriveGroupSpec(**args)
+
+    def hosts(self, all_hosts):
+        return fnmatch.filter(all_hosts, self.host_pattern)
+
+    def validate(self, all_hosts):
+        if not isinstance(self.host_pattern, six.string_types):
+            raise DriveGroupValidationError('host_pattern must be of type string')
+
+        specs = [self.data_devices, self.db_devices, self.wal_devices, self.journal_devices]
+        for s in filter(None, specs):
+            s.validate()
+        if self.objectstore not in ('filestore', 'bluestore'):
+            raise DriveGroupValidationError("objectstore not in ('filestore', 'bluestore')")
+        if not self.hosts(all_hosts):
+            raise DriveGroupValidationError(
+                "host_pattern '{}' does not match any hosts".format(self.host_pattern))
 
 
 class StatelessServiceSpec(object):
@@ -1222,124 +722,26 @@ class StatelessServiceSpec(object):
     """
     Details of stateless service creation.
 
-    Request to orchestrator for a group of stateless services
-    such as MDS, RGW or iscsi gateway
+    This is *not* supposed to contain all the configuration
+    of the services: it's just supposed to be enough information to
+    execute the binaries.
     """
-    # This structure is supposed to be enough information to
-    # start the services.
 
-    def __init__(self, name, placement=None):
-        self.placement = PlacementSpec() if placement is None else placement  # type: PlacementSpec
+    def __init__(self):
+        self.placement = PlacementSpec()
 
-        #: Give this set of statelss services a name: typically it would
-        #: be the name of a CephFS filesystem, RGW zone, etc.  Must be unique
-        #: within one ceph cluster.
-        self.name = name  # type: str
+        # Give this set of statelss services a name: typically it would
+        # be the name of a CephFS filesystem, RGW zone, etc.  Must be unique
+        # within one ceph cluster.
+        self.name = ""
 
-        #: Count of service instances
-        self.count = self.placement.count if self.placement is not None else 1  # for backwards-compatibility
+        # Count of service instances
+        self.count = 1
 
-    def validate_add(self):
-        if not self.name:
-            raise OrchestratorValidationError('Cannot add Service: Name required')
-
-
-class NFSServiceSpec(StatelessServiceSpec):
-    def __init__(self, name, pool=None, namespace=None, placement=None):
-        super(NFSServiceSpec, self).__init__(name, placement)
-
-        #: RADOS pool where NFS client recovery data is stored.
-        self.pool = pool
-
-        #: RADOS namespace where NFS client recovery data is stored in the pool.
-        self.namespace = namespace
-
-    def validate_add(self):
-        super(NFSServiceSpec, self).validate_add()
-
-        if not self.pool:
-            raise OrchestratorValidationError('Cannot add NFS: No Pool specified')
-
-
-class RGWSpec(StatelessServiceSpec):
-    """
-    Settings to configure a (multisite) Ceph RGW
-
-    """
-    def __init__(self,
-                 rgw_realm,  # type: str
-                 rgw_zone,  # type: str
-                 placement=None,
-                 hosts=None,  # type: Optional[List[str]]
-                 rgw_multisite=None,  # type: Optional[bool]
-                 rgw_zonemaster=None,  # type: Optional[bool]
-                 rgw_zonesecondary=None,  # type: Optional[bool]
-                 rgw_multisite_proto=None,  # type: Optional[str]
-                 rgw_frontend_port=None,  # type: Optional[int]
-                 rgw_zonegroup=None,  # type: Optional[str]
-                 rgw_zone_user=None,  # type: Optional[str]
-                 system_access_key=None,  # type: Optional[str]
-                 system_secret_key=None,  # type: Optional[str]
-                 count=None  # type: Optional[int]
-                 ):
-        # Regarding default values. Ansible has a `set_rgwspec_defaults` that sets
-        # default values that makes sense for Ansible. Rook has default values implemented
-        # in Rook itself. Thus we don't set any defaults here in this class.
-
-        super(RGWSpec, self).__init__(name=rgw_realm + '.' + rgw_zone,
-                                      placement=placement)
-
-        #: List of hosts where RGWs should run. Not for Rook.
-        if hosts:
-            self.placement = PlacementSpec(hosts=hosts)
-
-        #: is multisite
-        self.rgw_multisite = rgw_multisite
-        self.rgw_zonemaster = rgw_zonemaster
-        self.rgw_zonesecondary = rgw_zonesecondary
-        self.rgw_multisite_proto = rgw_multisite_proto
-        self.rgw_frontend_port = rgw_frontend_port
-
-        self.rgw_realm = rgw_realm
-        self.rgw_zone = rgw_zone
-        self.rgw_zonegroup = rgw_zonegroup
-        self.rgw_zone_user = rgw_zone_user
-
-        self.system_access_key = system_access_key
-        self.system_secret_key = system_secret_key
-
-    @property
-    def rgw_multisite_endpoint_addr(self):
-        """Returns the first host. Not supported for Rook."""
-        return self.placement.hosts[0]
-
-    @property
-    def rgw_multisite_endpoints_list(self):
-        return ",".join(["{}://{}:{}".format(self.rgw_multisite_proto,
-                             host,
-                             self.rgw_frontend_port) for host in self.placement.hosts])
-
-    def genkey(self, nchars):
-        """ Returns a random string of nchars
-
-        :nchars : Length of the returned string
-        """
-        # TODO Python 3: use Secrets module instead.
-
-        return ''.join(random.choice(string.ascii_uppercase +
-                                     string.ascii_lowercase +
-                                     string.digits) for _ in range(nchars))
-
-    @classmethod
-    def from_json(cls, json_rgw_spec):
-        # type: (dict) -> RGWSpec
-        """
-        Initialize 'RGWSpec' object data from a json structure
-        :param json_rgw_spec: A valid dict with a the RGW settings
-        """
-        # TODO: also add PlacementSpec(**json_rgw_spec['placement'])
-        args = {k:v for k, v in json_rgw_spec.items()}
-        return RGWSpec(**args)
+        # Arbitrary JSON-serializable object.
+        # Maybe you're using e.g. kubenetes and you want to pass through
+        # some replicaset special sauce for autoscaling?
+        self.extended = {}
 
 
 class InventoryFilter(object):
@@ -1356,13 +758,107 @@ class InventoryFilter(object):
 
     """
     def __init__(self, labels=None, nodes=None):
-        # type: (Optional[List[str]], Optional[List[str]]) -> None
+        # type: (List[str], List[str]) -> None
+        self.labels = labels  # Optional: get info about nodes matching labels
+        self.nodes = nodes  # Optional: get info about certain named nodes only
 
-        #: Optional: get info about nodes matching labels
-        self.labels = labels
 
-        #: Optional: get info about certain named nodes only
-        self.nodes = nodes
+class InventoryDevice(object):
+    """
+    When fetching inventory, block devices are reported in this format.
+
+    Note on device identifiers: the format of this is up to the orchestrator,
+    but the same identifier must also work when passed into StatefulServiceSpec.
+    The identifier should be something meaningful like a device WWID or
+    stable device node path -- not something made up by the orchestrator.
+
+    "Extended" is for reporting any special configuration that may have
+    already been done out of band on the block device.  For example, if
+    the device has already been configured for encryption, report that
+    here so that it can be indicated to the user.  The set of
+    extended properties may differ between orchestrators.  An orchestrator
+    is permitted to support no extended properties (only normal block
+    devices)
+    """
+    def __init__(self, blank=False, type=None, id=None, size=None,
+                 rotates=False, available=False, dev_id=None, extended=None,
+                 metadata_space_free=None):
+        # type: (bool, str, str, int, bool, bool, str, dict, bool) -> None
+
+        self.blank = blank
+
+        #: 'ssd', 'hdd', 'nvme'
+        self.type = type
+
+        #: unique within a node (or globally if you like).
+        self.id = id
+
+        #: byte integer.
+        self.size = size
+
+        #: indicates if it is a spinning disk
+        self.rotates = rotates
+
+        #: can be used to create a new OSD?
+        self.available = available
+
+        #: vendor/model
+        self.dev_id = dev_id
+
+        #: arbitrary JSON-serializable object
+        self.extended = extended if extended is not None else extended
+
+        # If this drive is not empty, but is suitable for appending
+        # additional journals, wals, or bluestore dbs, then report
+        # how much space is available.
+        self.metadata_space_free = metadata_space_free
+
+    def to_json(self):
+        return dict(type=self.type, blank=self.blank, id=self.id,
+                    size=self.size, rotates=self.rotates,
+                    available=self.available, dev_id=self.dev_id,
+                    extended=self.extended)
+
+    @classmethod
+    def from_ceph_volume_inventory(cls, data):
+        # TODO: change InventoryDevice itself to mirror c-v inventory closely!
+
+        dev = InventoryDevice()
+        dev.id = data["path"]
+        dev.type = 'hdd' if data["sys_api"]["rotational"] == "1" else 'sdd/nvme'
+        dev.size = data["sys_api"]["size"]
+        dev.rotates = data["sys_api"]["rotational"] == "1"
+        dev.available = data["available"]
+        dev.dev_id = "%s/%s" % (data["sys_api"]["vendor"],
+                                data["sys_api"]["model"])
+        dev.extended = data
+        return dev
+
+    @classmethod
+    def from_ceph_volume_inventory_list(cls, datas):
+        return [cls.from_ceph_volume_inventory(d) for d in datas]
+
+    def pretty_print(self, only_header=False):
+        """Print a human friendly line with the information of the device
+
+        :param only_header: Print only the name of the device attributes
+
+        Ex::
+
+            Device Path           Type       Size    Rotates  Available Model
+            /dev/sdc            hdd   50.00 GB       True       True ATA/QEMU
+
+        """
+        row_format = "  {0:<15} {1:>10} {2:>10} {3:>10} {4:>10} {5:<15}\n"
+        if only_header:
+            return row_format.format("Device Path", "Type", "Size", "Rotates",
+                                     "Available", "Model")
+        else:
+            return row_format.format(str(self.id), self.type if self.type is not None else "",
+                                     format_bytes(self.size if self.size is not None else 0, 5,
+                                                  colored=False),
+                                     str(self.rotates), str(self.available),
+                                     self.dev_id if self.dev_id is not None else "")
 
 
 class InventoryNode(object):
@@ -1370,71 +866,19 @@ class InventoryNode(object):
     When fetching inventory, all Devices are groups inside of an
     InventoryNode.
     """
-    def __init__(self, name, devices=None, labels=None):
-        # type: (str, Optional[inventory.Devices], Optional[List[str]]) -> None
-        if devices is None:
-            devices = inventory.Devices([])
-        if labels is None:
-            labels = []
-        assert isinstance(devices, inventory.Devices)
-
+    def __init__(self, name, devices):
+        # type: (str, List[InventoryDevice]) -> None
+        assert isinstance(devices, list)
         self.name = name  # unique within cluster.  For example a hostname.
         self.devices = devices
-        self.labels = labels
 
     def to_json(self):
-        return {
-            'name': self.name,
-            'devices': self.devices.to_json(),
-            'labels': self.labels,
-        }
-
-    @classmethod
-    def from_json(cls, data):
-        try:
-            _data = copy.deepcopy(data)
-            name = _data.pop('name')
-            devices = inventory.Devices.from_json(_data.pop('devices'))
-            if _data:
-                error_msg = 'Unknown key(s) in Inventory: {}'.format(','.join(_data.keys()))
-                raise OrchestratorValidationError(error_msg)
-            labels = _data.get('labels', list())
-            return cls(name, devices, labels)
-        except KeyError as e:
-            error_msg = '{} is required for {}'.format(e, cls.__name__)
-            raise OrchestratorValidationError(error_msg)
-        except TypeError as e:
-            raise OrchestratorValidationError('Failed to read inventory: {}'.format(e))
-
+        return {'name': self.name, 'devices': [d.to_json() for d in self.devices]}
 
     @classmethod
     def from_nested_items(cls, hosts):
-        devs = inventory.Devices.from_json
+        devs = InventoryDevice.from_ceph_volume_inventory_list
         return [cls(item[0], devs(item[1].data)) for item in hosts]
-
-    def __repr__(self):
-        return "<InventoryNode>({name})".format(name=self.name)
-
-    @staticmethod
-    def get_host_names(nodes):
-        # type: (List[InventoryNode]) -> List[str]
-        return [node.name for node in nodes]
-
-    def __eq__(self, other):
-        return self.name == other.name and self.devices == other.devices
-
-
-class DeviceLightLoc(namedtuple('DeviceLightLoc', ['host', 'dev', 'path'])):
-    """
-    Describes a specific device on a specific host. Used for enabling or disabling LEDs
-    on devices.
-
-    hostname as in :func:`orchestrator.Orchestrator.get_hosts`
-
-    device_id: e.g. ``ABC1234DEF567-1R1234_ABC8DE0Q``.
-       See ``ceph osd metadata | jq '.[].device_ids'``
-    """
-    __slots__ = ()
 
 
 def _mk_orch_methods(cls):
@@ -1443,6 +887,7 @@ def _mk_orch_methods(cls):
     def shim(method_name):
         def inner(self, *args, **kwargs):
             completion = self._oremote(method_name, args, kwargs)
+            self._update_completion_progress(completion, 0)
             return completion
         return inner
 
@@ -1467,16 +912,6 @@ class OrchestratorClientMixin(Orchestrator):
     ...        self._orchestrator_wait([completion])
     ...        self.log.debug(completion.result)
 
-    .. note:: Orchestrator implementations should not inherit from `OrchestratorClientMixin`.
-        Reason is, that OrchestratorClientMixin magically redirects all methods to the
-        "real" implementation of the orchestrator.
-
-
-    >>> import mgr_module
-    >>> class MyImplentation(mgr_module.MgrModule, Orchestrator):
-    ...     def __init__(self, ...):
-    ...         self.orch_client = OrchestratorClientMixin()
-    ...         self.orch_client.set_mgr(self.mgr))
     """
 
     def set_mgr(self, mgr):
@@ -1487,12 +922,6 @@ class OrchestratorClientMixin(Orchestrator):
 
         self.__mgr = mgr  # Make sure we're not overwriting any other `mgr` properties
 
-    def __get_mgr(self):
-        try:
-            return self.__mgr
-        except AttributeError:
-            return self
-
     def _oremote(self, meth, args, kwargs):
         """
         Helper for invoking `remote` on whichever orchestrator is enabled
@@ -1501,8 +930,10 @@ class OrchestratorClientMixin(Orchestrator):
         :raises OrchestratorError: orchestrator failed to perform
         :raises ImportError: no `orchestrator_cli` module or backend not found.
         """
-        mgr = self.__get_mgr()
-
+        try:
+            mgr = self.__mgr
+        except AttributeError:
+            mgr = self
         try:
             o = mgr._select_orchestrator()
         except AttributeError:
@@ -1514,8 +945,25 @@ class OrchestratorClientMixin(Orchestrator):
         mgr.log.debug("_oremote {} -> {}.{}(*{}, **{})".format(mgr.module_name, o, meth, args, kwargs))
         return mgr.remote(o, meth, *args, **kwargs)
 
+    def _update_completion_progress(self, completion, force_progress=None):
+        # type: (WriteCompletion, Optional[float]) -> None
+        try:
+            progress = force_progress if force_progress is not None else completion.progress
+            if completion.is_complete:
+                self.remote("progress", "complete", completion.progress_id)
+            else:
+                self.remote("progress", "update", completion.progress_id, str(completion), progress,
+                            ["orchestrator"])
+        except AttributeError:
+            # No WriteCompletion. Ignore.
+            pass
+        except ImportError:
+            # If the progress module is disabled that's fine,
+            # they just won't see the output.
+            pass
+
     def _orchestrator_wait(self, completions):
-        # type: (List[Completion]) -> None
+        # type: (List[_Completion]) -> None
         """
         Wait for completions to complete (reads) or
         become persistent (writes).
@@ -1524,17 +972,17 @@ class OrchestratorClientMixin(Orchestrator):
 
         :param completions: List of Completions
         :raises NoOrchestrator:
-        :raises RuntimeError: something went wrong while calling the process method.
         :raises ImportError: no `orchestrator_cli` module or backend not found.
         """
-        while any(not c.has_result for c in completions):
-            self.process(completions)
-            self.__get_mgr().log.info("Operations pending: %s",
-                                      sum(1 for c in completions if not c.has_result))
-            if any(c.needs_result for c in completions):
-                time.sleep(1)
+        for c in completions:
+            self._update_completion_progress(c)
+        while not self.wait(completions):
+            if any(c.should_wait for c in completions):
+                time.sleep(5)
             else:
                 break
+        for c in completions:
+            self._update_completion_progress(c)
 
 
 class OutdatableData(object):
@@ -1544,13 +992,13 @@ class OutdatableData(object):
         # type: (Optional[dict], Optional[datetime.datetime]) -> None
         self._data = data
         if data is not None and last_refresh is None:
-            self.last_refresh = datetime.datetime.utcnow()  # type: Optional[datetime.datetime]
+            self.last_refresh = datetime.datetime.utcnow()
         else:
             self.last_refresh = last_refresh
 
     def json(self):
         if self.last_refresh is not None:
-            timestr = self.last_refresh.strftime(self.DATEFMT)  # type: Optional[str]
+            timestr = self.last_refresh.strftime(self.DATEFMT)
         else:
             timestr = None
 
@@ -1574,17 +1022,18 @@ class OutdatableData(object):
         timestr = timestr.rstrip('Z')
         return datetime.datetime.strptime(timestr, cls.DATEFMT)
 
+
     @classmethod
     def from_json(cls, data):
         return cls(data['data'], cls.time_from_string(data['last_refresh']))
 
-    def outdated(self, timeout=None):
-        if timeout is None:
-            timeout = 600
+    def outdated(self, timeout_min=None):
+        if timeout_min is None:
+            timeout_min = 10
         if self.last_refresh is None:
             return True
         cutoff = datetime.datetime.utcnow() - datetime.timedelta(
-            seconds=timeout)
+            minutes=timeout_min)
         return self.last_refresh < cutoff
 
     def __repr__(self):
@@ -1599,16 +1048,16 @@ class OutdatableDictMixin(object):
 
     def __getitem__(self, item):
         # type: (str) -> OutdatableData
-        return OutdatableData.from_json(super(OutdatableDictMixin, self).__getitem__(item))  # type: ignore
+        return OutdatableData.from_json(super(OutdatableDictMixin, self).__getitem__(item))
 
     def __setitem__(self, key, value):
         # type: (str, OutdatableData) -> None
         val = None if value is None else value.json()
-        super(OutdatableDictMixin, self).__setitem__(key, val)  # type: ignore
+        super(OutdatableDictMixin, self).__setitem__(key, val)
 
     def items(self):
-        ## type: () -> Iterator[Tuple[str, OutdatableData]]
-        for item in super(OutdatableDictMixin, self).items():  # type: ignore
+        # type: () -> Iterator[Tuple[str, OutdatableData]]
+        for item in super(OutdatableDictMixin, self).items():
             k, v = item
             yield k, OutdatableData.from_json(v)
 
@@ -1627,16 +1076,10 @@ class OutdatableDictMixin(object):
     def remove_outdated(self):
         outdated = [item[0] for item in self.items() if item[1].outdated()]
         for o in outdated:
-            del self[o]  # type: ignore
-
-    def invalidate(self, key):
-        self[key] = OutdatableData(self[key].data,
-                                   datetime.datetime.fromtimestamp(0))
-
+            del self[o]
 
 class OutdatablePersistentDict(OutdatableDictMixin, PersistentStoreDict):
     pass
-
 
 class OutdatableDict(OutdatableDictMixin, dict):
     pass

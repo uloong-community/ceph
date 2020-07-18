@@ -84,15 +84,12 @@ class ConnectionPool(object):
             log.debug("CephFS mounting...")
             self.fs.mount(filesystem_name=self.fs_name.encode('utf-8'))
             log.debug("Connection to cephfs '{0}' complete".format(self.fs_name))
-            self.mgr._ceph_register_client(self.fs.get_addrs())
 
         def disconnect(self):
             try:
                 assert self.ops_in_progress == 0
                 log.info("disconnecting from cephfs '{0}'".format(self.fs_name))
-                addrs = self.fs.get_addrs()
                 self.fs.shutdown()
-                self.mgr._ceph_unregister_client(addrs)
                 self.fs = None
             except Exception as e:
                 log.debug("disconnect: ({0})".format(e))
@@ -203,10 +200,10 @@ def create_volume(mgr, volname):
     """
     metadata_pool, data_pool = gen_pool_names(volname)
     # create pools
-    r, outs, outb = create_pool(mgr, metadata_pool)
+    r, outs, outb = create_pool(mgr, metadata_pool, 16)
     if r != 0:
         return r, outb, outs
-    r, outb, outs = create_pool(mgr, data_pool)
+    r, outb, outs = create_pool(mgr, data_pool, 8)
     if r != 0:
         #cleanup
         remove_pool(metadata_pool)
@@ -228,7 +225,7 @@ def delete_volume(mgr, volname):
     """
     # Tear down MDS daemons
     try:
-        completion = mgr.remove_mds(volname)
+        completion = mgr.remove_stateless_service("mds", volname)
         mgr._orchestrator_wait([completion])
         orchestrator.raise_if_exception(completion)
     except (ImportError, orchestrator.OrchestratorError):

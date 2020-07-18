@@ -48,7 +48,9 @@
 
 // metadata ops.
 
-class MClientRequest : public SafeMessage {
+class MClientRequest : public MessageInstance<MClientRequest> {
+public:
+  friend factory;
 private:
   static constexpr int HEAD_VERSION = 4;
   static constexpr int COMPAT_VERSION = 1;
@@ -89,9 +91,9 @@ public:
 protected:
   // cons
   MClientRequest()
-    : SafeMessage(CEPH_MSG_CLIENT_REQUEST, HEAD_VERSION, COMPAT_VERSION) {}
+    : MessageInstance(CEPH_MSG_CLIENT_REQUEST, HEAD_VERSION, COMPAT_VERSION) {}
   MClientRequest(int op)
-    : SafeMessage(CEPH_MSG_CLIENT_REQUEST, HEAD_VERSION, COMPAT_VERSION) {
+    : MessageInstance(CEPH_MSG_CLIENT_REQUEST, HEAD_VERSION, COMPAT_VERSION) {
     memset(&head, 0, sizeof(head));
     head.op = op;
   }
@@ -193,7 +195,7 @@ public:
 
 	localmask &= ~CEPH_SETATTR_BTIME;
 
-	head.args.setattr.btime = { init_le32(0), init_le32(0) };
+	head.args.setattr.btime = { 0 };
 	head.args.setattr.mask = localmask;
       }
     }
@@ -279,9 +281,7 @@ public:
     out << '}'
 	<< ")";
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
+
 };
 
 WRITE_CLASS_ENCODER(MClientRequest::Release)

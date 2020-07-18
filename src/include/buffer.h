@@ -64,6 +64,10 @@
 
 #define CEPH_BUFFER_API
 
+#if defined(HAVE_XIO)
+struct xio_reg_mem;
+class XioDispatchHook;
+#endif
 #ifdef HAVE_SEASTAR
 namespace seastar {
 template <typename T> class temporary_buffer;
@@ -73,8 +77,9 @@ class packet;
 }
 #endif // HAVE_SEASTAR
 class deleter;
-
-template<typename T> class DencDumper;
+template<uint8_t S>
+struct sha_digest_t;
+using sha1_digest_t = sha_digest_t<20>;
 
 namespace ceph {
 
@@ -152,6 +157,9 @@ inline namespace v14_2_0 {
   class raw_claim_buffer;
 
 
+  class xio_mempool;
+  class xio_msg_buffer;
+
   /*
    * named constructors
    */
@@ -178,6 +186,9 @@ inline namespace v14_2_0 {
   /// of foreign_ptr. the caller must otherwise guarantee that the buffer ptr is
   /// destructed on this cpu
   raw* create(seastar::temporary_buffer<char>&& buf);
+#endif
+#if defined(HAVE_XIO)
+  raw* create_msg(unsigned len, char *buf, XioDispatchHook *m_hook);
 #endif
 
   /*
@@ -724,7 +735,9 @@ inline namespace v14_2_0 {
 	//return off == bl->length();
       }
 
+      void advance(int o) = delete;
       void advance(unsigned o);
+      void advance(size_t o) { advance(static_cast<unsigned>(o)); }
       void seek(unsigned o);
       char operator*() const;
       iterator_impl& operator++();
@@ -805,7 +818,6 @@ inline namespace v14_2_0 {
       }
 
       friend class list;
-      template<typename Type> friend class ::DencDumper;
 
     public:
       ~contiguous_appender() {
@@ -824,7 +836,7 @@ inline namespace v14_2_0 {
 	pos += len;
 	return r;
       }
-      char *get_pos() const {
+      char *get_pos() {
 	return pos;
       }
 
@@ -855,7 +867,7 @@ inline namespace v14_2_0 {
 	}
       }
 
-      size_t get_logical_offset() const {
+      size_t get_logical_offset() {
 	return out_of_band_offset + (pos - space.bp_data);
       }
     };
@@ -1039,7 +1051,6 @@ inline namespace v14_2_0 {
     }
 
     bool contents_equal(const buffer::list& other) const;
-    bool contents_equal(const void* other, size_t length) const;
 
     bool is_provided_buffer(const char *dst) const;
     bool is_aligned(unsigned align) const;
@@ -1206,7 +1217,6 @@ inline namespace v14_2_0 {
 
     void write_stream(std::ostream &out) const;
     void hexdump(std::ostream &out, bool trailing_newline = true) const;
-    ssize_t pread_file(const char *fn, uint64_t off, uint64_t len, std::string *error);
     int read_file(const char *fn, std::string *error);
     ssize_t read_fd(int fd, size_t len);
     int write_file(const char *fn, int mode=0644);
@@ -1229,6 +1239,7 @@ inline namespace v14_2_0 {
     }
     uint32_t crc32c(uint32_t crc) const;
     void invalidate_crc();
+    sha1_digest_t sha1();
 
     // These functions return a bufferlist with a pointer to a single
     // static buffer. They /must/ not outlive the memory they
@@ -1310,6 +1321,10 @@ inline bufferhash& operator<<(bufferhash& l, const bufferlist &r) {
 }
 
 } // namespace buffer
+
+#if defined(HAVE_XIO)
+xio_reg_mem* get_xio_mp(const buffer::ptr& bp);
+#endif
 
 } // namespace ceph
 

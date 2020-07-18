@@ -10,9 +10,8 @@
 #include "include/encoding.h"
 
 template<class T, class U>
-inline void encode(const btree::btree_map<T,U>& m, ceph::buffer::list& bl)
+inline void encode(const btree::btree_map<T,U>& m, bufferlist& bl)
 {
-  using ceph::encode;
   __u32 n = (__u32)(m.size());
   encode(n, bl);
   for (typename btree::btree_map<T,U>::const_iterator p = m.begin(); p != m.end(); ++p) {
@@ -21,9 +20,8 @@ inline void encode(const btree::btree_map<T,U>& m, ceph::buffer::list& bl)
   }
 }
 template<class T, class U>
-inline void encode(const btree::btree_map<T,U>& m, ceph::buffer::list& bl, uint64_t features)
+inline void encode(const btree::btree_map<T,U>& m, bufferlist& bl, uint64_t features)
 {
-  using ceph::encode;
   __u32 n = (__u32)(m.size());
   encode(n, bl);
   for (typename btree::btree_map<T,U>::const_iterator p = m.begin(); p != m.end(); ++p) {
@@ -32,9 +30,8 @@ inline void encode(const btree::btree_map<T,U>& m, ceph::buffer::list& bl, uint6
   }
 }
 template<class T, class U>
-inline void decode(btree::btree_map<T,U>& m, ceph::buffer::list::const_iterator& p)
+inline void decode(btree::btree_map<T,U>& m, bufferlist::const_iterator& p)
 {
-  using ceph::decode;
   __u32 n;
   decode(n, p);
   m.clear();
@@ -45,18 +42,16 @@ inline void decode(btree::btree_map<T,U>& m, ceph::buffer::list::const_iterator&
   }
 }
 template<class T, class U>
-inline void encode_nohead(const btree::btree_map<T,U>& m, ceph::buffer::list& bl)
+inline void encode_nohead(const btree::btree_map<T,U>& m, bufferlist& bl)
 {
-  using ceph::encode;
   for (typename btree::btree_map<T,U>::const_iterator p = m.begin(); p != m.end(); ++p) {
     encode(p->first, bl);
     encode(p->second, bl);
   }
 }
 template<class T, class U>
-inline void decode_nohead(int n, btree::btree_map<T,U>& m, ceph::buffer::list::const_iterator& p)
+inline void decode_nohead(int n, btree::btree_map<T,U>& m, bufferlist::const_iterator& p)
 {
-  using ceph::decode;
   m.clear();
   while (n--) {
     T k;

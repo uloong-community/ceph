@@ -122,9 +122,6 @@ void RemoveRequest<I>::handle_pre_remove_image(int r) {
   ldout(m_cct, 5) << "r=" << r << dendl;
 
   if (r < 0) {
-    if (r == -ECHILD) {
-      r = -ENOTEMPTY;
-    }
     send_close_image(r);
     return;
   }
@@ -146,7 +143,7 @@ void RemoveRequest<I>::trim_image() {
     *m_image_ctx, create_context_callback<
       klass, &klass::handle_trim_image>(this));
 
-  std::shared_lock owner_lock{m_image_ctx->owner_lock};
+  RWLock::RLocker owner_lock(m_image_ctx->owner_lock);
   auto req = librbd::operation::TrimRequest<I>::create(
     *m_image_ctx, ctx, m_image_ctx->size, 0, m_prog_ctx);
   req->send();
@@ -418,7 +415,7 @@ template<typename I>
 void RemoveRequest<I>::remove_v1_image() {
   ldout(m_cct, 20) << dendl;
 
-  Context *ctx = new LambdaContext([this] (int r) {
+  Context *ctx = new FunctionContext([this] (int r) {
       r = tmap_rm(m_ioctx, m_image_name);
       handle_remove_v1_image(r);
     });

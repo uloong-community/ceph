@@ -1,25 +1,29 @@
 <div class="modal-header">
-  <h4 class="modal-title float-left"
+  <h4 class="modal-title pull-left"
       i18n="form title|Example: Create rbdSnapshot@@formTitle">{{ action | titlecase }} {{ resource | upperFirst }}</h4>
   <button type="button"
-          class="close float-right"
+          class="close pull-right"
           aria-label="Close"
           (click)="modalRef.hide()">
     <span aria-hidden="true">&times;</span>
   </button>
 </div>
 <form name="snapshotForm"
+      class="form-horizontal"
       #formDir="ngForm"
       [formGroup]="snapshotForm"
       novalidate>
   <div class="modal-body">
 
     <!-- Name -->
-    <div class="form-group row">
-      <label class="cd-col-form-label required"
-             for="snapshotName"
-             i18n>Name</label>
-      <div class="cd-col-form-input">
+    <div class="form-group"
+         [ngClass]="{'has-error': snapshotForm.showError('snapshotName', formDir)}">
+      <label class="control-label col-sm-3"
+             for="snapshotName">
+        <ng-container i18n>Name</ng-container>
+        <span class="required"></span>
+      </label>
+      <div class="col-sm-9">
         <input class="form-control"
                type="text"
                placeholder="Snapshot name..."
@@ -27,7 +31,7 @@
                name="snapshotName"
                formControlName="snapshotName"
                autofocus>
-        <span class="invalid-feedback"
+        <span class="help-block"
               *ngIf="snapshotForm.showError('snapshotName', formDir, 'required')"
               i18n>This field is required.</span>
       </div>

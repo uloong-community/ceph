@@ -1,14 +1,7 @@
-import { $, $$ } from 'protractor';
-import { PageHelper } from '../page-helper.po';
+import { browser } from 'protractor';
 
-export class CrushMapPageHelper extends PageHelper {
-  pages = { index: '/#/crush-map' };
-
-  getPageTitle() {
-    return $('cd-crushmap .card-header').getText();
-  }
-
-  getCrushNode(idx) {
-    return $$('.node-name.type-osd').get(idx);
+export class CrushMapPage {
+  navigateTo() {
+    return browser.get('/#/crush-map');
   }
 }

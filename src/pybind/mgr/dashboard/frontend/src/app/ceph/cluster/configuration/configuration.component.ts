@@ -5,7 +5,6 @@ import { I18n } from '@ngx-translate/i18n-polyfill';
 import { ConfigurationService } from '../../../shared/api/configuration.service';
 import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
 import { CellTemplate } from '../../../shared/enum/cell-template.enum';
-import { Icons } from '../../../shared/enum/icons.enum';
 import { CdTableAction } from '../../../shared/models/cd-table-action';
 import { CdTableColumn } from '../../../shared/models/cd-table-column';
 import { CdTableFetchDataContext } from '../../../shared/models/cd-table-fetch-data-context';
@@ -22,16 +21,16 @@ export class ConfigurationComponent implements OnInit {
   permission: Permission;
   tableActions: CdTableAction[];
   data = [];
-  icons = Icons;
   columns: CdTableColumn[];
   selection = new CdTableSelection();
-  filters: CdTableColumn[] = [
+  filters = [
     {
-      name: this.i18n('Level'),
+      label: this.i18n('Level'),
       prop: 'level',
-      filterOptions: ['basic', 'advanced', 'dev'],
-      filterInitValue: 'basic',
-      filterPredicate: (row, value) => {
+      initValue: 'basic',
+      value: 'basic',
+      options: ['basic', 'advanced', 'dev'],
+      applyFilter: (row, value) => {
         enum Level {
           basic = 0,
           advanced = 1,
@@ -44,29 +43,42 @@ export class ConfigurationComponent implements OnInit {
       }
     },
     {
-      name: this.i18n('Service'),
+      label: this.i18n('Service'),
       prop: 'services',
-      filterOptions: ['mon', 'mgr', 'osd', 'mds', 'common', 'mds_client', 'rgw'],
-      filterPredicate: (row, value) => {
+      initValue: 'any',
+      value: 'any',
+      options: ['any', 'mon', 'mgr', 'osd', 'mds', 'common', 'mds_client', 'rgw'],
+      applyFilter: (row, value) => {
+        if (value === 'any') {
+          return true;
+        }
+
         return row.services.includes(value);
       }
     },
     {
-      name: this.i18n('Source'),
+      label: this.i18n('Source'),
       prop: 'source',
-      filterOptions: ['mon'],
-      filterPredicate: (row, value) => {
+      initValue: 'any',
+      value: 'any',
+      options: ['any', 'mon'],
+      applyFilter: (row, value) => {
+        if (value === 'any') {
+          return true;
+        }
+
         if (!row.hasOwnProperty('source')) {
           return false;
         }
+
         return row.source.includes(value);
       }
     }
   ];
 
-  @ViewChild('confValTpl', { static: true })
+  @ViewChild('confValTpl')
   public confValTpl: TemplateRef<any>;
-  @ViewChild('confFlagTpl', { static: false })
+  @ViewChild('confFlagTpl')
   public confFlagTpl: TemplateRef<any>;
 
   constructor(
@@ -80,7 +92,7 @@ export class ConfigurationComponent implements OnInit {
       this.selection.first() && `${encodeURIComponent(this.selection.first().name)}`;
     const editAction: CdTableAction = {
       permission: 'update',
-      icon: Icons.edit,
+      icon: 'fa-pencil',
       routerLink: () => `/configuration/edit/${getConfigOptUri()}`,
       name: this.actionLabels.EDIT,
       disable: () => !this.isEditable(this.selection)
@@ -122,6 +134,17 @@ export class ConfigurationComponent implements OnInit {
         context.error();
       }
     );
+  }
+
+  updateFilter() {
+    this.data = [...this.data];
+  }
+
+  resetFilter() {
+    this.filters.forEach((item) => {
+      item.value = item.initValue;
+    });
+    this.data = [...this.data];
   }
 
   isEditable(selection: CdTableSelection): boolean {

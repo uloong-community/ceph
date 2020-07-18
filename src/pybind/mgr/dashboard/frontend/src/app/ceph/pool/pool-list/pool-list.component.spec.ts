@@ -140,8 +140,10 @@ describe('PoolListComponent', () => {
   describe('pool deletion', () => {
     let taskWrapper: TaskWrapperService;
 
-    const setSelectedPool = (poolName: string) =>
-      (component.selection.selected = [{ pool_name: poolName }]);
+    const setSelectedPool = (poolName: string) => {
+      component.selection.selected = [{ pool_name: poolName }];
+      component.selection.update();
+    };
 
     const callDeletion = () => {
       component.deletePoolModal();
@@ -420,7 +422,12 @@ describe('PoolListComponent', () => {
 
   describe('getSelectionTiers', () => {
     const setSelectionTiers = (tiers: number[]) => {
-      component.selection.selected = [{ tiers }];
+      component.selection.selected = [
+        {
+          tiers
+        }
+      ];
+      component.selection.update();
       component.getSelectionTiers();
     };
 

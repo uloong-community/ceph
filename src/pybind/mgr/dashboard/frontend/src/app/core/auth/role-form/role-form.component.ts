@@ -24,11 +24,11 @@ import { RoleFormModel } from './role-form.model';
   styleUrls: ['./role-form.component.scss']
 })
 export class RoleFormComponent implements OnInit {
-  @ViewChild('headerPermissionCheckboxTpl', { static: true })
+  @ViewChild('headerPermissionCheckboxTpl')
   headerPermissionCheckboxTpl: TemplateRef<any>;
-  @ViewChild('cellScopeCheckboxTpl', { static: true })
+  @ViewChild('cellScopeCheckboxTpl')
   cellScopeCheckboxTpl: TemplateRef<any>;
-  @ViewChild('cellPermissionCheckboxTpl', { static: true })
+  @ViewChild('cellPermissionCheckboxTpl')
   cellPermissionCheckboxTpl: TemplateRef<any>;
 
   modalRef: BsModalRef;

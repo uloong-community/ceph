@@ -1,7 +1,4 @@
-try:
-    import mock
-except ImportError:
-    import unittest.mock as mock
+import mock
 
 from . import ControllerTestCase
 from ..controllers.rgw import RgwUser

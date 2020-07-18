@@ -22,7 +22,6 @@
 #include "mgr/mgr_commands.h"
 #include "OSDMonitor.h"
 #include "ConfigMonitor.h"
-#include "HealthMonitor.h"
 
 #include "MgrMonitor.h"
 
@@ -51,20 +50,6 @@ const static std::map<uint32_t, std::set<std::string>> always_on_modules = {
       "orchestrator_cli",
       "rbd_support",
       "volumes",
-    }
-  },
-  {
-    CEPH_RELEASE_OCTOPUS, {
-      "crash",
-      "status",
-      "progress",
-      "balancer",
-      "devicehealth",
-      "orchestrator_cli",
-      "rbd_support",
-      "volumes",
-      "pg_autoscaler",
-      "telemetry",
     }
   }
 };
@@ -239,7 +224,7 @@ void MgrMonitor::update_from_paxos(bool *need_bootstrap)
 void MgrMonitor::prime_mgr_client()
 {
   dout(10) << __func__ << dendl;
-  mon->mgr_client.ms_dispatch2(make_message<MMgrMap>(map));
+  mon->mgr_client.ms_dispatch(new MMgrMap(map));
 }
 
 void MgrMonitor::create_pending()
@@ -251,14 +236,11 @@ void MgrMonitor::create_pending()
 health_status_t MgrMonitor::should_warn_about_mgr_down()
 {
   utime_t now = ceph_clock_now();
-  // we warn if
-  //   - we've ever had an active mgr, or
-  //   - we have osds AND we've exceeded the grace period
+  // we warn if we have osds AND we've exceeded the grace period
   // which means a new mon cluster and be HEALTH_OK indefinitely as long as
   // no OSDs are ever created.
-  if (ever_had_active_mgr ||
-      (mon->osdmon()->osdmap.get_num_osds() > 0 &&
-       now > mon->monmap->created + g_conf().get_val<int64_t>("mon_mgr_mkfs_grace"))) {
+  if (mon->osdmon()->osdmap.get_num_osds() > 0 &&
+       now > mon->monmap->created + g_conf().get_val<int64_t>("mon_mgr_mkfs_grace")) {
     health_status_t level = HEALTH_WARN;
     if (first_seen_inactive != utime_t() &&
 	now - first_seen_inactive > g_conf().get_val<int64_t>("mon_mgr_inactive_grace")) {
@@ -291,9 +273,9 @@ void MgrMonitor::post_paxos_update()
         send_digests();
       } else {
         cancel_timer();
-        wait_for_active_ctx(new C_MonContext{mon, [this](int) {
+        wait_for_active_ctx(new C_MonContext(mon, [this](int) {
           send_digests();
-        }});
+        }));
       }
     }
   }
@@ -322,7 +304,7 @@ void MgrMonitor::encode_pending(MonitorDBStore::TransactionRef t)
   if (pending_map.active_gid == 0) {
     auto level = should_warn_about_mgr_down();
     if (level != HEALTH_OK) {
-      next.add("MGR_DOWN", level, "no active mgr", 0);
+      next.add("MGR_DOWN", level, "no active mgr");
     } else {
       dout(10) << __func__ << " no health warning (never active and new cluster)"
 	       << dendl;
@@ -365,7 +347,7 @@ bool MgrMonitor::check_caps(MonOpRequestRef op, const uuid_d& fsid)
 
 bool MgrMonitor::preprocess_query(MonOpRequestRef op)
 {
-  auto m = op->get_req<PaxosServiceMessage>();
+  PaxosServiceMessage *m = static_cast<PaxosServiceMessage*>(op->get_req());
   switch (m->get_type()) {
     case MSG_MGR_BEACON:
       return preprocess_beacon(op);
@@ -387,7 +369,7 @@ bool MgrMonitor::preprocess_query(MonOpRequestRef op)
 
 bool MgrMonitor::prepare_update(MonOpRequestRef op)
 {
-  auto m = op->get_req<PaxosServiceMessage>();
+  PaxosServiceMessage *m = static_cast<PaxosServiceMessage*>(op->get_req());
   switch (m->get_type()) {
     case MSG_MGR_BEACON:
       return prepare_beacon(op);
@@ -429,7 +411,7 @@ public:
 
 bool MgrMonitor::preprocess_beacon(MonOpRequestRef op)
 {
-  auto m = op->get_req<MMgrBeacon>();
+  MMgrBeacon *m = static_cast<MMgrBeacon*>(op->get_req());
   mon->no_reply(op); // we never reply to beacons
   dout(4) << "beacon from " << m->get_gid() << dendl;
 
@@ -444,7 +426,7 @@ bool MgrMonitor::preprocess_beacon(MonOpRequestRef op)
 
 bool MgrMonitor::prepare_beacon(MonOpRequestRef op)
 {
-  auto m = op->get_req<MMgrBeacon>();
+  MMgrBeacon *m = static_cast<MMgrBeacon*>(op->get_req());
   dout(4) << "beacon from " << m->get_gid() << dendl;
 
   // See if we are seeing same name, new GID for the active daemon
@@ -454,12 +436,6 @@ bool MgrMonitor::prepare_beacon(MonOpRequestRef op)
     dout(4) << "Active daemon restart (mgr." << m->get_name() << ")" << dendl;
     mon->clog->info() << "Active manager daemon " << m->get_name()
                       << " restarted";
-    if (!mon->osdmon()->is_writeable()) {
-      dout(1) << __func__ << ":  waiting for osdmon writeable to"
-                 " blacklist old instance." << dendl;
-      mon->osdmon()->wait_for_writeable(op, new C_RetryMessage(this, op));
-      return false;
-    }
     drop_active();
   }
 
@@ -524,13 +500,6 @@ bool MgrMonitor::prepare_beacon(MonOpRequestRef op)
       pending_map.available_modules = m->get_available_modules();
       updated = true;
     }
-    const auto& clients = m->get_clients();
-    if (pending_map.clients != clients) {
-      dout(4) << "active's RADOS clients " << clients
-	      << " (was " << pending_map.clients << ")" << dendl;
-      pending_map.clients = clients;
-      updated = true;
-    }
   } else if (pending_map.active_gid == 0) {
     // There is no currently active daemon, select this one.
     if (pending_map.standbys.count(m->get_gid())) {
@@ -543,7 +512,6 @@ bool MgrMonitor::prepare_beacon(MonOpRequestRef op)
     pending_map.active_gid = m->get_gid();
     pending_map.active_name = m->get_name();
     pending_map.active_change = ceph_clock_now();
-    pending_map.active_mgr_features = m->get_mgr_features();
     pending_map.available_modules = m->get_available_modules();
     encode(m->get_metadata(), pending_metadata[m->get_name()]);
     pending_metadata_rm.erase(m->get_name());
@@ -570,8 +538,7 @@ bool MgrMonitor::prepare_beacon(MonOpRequestRef op)
       mon->clog->debug() << "Standby manager daemon " << m->get_name()
                          << " started";
       pending_map.standbys[m->get_gid()] = {m->get_gid(), m->get_name(),
-					    m->get_available_modules(),
-					    m->get_mgr_features()};
+					    m->get_available_modules()};
       encode(m->get_metadata(), pending_metadata[m->get_name()]);
       pending_metadata_rm.erase(m->get_name());
       updated = true;
@@ -604,7 +571,7 @@ void MgrMonitor::check_sub(Subscription *sub)
     if (sub->next <= map.get_epoch()) {
       dout(20) << "Sending map to subscriber " << sub->session->con
 	       << " " << sub->session->con->get_peer_addr() << dendl;
-      sub->session->con->send_message2(make_message<MMgrMap>(map));
+      sub->session->con->send_message(new MMgrMap(map));
       if (sub->onetime) {
         mon->session_map.remove_sub(sub);
       } else {
@@ -646,26 +613,27 @@ void MgrMonitor::send_digests()
   for (auto sub : *(mon->session_map.subs[type])) {
     dout(10) << __func__ << " sending digest to subscriber " << sub->session->con
 	     << " " << sub->session->con->get_peer_addr() << dendl;
-    auto mdigest = make_message<MMgrDigest>();
+    MMgrDigest *mdigest = new MMgrDigest;
 
     JSONFormatter f;
-    mon->healthmon()->get_health_status(true, &f, nullptr, nullptr, nullptr);
+    mon->get_health_status(true, &f, nullptr, nullptr, nullptr);
     f.flush(mdigest->health_json);
     f.reset();
 
-    mon->get_mon_status(&f);
+    std::ostringstream ss;
+    mon->get_mon_status(&f, ss);
     f.flush(mdigest->mon_status_json);
     f.reset();
 
-    sub->session->con->send_message2(mdigest);
+    sub->session->con->send_message(mdigest);
   }
 
 timer:
   digest_event = mon->timer.add_event_after(
     g_conf().get_val<int64_t>("mon_mgr_digest_period"),
-    new C_MonContext{mon, [this](int) {
+    new C_MonContext(mon, [this](int) {
       send_digests();
-  }});
+  }));
 }
 
 void MgrMonitor::cancel_timer()
@@ -678,21 +646,18 @@ void MgrMonitor::cancel_timer()
 
 void MgrMonitor::on_active()
 {
-  if (!mon->is_leader()) {
-    return;
+  if (mon->is_leader()) {
+    mon->clog->debug() << "mgrmap e" << map.epoch << ": " << map;
+
+    if (HAVE_FEATURE(mon->get_quorum_con_features(), SERVER_NAUTILUS) &&
+	pending_map.always_on_modules != always_on_modules) {
+      pending_map.always_on_modules = always_on_modules;
+      dout(4) << "always on modules changed, pending "
+	      << pending_map.get_always_on_modules()
+	      << " != wanted " << always_on_modules << dendl;
+      propose_pending();
+    }
   }
-  mon->clog->debug() << "mgrmap e" << map.epoch << ": " << map;
-  if (!HAVE_FEATURE(mon->get_quorum_con_features(), SERVER_NAUTILUS)) {
-    return;
-  }
-  if (pending_map.always_on_modules == always_on_modules) {
-    return;
-  }
-  dout(4) << "always on modules changed, pending "
-          << pending_map.always_on_modules << " != wanted "
-          << always_on_modules << dendl;
-  pending_map.always_on_modules = always_on_modules;
-  propose_pending();
 }
 
 void MgrMonitor::tick()
@@ -757,8 +722,7 @@ void MgrMonitor::tick()
   }
 
   if (pending_map.active_gid != 0
-      && last_beacon.at(pending_map.active_gid) < cutoff
-      && mon->osdmon()->is_writeable()) {
+      && last_beacon.at(pending_map.active_gid) < cutoff) {
     const std::string old_active_name = pending_map.active_name;
     drop_active();
     propose = true;
@@ -812,8 +776,6 @@ bool MgrMonitor::promote_standby()
     auto replacement_gid = pending_map.standbys.begin()->first;
     pending_map.active_gid = replacement_gid;
     pending_map.active_name = pending_map.standbys.at(replacement_gid).name;
-    pending_map.active_mgr_features =
-      pending_map.standbys.at(replacement_gid).mgr_features;
     pending_map.available = false;
     pending_map.active_addrs = entity_addrvec_t();
     pending_map.active_change = ceph_clock_now();
@@ -828,37 +790,18 @@ bool MgrMonitor::promote_standby()
 
 void MgrMonitor::drop_active()
 {
-  ceph_assert(mon->osdmon()->is_writeable());
-
   if (last_beacon.count(pending_map.active_gid) > 0) {
     last_beacon.erase(pending_map.active_gid);
   }
-
-  ceph_assert(pending_map.active_gid > 0);
-  auto until = ceph_clock_now();
-  until += g_conf().get_val<double>("mon_mgr_blacklist_interval");
-  dout(5) << "blacklisting previous mgr." << pending_map.active_name << "."
-          << pending_map.active_gid << " ("
-          << pending_map.active_addrs << ")" << dendl;
-  auto blacklist_epoch = mon->osdmon()->blacklist(pending_map.active_addrs, until);
-
-  /* blacklist RADOS clients in use by the mgr */
-  for (const auto& a : pending_map.clients) {
-    mon->osdmon()->blacklist(a, until);
-  }
-  request_proposal(mon->osdmon());
 
   pending_metadata_rm.insert(pending_map.active_name);
   pending_metadata.erase(pending_map.active_name);
   pending_map.active_name = "";
   pending_map.active_gid = 0;
   pending_map.active_change = ceph_clock_now();
-  pending_map.active_mgr_features = 0;
   pending_map.available = false;
   pending_map.active_addrs = entity_addrvec_t();
   pending_map.services.clear();
-  pending_map.clients.clear();
-  pending_map.last_failure_osd_epoch = blacklist_epoch;
 
   // So that when new active mgr subscribes to mgrdigest, it will
   // get an immediate response instead of waiting for next timer
@@ -879,7 +822,7 @@ void MgrMonitor::drop_standby(uint64_t gid, bool drop_meta)
 
 bool MgrMonitor::preprocess_command(MonOpRequestRef op)
 {
-  auto m = op->get_req<MMonCommand>();
+  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
   std::stringstream ss;
   bufferlist rdata;
 
@@ -1023,7 +966,7 @@ reply:
 
 bool MgrMonitor::prepare_command(MonOpRequestRef op)
 {
-  auto m = op->get_req<MMonCommand>();
+  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
 
   std::stringstream ss;
   bufferlist rdata;
@@ -1060,10 +1003,6 @@ bool MgrMonitor::prepare_command(MonOpRequestRef op)
     if (!err.empty()) {
       // Does not parse as a gid, treat it as a name
       if (pending_map.active_name == who) {
-        if (!mon->osdmon()->is_writeable()) {
-          mon->osdmon()->wait_for_writeable(op, new C_RetryMessage(this, op));
-          return false;
-        }
         drop_active();
         changed = true;
       } else {
@@ -1083,10 +1022,6 @@ bool MgrMonitor::prepare_command(MonOpRequestRef op)
       }
     } else {
       if (pending_map.active_gid == gid) {
-        if (!mon->osdmon()->is_writeable()) {
-          mon->osdmon()->wait_for_writeable(op, new C_RetryMessage(this, op));
-          return false;
-        }
         drop_active();
         changed = true;
       } else if (pending_map.standbys.count(gid) > 0) {

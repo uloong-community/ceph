@@ -18,8 +18,10 @@
 
 #include "msg/Message.h"
 
-class MDirUpdate : public SafeMessage {
+class MDirUpdate : public MessageInstance<MDirUpdate> {
 public:
+  friend factory;
+
   mds_rank_t get_source_mds() const { return from_mds; }
   dirfrag_t get_dirfrag() const { return dirfrag; }
   int get_dir_rep() const { return dir_rep; }
@@ -57,19 +59,19 @@ public:
 
 protected:
   ~MDirUpdate() {}
-  MDirUpdate() : SafeMessage(MSG_MDS_DIRUPDATE, HEAD_VERSION, COMPAT_VERSION) {}
+  MDirUpdate() : MessageInstance(MSG_MDS_DIRUPDATE) {}
   MDirUpdate(mds_rank_t f,
 	     dirfrag_t dirfrag,
              int dir_rep,
              const std::set<int32_t>& dir_rep_by,
              filepath& path,
              bool discover = false) :
-    SafeMessage(MSG_MDS_DIRUPDATE, HEAD_VERSION, COMPAT_VERSION), from_mds(f), dirfrag(dirfrag),
+    MessageInstance(MSG_MDS_DIRUPDATE), from_mds(f), dirfrag(dirfrag),
     dir_rep(dir_rep), dir_rep_by(dir_rep_by), path(path) {
     this->discover = discover ? 5 : 0;
   }
   MDirUpdate(const MDirUpdate& m)
-  : SafeMessage{MSG_MDS_DIRUPDATE},
+  : MessageInstance(MSG_MDS_DIRUPDATE),
     from_mds(m.from_mds),
     dirfrag(m.dirfrag),
     dir_rep(m.dir_rep),
@@ -86,12 +88,6 @@ protected:
   std::set<int32_t> dir_rep_by;
   filepath path;
   mutable int tried_discover = 0; // XXX HACK
-
-private:
-  static const int HEAD_VERSION = 1;
-  static const int COMPAT_VERSION = 1;
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

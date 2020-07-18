@@ -21,10 +21,10 @@ void populate_record_from_request(const req_state *s,
         rgw_pubsub_s3_record& record) { 
   record.eventTime = mtime;
   record.eventName = to_string(event_type);
-  record.userIdentity = s->user->get_id().id;    // user that triggered the change
+  record.userIdentity = s->user->user_id.id;    // user that triggered the change
   record.x_amz_request_id = s->req_id;          // request ID of the original change
   record.x_amz_id_2 = s->host_id;               // RGW on which the change was made
-  // configurationId is filled from notification configuration
+  // configurationId is filled from subscription configuration
   record.bucket_name = s->bucket_name;
   record.bucket_ownerIdentity = s->bucket_owner.get_id().id;
   record.bucket_arn = to_string(rgw::ARN(s->bucket));
@@ -40,9 +40,6 @@ void populate_record_from_request(const req_state *s,
   record.bucket_id = s->bucket.bucket_id;
   // pass meta data
   record.x_meta_map = s->info.x_meta_map;
-  // pass tags
-  record.tags = s->tagset.get_tags();
-  // opaque data will be filled from topic configuration
 }
 
 bool match(const rgw_pubsub_topic_filter& filter, const req_state* s, EventType event) {
@@ -55,9 +52,6 @@ bool match(const rgw_pubsub_topic_filter& filter, const req_state* s, EventType 
   if (!::match(filter.s3_filter.metadata_filter, s->info.x_meta_map)) {
     return false;
   }
-  if (!::match(filter.s3_filter.tag_filter, s->tagset.get_tags())) {
-    return false;
-  }
   return true;
 }
 
@@ -65,8 +59,8 @@ int publish(const req_state* s,
         const ceph::real_time& mtime, 
         const std::string& etag, 
         EventType event_type,
-        rgw::sal::RGWRadosStore* store) {
-    RGWUserPubSub ps_user(store, s->user->get_id());
+        RGWRados* store) {
+    RGWUserPubSub ps_user(store, s->user->user_id);
     RGWUserPubSub::Bucket ps_bucket(&ps_user, s->bucket);
     rgw_pubsub_bucket_topics bucket_topics;
     auto rc = ps_bucket.get_topics(&bucket_topics);
@@ -87,7 +81,6 @@ int publish(const req_state* s,
         }
         event_should_be_handled = true;
         record.configurationId = topic_filter.s3_id;
-        record.opaque_data = topic_cfg.opaque_data;
         ldout(s->cct, 20) << "notification: '" << topic_filter.s3_id << 
             "' on topic: '" << topic_cfg.dest.arn_topic << 
             "' and bucket: '" << s->bucket.name << 

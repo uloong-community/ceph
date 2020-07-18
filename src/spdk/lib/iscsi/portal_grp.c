@@ -44,57 +44,12 @@
 #include "iscsi/iscsi.h"
 #include "iscsi/conn.h"
 #include "iscsi/portal_grp.h"
+#include "iscsi/acceptor.h"
 
 #define PORTNUMSTRLEN 32
-#define ACCEPT_TIMEOUT_US 1000 /* 1ms */
-
-static int
-iscsi_portal_accept(void *arg)
-{
-	struct spdk_iscsi_portal	*portal = arg;
-	struct spdk_sock		*sock;
-	int				rc;
-	int				count = 0;
-
-	if (portal->sock == NULL) {
-		return -1;
-	}
-
-	while (1) {
-		sock = spdk_sock_accept(portal->sock);
-		if (sock != NULL) {
-			rc = spdk_iscsi_conn_construct(portal, sock);
-			if (rc < 0) {
-				spdk_sock_close(&sock);
-				SPDK_ERRLOG("spdk_iscsi_connection_construct() failed\n");
-				break;
-			}
-			count++;
-		} else {
-			if (errno != EAGAIN && errno != EWOULDBLOCK) {
-				SPDK_ERRLOG("accept error(%d): %s\n", errno, spdk_strerror(errno));
-			}
-			break;
-		}
-	}
-
-	return count;
-}
-
-static void
-iscsi_acceptor_start(struct spdk_iscsi_portal *p)
-{
-	p->acceptor_poller = spdk_poller_register(iscsi_portal_accept, p, ACCEPT_TIMEOUT_US);
-}
-
-static void
-iscsi_acceptor_stop(struct spdk_iscsi_portal *p)
-{
-	spdk_poller_unregister(&p->acceptor_poller);
-}
 
 static struct spdk_iscsi_portal *
-iscsi_portal_find_by_addr(const char *host, const char *port)
+spdk_iscsi_portal_find_by_addr(const char *host, const char *port)
 {
 	struct spdk_iscsi_portal *p;
 
@@ -178,7 +133,7 @@ spdk_iscsi_portal_create(const char *host, const char *port, const char *cpumask
 	p->acceptor_poller = NULL;
 
 	pthread_mutex_lock(&g_spdk_iscsi.mutex);
-	tmp = iscsi_portal_find_by_addr(host, port);
+	tmp = spdk_iscsi_portal_find_by_addr(host, port);
 	if (tmp != NULL) {
 		pthread_mutex_unlock(&g_spdk_iscsi.mutex);
 		SPDK_ERRLOG("portal (%s, %s) already exists\n", host, port);
@@ -218,7 +173,7 @@ spdk_iscsi_portal_destroy(struct spdk_iscsi_portal *p)
 }
 
 static int
-iscsi_portal_open(struct spdk_iscsi_portal *p)
+spdk_iscsi_portal_open(struct spdk_iscsi_portal *p)
 {
 	struct spdk_sock *sock;
 	int port;
@@ -245,25 +200,25 @@ iscsi_portal_open(struct spdk_iscsi_portal *p)
 	 * the requests will be queued by the nonzero backlog of the socket
 	 * or resend by TCP.
 	 */
-	iscsi_acceptor_start(p);
+	spdk_iscsi_acceptor_start(p);
 
 	return 0;
 }
 
 static void
-iscsi_portal_close(struct spdk_iscsi_portal *p)
+spdk_iscsi_portal_close(struct spdk_iscsi_portal *p)
 {
 	if (p->sock) {
 		SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "close portal (%s, %s)\n",
 			      p->host, p->port);
-		iscsi_acceptor_stop(p);
+		spdk_iscsi_acceptor_stop(p);
 		spdk_sock_close(&p->sock);
 	}
 }
 
 static int
-iscsi_parse_portal(const char *portalstring, struct spdk_iscsi_portal **ip,
-		   int dry_run)
+spdk_iscsi_parse_portal(const char *portalstring, struct spdk_iscsi_portal **ip,
+			int dry_run)
 {
 	char *host = NULL, *port = NULL, *cpumask = NULL;
 	int len, rc = -1;
@@ -438,7 +393,7 @@ spdk_iscsi_portal_grp_add_portal(struct spdk_iscsi_portal_grp *pg,
 }
 
 static int
-iscsi_parse_portal_grp(struct spdk_conf_section *sp)
+spdk_iscsi_parse_portal_grp(struct spdk_conf_section *sp)
 {
 	struct spdk_iscsi_portal_grp *pg;
 	struct spdk_iscsi_portal *p;
@@ -466,7 +421,7 @@ iscsi_parse_portal_grp(struct spdk_conf_section *sp)
 		if (label == NULL || portal == NULL) {
 			break;
 		}
-		rc = iscsi_parse_portal(portal, &p, 1);
+		rc = spdk_iscsi_parse_portal(portal, &p, 1);
 		if (rc < 0) {
 			SPDK_ERRLOG("parse portal error (%s)\n", portal);
 			return -1;
@@ -493,7 +448,7 @@ iscsi_parse_portal_grp(struct spdk_conf_section *sp)
 			goto error;
 		}
 
-		rc = iscsi_parse_portal(portal, &p, 0);
+		rc = spdk_iscsi_parse_portal(portal, &p, 0);
 		if (rc < 0) {
 			SPDK_ERRLOG("parse portal error (%s)\n", portal);
 			goto error;
@@ -555,7 +510,7 @@ spdk_iscsi_parse_portal_grps(void)
 			}
 
 			/* Build portal group from cfg section PortalGroup */
-			rc = iscsi_parse_portal_grp(sp);
+			rc = spdk_iscsi_parse_portal_grp(sp);
 			if (rc < 0) {
 				SPDK_ERRLOG("parse_portal_group() failed\n");
 				return -1;
@@ -590,7 +545,7 @@ spdk_iscsi_portal_grp_open(struct spdk_iscsi_portal_grp *pg)
 	int rc;
 
 	TAILQ_FOREACH(p, &pg->head, per_pg_tailq) {
-		rc = iscsi_portal_open(p);
+		rc = spdk_iscsi_portal_open(p);
 		if (rc < 0) {
 			return rc;
 		}
@@ -599,12 +554,12 @@ spdk_iscsi_portal_grp_open(struct spdk_iscsi_portal_grp *pg)
 }
 
 static void
-iscsi_portal_grp_close(struct spdk_iscsi_portal_grp *pg)
+spdk_iscsi_portal_grp_close(struct spdk_iscsi_portal_grp *pg)
 {
 	struct spdk_iscsi_portal *p;
 
 	TAILQ_FOREACH(p, &pg->head, per_pg_tailq) {
-		iscsi_portal_close(p);
+		spdk_iscsi_portal_close(p);
 	}
 }
 
@@ -616,7 +571,7 @@ spdk_iscsi_portal_grp_close_all(void)
 	SPDK_DEBUGLOG(SPDK_LOG_ISCSI, "spdk_iscsi_portal_grp_close_all\n");
 	pthread_mutex_lock(&g_spdk_iscsi.mutex);
 	TAILQ_FOREACH(pg, &g_spdk_iscsi.pg_head, tailq) {
-		iscsi_portal_grp_close(pg);
+		spdk_iscsi_portal_grp_close(pg);
 	}
 	pthread_mutex_unlock(&g_spdk_iscsi.mutex);
 }
@@ -641,7 +596,7 @@ spdk_iscsi_portal_grp_unregister(int tag)
 void
 spdk_iscsi_portal_grp_release(struct spdk_iscsi_portal_grp *pg)
 {
-	iscsi_portal_grp_close(pg);
+	spdk_iscsi_portal_grp_close(pg);
 	spdk_iscsi_portal_grp_destroy(pg);
 }
 
@@ -692,8 +647,8 @@ spdk_iscsi_portal_grps_config_text(FILE *fp)
 }
 
 static void
-iscsi_portal_grp_info_json(struct spdk_iscsi_portal_grp *pg,
-			   struct spdk_json_write_ctx *w)
+spdk_iscsi_portal_grp_info_json(struct spdk_iscsi_portal_grp *pg,
+				struct spdk_json_write_ctx *w)
 {
 	struct spdk_iscsi_portal *portal;
 
@@ -718,15 +673,15 @@ iscsi_portal_grp_info_json(struct spdk_iscsi_portal_grp *pg,
 }
 
 static void
-iscsi_portal_grp_config_json(struct spdk_iscsi_portal_grp *pg,
-			     struct spdk_json_write_ctx *w)
+spdk_iscsi_portal_grp_config_json(struct spdk_iscsi_portal_grp *pg,
+				  struct spdk_json_write_ctx *w)
 {
 	spdk_json_write_object_begin(w);
 
 	spdk_json_write_named_string(w, "method", "add_portal_group");
 
 	spdk_json_write_name(w, "params");
-	iscsi_portal_grp_info_json(pg, w);
+	spdk_iscsi_portal_grp_info_json(pg, w);
 
 	spdk_json_write_object_end(w);
 }
@@ -737,7 +692,7 @@ spdk_iscsi_portal_grps_info_json(struct spdk_json_write_ctx *w)
 	struct spdk_iscsi_portal_grp *pg;
 
 	TAILQ_FOREACH(pg, &g_spdk_iscsi.pg_head, tailq) {
-		iscsi_portal_grp_info_json(pg, w);
+		spdk_iscsi_portal_grp_info_json(pg, w);
 	}
 }
 
@@ -747,6 +702,6 @@ spdk_iscsi_portal_grps_config_json(struct spdk_json_write_ctx *w)
 	struct spdk_iscsi_portal_grp *pg;
 
 	TAILQ_FOREACH(pg, &g_spdk_iscsi.pg_head, tailq) {
-		iscsi_portal_grp_config_json(pg, w);
+		spdk_iscsi_portal_grp_config_json(pg, w);
 	}
 }

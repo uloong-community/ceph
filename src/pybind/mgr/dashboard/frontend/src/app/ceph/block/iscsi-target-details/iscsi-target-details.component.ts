@@ -5,7 +5,6 @@ import * as _ from 'lodash';
 import { NodeEvent, TreeModel } from 'ng2-tree';
 
 import { TableComponent } from '../../../shared/datatable/table/table.component';
-import { Icons } from '../../../shared/enum/icons.enum';
 import { CdTableColumn } from '../../../shared/models/cd-table-column';
 import { CdTableSelection } from '../../../shared/models/cd-table-selection';
 import { BooleanTextPipe } from '../../../shared/pipes/boolean-text.pipe';
@@ -24,11 +23,11 @@ export class IscsiTargetDetailsComponent implements OnChanges, OnInit {
   @Input()
   cephIscsiConfigVersion: number;
 
-  @ViewChild('highlightTpl', { static: true })
+  @ViewChild('highlightTpl')
   highlightTpl: TemplateRef<any>;
 
   private detailTable: TableComponent;
-  @ViewChild('detailTable', { static: false })
+  @ViewChild('detailTable')
   set content(content: TableComponent) {
     this.detailTable = content;
     if (content) {
@@ -90,28 +89,25 @@ export class IscsiTargetDetailsComponent implements OnChanges, OnInit {
     this.metadata = { root: target_meta };
     const cssClasses = {
       target: {
-        expanded: _.join(
-          this.selectedItem.cdExecuting
-            ? [Icons.large, Icons.spinner, Icons.spin]
-            : [Icons.large, Icons.bullseye],
-          ' '
-        )
+        expanded: this.selectedItem.cdExecuting
+          ? 'fa fa-fw fa-spinner fa-spin fa-lg'
+          : 'fa fa-fw fa-bullseye fa-lg'
       },
       initiators: {
-        expanded: _.join([Icons.large, Icons.user], ' '),
-        leaf: _.join([Icons.user], ' ')
+        expanded: 'fa fa-fw fa-user fa-lg',
+        leaf: 'fa fa-fw fa-user'
       },
       groups: {
-        expanded: _.join([Icons.large, Icons.user], ' '),
-        leaf: _.join([Icons.user], ' ')
+        expanded: 'fa fa-fw fa-users fa-lg',
+        leaf: 'fa fa-fw fa-users'
       },
       disks: {
-        expanded: _.join([Icons.large, Icons.disk], ' '),
-        leaf: _.join([Icons.disk], ' ')
+        expanded: 'fa fa-fw fa-hdd-o fa-lg',
+        leaf: 'fa fa-fw fa-hdd-o'
       },
       portals: {
-        expanded: _.join([Icons.large, Icons.server], ' '),
-        leaf: _.join([Icons.large, Icons.server], ' ')
+        expanded: 'fa fa-fw fa-server fa-lg',
+        leaf: 'fa fa-fw fa-server fa-lg'
       }
     };
 

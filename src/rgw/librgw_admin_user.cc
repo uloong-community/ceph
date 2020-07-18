@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 /*
  * create rgw admin user
@@ -89,31 +89,33 @@ namespace rgw {
 		      CEPH_ENTITY_TYPE_CLIENT,
 		      CODE_ENVIRONMENT_UTILITY, 0);
 
-    ceph::mutex mutex = ceph::make_mutex("main");
+    Mutex mutex("main");
     SafeTimer init_timer(g_ceph_context, mutex);
     init_timer.init();
-    mutex.lock();
+    mutex.Lock();
     init_timer.add_event_after(g_conf()->rgw_init_timeout, new C_InitTimeout);
-    mutex.unlock();
+    mutex.Unlock();
 
     common_init_finish(g_ceph_context);
 
     store = RGWStoreManager::get_storage(g_ceph_context, false, false, false, false, false);
 
     if (!store) {
-      mutex.lock();
+      mutex.Lock();
       init_timer.cancel_all_events();
       init_timer.shutdown();
-      mutex.unlock();
+      mutex.Unlock();
 
       derr << "Couldn't init storage provider (RADOS)" << dendl;
       return -EIO;
     }
 
-    mutex.lock();
+    mutex.Lock();
     init_timer.cancel_all_events();
     init_timer.shutdown();
-    mutex.unlock();
+    mutex.Unlock();
+
+    rgw_user_init(store);
 
     init_async_signal_handler();
     register_async_signal_handler(SIGUSR1, handle_sigterm);

@@ -6,18 +6,20 @@ import collections
 import importlib
 import inspect
 import json
-import logging
 import os
 import pkgutil
 import re
 import sys
 
-import six
-from six.moves.urllib.parse import unquote
+if sys.version_info >= (3, 0):
+    from urllib.parse import unquote  # pylint: disable=no-name-in-module,import-error
+else:
+    from urllib import unquote  # pylint: disable=no-name-in-module
 
 # pylint: disable=wrong-import-position
 import cherrypy
 
+from .. import logger
 from ..security import Scope, Permission
 from ..tools import wraps, getargspec, TaskManager, get_request_body_params
 from ..exceptions import ScopeNotValid, PermissionNotValid
@@ -25,17 +27,17 @@ from ..services.auth import AuthManager, JwtManager
 from ..plugins import PLUGIN_MANAGER
 
 
-def EndpointDoc(description="", group="", parameters=None, responses=None):  # noqa: N802
+def EndpointDoc(description="", group="", parameters=None, responses=None):
     if not isinstance(description, str):
         raise Exception("%s has been called with a description that is not a string: %s"
                         % (EndpointDoc.__name__, description))
-    if not isinstance(group, str):
+    elif not isinstance(group, str):
         raise Exception("%s has been called with a groupname that is not a string: %s"
                         % (EndpointDoc.__name__, group))
-    if parameters and not isinstance(parameters, dict):
+    elif parameters and not isinstance(parameters, dict):
         raise Exception("%s has been called with parameters that is not a dict: %s"
                         % (EndpointDoc.__name__, parameters))
-    if responses and not isinstance(responses, dict):
+    elif responses and not isinstance(responses, dict):
         raise Exception("%s has been called with responses that is not a dict: %s"
                         % (EndpointDoc.__name__, responses))
 
@@ -133,6 +135,8 @@ class ControllerDoc(object):
 class Controller(object):
     def __init__(self, path, base_url=None, security_scope=None, secure=True):
         if security_scope and not Scope.valid_scope(security_scope):
+            logger.debug("Invalid security scope name: %s\n Possible values: "
+                         "%s", security_scope, Scope.all_scopes())
             raise ScopeNotValid(security_scope)
         self.path = path
         self.base_url = base_url
@@ -184,7 +188,7 @@ class UiApiController(Controller):
                                               secure=secure)
 
 
-def Endpoint(method=None, path=None, path_params=None, query_params=None,  # noqa: N802
+def Endpoint(method=None, path=None, path_params=None, query_params=None,
              json_response=True, proxy=False, xml=False):
 
     if method is None:
@@ -242,7 +246,7 @@ def Endpoint(method=None, path=None, path_params=None, query_params=None,  # noq
     return _wrapper
 
 
-def Proxy(path=None):  # noqa: N802
+def Proxy(path=None):
     if path is None:
         path = ""
     elif path == "/":
@@ -252,20 +256,19 @@ def Proxy(path=None):  # noqa: N802
 
 
 def load_controllers():
-    logger = logging.getLogger('controller.load')
     # setting sys.path properly when not running under the mgr
     controllers_dir = os.path.dirname(os.path.realpath(__file__))
     dashboard_dir = os.path.dirname(controllers_dir)
     mgr_dir = os.path.dirname(dashboard_dir)
-    logger.debug("controllers_dir=%s", controllers_dir)
-    logger.debug("dashboard_dir=%s", dashboard_dir)
-    logger.debug("mgr_dir=%s", mgr_dir)
+    logger.debug("LC: controllers_dir=%s", controllers_dir)
+    logger.debug("LC: dashboard_dir=%s", dashboard_dir)
+    logger.debug("LC: mgr_dir=%s", mgr_dir)
     if mgr_dir not in sys.path:
         sys.path.append(mgr_dir)
 
     controllers = []
     mods = [mod for _, mod, _ in pkgutil.iter_modules([controllers_dir])]
-    logger.debug("mods=%s", mods)
+    logger.debug("LC: mods=%s", mods)
     for mod_name in mods:
         mod = importlib.import_module('.controllers.{}'.format(mod_name),
                                       package='dashboard')
@@ -319,7 +322,6 @@ def generate_controller_routes(endpoint, mapper, base_url):
 
     url = "{}{}".format(base_url, endp_url)
 
-    logger = logging.getLogger('controller')
     logger.debug("Mapped [%s] to %s:%s restricted to %s",
                  url, ctrl_class.__name__, endpoint.action,
                  endpoint.method)
@@ -357,7 +359,6 @@ def generate_routes(url_prefix):
         parent_urls.add(generate_controller_routes(endpoint, mapper,
                                                    "{}".format(url_prefix)))
 
-    logger = logging.getLogger('controller')
     logger.debug("list of parent paths: %s", parent_urls)
     return mapper, parent_urls
 
@@ -587,10 +588,8 @@ class BaseController(object):
                                                  self.action)
 
     def __init__(self):
-        logger = logging.getLogger('controller')
         logger.info('Initializing controller: %s -> %s',
                     self.__class__.__name__, self._cp_path_)
-        super(BaseController, self).__init__()
 
     def _has_permissions(self, permissions, scope=None):
         if not self._cp_config['tools.authenticate.on']:
@@ -650,7 +649,9 @@ class BaseController(object):
         @wraps(func)
         def inner(*args, **kwargs):
             for key, value in kwargs.items():
-                if isinstance(value, six.text_type):
+                # pylint: disable=undefined-variable
+                if (sys.version_info < (3, 0) and isinstance(value, unicode)) \
+                        or isinstance(value, str):
                     kwargs[key] = unquote(value)
 
             # Process method arguments.
@@ -855,7 +856,7 @@ class RESTController(BaseController):
         return wrapper
 
     @staticmethod
-    def Resource(method=None, path=None, status=None, query_params=None):  # noqa: N802
+    def Resource(method=None, path=None, status=None, query_params=None):
         if not method:
             method = 'GET'
 
@@ -873,7 +874,7 @@ class RESTController(BaseController):
         return _wrapper
 
     @staticmethod
-    def Collection(method=None, path=None, status=None, query_params=None):  # noqa: N802
+    def Collection(method=None, path=None, status=None, query_params=None):
         if not method:
             method = 'GET'
 
@@ -899,7 +900,6 @@ def _set_func_permissions(func, permissions):
 
     for perm in permissions:
         if not Permission.valid_permission(perm):
-            logger = logging.getLogger('controller.set_func_perms')
             logger.debug("Invalid security permission: %s\n "
                          "Possible values: %s", perm,
                          Permission.all_permissions())
@@ -912,33 +912,21 @@ def _set_func_permissions(func, permissions):
         func._security_permissions = list(set(permissions))
 
 
-def ReadPermission(func):  # noqa: N802
-    """
-    :raises PermissionNotValid: If the permission is missing.
-    """
+def ReadPermission(func):
     _set_func_permissions(func, Permission.READ)
     return func
 
 
-def CreatePermission(func):  # noqa: N802
-    """
-    :raises PermissionNotValid: If the permission is missing.
-    """
+def CreatePermission(func):
     _set_func_permissions(func, Permission.CREATE)
     return func
 
 
-def DeletePermission(func):  # noqa: N802
-    """
-    :raises PermissionNotValid: If the permission is missing.
-    """
+def DeletePermission(func):
     _set_func_permissions(func, Permission.DELETE)
     return func
 
 
-def UpdatePermission(func):  # noqa: N802
-    """
-    :raises PermissionNotValid: If the permission is missing.
-    """
+def UpdatePermission(func):
     _set_func_permissions(func, Permission.UPDATE)
     return func

@@ -18,8 +18,8 @@
 
 #include "common/CommandTable.h"
 #include "common/Finisher.h"
+#include "common/Mutex.h"
 #include "common/Timer.h"
-#include "common/ceph_mutex.h"
 #include "common/cmdparse.h"
 #include "common/compiler_extensions.h"
 #include "include/cephfs/ceph_statx.h"
@@ -265,10 +265,8 @@ public:
   class CommandHook : public AdminSocketHook {
   public:
     explicit CommandHook(Client *client);
-    int call(std::string_view command, const cmdmap_t& cmdmap,
-	     Formatter *f,
-	     std::ostream& errss,
-	     bufferlist& out) override;
+    bool call(std::string_view command, const cmdmap_t& cmdmap,
+              std::string_view format, bufferlist& out) override;
   private:
     Client *m_client;
   };
@@ -613,8 +611,8 @@ public:
   int ll_delegation(Fh *fh, unsigned cmd, ceph_deleg_cb_t cb, void *priv);
 
   entity_name_t get_myname() { return messenger->get_myname(); }
-  void wait_on_list(std::list<ceph::condition_variable*>& ls);
-  void signal_cond_list(std::list<ceph::condition_variable*>& ls);
+  void wait_on_list(list<Cond*>& ls);
+  void signal_cond_list(list<Cond*>& ls);
 
   void set_filer_flags(int flags);
   void clear_filer_flags(int flags);
@@ -803,8 +801,7 @@ protected:
   void put_request(MetaRequest *request);
   void unregister_request(MetaRequest *request);
 
-  int verify_reply_trace(int r, MetaSession *session, MetaRequest *request,
-			 const MConstRef<MClientReply>& reply,
+  int verify_reply_trace(int r, MetaRequest *request, const MConstRef<MClientReply>& reply,
 			 InodeRef *ptarget, bool *pcreated,
 			 const UserPerm& perms);
   void encode_cap_releases(MetaRequest *request, mds_rank_t mds);
@@ -929,6 +926,7 @@ protected:
   bool ms_handle_reset(Connection *con) override;
   void ms_handle_remote_reset(Connection *con) override;
   bool ms_handle_refused(Connection *con) override;
+  bool ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer) override;
 
   int authenticate();
 
@@ -963,8 +961,7 @@ protected:
 
   // global client lock
   //  - protects Client and buffer cache both!
-  ceph::mutex client_lock = ceph::make_mutex("Client::client_lock");
-;
+  Mutex                  client_lock;
 
   std::map<snapid_t, int> ll_snap_ref;
 
@@ -1003,7 +1000,7 @@ private:
   struct VXattr {
 	  const string name;
 	  size_t (Client::*getxattr_cb)(Inode *in, char *val, size_t size);
-	  bool readonly;
+	  bool readonly, hidden;
 	  bool (Client::*exists_cb)(Inode *in);
 	  unsigned int flags;
   };
@@ -1226,10 +1223,10 @@ private:
 
   // mds sessions
   map<mds_rank_t, MetaSession> mds_sessions;  // mds -> push seq
-  std::list<ceph::condition_variable*> waiting_for_mdsmap;
+  list<Cond*> waiting_for_mdsmap;
 
   // FSMap, for when using mds_command
-  std::list<ceph::condition_variable*> waiting_for_fsmap;
+  list<Cond*> waiting_for_fsmap;
   std::unique_ptr<FSMap> fsmap;
   std::unique_ptr<FSMapUser> fsmap_user;
 
@@ -1286,15 +1283,15 @@ private:
   // trace generation
   ofstream traceout;
 
-  ceph::condition_variable mount_cond, sync_cond;
+  Cond mount_cond, sync_cond;
 
   std::map<std::pair<int64_t,std::string>, int> pool_perms;
-  std::list<ceph::condition_variable*> waiting_for_pool_perm;
+  list<Cond*> waiting_for_pool_perm;
 
   uint64_t retries_on_invalidate = 0;
 
   // state reclaim
-  std::list<ceph::condition_variable*> waiting_for_reclaim;
+  list<Cond*> waiting_for_reclaim;
   int reclaim_errno = 0;
   epoch_t reclaim_osd_epoch = 0;
   entity_addrvec_t reclaim_target_addrs;

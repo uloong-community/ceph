@@ -12,13 +12,10 @@
  *
  */
 
+#include "common/ceph_context.h"
 #include "global/global_context.h"
 
 #include <string.h>
-#include "common/ceph_context.h"
-#ifdef WITH_SEASTAR
-#include "crimson/common/config_proxy.h"
-#endif
 
 
 /*
@@ -27,7 +24,7 @@
 CephContext *g_ceph_context = NULL;
 ConfigProxy& g_conf() {
 #ifdef WITH_SEASTAR
-  return crimson::common::local_conf();
+  return ceph::common::local_conf();
 #else
   return g_ceph_context->_conf;
 #endif
@@ -60,12 +57,10 @@ int note_io_error_event(
 {
   g_eio = true;
   if (devname) {
-    strncpy(g_eio_devname, devname, sizeof(g_eio_devname) - 1);
-    g_eio_devname[sizeof(g_eio_devname) - 1] = '\0';
+    strncpy(g_eio_devname, devname, sizeof(g_eio_devname));
   }
   if (path) {
-    strncpy(g_eio_path, path, sizeof(g_eio_path) - 1);
-    g_eio_path[sizeof(g_eio_path) - 1] = '\0';
+    strncpy(g_eio_path, path, sizeof(g_eio_path));
   }
   g_eio_error = error;
   g_eio_iotype = iotype;

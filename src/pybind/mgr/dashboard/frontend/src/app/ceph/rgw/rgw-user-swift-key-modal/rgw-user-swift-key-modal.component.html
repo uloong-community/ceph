@@ -1,23 +1,23 @@
 <div class="modal-header">
   <h4 i18n="form title|Example: Create Pool@@formTitle"
-      class="modal-title float-left">{{ action | titlecase }} {{ resource | upperFirst }}</h4>
-
+      class="modal-title pull-left">{{ action | titlecase }} {{ resource | upperFirst }}</h4>
   <button type="button"
-          class="close float-right"
+          class="close pull-right"
           aria-label="Close"
           (click)="bsModalRef.hide()">
     <span aria-hidden="true">&times;</span>
   </button>
 </div>
 <div class="modal-body">
-  <form novalidate>
+  <form class="form-horizontal"
+        novalidate>
 
     <!-- Username -->
-    <div class="form-group row">
-      <label class="cd-col-form-label"
+    <div class="form-group">
+      <label class="control-label col-sm-3"
              for="user"
              i18n>Username</label>
-      <div class="cd-col-form-inpu">
+      <div class="col-sm-9">
         <input id="user"
                name="user"
                class="form-control"
@@ -28,11 +28,11 @@
     </div>
 
     <!-- Secret key -->
-    <div class="form-group row">
-      <label class="cd-col-form-label"
+    <div class="form-group">
+      <label class="control-label col-sm-3"
              for="secret_key"
              i18n>Secret key</label>
-      <div class="cd-col-form-inpu">
+      <div class="col-sm-9">
         <div class="input-group">
           <input id="secret_key"
                  name="secret_key"
@@ -40,13 +40,13 @@
                  type="password"
                  [(ngModel)]="secret_key"
                  [readonly]="true">
-          <span class="input-group-append">
+          <span class="input-group-btn">
             <button type="button"
-                    class="btn btn-light"
+                    class="btn btn-default"
                     cdPasswordButton="secret_key">
             </button>
             <button type="button"
-                    class="btn btn-light"
+                    class="btn btn-default"
                     cdCopy2ClipboardButton="secret_key">
             </button>
           </span>

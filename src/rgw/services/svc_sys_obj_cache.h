@@ -1,7 +1,7 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
 
-#pragma once
+#ifndef CEPH_RGW_SERVICES_SYS_OBJ_CACHE_H
+#define CEPH_RGW_SERVICES_SYS_OBJ_CACHE_H
+
 
 #include "rgw/rgw_service.h"
 #include "rgw/rgw_cache.h"
@@ -11,13 +11,11 @@
 class RGWSI_Notify;
 
 class RGWSI_SysObj_Cache_CB;
-class RGWSI_SysObj_Cache_ASocketHook;
 
 class RGWSI_SysObj_Cache : public RGWSI_SysObj_Core
 {
   friend class RGWSI_SysObj_Cache_CB;
   friend class RGWServices_Def;
-  friend class ASocketHandler;
 
   RGWSI_Notify *notify_svc{nullptr};
   ObjectCache cache;
@@ -34,37 +32,31 @@ protected:
   }
 
   int do_start() override;
-  void shutdown() override;
 
   int raw_stat(const rgw_raw_obj& obj, uint64_t *psize, real_time *pmtime, uint64_t *epoch,
                map<string, bufferlist> *attrs, bufferlist *first_chunk,
-               RGWObjVersionTracker *objv_tracker,
-               optional_yield y) override;
+               RGWObjVersionTracker *objv_tracker) override;
 
   int read(RGWSysObjectCtxBase& obj_ctx,
-           RGWSI_SysObj_Obj_GetObjState& read_state,
+           GetObjState& read_state,
            RGWObjVersionTracker *objv_tracker,
            const rgw_raw_obj& obj,
            bufferlist *bl, off_t ofs, off_t end,
            map<string, bufferlist> *attrs,
 	   bool raw_attrs,
            rgw_cache_entry_info *cache_info,
-           boost::optional<obj_version>,
-           optional_yield y) override;
+           boost::optional<obj_version>) override;
 
-  int get_attr(const rgw_raw_obj& obj, const char *name, bufferlist *dest,
-               optional_yield y) override;
+  int get_attr(const rgw_raw_obj& obj, const char *name, bufferlist *dest) override;
 
   int set_attrs(const rgw_raw_obj& obj, 
                 map<string, bufferlist>& attrs,
                 map<string, bufferlist> *rmattrs,
-                RGWObjVersionTracker *objv_tracker,
-                optional_yield y);
+                RGWObjVersionTracker *objv_tracker);
 
   int remove(RGWSysObjectCtxBase& obj_ctx,
              RGWObjVersionTracker *objv_tracker,
-             const rgw_raw_obj& obj,
-             optional_yield y) override;
+             const rgw_raw_obj& obj) override;
 
   int write(const rgw_raw_obj& obj,
             real_time *pmtime,
@@ -72,18 +64,14 @@ protected:
             bool exclusive,
             const bufferlist& data,
             RGWObjVersionTracker *objv_tracker,
-            real_time set_mtime,
-            optional_yield y) override;
+            real_time set_mtime) override;
 
   int write_data(const rgw_raw_obj& obj,
                  const bufferlist& bl,
                  bool exclusive,
-                 RGWObjVersionTracker *objv_tracker,
-                 optional_yield y);
+                 RGWObjVersionTracker *objv_tracker);
 
-  int distribute_cache(const string& normal_name, const rgw_raw_obj& obj,
-                       ObjectCacheInfo& obj_info, int op,
-                       optional_yield y);
+  int distribute_cache(const string& normal_name, const rgw_raw_obj& obj, ObjectCacheInfo& obj_info, int op);
 
   int watch_cb(uint64_t notify_id,
                uint64_t cookie,
@@ -93,7 +81,7 @@ protected:
   void set_enabled(bool status);
 
 public:
-  RGWSI_SysObj_Cache(CephContext *cct) : RGWSI_SysObj_Core(cct), asocket(this) {
+  RGWSI_SysObj_Cache(CephContext *cct) : RGWSI_SysObj_Core(cct) {
     cache.set_ctx(cct);
   }
 
@@ -102,37 +90,10 @@ public:
   void register_chained_cache(RGWChainedCache *cc);
   void unregister_chained_cache(RGWChainedCache *cc);
 
-  class ASocketHandler {
-    RGWSI_SysObj_Cache *svc;
-
-    std::unique_ptr<RGWSI_SysObj_Cache_ASocketHook> hook;
-
-  public:
-    ASocketHandler(RGWSI_SysObj_Cache *_svc);
-    ~ASocketHandler();
-
-    int start();
-    void shutdown();
-
-    // `call_list` must iterate over all cache entries and call
-    // `cache_list_dump_helper` with the supplied Formatter on any that
-    // include `filter` as a substring.
-    //
-    void call_list(const std::optional<std::string>& filter, Formatter* f);
-
-    // `call_inspect` must look up the requested target and, if found,
-    // dump it to the supplied Formatter and return true. If not found,
-    // it must return false.
-    //
-    int call_inspect(const std::string& target, Formatter* f);
-
-    // `call_erase` must erase the requested target and return true. If
-    // the requested target does not exist, it should return false.
-    int call_erase(const std::string& target);
-
-    // `call_zap` must erase the cache.
-    int call_zap();
-  } asocket;
+  void call_list(const std::optional<std::string>& filter, Formatter* f);
+  int call_inspect(const std::string& target, Formatter* f);
+  int call_erase(const std::string& target);
+  int call_zap();
 };
 
 template <class T>
@@ -167,7 +128,7 @@ public:
   }
 
   boost::optional<T> find(const string& key) {
-    std::shared_lock rl{lock};
+    RWLock::RLocker rl(lock);
     auto iter = entries.find(key);
     if (iter == entries.end()) {
       return boost::none;
@@ -194,7 +155,7 @@ public:
 
   void chain_cb(const string& key, void *data) override {
     T *entry = static_cast<T *>(data);
-    std::unique_lock wl{lock};
+    RWLock::WLocker wl(lock);
     entries[key].first = *entry;
     if (expiry.count() > 0) {
       entries[key].second = ceph::coarse_mono_clock::now();
@@ -202,12 +163,14 @@ public:
   }
 
   void invalidate(const string& key) override {
-    std::unique_lock wl{lock};
+    RWLock::WLocker wl(lock);
     entries.erase(key);
   }
 
   void invalidate_all() override {
-    std::unique_lock wl{lock};
+    RWLock::WLocker wl(lock);
     entries.clear();
   }
 }; /* RGWChainedCacheImpl */
+
+#endif

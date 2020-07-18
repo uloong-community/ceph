@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 
 range="$1"
 TMP=/tmp/credits

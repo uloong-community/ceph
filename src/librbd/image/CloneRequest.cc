@@ -191,13 +191,13 @@ void CloneRequest<I>::validate_parent() {
     return;
   }
 
-  m_parent_image_ctx->image_lock.lock_shared();
+  m_parent_image_ctx->snap_lock.get_read();
   uint64_t p_features = m_parent_image_ctx->features;
   m_size = m_parent_image_ctx->get_image_size(m_parent_image_ctx->snap_id);
 
   bool snap_protected;
   int r = m_parent_image_ctx->is_snap_protected(m_parent_image_ctx->snap_id, &snap_protected);
-  m_parent_image_ctx->image_lock.unlock_shared();
+  m_parent_image_ctx->snap_lock.put_read();
 
   if ((p_features & RBD_FEATURE_LAYERING) != RBD_FEATURE_LAYERING) {
     lderr(m_cct) << "parent image must support layering" << dendl;
@@ -278,7 +278,7 @@ void CloneRequest<I>::create_child() {
   Context *ctx = create_context_callback<
     klass, &klass::handle_create_child>(this);
 
-  std::shared_lock image_locker{m_parent_image_ctx->image_lock};
+  RWLock::RLocker snap_locker(m_parent_image_ctx->snap_lock);
   CreateRequest<I> *req = CreateRequest<I>::create(
     m_config, m_ioctx, m_name, m_id, m_size, m_opts,
     m_non_primary_global_image_id, m_primary_mirror_uuid, true,
@@ -526,11 +526,9 @@ void CloneRequest<I>::enable_mirror() {
   Context *ctx = create_context_callback<
     klass, &klass::handle_enable_mirror>(this);
 
-  // TODO: in future rbd-mirror will want to enable mirroring
-  // not only in journal mode.
   mirror::EnableRequest<I> *req = mirror::EnableRequest<I>::create(
-    m_imctx->md_ctx, m_id, RBD_MIRROR_IMAGE_MODE_JOURNAL,
-    m_non_primary_global_image_id, m_imctx->op_work_queue, ctx);
+    m_imctx->md_ctx, m_id, m_non_primary_global_image_id,
+    m_imctx->op_work_queue, ctx);
   req->send();
 }
 

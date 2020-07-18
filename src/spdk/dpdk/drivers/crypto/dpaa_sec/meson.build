@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright 2018 NXP
 
-if not is_linux
+if host_machine.system() != 'linux'
         build = false
 endif
 

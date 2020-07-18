@@ -17,15 +17,20 @@ namespace librbd {
 class LibrbdAdminSocketCommand {
 public:
   virtual ~LibrbdAdminSocketCommand() {}
-  virtual int call(Formatter *f) = 0;
+  virtual bool call(stringstream *ss) = 0;
 };
 
 class FlushCacheCommand : public LibrbdAdminSocketCommand {
 public:
   explicit FlushCacheCommand(ImageCtx *ictx) : ictx(ictx) {}
 
-  int call(Formatter *f) override {
-    return ictx->io_work_queue->flush();
+  bool call(stringstream *ss) override {
+    int r = ictx->io_work_queue->flush();
+    if (r < 0) {
+      *ss << "flush: " << cpp_strerror(r);
+      return false;
+    }
+    return true;
   }
 
 private:
@@ -36,8 +41,13 @@ struct InvalidateCacheCommand : public LibrbdAdminSocketCommand {
 public:
   explicit InvalidateCacheCommand(ImageCtx *ictx) : ictx(ictx) {}
 
-  int call(Formatter *f) override {
-    return invalidate_cache(ictx);
+  bool call(stringstream *ss) override {
+    int r = invalidate_cache(ictx);
+    if (r < 0) {
+      *ss << "invalidate_cache: " << cpp_strerror(r);
+      return false;
+    }
+    return true;
   }
 
 private:
@@ -54,7 +64,7 @@ LibrbdAdminSocketHook::LibrbdAdminSocketHook(ImageCtx *ictx) :
   imagename = ictx->md_ctx.get_pool_name() + "/" + ictx->name;
   command = "rbd cache flush " + imagename;
 
-  r = admin_socket->register_command(command, this,
+  r = admin_socket->register_command(command, command, this,
 				     "flush rbd image " + imagename +
 				     " cache");
   if (r == 0) {
@@ -62,7 +72,7 @@ LibrbdAdminSocketHook::LibrbdAdminSocketHook(ImageCtx *ictx) :
   }
 
   command = "rbd cache invalidate " + imagename;
-  r = admin_socket->register_command(command, this,
+  r = admin_socket->register_command(command, command, this,
 				     "invalidate rbd image " + imagename + 
 				     " cache");
   if (r == 0) {
@@ -71,21 +81,23 @@ LibrbdAdminSocketHook::LibrbdAdminSocketHook(ImageCtx *ictx) :
 }
 
 LibrbdAdminSocketHook::~LibrbdAdminSocketHook() {
-  (void)admin_socket->unregister_commands(this);
   for (Commands::const_iterator i = commands.begin(); i != commands.end();
        ++i) {
+    (void)admin_socket->unregister_command(i->first);
     delete i->second;
   }
 }
 
-int LibrbdAdminSocketHook::call(std::string_view command,
-				const cmdmap_t& cmdmap,
-				Formatter *f,
-				std::ostream& errss,
-				bufferlist& out) {
+bool LibrbdAdminSocketHook::call(std::string_view command,
+				 const cmdmap_t& cmdmap,
+				 std::string_view format,
+				 bufferlist& out) {
   Commands::const_iterator i = commands.find(command);
   ceph_assert(i != commands.end());
-  return i->second->call(f);
+  stringstream ss;
+  bool r = i->second->call(&ss);
+  out.append(ss);
+  return r;
 }
 
 } // namespace librbd

@@ -1,4 +1,4 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient } from '@angular/common/http';
 import { Injectable } from '@angular/core';
 
 import { Observable, of as observableOf } from 'rxjs';
@@ -17,22 +17,16 @@ export class RoleService {
     return this.http.get('api/role');
   }
 
-  delete(name: string) {
-    return this.http.delete(`api/role/${name}`);
+  delete(role: string) {
+    return this.http.delete(`api/role/${role}`);
   }
 
-  get(name: string) {
+  get(name) {
     return this.http.get(`api/role/${name}`);
   }
 
   create(role: RoleFormModel) {
     return this.http.post(`api/role`, role);
-  }
-
-  clone(name: string, newName: string) {
-    let params = new HttpParams();
-    params = params.append('new_name', newName);
-    return this.http.post(`api/role/${name}/clone`, null, { params });
   }
 
   update(role: RoleFormModel) {

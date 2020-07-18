@@ -37,7 +37,6 @@ public:
 
   uint32_t module_type;
   EntityName name;
-  bool no_config_file = false;
 };
 
 /////////////////////// Functions ///////////////////////

@@ -24,7 +24,7 @@
 void MDSContext::complete(int r) {
   MDSRank *mds = get_mds();
   ceph_assert(mds != nullptr);
-  ceph_assert(ceph_mutex_is_locked_by_me(mds->mds_lock));
+  ceph_assert(mds->mds_lock.is_locked_by_me());
   dout(10) << "MDSContext::complete: " << typeid(*this).name() << dendl;
   return Context::complete(r);
 }

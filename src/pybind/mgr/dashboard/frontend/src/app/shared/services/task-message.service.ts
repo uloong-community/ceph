@@ -4,7 +4,6 @@ import { I18n } from '@ngx-translate/i18n-polyfill';
 
 import { Components } from '../enum/components.enum';
 import { FinishedTask } from '../models/finished-task';
-import { ImageSpec } from '../models/image-spec';
 import { Task } from '../models/task';
 
 export class TaskMessageOperation {
@@ -88,64 +87,29 @@ export class TaskMessageService {
       this.i18n('Deleting'),
       this.i18n('delete'),
       this.i18n('Deleted')
-    ),
-    add: new TaskMessageOperation(this.i18n('Adding'), this.i18n('add'), this.i18n('Added')),
-    remove: new TaskMessageOperation(
-      this.i18n('Removing'),
-      this.i18n('remove'),
-      this.i18n('Removed')
-    ),
-    import: new TaskMessageOperation(
-      this.i18n('Importing'),
-      this.i18n('import'),
-      this.i18n('Imported')
     )
   };
 
   rbd = {
     default: (metadata) =>
       this.i18n(`RBD '{{id}}'`, {
-        id: `${metadata.image_spec}`
+        id: `${metadata.pool_name}/${metadata.image_name}`
       }),
-    create: (metadata) => {
-      const id = new ImageSpec(
-        metadata.pool_name,
-        metadata.namespace,
-        metadata.image_name
-      ).toString();
-      return this.i18n(`RBD '{{id}}'`, {
-        id: id
-      });
-    },
-    child: (metadata) => {
-      const id = new ImageSpec(
-        metadata.child_pool_name,
-        metadata.child_namespace,
-        metadata.child_image_name
-      ).toString();
-      return this.i18n(`RBD '{{id}}'`, {
-        id: id
-      });
-    },
-    destination: (metadata) => {
-      const id = new ImageSpec(
-        metadata.dest_pool_name,
-        metadata.dest_namespace,
-        metadata.dest_image_name
-      ).toString();
-      return this.i18n(`RBD '{{id}}'`, {
-        id: id
-      });
-    },
+    child: (metadata) =>
+      this.i18n(`RBD '{{id}}'`, {
+        id: `${metadata.child_pool_name}/${metadata.child_image_name}`
+      }),
+    destination: (metadata) =>
+      this.i18n(`RBD '{{id}}'`, {
+        id: `${metadata.dest_pool_name}/${metadata.dest_image_name}`
+      }),
     snapshot: (metadata) =>
       this.i18n(`RBD snapshot '{{id}}'`, {
-        id: `${metadata.image_spec}@${metadata.snapshot_name}`
+        id: `${metadata.pool_name}/${metadata.image_name}@${metadata.snapshot_name}`
       })
   };
 
   rbd_mirroring = {
-    site_name: () => this.i18n('mirroring site name'),
-    bootstrap: () => this.i18n('bootstrap token'),
     pool: (metadata) =>
       this.i18n(`mirror mode for pool '{{id}}'`, {
         id: `${metadata.pool_name}`
@@ -161,11 +125,6 @@ export class TaskMessageService {
   };
 
   messages = {
-    // Host tasks
-    'host/add': this.newTaskMessage(this.commonOperations.add, (metadata) => this.host(metadata)),
-    'host/remove': this.newTaskMessage(this.commonOperations.remove, (metadata) =>
-      this.host(metadata)
-    ),
     // Pool tasks
     'pool/create': this.newTaskMessage(
       this.commonOperations.create,
@@ -204,10 +163,10 @@ export class TaskMessageService {
     // RBD tasks
     'rbd/create': this.newTaskMessage(
       this.commonOperations.create,
-      this.rbd.create,
+      this.rbd.default,
       (metadata) => ({
         '17': this.i18n('Name is already used by {{rbd_name}}.', {
-          rbd_name: this.rbd.create(metadata)
+          rbd_name: this.rbd.default(metadata)
         })
       })
     ),
@@ -295,7 +254,7 @@ export class TaskMessageService {
       new TaskMessageOperation(this.i18n('Moving'), this.i18n('move'), this.i18n('Moved')),
       (metadata) =>
         this.i18n(`image '{{id}}' to trash`, {
-          id: metadata.image_spec
+          id: `${metadata.pool_name}/${metadata.image_name}`
         }),
       () => ({
         2: this.i18n('Could not find image.')
@@ -305,12 +264,12 @@ export class TaskMessageService {
       new TaskMessageOperation(this.i18n('Restoring'), this.i18n('restore'), this.i18n('Restored')),
       (metadata) =>
         this.i18n(`image '{{id}}' into '{{new_id}}'`, {
-          id: metadata.image_id_spec,
-          new_id: metadata.new_image_name
+          id: `${metadata.pool_name}@${metadata.image_id}`,
+          new_id: `${metadata.pool_name}/${metadata.new_image_name}`
         }),
       (metadata) => ({
         17: this.i18n(`Image name '{{id}}' is already in use.`, {
-          id: metadata.new_image_name
+          id: `${metadata.pool_name}/${metadata.new_image_name}`
         })
       })
     ),
@@ -318,7 +277,7 @@ export class TaskMessageService {
       new TaskMessageOperation(this.i18n('Deleting'), this.i18n('delete'), this.i18n('Deleted')),
       (metadata) =>
         this.i18n(`image '{{id}}'`, {
-          id: `${metadata.image_id_spec}`
+          id: `${metadata.pool_name}/${metadata.image_name}@${metadata.image_id}`
         })
     ),
     'rbd/trash/purge': this.newTaskMessage(
@@ -334,21 +293,6 @@ export class TaskMessageService {
       }
     ),
     // RBD mirroring tasks
-    'rbd/mirroring/site_name/edit': this.newTaskMessage(
-      this.commonOperations.update,
-      this.rbd_mirroring.site_name,
-      () => ({})
-    ),
-    'rbd/mirroring/bootstrap/create': this.newTaskMessage(
-      this.commonOperations.create,
-      this.rbd_mirroring.bootstrap,
-      () => ({})
-    ),
-    'rbd/mirroring/bootstrap/import': this.newTaskMessage(
-      this.commonOperations.import,
-      this.rbd_mirroring.bootstrap,
-      () => ({})
-    ),
     'rbd/mirroring/pool/edit': this.newTaskMessage(
       this.commonOperations.update,
       this.rbd_mirroring.pool,
@@ -393,15 +337,6 @@ export class TaskMessageService {
       this.commonOperations.update,
       this.grafana.update_dashboards,
       () => ({})
-    ),
-    // Orchestrator tasks
-    'orchestrator/identify_device': this.newTaskMessage(
-      new TaskMessageOperation(
-        this.i18n('Identifying'),
-        this.i18n('identify'),
-        this.i18n('Identified')
-      ),
-      (metadata) => this.i18n(`device '{{device}}' on host '{{hostname}}'`, metadata)
     )
   };
 
@@ -411,12 +346,6 @@ export class TaskMessageService {
     errors?: (metadata) => object
   ) {
     return new TaskMessage(this.i18n, operation, involves, errors);
-  }
-
-  host(metadata) {
-    return this.i18n(`host '{{hostname}}'`, {
-      hostname: metadata.hostname
-    });
   }
 
   pool(metadata) {
@@ -440,18 +369,6 @@ export class TaskMessageService {
   }
 
   _getTaskTitle(task: Task) {
-    if (task.name && task.name.startsWith('progress/')) {
-      // we don't fill the failure string because, at least for now, all
-      // progress module tasks will be considered successful
-      return this.newTaskMessage(
-        new TaskMessageOperation(
-          task.name.replace('progress/', ''),
-          '',
-          task.name.replace('progress/', '')
-        ),
-        (_metadata) => ''
-      );
-    }
     return this.messages[task.name] || this.defaultMessage;
   }
 

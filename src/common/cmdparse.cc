@@ -22,10 +22,9 @@
  * Given a cmddesc like "foo baz name=bar,type=CephString",
  * return the prefix "foo baz".
  */
-std::string cmddesc_get_prefix(const std::string_view &cmddesc)
+std::string cmddesc_get_prefix(const std::string &cmddesc)
 {
-  string tmp(cmddesc); // FIXME: stringstream ctor can't take string_view :(
-  stringstream ss(tmp);
+  stringstream ss(cmddesc);
   std::string word;
   std::ostringstream result;
   bool first = true;

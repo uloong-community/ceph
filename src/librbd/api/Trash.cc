@@ -35,14 +35,17 @@ namespace api {
 template <typename I>
 const typename Trash<I>::TrashImageSources Trash<I>::RESTORE_SOURCE_WHITELIST {
     cls::rbd::TRASH_IMAGE_SOURCE_USER,
-    cls::rbd::TRASH_IMAGE_SOURCE_MIRRORING,
-    cls::rbd::TRASH_IMAGE_SOURCE_USER_PARENT
+    cls::rbd::TRASH_IMAGE_SOURCE_MIRRORING
   };
 
 namespace {
 
 template <typename I>
 int disable_mirroring(I *ictx) {
+  if (!ictx->test_features(RBD_FEATURE_JOURNALING)) {
+    return 0;
+  }
+
   cls::rbd::MirrorImage mirror_image;
   int r = cls_client::mirror_image_get(&ictx->md_ctx, ictx->id, &mirror_image);
   if (r == -ENOENT) {
@@ -107,8 +110,7 @@ int enable_mirroring(IoCtx &io_ctx, const std::string &image_id) {
   ContextWQ *op_work_queue;
   ImageCtx::get_thread_pool_instance(cct, &thread_pool, &op_work_queue);
   C_SaferCond ctx;
-  auto req = mirror::EnableRequest<I>::create(io_ctx, image_id,
-                                              RBD_MIRROR_IMAGE_MODE_JOURNAL, "",
+  auto req = mirror::EnableRequest<I>::create(io_ctx, image_id, "",
                                               op_work_queue, &ctx);
   req->send();
   r = ctx.wait();
@@ -142,11 +144,11 @@ int Trash<I>::move(librados::IoCtx &io_ctx, rbd_trash_image_source_t source,
 
   if (r == 0) {
     if (ictx->test_features(RBD_FEATURE_JOURNALING)) {
-      std::unique_lock image_locker{ictx->image_lock};
+      RWLock::WLocker snap_locker(ictx->snap_lock);
       ictx->set_journal_policy(new journal::DisabledPolicy());
     }
 
-    ictx->owner_lock.lock_shared();
+    ictx->owner_lock.get_read();
     if (ictx->exclusive_lock != nullptr) {
       ictx->exclusive_lock->block_requests(0);
 
@@ -154,21 +156,21 @@ int Trash<I>::move(librados::IoCtx &io_ctx, rbd_trash_image_source_t source,
         exclusive_lock::OPERATION_REQUEST_TYPE_GENERAL, false);
       if (r < 0) {
         lderr(cct) << "cannot obtain exclusive lock - not removing" << dendl;
-        ictx->owner_lock.unlock_shared();
+        ictx->owner_lock.put_read();
         ictx->state->close();
         return -EBUSY;
       }
     }
-    ictx->owner_lock.unlock_shared();
+    ictx->owner_lock.put_read();
 
-    ictx->image_lock.lock_shared();
+    ictx->snap_lock.get_read();
     if (!ictx->migration_info.empty()) {
       lderr(cct) << "cannot move migrating image to trash" << dendl;
-      ictx->image_lock.unlock_shared();
+      ictx->snap_lock.put_read();
       ictx->state->close();
       return -EBUSY;
     }
-    ictx->image_lock.unlock_shared();
+    ictx->snap_lock.put_read();
 
     r = disable_mirroring<I>(ictx);
     if (r < 0) {
@@ -329,8 +331,7 @@ int Trash<I>::purge(IoCtx& io_ctx, time_t expire_ts,
   trash_entries.erase(
       std::remove_if(trash_entries.begin(), trash_entries.end(),
                      [](librbd::trash_image_info_t info) {
-                       return info.source != RBD_TRASH_IMAGE_SOURCE_USER &&
-                         info.source != RBD_TRASH_IMAGE_SOURCE_USER_PARENT;
+                       return info.source != RBD_TRASH_IMAGE_SOURCE_USER;
                      }),
       trash_entries.end());
 

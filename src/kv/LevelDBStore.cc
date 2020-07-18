@@ -180,14 +180,14 @@ LevelDBStore::~LevelDBStore()
 void LevelDBStore::close()
 {
   // stop compaction thread
-  compact_queue_lock.lock();
+  compact_queue_lock.Lock();
   if (compact_thread.is_started()) {
     compact_queue_stop = true;
-    compact_queue_cond.notify_all();
-    compact_queue_lock.unlock();
+    compact_queue_cond.Signal();
+    compact_queue_lock.Unlock();
     compact_thread.join();
   } else {
-    compact_queue_lock.unlock();
+    compact_queue_lock.Unlock();
   }
 
   if (logger)
@@ -383,26 +383,27 @@ void LevelDBStore::compact()
 
 void LevelDBStore::compact_thread_entry()
 {
-  std::unique_lock l{compact_queue_lock};
+  compact_queue_lock.Lock();
   while (!compact_queue_stop) {
     while (!compact_queue.empty()) {
       pair<string,string> range = compact_queue.front();
       compact_queue.pop_front();
       logger->set(l_leveldb_compact_queue_len, compact_queue.size());
-      l.unlock();
+      compact_queue_lock.Unlock();
       logger->inc(l_leveldb_compact_range);
       if (range.first.empty() && range.second.empty()) {
         compact();
       } else {
         compact_range(range.first, range.second);
       }
-      l.lock();
+      compact_queue_lock.Lock();
       continue;
     }
     if (compact_queue_stop)
       break;
-    compact_queue_cond.wait(l);
+    compact_queue_cond.Wait(compact_queue_lock);
   }
+  compact_queue_lock.Unlock();
 }
 
 void LevelDBStore::compact_range_async(const string& start, const string& end)
@@ -439,7 +440,7 @@ void LevelDBStore::compact_range_async(const string& start, const string& end)
     compact_queue.push_back(make_pair(start, end));
     logger->set(l_leveldb_compact_queue_len, compact_queue.size());
   }
-  compact_queue_cond.notify_all();
+  compact_queue_cond.Signal();
   if (!compact_thread.is_started()) {
     compact_thread.create("levdbst_compact");
   }

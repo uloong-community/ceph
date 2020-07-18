@@ -1,23 +1,11 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
-
 #include "svc_rados.h"
 
 #include "include/rados/librados.hpp"
 #include "common/errno.h"
 #include "osd/osd_types.h"
 #include "rgw/rgw_tools.h"
-#include "rgw/rgw_cr_rados.h"
 
 #define dout_subsys ceph_subsys_rgw
-
-RGWSI_RADOS::RGWSI_RADOS(CephContext *cct) : RGWServiceInstance(cct)
-{
-}
-
-RGWSI_RADOS::~RGWSI_RADOS()
-{
-}
 
 int RGWSI_RADOS::do_start()
 {
@@ -29,18 +17,7 @@ int RGWSI_RADOS::do_start()
   if (ret < 0) {
     return ret;
   }
-
-  async_processor.reset(new RGWAsyncRadosProcessor(cct, cct->_conf->rgw_num_async_rados_threads));
-  async_processor->start();
-
   return 0;
-}
-
-void RGWSI_RADOS::shutdown()
-{
-  if (async_processor) {
-    async_processor->stop();
-  }
 }
 
 librados::Rados* RGWSI_RADOS::get_rados_handle()
@@ -53,12 +30,10 @@ uint64_t RGWSI_RADOS::instance_id()
   return get_rados_handle()->get_instance_id();
 }
 
-int RGWSI_RADOS::open_pool_ctx(const rgw_pool& pool, librados::IoCtx& io_ctx,
-                               const OpenParams& params)
+int RGWSI_RADOS::open_pool_ctx(const rgw_pool& pool, librados::IoCtx& io_ctx)
 {
-  return rgw_init_ioctx(get_rados_handle(), pool, io_ctx,
-                        params.create,
-                        params.mostly_omap);
+  constexpr bool create = true; // create the pool if it doesn't exist
+  return rgw_init_ioctx(get_rados_handle(), pool, io_ctx, create);
 }
 
 int RGWSI_RADOS::pool_iterate(librados::IoCtx& io_ctx,
@@ -92,26 +67,19 @@ int RGWSI_RADOS::pool_iterate(librados::IoCtx& io_ctx,
   return objs.size();
 }
 
-RGWSI_RADOS::Obj::Obj(Pool& pool, const string& oid) : rados_svc(pool.rados_svc)
-{
-  ref.pool = pool;
-  ref.obj = rgw_raw_obj(pool.get_pool(), oid);
-}
-
 void RGWSI_RADOS::Obj::init(const rgw_raw_obj& obj)
 {
-  ref.pool = RGWSI_RADOS::Pool(rados_svc, obj.pool);
   ref.obj = obj;
 }
 
 int RGWSI_RADOS::Obj::open()
 {
-  int r = ref.pool.open();
+  int r = rados_svc->open_pool_ctx(ref.obj.pool, ref.ioctx);
   if (r < 0) {
     return r;
   }
 
-  ref.pool.ioctx().locator_set_key(ref.obj.loc);
+  ref.ioctx.locator_set_key(ref.obj.loc);
 
   return 0;
 }
@@ -119,57 +87,58 @@ int RGWSI_RADOS::Obj::open()
 int RGWSI_RADOS::Obj::operate(librados::ObjectWriteOperation *op,
                               optional_yield y)
 {
-  return rgw_rados_operate(ref.pool.ioctx(), ref.obj.oid, op, y);
+  return rgw_rados_operate(ref.ioctx, ref.obj.oid, op, y);
 }
 
 int RGWSI_RADOS::Obj::operate(librados::ObjectReadOperation *op, bufferlist *pbl,
                               optional_yield y)
 {
-  return rgw_rados_operate(ref.pool.ioctx(), ref.obj.oid, op, pbl, y);
+  return rgw_rados_operate(ref.ioctx, ref.obj.oid, op, pbl, y);
 }
 
 int RGWSI_RADOS::Obj::aio_operate(librados::AioCompletion *c, librados::ObjectWriteOperation *op)
 {
-  return ref.pool.ioctx().aio_operate(ref.obj.oid, c, op);
+  return ref.ioctx.aio_operate(ref.obj.oid, c, op);
 }
 
 int RGWSI_RADOS::Obj::aio_operate(librados::AioCompletion *c, librados::ObjectReadOperation *op,
                                   bufferlist *pbl)
 {
-  return ref.pool.ioctx().aio_operate(ref.obj.oid, c, op, pbl);
+  return ref.ioctx.aio_operate(ref.obj.oid, c, op, pbl);
 }
 
 int RGWSI_RADOS::Obj::watch(uint64_t *handle, librados::WatchCtx2 *ctx)
 {
-  return ref.pool.ioctx().watch2(ref.obj.oid, handle, ctx);
+  return ref.ioctx.watch2(ref.obj.oid, handle, ctx);
 }
 
 int RGWSI_RADOS::Obj::aio_watch(librados::AioCompletion *c, uint64_t *handle, librados::WatchCtx2 *ctx)
 {
-  return ref.pool.ioctx().aio_watch(ref.obj.oid, c, handle, ctx);
+  return ref.ioctx.aio_watch(ref.obj.oid, c, handle, ctx);
 }
 
 int RGWSI_RADOS::Obj::unwatch(uint64_t handle)
 {
-  return ref.pool.ioctx().unwatch2(handle);
+  return ref.ioctx.unwatch2(handle);
 }
 
-int RGWSI_RADOS::Obj::notify(bufferlist& bl, uint64_t timeout_ms,
-                             bufferlist *pbl, optional_yield y)
+int RGWSI_RADOS::Obj::notify(bufferlist& bl,
+                             uint64_t timeout_ms,
+                             bufferlist *pbl)
 {
-  return rgw_rados_notify(ref.pool.ioctx(), ref.obj.oid, bl, timeout_ms, pbl, y);
+  return ref.ioctx.notify2(ref.obj.oid, bl, timeout_ms, pbl);
 }
 
 void RGWSI_RADOS::Obj::notify_ack(uint64_t notify_id,
                                  uint64_t cookie,
                                  bufferlist& bl)
 {
-  ref.pool.ioctx().notify_ack(ref.obj.oid, notify_id, cookie, bl);
+  ref.ioctx.notify_ack(ref.obj.oid, notify_id, cookie, bl);
 }
 
 uint64_t RGWSI_RADOS::Obj::get_last_version()
 {
-  return ref.pool.ioctx().get_last_version();
+  return ref.ioctx.get_last_version();
 }
 
 int RGWSI_RADOS::Pool::create()
@@ -284,29 +253,20 @@ int RGWSI_RADOS::Pool::lookup()
   return 0;
 }
 
-int RGWSI_RADOS::Pool::open(const OpenParams& params)
-{
-  return rados_svc->open_pool_ctx(pool, state.ioctx, params);
-}
-
 int RGWSI_RADOS::Pool::List::init(const string& marker, RGWAccessListFilter *filter)
 {
   if (ctx.initialized) {
     return -EINVAL;
   }
 
-  if (!pool) {
-    return -EINVAL;
-  }
-
-  int r = pool->rados_svc->open_pool_ctx(pool->pool, ctx.ioctx);
+  int r = pool.rados_svc->open_pool_ctx(pool.pool, ctx.ioctx);
   if (r < 0) {
     return r;
   }
 
   librados::ObjectCursor oc;
   if (!oc.from_str(marker)) {
-    ldout(pool->rados_svc->cct, 10) << "failed to parse cursor: " << marker << dendl;
+    ldout(pool.rados_svc->cct, 10) << "failed to parse cursor: " << marker << dendl;
     return -EINVAL;
   }
 
@@ -318,21 +278,22 @@ int RGWSI_RADOS::Pool::List::init(const string& marker, RGWAccessListFilter *fil
 }
 
 int RGWSI_RADOS::Pool::List::get_next(int max,
-                                      std::vector<string> *oids,
+                                      std::list<string> *oids,
                                       bool *is_truncated)
 {
   if (!ctx.initialized) {
     return -EINVAL;
   }
   vector<rgw_bucket_dir_entry> objs;
-  int r = pool->rados_svc->pool_iterate(ctx.ioctx, ctx.iter, max, objs, ctx.filter, is_truncated);
+  int r = pool.rados_svc->pool_iterate(ctx.ioctx, ctx.iter, max, objs, ctx.filter, is_truncated);
   if (r < 0) {
     if(r != -ENOENT) {
-      ldout(pool->rados_svc->cct, 10) << "failed to list objects pool_iterate returned r=" << r << dendl;
+      ldout(pool.rados_svc->cct, 10) << "failed to list objects pool_iterate returned r=" << r << dendl;
     }
     return r;
   }
 
+  vector<rgw_bucket_dir_entry>::iterator iter;
   for (auto& o : objs) {
     oids->push_back(o.key.name);
   }
@@ -340,23 +301,8 @@ int RGWSI_RADOS::Pool::List::get_next(int max,
   return oids->size();
 }
 
-RGWSI_RADOS::Obj RGWSI_RADOS::Handle::obj(const rgw_raw_obj& o)
-{
-  return RGWSI_RADOS::Obj(rados_svc, o);
-}
 int RGWSI_RADOS::Handle::watch_flush()
 {
   librados::Rados *rad = rados_svc->get_rados_handle();
   return rad->watch_flush();
 }
-
-int RGWSI_RADOS::Pool::List::get_marker(string *marker)
-{
-  if (!ctx.initialized) {
-    return -EINVAL;
-  }
-
-  *marker = ctx.iter.get_cursor().to_str();
-  return 0;
-}
-

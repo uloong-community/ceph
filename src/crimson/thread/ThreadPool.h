@@ -15,50 +15,35 @@
 
 #include "Condition.h"
 
-namespace crimson::thread {
+namespace ceph::thread {
 
 struct WorkItem {
   virtual ~WorkItem() {}
   virtual void process() = 0;
 };
 
-template<typename Func>
+template<typename Func, typename T = std::invoke_result_t<Func>>
 struct Task final : WorkItem {
-  using T = std::invoke_result_t<Func>;
-  using future_state_t = std::conditional_t<std::is_void_v<T>,
-					    seastar::future_state<>,
-					    seastar::future_state<T>>;
-  using futurator_t = seastar::futurize<T>;
+  Func func;
+  seastar::future_state<T> state;
+  ceph::thread::Condition on_done;
 public:
   explicit Task(Func&& f)
     : func(std::move(f))
   {}
   void process() override {
     try {
-      if constexpr (std::is_void_v<T>) {
-        func();
-        state.set();
-      } else {
-        state.set(func());
-      }
+      state.set(func());
     } catch (...) {
       state.set_exception(std::current_exception());
     }
     on_done.notify();
   }
-  typename futurator_t::type get_future() {
+  seastar::future<T> get_future() {
     return on_done.wait().then([this] {
-      if (state.failed()) {
-	return futurator_t::make_exception_future(state.get_exception());
-      } else {
-	return futurator_t::from_tuple(state.get_value());
-      }
+      return seastar::make_ready_future<T>(state.get0(std::move(state).get()));
     });
   }
-private:
-  Func func;
-  future_state_t state;
-  crimson::thread::Condition on_done;
 };
 
 struct SubmitQueue {
@@ -99,7 +84,7 @@ public:
    *                 multiple of the number of cores.
    * @param n_threads the number of threads in this thread pool.
    * @param cpu the CPU core to which this thread pool is assigned
-   * @note each @c Task has its own crimson::thread::Condition, which possesses
+   * @note each @c Task has its own ceph::thread::Condition, which possesses
    * possesses an fd, so we should keep the size of queue under a reasonable
    * limit.
    */
@@ -130,4 +115,4 @@ public:
   }
 };
 
-} // namespace crimson::thread
+} // namespace ceph::thread

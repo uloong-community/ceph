@@ -2,7 +2,7 @@
 
 #include "config_proxy.h"
 
-namespace crimson::common {
+namespace ceph::common {
 
 ConfigProxy::ConfigProxy(const EntityName& name, std::string_view cluster)
 {

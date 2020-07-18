@@ -20,6 +20,7 @@
 #include "auth/Crypto.h"
 #include "client/Client.h"
 #include "librados/RadosClient.h"
+#include "common/Mutex.h"
 #include "common/ceph_argparse.h"
 #include "common/common_init.h"
 #include "common/config.h"
@@ -228,20 +229,13 @@ public:
     return umask;
   }
 
-  std::string getaddrs()
-  {
-    CachedStackStringStream cos;
-    *cos << messenger->get_myaddrs();
-    return std::string(cos->strv());
-  }
-
   int conf_read_file(const char *path_list)
   {
     int ret = cct->_conf.parse_config_files(path_list, nullptr, 0);
     if (ret)
       return ret;
     cct->_conf.apply_changes(nullptr);
-    cct->_conf.complain_about_parse_error(cct);
+    cct->_conf.complain_about_parse_errors(cct);
     return 0;
   }
 
@@ -368,7 +362,7 @@ extern "C" const char *ceph_version(int *pmajor, int *pminor, int *ppatch)
     *pminor = (n >= 2) ? minor : 0;
   if (ppatch)
     *ppatch = (n >= 3) ? patch : 0;
-  return PROJECT_VERSION;
+  return VERSION;
 }
 
 extern "C" int ceph_create_with_context(struct ceph_mount_info **cmount, CephContext *cct)
@@ -431,15 +425,6 @@ extern "C" uint64_t ceph_get_instance_id(struct ceph_mount_info *cmount)
 {
   if (cmount->is_initialized())
     return cmount->get_client()->get_nodeid().v;
-  return 0;
-}
-
-extern "C" int ceph_getaddrs(struct ceph_mount_info *cmount, char** addrs)
-{
-  if (!cmount->is_initialized())
-    return -ENOTCONN;
-  auto s = cmount->getaddrs();
-  *addrs = strdup(s.c_str());
   return 0;
 }
 
@@ -1801,7 +1786,8 @@ extern "C" int ceph_ll_opendir(class ceph_mount_info *cmount,
 extern "C" int ceph_ll_releasedir(class ceph_mount_info *cmount,
 				  ceph_dir_result *dir)
 {
-  return cmount->get_client()->ll_releasedir(reinterpret_cast<dir_result_t*>(dir));
+  (void) cmount->get_client()->ll_releasedir(reinterpret_cast<dir_result_t*>(dir));
+  return (0);
 }
 
 extern "C" int ceph_ll_rename(class ceph_mount_info *cmount,

@@ -3,10 +3,10 @@
 #pragma once
 
 #ifdef WITH_SEASTAR
-namespace crimson::common {
+namespace ceph::common {
   class ConfigProxy;
 }
-using ConfigProxy = crimson::common::ConfigProxy;
+using ConfigProxy = ceph::common::ConfigProxy;
 #else
 class ConfigProxy;
 #endif

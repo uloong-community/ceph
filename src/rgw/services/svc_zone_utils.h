@@ -1,7 +1,6 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+#ifndef CEPH_RGW_SERVICES_ZONEUTILS_H
+#define CEPH_RGW_SERVICES_ZONEUTILS_H
 
-#pragma once
 
 #include "rgw/rgw_service.h"
 
@@ -36,3 +35,5 @@ public:
 
   string unique_trans_id(const uint64_t unique_num);
 };
+
+#endif

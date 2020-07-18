@@ -36,65 +36,68 @@ typedef enum
 class DamageEntry
 {
   public:
-    DamageEntry()
-    {
-      id = ceph::util::generate_random_number<damage_entry_id_t>(0, 0xffffffff);
-      reported_at = ceph_clock_now();
-    }
+  damage_entry_id_t id;
+  utime_t reported_at;
 
-    virtual ~DamageEntry();
+  // path is optional, advisory.  Used to give the admin an idea of what
+  // part of his tree the damage affects.
+  std::string path;
 
-    virtual damage_entry_type_t get_type() const = 0;
-    virtual void dump(Formatter *f) const = 0;
+  DamageEntry()
+  {
+    id = ceph::util::generate_random_number<damage_entry_id_t>(0, 0xffffffff);
+    reported_at = ceph_clock_now();
+  }
 
-    damage_entry_id_t id;
-    utime_t reported_at;
+  virtual damage_entry_type_t get_type() const = 0;
 
-    // path is optional, advisory.  Used to give the admin an idea of what
-    // part of his tree the damage affects.
-    std::string path;
+  virtual ~DamageEntry();
+
+  virtual void dump(Formatter *f) const = 0;
 };
 
+
 typedef std::shared_ptr<DamageEntry> DamageEntryRef;
+
 
 class DirFragIdent
 {
   public:
-    DirFragIdent(inodeno_t ino_, frag_t frag_)
-      : ino(ino_), frag(frag_)
-    {}
+  inodeno_t ino;
+  frag_t frag;
 
-    bool operator<(const DirFragIdent &rhs) const
-    {
-      if (ino == rhs.ino) {
-        return frag < rhs.frag;
-      } else {
-        return ino < rhs.ino;
-      }
+  bool operator<(const DirFragIdent &rhs) const
+  {
+    if (ino == rhs.ino) {
+      return frag < rhs.frag;
+    } else {
+      return ino < rhs.ino;
     }
+  }
 
-    inodeno_t ino;
-    frag_t frag;
+  DirFragIdent(inodeno_t ino_, frag_t frag_)
+    : ino(ino_), frag(frag_)
+  {}
 };
 
 class DentryIdent
 {
   public:
-    DentryIdent(std::string_view dname_, snapid_t snap_id_)
-      : dname(dname_), snap_id(snap_id_)
-    {}
+  std::string dname;
+  snapid_t snap_id;
 
-    bool operator<(const DentryIdent &rhs) const
-    {
-      if (dname == rhs.dname) {
-        return snap_id < rhs.snap_id;
-      } else {
-        return dname < rhs.dname;
-      }
+  bool operator<(const DentryIdent &rhs) const
+  {
+    if (dname == rhs.dname) {
+      return snap_id < rhs.snap_id;
+    } else {
+      return dname < rhs.dname;
     }
+  }
 
-    std::string dname;
-    snapid_t snap_id;
+  DentryIdent(std::string_view dname_, snapid_t snap_id_)
+    : dname(dname_), snap_id(snap_id_)
+  {}
 };
 
 /**
@@ -119,78 +122,86 @@ class DentryIdent
  */
 class DamageTable
 {
-  public:
-    explicit DamageTable(const mds_rank_t rank_)
-      : rank(rank_)
-    {
-      ceph_assert(rank_ != MDS_RANK_NONE);
-    }
+protected:
 
-    /**
-     * Return true if no damage entries exist
-     */
-    bool empty() const
-    {
-      return by_id.empty();
-    }
+  // Map of all dirfrags reported damaged
+  std::map<DirFragIdent, DamageEntryRef> dirfrags;
 
-    /**
-     * Indicate that a dirfrag cannot be loaded.
-     *
-     * @return true if fatal
-     */
-    bool notify_dirfrag(inodeno_t ino, frag_t frag, std::string_view path);
+  // Store dentries in a map per dirfrag, so that we can
+  // readily look up all the bad dentries in a particular
+  // dirfrag
+  std::map<DirFragIdent, std::map<DentryIdent, DamageEntryRef> > dentries;
 
-    /**
-     * Indicate that a particular dentry cannot be loaded.
-     *
-     * @return true if fatal
-     */
-    bool notify_dentry(
-      inodeno_t ino, frag_t frag,
-      snapid_t snap_id, std::string_view dname, std::string_view path);
+  // Map of all inodes which could not be resolved remotely
+  // (i.e. have probably/possibly missing backtraces)
+  std::map<inodeno_t, DamageEntryRef> remotes;
 
-    /**
-     * Indicate that a particular Inode could not be loaded by number
-     */
-    bool notify_remote_damaged(inodeno_t ino, std::string_view path);
+  // All damage, by ID.  This is a secondary index
+  // to the dirfrag, dentry, remote maps.  It exists
+  // to enable external tools to unambiguously operate
+  // on particular entries.
+  std::map<damage_entry_id_t, DamageEntryRef> by_id;
 
-    bool is_dentry_damaged(
+  // I need to know my MDS rank so that I can check if
+  // metadata items are part of my mydir.
+  const mds_rank_t rank;
+
+  bool oversized() const;
+
+public:
+
+  /**
+   * Return true if no damage entries exist
+   */
+  bool empty() const
+  {
+    return by_id.empty();
+  }
+
+  /**
+   * Indicate that a dirfrag cannot be loaded.
+   *
+   * @return true if fatal
+   */
+  bool notify_dirfrag(inodeno_t ino, frag_t frag, std::string_view path);
+
+  /**
+   * Indicate that a particular dentry cannot be loaded.
+   *
+   * @return true if fatal
+   */
+  bool notify_dentry(
+    inodeno_t ino, frag_t frag,
+    snapid_t snap_id, std::string_view dname, std::string_view path);
+
+  /**
+   * Indicate that a particular Inode could not be loaded by number
+   */
+  bool notify_remote_damaged(
+      inodeno_t ino, std::string_view path);
+
+  bool is_dentry_damaged(
       const CDir *dir_frag,
       std::string_view dname,
       const snapid_t snap_id) const;
 
-    bool is_dirfrag_damaged(const CDir *dir_frag) const;
+  bool is_dirfrag_damaged(
+      const CDir *dir_frag) const;
 
-    bool is_remote_damaged(const inodeno_t ino) const;
+  bool is_remote_damaged(
+      const inodeno_t ino) const;
 
-    void dump(Formatter *f) const;
 
-    void erase(damage_entry_id_t damage_id);
+  explicit DamageTable(const mds_rank_t rank_)
+    : rank(rank_)
+  {
+    ceph_assert(rank_ != MDS_RANK_NONE);
+  }
 
-  protected:
-    // I need to know my MDS rank so that I can check if
-    // metadata items are part of my mydir.
-    const mds_rank_t rank;
+  void dump(Formatter *f) const;
 
-    bool oversized() const;
-
-    // Map of all dirfrags reported damaged
-    std::map<DirFragIdent, DamageEntryRef> dirfrags;
-
-    // Store dentries in a map per dirfrag, so that we can
-    // readily look up all the bad dentries in a particular
-    // dirfrag
-    std::map<DirFragIdent, std::map<DentryIdent, DamageEntryRef> > dentries;
-
-    // Map of all inodes which could not be resolved remotely
-    // (i.e. have probably/possibly missing backtraces)
-    std::map<inodeno_t, DamageEntryRef> remotes;
-
-    // All damage, by ID.  This is a secondary index
-    // to the dirfrag, dentry, remote maps.  It exists
-    // to enable external tools to unambiguously operate
-    // on particular entries.
-    std::map<damage_entry_id_t, DamageEntryRef> by_id;
+  void erase(damage_entry_id_t damage_id);
 };
+
 #endif // DAMAGE_TABLE_H_
+

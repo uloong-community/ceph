@@ -139,13 +139,15 @@ virtio_init_queue(struct virtio_dev *dev, uint16_t vtpci_queue_idx)
 		return -EINVAL;
 	}
 
-	size = sizeof(*vq) + vq_size * sizeof(struct vq_desc_extra);
+	size = RTE_ALIGN_CEIL(sizeof(*vq) +
+			      vq_size * sizeof(struct vq_desc_extra),
+			      RTE_CACHE_LINE_SIZE);
 
-	if (posix_memalign((void **)&vq, RTE_CACHE_LINE_SIZE, size)) {
+	vq = spdk_dma_zmalloc(size, RTE_CACHE_LINE_SIZE, NULL);
+	if (vq == NULL) {
 		SPDK_ERRLOG("can not allocate vq\n");
 		return -ENOMEM;
 	}
-	memset(vq, 0, size);
 	dev->vqs[vtpci_queue_idx] = vq;
 
 	vq->vdev = dev;
@@ -165,7 +167,7 @@ virtio_init_queue(struct virtio_dev *dev, uint16_t vtpci_queue_idx)
 	rc = virtio_dev_backend_ops(dev)->setup_queue(dev, vq);
 	if (rc < 0) {
 		SPDK_ERRLOG("setup_queue failed\n");
-		free(vq);
+		spdk_dma_free(vq);
 		dev->vqs[vtpci_queue_idx] = NULL;
 		return rc;
 	}
@@ -198,11 +200,11 @@ virtio_free_queues(struct virtio_dev *dev)
 
 		virtio_dev_backend_ops(dev)->del_queue(dev, vq);
 
-		free(vq);
+		rte_free(vq);
 		dev->vqs[i] = NULL;
 	}
 
-	free(dev->vqs);
+	rte_free(dev->vqs);
 	dev->vqs = NULL;
 }
 
@@ -220,7 +222,7 @@ virtio_alloc_queues(struct virtio_dev *dev, uint16_t request_vq_num, uint16_t fi
 	}
 
 	assert(dev->vqs == NULL);
-	dev->vqs = calloc(1, sizeof(struct virtqueue *) * nr_vq);
+	dev->vqs = rte_zmalloc(NULL, sizeof(struct virtqueue *) * nr_vq, 0);
 	if (!dev->vqs) {
 		SPDK_ERRLOG("failed to allocate %"PRIu16" vqs\n", nr_vq);
 		return -ENOMEM;
@@ -533,7 +535,7 @@ virtqueue_req_add_iovs(struct virtqueue *vq, struct iovec *iovs, uint16_t iovcnt
 		if (!vq->vdev->is_hw) {
 			desc->addr  = (uintptr_t)iovs[i].iov_base;
 		} else {
-			desc->addr = spdk_vtophys(iovs[i].iov_base, NULL);
+			desc->addr = spdk_vtophys(iovs[i].iov_base);
 		}
 
 		desc->len = iovs[i].iov_len;
@@ -719,12 +721,14 @@ virtio_dev_backend_ops(struct virtio_dev *dev)
 void
 virtio_dev_dump_json_info(struct virtio_dev *hw, struct spdk_json_write_ctx *w)
 {
-	spdk_json_write_named_object_begin(w, "virtio");
+	spdk_json_write_name(w, "virtio");
+	spdk_json_write_object_begin(w);
 
-	spdk_json_write_named_uint32(w, "vq_count", hw->max_queues);
+	spdk_json_write_name(w, "vq_count");
+	spdk_json_write_uint32(w, hw->max_queues);
 
-	spdk_json_write_named_uint32(w, "vq_size",
-				     virtio_dev_backend_ops(hw)->get_queue_size(hw, 0));
+	spdk_json_write_name(w, "vq_size");
+	spdk_json_write_uint32(w, virtio_dev_backend_ops(hw)->get_queue_size(hw, 0));
 
 	virtio_dev_backend_ops(hw)->dump_json_info(hw, w);
 

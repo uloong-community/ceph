@@ -9,13 +9,8 @@
 #include <seastar/core/lowres_clock.hh>
 #include <seastar/core/timer.hh>
 
-#include "auth/AuthRegistry.h"
 #include "auth/KeyRing.h"
-#include "common/ceph_context.h"
 
-#include "crimson/auth/AuthClient.h"
-#include "crimson/auth/AuthServer.h"
-#include "crimson/common/auth_handler.h"
 #include "crimson/net/Dispatcher.h"
 #include "crimson/net/Fwd.h"
 
@@ -24,11 +19,11 @@
 #include "mon/MonSub.h"
 
 template<typename Message> using Ref = boost::intrusive_ptr<Message>;
-namespace crimson::net {
+namespace ceph::net {
   class Messenger;
 }
 
-struct AuthAuthorizeHandler;
+class AuthMethodList;
 class MAuthReply;
 struct MMonMap;
 struct MMonSubscribeAck;
@@ -37,25 +32,24 @@ struct MMonCommandAck;
 struct MLogAck;
 struct MConfig;
 
-namespace crimson::mon {
+namespace ceph::mon {
 
 class Connection;
 
-class Client : public crimson::net::Dispatcher,
-	       public crimson::auth::AuthClient,
-	       public crimson::auth::AuthServer
-{
+class Client : public ceph::net::Dispatcher {
   EntityName entity_name;
   KeyRing keyring;
+  std::unique_ptr<AuthMethodList> auth_methods;
   const uint32_t want_keys;
 
   MonMap monmap;
+  seastar::promise<MessageRef> reply;
   std::unique_ptr<Connection> active_con;
-  std::vector<std::unique_ptr<Connection>> pending_conns;
+  std::vector<Connection> pending_conns;
   seastar::timer<seastar::lowres_clock> timer;
   seastar::gate tick_gate;
 
-  crimson::net::Messenger& msgr;
+  ceph::net::Messenger& msgr;
 
   // commands
   using get_version_t = seastar::future<version_t, version_t>;
@@ -71,7 +65,7 @@ class Client : public crimson::net::Dispatcher,
   MonSub sub;
 
 public:
-  Client(crimson::net::Messenger&, crimson::common::AuthHandler&);
+  Client(ceph::net::Messenger& messenger);
   Client(Client&&);
   ~Client();
   seastar::future<> start();
@@ -91,60 +85,15 @@ public:
   seastar::future<> renew_subs();
 
 private:
-  // AuthServer methods
-  std::pair<std::vector<uint32_t>, std::vector<uint32_t>>
-  get_supported_auth_methods(int peer_type) final;
-  uint32_t pick_con_mode(int peer_type,
-			 uint32_t auth_method,
-			 const std::vector<uint32_t>& preferred_modes) final;
-  AuthAuthorizeHandler* get_auth_authorize_handler(int peer_type,
-						   int auth_method) final;
-  int handle_auth_request(crimson::net::ConnectionRef conn,
-			  AuthConnectionMetaRef auth_meta,
-			  bool more,
-			  uint32_t auth_method,
-			  const ceph::bufferlist& payload,
-			  ceph::bufferlist *reply) final;
-
-  CephContext cct; // for auth_registry
-  AuthRegistry auth_registry;
-  crimson::common::AuthHandler& auth_handler;
-
-  // AuthClient methods
-  crimson::auth::AuthClient::auth_request_t
-  get_auth_request(crimson::net::ConnectionRef conn,
-		   AuthConnectionMetaRef auth_meta) final;
-
-   // Handle server's request to continue the handshake
-  ceph::bufferlist handle_auth_reply_more(crimson::net::ConnectionRef conn,
-					  AuthConnectionMetaRef auth_meta,
-					  const bufferlist& bl) final;
-
-   // Handle server's indication that authentication succeeded
-  int handle_auth_done(crimson::net::ConnectionRef conn,
-		       AuthConnectionMetaRef auth_meta,
-		       uint64_t global_id,
-		       uint32_t con_mode,
-		       const bufferlist& bl) final;
-
-   // Handle server's indication that the previous auth attempt failed
-  int handle_auth_bad_method(crimson::net::ConnectionRef conn,
-			     AuthConnectionMetaRef auth_meta,
-			     uint32_t old_auth_method,
-			     int result,
-			     const std::vector<uint32_t>& allowed_methods,
-			     const std::vector<uint32_t>& allowed_modes) final;
-
-private:
   void tick();
 
-  seastar::future<> ms_dispatch(crimson::net::Connection* conn,
+  seastar::future<> ms_dispatch(ceph::net::ConnectionRef conn,
 				MessageRef m) override;
-  seastar::future<> ms_handle_reset(crimson::net::ConnectionRef conn) override;
+  seastar::future<> ms_handle_reset(ceph::net::ConnectionRef conn) override;
 
-  seastar::future<> handle_monmap(crimson::net::Connection* conn,
+  seastar::future<> handle_monmap(ceph::net::ConnectionRef conn,
 				  Ref<MMonMap> m);
-  seastar::future<> handle_auth_reply(crimson::net::Connection* conn,
+  seastar::future<> handle_auth_reply(ceph::net::ConnectionRef conn,
 				      Ref<MAuthReply> m);
   seastar::future<> handle_subscribe_ack(Ref<MMonSubscribeAck> m);
   seastar::future<> handle_get_version_reply(Ref<MMonGetVersionReply> m);
@@ -162,4 +111,4 @@ private:
   seastar::future<> _add_conn(unsigned rank, uint64_t global_id);
 };
 
-} // namespace crimson::mon
+} // namespace ceph::mon

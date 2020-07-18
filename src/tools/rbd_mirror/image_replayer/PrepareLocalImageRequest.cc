@@ -11,7 +11,6 @@
 #include "librbd/Utils.h"
 #include "tools/rbd_mirror/Threads.h"
 #include "tools/rbd_mirror/image_replayer/GetMirrorImageIdRequest.h"
-#include "tools/rbd_mirror/image_replayer/journal/StateBuilder.h"
 #include <type_traits>
 
 #define dout_context g_ceph_context
@@ -30,26 +29,26 @@ using librbd::util::create_rados_callback;
 
 template <typename I>
 void PrepareLocalImageRequest<I>::send() {
-  dout(10) << dendl;
+  dout(20) << dendl;
   get_local_image_id();
 }
 
 template <typename I>
 void PrepareLocalImageRequest<I>::get_local_image_id() {
-  dout(10) << dendl;
+  dout(20) << dendl;
 
   Context *ctx = create_context_callback<
     PrepareLocalImageRequest<I>,
     &PrepareLocalImageRequest<I>::handle_get_local_image_id>(this);
   auto req = GetMirrorImageIdRequest<I>::create(m_io_ctx, m_global_image_id,
-                                                &m_local_image_id, ctx);
+                                                m_local_image_id, ctx);
   req->send();
 }
 
 template <typename I>
 void PrepareLocalImageRequest<I>::handle_get_local_image_id(int r) {
-  dout(10) << "r=" << r << ", "
-           << "local_image_id=" << m_local_image_id << dendl;
+  dout(20) << "r=" << r << ", "
+           << "local_image_id=" << *m_local_image_id << dendl;
 
   if (r < 0) {
     finish(r);
@@ -61,10 +60,10 @@ void PrepareLocalImageRequest<I>::handle_get_local_image_id(int r) {
 
 template <typename I>
 void PrepareLocalImageRequest<I>::get_local_image_name() {
-  dout(10) << dendl;
+  dout(20) << dendl;
 
   librados::ObjectReadOperation op;
-  librbd::cls_client::dir_get_name_start(&op, m_local_image_id);
+  librbd::cls_client::dir_get_name_start(&op, *m_local_image_id);
 
   m_out_bl.clear();
   librados::AioCompletion *aio_comp = create_rados_callback<
@@ -77,7 +76,7 @@ void PrepareLocalImageRequest<I>::get_local_image_name() {
 
 template <typename I>
 void PrepareLocalImageRequest<I>::handle_get_local_image_name(int r) {
-  dout(10) << "r=" << r << dendl;
+  dout(20) << "r=" << r << dendl;
 
   if (r == 0) {
     auto it = m_out_bl.cbegin();
@@ -92,28 +91,28 @@ void PrepareLocalImageRequest<I>::handle_get_local_image_name(int r) {
     return;
   }
 
-  get_mirror_image();
+  get_mirror_state();
 }
 
 template <typename I>
-void PrepareLocalImageRequest<I>::get_mirror_image() {
-  dout(10) << dendl;
+void PrepareLocalImageRequest<I>::get_mirror_state() {
+  dout(20) << dendl;
 
   librados::ObjectReadOperation op;
-  librbd::cls_client::mirror_image_get_start(&op, m_local_image_id);
+  librbd::cls_client::mirror_image_get_start(&op, *m_local_image_id);
 
   m_out_bl.clear();
-  auto aio_comp = create_rados_callback<
+  librados::AioCompletion *aio_comp = create_rados_callback<
     PrepareLocalImageRequest<I>,
-    &PrepareLocalImageRequest<I>::handle_get_mirror_image>(this);
+    &PrepareLocalImageRequest<I>::handle_get_mirror_state>(this);
   int r = m_io_ctx.aio_operate(RBD_MIRRORING, aio_comp, &op, &m_out_bl);
   ceph_assert(r == 0);
   aio_comp->release();
 }
 
 template <typename I>
-void PrepareLocalImageRequest<I>::handle_get_mirror_image(int r) {
-  dout(10) << ": r=" << r << dendl;
+void PrepareLocalImageRequest<I>::handle_get_mirror_state(int r) {
+  dout(20) << ": r=" << r << dendl;
 
   cls::rbd::MirrorImage mirror_image;
   if (r == 0) {
@@ -132,18 +131,7 @@ void PrepareLocalImageRequest<I>::handle_get_mirror_image(int r) {
   // delete a partially formed image
   // (e.g. MIRROR_IMAGE_STATE_CREATING/DELETING)
 
-  switch (mirror_image.mode) {
-  case cls::rbd::MIRROR_IMAGE_MODE_JOURNAL:
-    get_tag_owner();
-    break;
-  case cls::rbd::MIRROR_IMAGE_MODE_SNAPSHOT:
-    // TODO
-  default:
-    derr << "unsupported mirror image mode " << mirror_image.mode << " "
-         << "for image " << m_global_image_id << dendl;
-    finish(-EOPNOTSUPP);
-    break;
-  }
+  get_tag_owner();
 }
 
 template <typename I>
@@ -153,19 +141,19 @@ void PrepareLocalImageRequest<I>::get_tag_owner() {
     typename std::remove_pointer<decltype(std::declval<I>().journal)>
     ::type>::type;
 
-  dout(10) << dendl;
+  dout(20) << dendl;
 
   Context *ctx = create_context_callback<
     PrepareLocalImageRequest<I>,
     &PrepareLocalImageRequest<I>::handle_get_tag_owner>(this);
-  Journal::get_tag_owner(m_io_ctx, m_local_image_id, &m_local_tag_owner,
+  Journal::get_tag_owner(m_io_ctx, *m_local_image_id, m_tag_owner,
                          m_work_queue, ctx);
 }
 
 template <typename I>
 void PrepareLocalImageRequest<I>::handle_get_tag_owner(int r) {
-  dout(10) << "r=" << r << ", "
-           << "tag_owner=" << m_local_tag_owner << dendl;
+  dout(20) << "r=" << r << ", "
+           << "tag_owner=" << *m_tag_owner << dendl;
 
   if (r < 0) {
     derr << "failed to retrieve journal tag owner: " << cpp_strerror(r)
@@ -174,18 +162,12 @@ void PrepareLocalImageRequest<I>::handle_get_tag_owner(int r) {
     return;
   }
 
-  // journal-based local image exists
-  auto state_builder = journal::StateBuilder<I>::create(m_global_image_id);
-  state_builder->local_image_id = m_local_image_id;
-  state_builder->local_tag_owner = m_local_tag_owner;
-  *m_state_builder = state_builder;
-
   finish(0);
 }
 
 template <typename I>
 void PrepareLocalImageRequest<I>::finish(int r) {
-  dout(10) << "r=" << r << dendl;
+  dout(20) << "r=" << r << dendl;
 
   m_on_finish->complete(r);
   delete this;

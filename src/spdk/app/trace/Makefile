@@ -33,7 +33,7 @@
 
 SPDK_ROOT_DIR := $(abspath $(CURDIR)/../..)
 include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
-include $(SPDK_ROOT_DIR)/mk/spdk.app_cxx.mk
+include $(SPDK_ROOT_DIR)/mk/spdk.app.mk
 
 CXX_SRCS := trace.cpp
 

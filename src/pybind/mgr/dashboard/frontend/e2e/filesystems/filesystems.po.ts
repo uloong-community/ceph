@@ -1,5 +1,7 @@
-import { PageHelper } from '../page-helper.po';
+import { browser } from 'protractor';
 
-export class FilesystemsPageHelper extends PageHelper {
-  pages = { index: '/#/cephfs' };
+export class FilesystemsPage {
+  navigateTo() {
+    return browser.get('/#/cephfs');
+  }
 }

@@ -6,7 +6,7 @@
 
 #include "include/ceph_assert.h"
 
-namespace crimson::thread {
+namespace ceph::thread {
 
 ThreadPool::ThreadPool(size_t n_threads,
                        size_t queue_sz,
@@ -46,7 +46,7 @@ void ThreadPool::loop()
     {
       std::unique_lock lock{mutex};
       cond.wait_for(lock,
-                    crimson::net::conf.threadpool_empty_queue_max_wait,
+                    ceph::net::conf.threadpool_empty_queue_max_wait,
                     [this, &work_item] {
         return pending.pop(work_item) || is_stopping();
       });
@@ -73,4 +73,4 @@ seastar::future<> ThreadPool::stop()
   });
 }
 
-} // namespace crimson::thread
+} // namespace ceph::thread

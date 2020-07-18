@@ -36,8 +36,11 @@ public:
     bufferlist omap_header;
     map<string,bufferlist> omap;
 
-    using Ref = ceph::ref_t<Object>;
+    typedef boost::intrusive_ptr<Object> Ref;
+    friend void intrusive_ptr_add_ref(Object *o) { o->get(); }
+    friend void intrusive_ptr_release(Object *o) { o->put(); }
 
+    Object() : RefCountedObject(nullptr, 0) {}
     // interface for object data
     virtual size_t get_size() const = 0;
     virtual int read(uint64_t offset, uint64_t len, bufferlist &bl) = 0;
@@ -87,10 +90,8 @@ public:
       }
       f->close_section();
     }
-  protected:
-    Object() = default;
   };
-  using ObjectRef = Object::Ref;
+  typedef Object::Ref ObjectRef;
 
   struct PageSetObject;
   struct Collection : public CollectionImpl {
@@ -109,6 +110,8 @@ public:
       ceph::make_mutex("MemStore::Collection::sequencer_mutex")};
 
     typedef boost::intrusive_ptr<Collection> Ref;
+    friend void intrusive_ptr_add_ref(Collection *c) { c->get(); }
+    friend void intrusive_ptr_release(Collection *c) { c->put(); }
 
     ObjectRef create_object() const;
 
@@ -181,10 +184,8 @@ public:
       return true;
     }
 
-  private:
-    FRIEND_MAKE_REF(Collection);
     explicit Collection(CephContext *cct, coll_t c)
-      : CollectionImpl(cct, c),
+      : CollectionImpl(c),
 	cct(cct),
 	use_page_set(cct->_conf->memstore_page_set) {}
   };
@@ -294,8 +295,7 @@ public:
 
   int statfs(struct store_statfs_t *buf,
              osd_alert_list_t* alerts = nullptr) override;
-  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf,
-		  bool *per_pool_omap) override;
+  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf) override;
 
   bool exists(CollectionHandle &c, const ghobject_t& oid) override;
   int stat(CollectionHandle &c, const ghobject_t& oid,

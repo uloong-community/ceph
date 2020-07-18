@@ -5,7 +5,6 @@ import { By } from '@angular/platform-browser';
 import { ActivatedRoute, Router, Routes } from '@angular/router';
 import { RouterTestingModule } from '@angular/router/testing';
 
-import { NgBootstrapFormValidationModule } from 'ng-bootstrap-form-validation';
 import { BsModalService } from 'ngx-bootstrap/modal';
 import { TabsModule } from 'ngx-bootstrap/tabs';
 import { ToastrModule } from 'ngx-toastr';
@@ -18,7 +17,6 @@ import {
   i18nProviders
 } from '../../../../testing/unit-test-helper';
 import { NotFoundComponent } from '../../../core/not-found/not-found.component';
-import { ConfigurationService } from '../../../shared/api/configuration.service';
 import { ErasureCodeProfileService } from '../../../shared/api/erasure-code-profile.service';
 import { PoolService } from '../../../shared/api/pool.service';
 import { CriticalConfirmationModalComponent } from '../../../shared/components/critical-confirmation-modal/critical-confirmation-modal.component';
@@ -40,7 +38,6 @@ describe('PoolFormComponent', () => {
   let component: PoolFormComponent;
   let fixture: ComponentFixture<PoolFormComponent>;
   let poolService: PoolService;
-  let configurationService: ConfigurationService;
   let form: CdFormGroup;
   let router: Router;
   let ecpService: ErasureCodeProfileService;
@@ -151,8 +148,7 @@ describe('PoolFormComponent', () => {
       RouterTestingModule.withRoutes(routes),
       ToastrModule.forRoot(),
       TabsModule.forRoot(),
-      PoolModule,
-      NgBootstrapFormValidationModule.forRoot()
+      PoolModule
     ],
     providers: [
       ErasureCodeProfileService,
@@ -164,10 +160,6 @@ describe('PoolFormComponent', () => {
 
   beforeEach(() => {
     setUpPoolComponent();
-    configurationService = TestBed.get(ConfigurationService);
-    spyOn(configurationService, 'get').and.callFake(() => [
-      { default: 'off', enum_values: ['on', 'warn', 'off'], value: [] }
-    ]);
     poolService = TestBed.get(PoolService);
     spyOn(poolService, 'getInfo').and.callFake(() => [component.info]);
     ecpService = TestBed.get(ErasureCodeProfileService);
@@ -308,15 +300,6 @@ describe('PoolFormComponent', () => {
 
     it('validates compression mode default value', () => {
       expect(form.getValue('mode')).toBe('none');
-    });
-
-    it('validate quotas', () => {
-      formHelper.expectValid('max_bytes');
-      formHelper.expectValid('max_objects');
-      formHelper.expectValidChange('max_bytes', '10 Gib');
-      formHelper.expectValidChange('max_bytes', '');
-      formHelper.expectValidChange('max_objects', '');
-      formHelper.expectErrorChange('max_objects', -1, 'min');
     });
 
     describe('compression form', () => {
@@ -581,7 +564,7 @@ describe('PoolFormComponent', () => {
       testAddApp('g', ['rgw']);
       testAddApp('b', ['rbd', 'rgw']);
       testAddApp('c', ['cephfs', 'rbd', 'rgw']);
-      testAddApp('ownApp', ['cephfs', 'ownApp', 'rbd', 'rgw']);
+      testAddApp('something', ['cephfs', 'rbd', 'rgw', 'something']);
     });
 
     it('only allows 4 apps to be added to the array', () => {
@@ -947,23 +930,6 @@ describe('PoolFormComponent', () => {
           size: 2
         });
       });
-
-      it('with quotas', () => {
-        setMultipleValues({
-          name: 'RepPoolWithQuotas',
-          poolType: 'replicated',
-          max_bytes: 1024 * 1024,
-          max_objects: 3000,
-          pgNum: 8
-        });
-        testCreate({
-          pool: 'RepPoolWithQuotas',
-          pool_type: 'replicated',
-          quota_max_bytes: 1024 * 1024,
-          quota_max_objects: 3000,
-          pg_num: 8
-        });
-      });
     });
 
     it('pool with compression', () => {
@@ -1025,9 +991,7 @@ describe('PoolFormComponent', () => {
       pool.options.compression_max_blob_size = 1024 * 1024;
       pool.options.compression_required_ratio = 0.8;
       pool.flags_names = 'someFlag1,someFlag2';
-      pool.application_metadata = ['rbd', 'ownApp'];
-      pool.quota_max_bytes = 1024 * 1024 * 1024;
-      pool.quota_max_objects = 3000;
+      pool.application_metadata = ['rbd', 'rgw'];
 
       createCrushRule({ name: 'someRule' });
       spyOn(poolService, 'get').and.callFake(() => of(pool));
@@ -1061,22 +1025,11 @@ describe('PoolFormComponent', () => {
           'algorithm',
           'minBlobSize',
           'maxBlobSize',
-          'ratio',
-          'max_bytes',
-          'max_objects'
+          'ratio'
         ];
         enabled.forEach((controlName) => {
           return expect(form.get(controlName).enabled).toBeTruthy();
         });
-      });
-
-      it('should include the custom app as valid option', () => {
-        expect(component.data.applications.available.map((app) => app.name)).toEqual([
-          'cephfs',
-          'ownApp',
-          'rbd',
-          'rgw'
-        ]);
       });
 
       it('set all control values to the given pool', () => {
@@ -1090,8 +1043,6 @@ describe('PoolFormComponent', () => {
         expect(form.getValue('minBlobSize')).toBe('512 KiB');
         expect(form.getValue('maxBlobSize')).toBe('1 MiB');
         expect(form.getValue('ratio')).toBe(pool.options.compression_required_ratio);
-        expect(form.getValue('max_bytes')).toBe('1 GiB');
-        expect(form.getValue('max_objects')).toBe(pool.quota_max_objects);
       });
 
       it('updates pgs on every change', () => {
@@ -1133,7 +1084,7 @@ describe('PoolFormComponent', () => {
           formHelper.setValue('ratio', '').markAsDirty();
           expectValidSubmit(
             {
-              application_metadata: ['ownApp', 'rbd'],
+              application_metadata: ['rbd', 'rgw'],
               compression_max_blob_size: 0,
               compression_min_blob_size: 0,
               compression_required_ratio: 0,
@@ -1148,7 +1099,7 @@ describe('PoolFormComponent', () => {
           formHelper.setValue('mode', 'none').markAsDirty();
           expectValidSubmit(
             {
-              application_metadata: ['ownApp', 'rbd'],
+              application_metadata: ['rbd', 'rgw'],
               compression_mode: 'unset',
               pool: 'somePoolName'
             },

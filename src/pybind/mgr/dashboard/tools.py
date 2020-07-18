@@ -5,8 +5,6 @@ import sys
 import inspect
 import json
 import functools
-import ipaddress
-import logging
 
 import collections
 from datetime import datetime, timedelta
@@ -14,7 +12,7 @@ from distutils.util import strtobool
 import fnmatch
 import time
 import threading
-import six
+import socket
 from six.moves import urllib
 import cherrypy
 
@@ -23,22 +21,16 @@ try:
 except ImportError:
     from urllib.parse import urljoin
 
-from . import mgr
+from . import logger, mgr
 from .exceptions import ViewCacheNoDataException
 from .settings import Settings
 from .services.auth import JwtManager
-
-try:
-    from typing import Any, AnyStr, Dict, List  # noqa pylint: disable=unused-import
-except ImportError:
-    pass  # For typing only
 
 
 class RequestLoggingTool(cherrypy.Tool):
     def __init__(self):
         cherrypy.Tool.__init__(self, 'before_handler', self.request_begin,
                                priority=10)
-        self.logger = logging.getLogger('request')
 
     def _setup(self):
         cherrypy.Tool._setup(self)
@@ -51,8 +43,8 @@ class RequestLoggingTool(cherrypy.Tool):
         req = cherrypy.request
         user = JwtManager.get_username()
         # Log the request.
-        self.logger.debug('[%s:%s] [%s] [%s] %s', req.remote.ip, req.remote.port,
-                          req.method, user, req.path_info)
+        logger.debug('[%s:%s] [%s] [%s] %s', req.remote.ip, req.remote.port,
+                     req.method, user, req.path_info)
         # Audit the request.
         if Settings.AUDIT_API_ENABLED and req.method not in ['GET']:
             url = build_url(req.remote.ip, scheme=req.scheme,
@@ -76,16 +68,16 @@ class RequestLoggingTool(cherrypy.Tool):
             mgr.cluster_log('audit', mgr.CLUSTER_LOG_PRIO_INFO, msg)
 
     def request_error(self):
-        self._request_log(self.logger.error)
-        self.logger.error(cherrypy.response.body)
+        self._request_log(logger.error)
+        logger.error(cherrypy.response.body)
 
     def request_end(self):
         status = cherrypy.response.status[:3]
-        if status in ["401", "403"]:
+        if status in ["401"]:
             # log unauthorized accesses
-            self._request_log(self.logger.warning)
+            self._request_log(logger.warning)
         else:
-            self._request_log(self.logger.info)
+            self._request_log(logger.info)
 
     def _format_bytes(self, num):
         units = ['B', 'K', 'M', 'G']
@@ -125,9 +117,9 @@ class RequestLoggingTool(cherrypy.Tool):
                       req.remote.port, req.method, status,
                       "{0:.3f}s".format(lat), user, length, req.path_info)
         else:
-            logger_fn("[%s:%s] [%s] [%s] [%s] [%s] [%s] %s", req.remote.ip,
+            logger_fn("[%s:%s] [%s] [%s] [%s] [%s] %s", req.remote.ip,
                       req.remote.port, req.method, status,
-                      "{0:.3f}s".format(lat), length, getattr(req, 'unique_id', '-'), req.path_info)
+                      "{0:.3f}s".format(lat), length, req.path_info)
 
 
 # pylint: disable=too-many-instance-attributes
@@ -151,13 +143,13 @@ class ViewCache(object):
             t1 = 0.0
             try:
                 t0 = time.time()
-                self._view.logger.debug("starting execution of %s", self.fn)
+                logger.debug("VC: starting execution of %s", self.fn)
                 val = self.fn(*self.args, **self.kwargs)
                 t1 = time.time()
             except Exception as ex:
                 with self._view.lock:
-                    self._view.logger.exception("Error while calling fn=%s ex=%s", self.fn,
-                                                str(ex))
+                    logger.exception("Error while calling fn=%s ex=%s", self.fn,
+                                     str(ex))
                     self._view.value = None
                     self._view.value_when = None
                     self._view.getter_thread = None
@@ -170,8 +162,8 @@ class ViewCache(object):
                     self._view.getter_thread = None
                     self._view.exception = None
 
-            self._view.logger.debug("execution of %s finished in: %s", self.fn,
-                                    t1 - t0)
+            logger.debug("VC: execution of %s finished in: %s", self.fn,
+                         t1 - t0)
             self.event.set()
 
     class RemoteViewCache(object):
@@ -188,7 +180,6 @@ class ViewCache(object):
             self.latency = 0
             self.exception = None
             self.lock = threading.Lock()
-            self.logger = logging.getLogger('viewcache')
 
         def reset(self):
             with self.lock:
@@ -220,7 +211,7 @@ class ViewCache(object):
                                                                 kwargs)
                     self.getter_thread.start()
                 else:
-                    self.logger.debug("getter_thread still alive for: %s", fn)
+                    logger.debug("VC: getter_thread still alive for: %s", fn)
 
                 ev = self.getter_thread.event
 
@@ -279,8 +270,7 @@ class NotificationQueue(threading.Thread):
                 return
             cls._running = True
             cls._instance = NotificationQueue()
-        cls.logger = logging.getLogger('notification_queue')
-        cls.logger.debug("starting notification queue")
+        logger.debug("starting notification queue")
         cls._instance.start()
 
     @classmethod
@@ -294,9 +284,9 @@ class NotificationQueue(threading.Thread):
             cls._running = False
         with cls._cond:
             cls._cond.notify()
-        cls.logger.debug("waiting for notification queue to finish")
+        logger.debug("waiting for notification queue to finish")
         instance.join()
-        cls.logger.debug("notification queue stopped")
+        logger.debug("notification queue stopped")
 
     @classmethod
     def _registered_handler(cls, func, n_types):
@@ -327,8 +317,8 @@ class NotificationQueue(threading.Thread):
             for ev_type in n_types:
                 if not cls._registered_handler(func, ev_type):
                     cls._listeners[ev_type].add((priority, func))
-                    cls.logger.debug("function %s was registered for events of"
-                                     " type %s", func, ev_type)
+                    logger.debug("NQ: function %s was registered for events of"
+                                 " type %s", func, ev_type)
 
     @classmethod
     def deregister(cls, func, n_types=None):
@@ -351,15 +341,15 @@ class NotificationQueue(threading.Thread):
                 raise Exception("n_types param is neither a string nor a list")
             for ev_type in n_types:
                 listeners = cls._listeners[ev_type]
-                to_remove = None
+                toRemove = None
                 for pr, fn in listeners:
                     if fn == func:
-                        to_remove = (pr, fn)
+                        toRemove = (pr, fn)
                         break
-                if to_remove:
-                    listeners.discard(to_remove)
-                    cls.logger.debug("function %s was deregistered for events "
-                                     "of type %s", func, ev_type)
+                if toRemove:
+                    listeners.discard(toRemove)
+                    logger.debug("NQ: function %s was deregistered for events "
+                                 "of type %s", func, ev_type)
 
     @classmethod
     def new_notification(cls, notify_type, notify_value):
@@ -379,10 +369,10 @@ class NotificationQueue(threading.Thread):
                 listener[1](notify_value)
 
     def run(self):
-        self.logger.debug("notification queue started")
+        logger.debug("notification queue started")
         while self._running:
             private_buffer = []
-            self.logger.debug("processing queue: %s", len(self._queue))
+            logger.debug("NQ: processing queue: %s", len(self._queue))
             try:
                 while True:
                     private_buffer.append(self._queue.popleft())
@@ -393,10 +383,10 @@ class NotificationQueue(threading.Thread):
                 while self._running and not self._queue:
                     self._cond.wait()
         # flush remaining events
-        self.logger.debug("flush remaining events: %s", len(self._queue))
+        logger.debug("NQ: flush remaining events: %s", len(self._queue))
         self._notify_listeners(self._queue)
         self._queue.clear()
-        self.logger.debug("notification queue finished")
+        logger.debug("notification queue finished")
 
 
 # pylint: disable=too-many-arguments, protected-access
@@ -415,12 +405,11 @@ class TaskManager(object):
 
     @classmethod
     def init(cls):
-        cls.logger = logging.getLogger('taskmgr')
         NotificationQueue.register(cls._handle_finished_task, 'cd_task_finished')
 
     @classmethod
     def _handle_finished_task(cls, task):
-        cls.logger.info("finished %s", task)
+        logger.info("TM: finished %s", task)
         with cls._lock:
             cls._executing_tasks.remove(task)
             cls._finished_tasks.append(task)
@@ -438,13 +427,13 @@ class TaskManager(object):
                     exception_handler)
         with cls._lock:
             if task in cls._executing_tasks:
-                cls.logger.debug("task already executing: %s", task)
+                logger.debug("TM: task already executing: %s", task)
                 for t in cls._executing_tasks:
                     if t == task:
                         return t
-            cls.logger.debug("created %s", task)
+            logger.debug("TM: created %s", task)
             cls._executing_tasks.add(task)
-        cls.logger.info("running %s", task)
+        logger.info("TM: running %s", task)
         task._run()
         return task
 
@@ -512,7 +501,6 @@ class TaskManager(object):
 # pylint: disable=protected-access
 class TaskExecutor(object):
     def __init__(self):
-        self.logger = logging.getLogger('taskexec')
         self.task = None
 
     def init(self, task):
@@ -520,18 +508,18 @@ class TaskExecutor(object):
 
     # pylint: disable=broad-except
     def start(self):
-        self.logger.debug("executing task %s", self.task)
+        logger.debug("EX: executing task %s", self.task)
         try:
             self.task.fn(*self.task.fn_args, **self.task.fn_kwargs)
         except Exception as ex:
-            self.logger.exception("Error while calling %s", self.task)
+            logger.exception("Error while calling %s", self.task)
             self.finish(None, ex)
 
     def finish(self, ret_value, exception):
         if not exception:
-            self.logger.debug("successfully finished task: %s", self.task)
+            logger.debug("EX: successfully finished task: %s", self.task)
         else:
-            self.logger.debug("task finished with exception: %s", self.task)
+            logger.debug("EX: task finished with exception: %s", self.task)
         self.task._complete(ret_value, exception)
 
 
@@ -548,10 +536,10 @@ class ThreadedExecutor(TaskExecutor):
     def _run(self):
         TaskManager._task_local_data.task = self.task
         try:
-            self.logger.debug("executing task %s", self.task)
+            logger.debug("TEX: executing task %s", self.task)
             val = self.task.fn(*self.task.fn_args, **self.task.fn_kwargs)
         except Exception as ex:
-            self.logger.exception("Error while calling %s", self.task)
+            logger.exception("Error while calling %s", self.task)
             self.finish(None, ex)
         else:
             self.finish(val, None)
@@ -575,7 +563,6 @@ class Task(object):
         self.end_time = None
         self.duration = 0
         self.exception = None
-        self.logger = logging.getLogger('task')
         self.lock = threading.Lock()
 
     def __hash__(self):
@@ -618,8 +605,8 @@ class Task(object):
             if not self.exception:
                 self.set_progress(100, True)
         NotificationQueue.new_notification('cd_task_finished', self)
-        self.logger.debug("execution of %s finished in: %s s", self,
-                          self.duration)
+        logger.debug("TK: execution of %s finished in: %s s", self,
+                     self.duration)
 
     def _handle_task_finished(self, task):
         if self == task:
@@ -664,6 +651,110 @@ class Task(object):
             self.lock.release()
 
 
+def is_valid_ip_address(addr):
+    """
+    Validate the given IPv4 or IPv6 address.
+
+    >>> is_valid_ip_address('2001:0db8::1234')
+    True
+
+    >>> is_valid_ip_address('192.168.121.1')
+    True
+
+    >>> is_valid_ip_address('1:::1')
+    False
+
+    >>> is_valid_ip_address('8.1.0')
+    False
+
+    >>> is_valid_ip_address('260.1.0.1')
+    False
+
+    :param addr:
+    :type addr: str
+    :return: Returns ``True`` if the IP address is valid,
+        otherwise ``False``.
+    :rtype: bool
+    """
+    return is_valid_ipv4_address(addr) or is_valid_ipv6_address(addr)
+
+
+def is_valid_ipv4_address(addr):
+    """
+    Validate the given IPv4 address.
+
+    >>> is_valid_ipv4_address('0.0.0.0')
+    True
+
+    >>> is_valid_ipv4_address('192.168.121.1')
+    True
+
+    >>> is_valid_ipv4_address('a.b.c.d')
+    False
+
+    >>> is_valid_ipv4_address('172.1.0.a')
+    False
+
+    >>> is_valid_ipv4_address('2001:0db8::1234')
+    False
+
+    >>> is_valid_ipv4_address(None)
+    False
+
+    >>> is_valid_ipv4_address(123456)
+    False
+
+    :param addr:
+    :type addr: str
+    :return: Returns ``True`` if the IPv4 address is valid,
+        otherwise ``False``.
+    :rtype: bool
+    """
+    try:
+        socket.inet_pton(socket.AF_INET, addr)
+        return True
+    except (socket.error, TypeError):
+        return False
+
+
+def is_valid_ipv6_address(addr):
+    """
+    Validate the given IPv6 address.
+
+    >>> is_valid_ipv6_address('2001:0db8::1234')
+    True
+
+    >>> is_valid_ipv6_address('fe80::bc6c:66b0:5af8:f44')
+    True
+
+    >>> is_valid_ipv6_address('192.168.121.1')
+    False
+
+    >>> is_valid_ipv6_address('a:x::1')
+    False
+
+    >>> is_valid_ipv6_address('1200:0000:AB00:1234:O000:2552:7777:1313')
+    False
+
+    >>> is_valid_ipv6_address(None)
+    False
+
+    >>> is_valid_ipv6_address(123456)
+    False
+
+    :param addr:
+    :type addr: str
+    :return: Returns ``True`` if the IPv6 address is valid,
+        otherwise ``False``.
+    :rtype: bool
+    """
+    try:
+        socket.inet_pton(socket.AF_INET6, addr)
+        return True
+    except (socket.error, TypeError):
+        return False
+
+
 def build_url(host, scheme=None, port=None):
     """
     Build a valid URL. IPv6 addresses specified in host will be enclosed in brackets
@@ -686,16 +777,7 @@ def build_url(host, scheme=None, port=None):
     :type port: int
     :rtype: str
     """
-    try:
-        try:
-            u_host = six.u(host)
-        except TypeError:
-            u_host = host
-
-        ipaddress.IPv6Address(u_host)
-        netloc = '[{}]'.format(host)
-    except ValueError:
-        netloc = host
+    netloc = host if not is_valid_ipv6_address(host) else '[{}]'.format(host)
     if port:
         netloc += ':{}'.format(port)
     pr = urllib.parse.ParseResult(
@@ -781,36 +863,6 @@ def str_to_bool(val):
     if isinstance(val, bool):
         return val
     return bool(strtobool(val))
-
-
-def json_str_to_object(value):  # type: (AnyStr) -> Any
-    """
-    It converts a JSON valid string representation to object.
-
-    >>> result = json_str_to_object('{"a": 1}')
-    >>> result == {'a': 1}
-    True
-    """
-    if value == '':
-        return value
-
-    try:
-        # json.loads accepts binary input from version >=3.6
-        value = value.decode('utf-8')
-    except AttributeError:
-        pass
-
-    return json.loads(value)
-
-
-def partial_dict(orig, keys):  # type: (Dict, List[str]) -> Dict
-    """
-    It returns Dict containing only the selected keys of original Dict.
-
-    >>> partial_dict({'a': 1, 'b': 2}, ['b'])
-    {'b': 2}
-    """
-    return {k: orig[k] for k in keys}
 
 
 def get_request_body_params(request):

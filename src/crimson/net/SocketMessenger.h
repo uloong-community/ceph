@@ -20,12 +20,11 @@
 #include <seastar/core/gate.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/sharded.hh>
-#include <seastar/core/shared_future.hh>
 
 #include "Messenger.h"
 #include "SocketConnection.h"
 
-namespace crimson::net {
+namespace ceph::net {
 
 class SocketMessenger final : public Messenger, public seastar::peering_sharded_service<SocketMessenger> {
   const int master_sid;
@@ -40,17 +39,11 @@ class SocketMessenger final : public Messenger, public seastar::peering_sharded_
   // Distinguish messengers with meaningful names for debugging
   const std::string logic_name;
   const uint32_t nonce;
-  // specifying we haven't learned our addr; set false when we find it.
-  bool need_addr = true;
-  uint32_t global_seq = 0;
 
   seastar::future<> accept(seastar::connected_socket socket,
                            seastar::socket_address paddr);
 
   void do_bind(const entity_addrvec_t& addr);
-
-  bool started = false;
-  seastar::shared_promise<> accepting_complete;
   seastar::future<> do_start(Dispatcher *disp);
   seastar::foreign_ptr<ConnectionRef> do_connect(const entity_addr_t& peer_addr,
                                                  const entity_type_t& peer_type);
@@ -98,10 +91,6 @@ class SocketMessenger final : public Messenger, public seastar::peering_sharded_
         << ") " << get_myaddr();
   }
 
-  SocketPolicy get_policy(entity_type_t peer_type) const override;
-
-  SocketPolicy get_default_policy() const override;
-
   void set_default_policy(const SocketPolicy& p) override;
 
   void set_policy(entity_type_t peer_type, const SocketPolicy& p) override;
@@ -109,9 +98,7 @@ class SocketMessenger final : public Messenger, public seastar::peering_sharded_
   void set_policy_throttler(entity_type_t peer_type, Throttle* throttle) override;
 
  public:
-  seastar::future<uint32_t> get_global_seq(uint32_t old=0);
-  seastar::future<> learned_addr(const entity_addr_t &peer_addr_for_me,
-                                 const SocketConnection& conn);
+  seastar::future<> learned_addr(const entity_addr_t &peer_addr_for_me);
 
   SocketConnectionRef lookup_conn(const entity_addr_t& addr);
   void accept_conn(SocketConnectionRef);
@@ -120,11 +107,13 @@ class SocketMessenger final : public Messenger, public seastar::peering_sharded_
   void unregister_conn(SocketConnectionRef);
 
   // required by sharded<>
-  seastar::future<> stop();
+  seastar::future<> stop() {
+    return seastar::make_ready_future<>();
+  }
 
   seastar::shard_id shard_id() const {
     return sid;
   }
 };
 
-} // namespace crimson::net
+} // namespace ceph::net

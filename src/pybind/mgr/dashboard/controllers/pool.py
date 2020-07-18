@@ -63,7 +63,7 @@ class Pool(RESTController):
     def _get(cls, pool_name, attrs=None, stats=False):
         # type: (str, str, bool) -> dict
         pools = cls._pool_list(attrs, stats)
-        pool = [p for p in pools if p['pool_name'] == pool_name]
+        pool = [pool for pool in pools if pool['pool_name'] == pool_name]
         if not pool:
             raise cherrypy.NotFound('No such pool')
         return pool[0]
@@ -83,8 +83,6 @@ class Pool(RESTController):
     @pool_task('edit', ['{pool_name}'])
     def set(self, pool_name, flags=None, application_metadata=None, configuration=None, **kwargs):
         self._set_pool_values(pool_name, application_metadata, flags, True, kwargs)
-        if kwargs.get('pool'):
-            pool_name = kwargs['pool']
         RbdConfiguration(pool_name).set_configuration(configuration)
         self._wait_for_pgs(pool_name)
 
@@ -126,11 +124,6 @@ class Pool(RESTController):
         def set_key(key, value):
             CephService.send_command('mon', 'osd pool set', pool=pool, var=key, val=str(value))
 
-        quotas = {}
-        quotas['max_objects'] = kwargs.pop('quota_max_objects', None)
-        quotas['max_bytes'] = kwargs.pop('quota_max_bytes', None)
-        self._set_quotas(pool, quotas)
-
         for key, value in kwargs.items():
             if key == 'pool':
                 update_name = True
@@ -141,12 +134,6 @@ class Pool(RESTController):
                     set_key('pgp_num', value)
         if update_name:
             CephService.send_command('mon', 'osd pool rename', srcpool=pool, destpool=destpool)
-
-    def _set_quotas(self, pool, quotas):
-        for field, value in quotas.items():
-            if value is not None:
-                CephService.send_command('mon', 'osd pool set-quota',
-                                         pool=pool, field=field, val=str(value))
 
     def _prepare_compression_removal(self, options, kwargs):
         """

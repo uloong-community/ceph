@@ -63,16 +63,17 @@
  * 
  */
 
-class MDiscoverReply : public SafeMessage {
+class MDiscoverReply : public MessageInstance<MDiscoverReply> {
+public:
+  friend factory;
 private:
   static constexpr int HEAD_VERSION = 2;
-  static constexpr int COMPAT_VERSION = 2;
 
   // info about original request
   inodeno_t base_ino;
   frag_t base_dir_frag;  
   bool wanted_base_dir = false;
-  bool path_locked = false;
+  bool wanted_xlocked = false;
   snapid_t wanted_snapid;
 
   // and the response
@@ -93,7 +94,7 @@ private:
   inodeno_t get_base_ino() const { return base_ino; }
   frag_t get_base_dir_frag() const { return base_dir_frag; }
   bool get_wanted_base_dir() const { return wanted_base_dir; }
-  bool is_path_locked() const { return path_locked; }
+  bool get_wanted_xlocked() const { return wanted_xlocked; }
   snapid_t get_wanted_snapid() const { return wanted_snapid; }
 
   bool is_flag_error_dn() const { return flag_error_dn; }
@@ -110,13 +111,13 @@ private:
   void set_base_dir_frag(frag_t df) { base_dir_frag = df; }
 
 protected:
-  MDiscoverReply() : SafeMessage{MSG_MDS_DISCOVERREPLY, HEAD_VERSION, COMPAT_VERSION} { }
+  MDiscoverReply() : MessageInstance(MSG_MDS_DISCOVERREPLY, HEAD_VERSION) { }
   MDiscoverReply(const MDiscover &dis) :
-    SafeMessage{MSG_MDS_DISCOVERREPLY, HEAD_VERSION, COMPAT_VERSION},
+    MessageInstance(MSG_MDS_DISCOVERREPLY, HEAD_VERSION),
     base_ino(dis.get_base_ino()),
     base_dir_frag(dis.get_base_dir_frag()),
     wanted_base_dir(dis.wants_base_dir()),
-    path_locked(dis.is_path_locked()),
+    wanted_xlocked(dis.wants_xlocked()),
     wanted_snapid(dis.get_snapid()),
     flag_error_dn(false),
     flag_error_dir(false),
@@ -127,11 +128,11 @@ protected:
     header.tid = dis.get_tid();
   }
   MDiscoverReply(dirfrag_t df) :
-    SafeMessage{MSG_MDS_DISCOVERREPLY, HEAD_VERSION, COMPAT_VERSION},
+    MessageInstance(MSG_MDS_DISCOVERREPLY, HEAD_VERSION),
     base_ino(df.ino),
     base_dir_frag(df.frag),
     wanted_base_dir(false),
-    path_locked(false),
+    wanted_xlocked(false),
     wanted_snapid(CEPH_NOSNAP),
     flag_error_dn(false),
     flag_error_dir(false),
@@ -179,7 +180,7 @@ public:
     decode(base_ino, p);
     decode(base_dir_frag, p);
     decode(wanted_base_dir, p);
-    decode(path_locked, p);
+    decode(wanted_xlocked, p);
     decode(wanted_snapid, p);
     decode(flag_error_dn, p);
     decode(flag_error_dir, p);
@@ -195,7 +196,7 @@ public:
     encode(base_ino, payload);
     encode(base_dir_frag, payload);
     encode(wanted_base_dir, payload);
-    encode(path_locked, payload);
+    encode(wanted_xlocked, payload);
     encode(wanted_snapid, payload);
     encode(flag_error_dn, payload);
     encode(flag_error_dir, payload);
@@ -206,9 +207,6 @@ public:
     encode(starts_with, payload);
     encode(trace, payload);
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

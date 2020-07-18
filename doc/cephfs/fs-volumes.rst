@@ -5,7 +5,7 @@ FS volumes and subvolumes
 
 A  single source of truth for CephFS exports is implemented in the volumes
 module of the :term:`Ceph Manager` daemon (ceph-mgr). The OpenStack shared
-file system service (manila_), Ceph Container Storage Interface (CSI_),
+file system service (manila_), Ceph Containter Storage Interface (CSI_),
 storage administrators among others can use the common CLI provided by the
 ceph-mgr volumes module to manage the CephFS exports.
 
@@ -45,8 +45,8 @@ Create a volume using::
 
     $ ceph fs volume create <vol_name>
 
-This creates a CephFS file system and its data and metadata pools. It also tries
-to create MDSes for the filesystem using the enabled ceph-mgr orchestrator
+This creates a CephFS file sytem and its data and metadata pools. It also tries
+to create MDSes for the filesytem using the enabled ceph-mgr orchestrator
 module  (see :doc:`/mgr/orchestrator_cli`) , e.g., rook.
 
 Remove a volume using::
@@ -79,17 +79,14 @@ Remove a subvolume group using::
 
     $ ceph fs subvolumegroup rm <vol_name> <group_name> [--force]
 
-The removal of a subvolume group fails if it is not empty or non-existent.
-'--force' flag allows the non-existent subvolume group remove command to succeed.
+The removal of a subvolume group fails if it is not empty, e.g., has subvolumes
+or snapshots, or is non-existent. Using the '--force' flag allows the command
+to succeed even if the subvolume group is non-existent.
 
 
 Fetch the absolute path of a subvolume group using::
 
     $ ceph fs subvolumegroup getpath <vol_name> <group_name>
-
-List subvolume groups using::
-
-    $ ceph fs subvolumegroup ls <vol_name>
 
 Create a snapshot (see :doc:`/cephfs/experimental-features`) of a
 subvolume group using::
@@ -104,10 +101,6 @@ Remove a snapshot of a subvolume group using::
 
 Using the '--force' flag allows the command to succeed that would otherwise
 fail if the snapshot did not exist.
-
-List snapshots of a subvolume group using::
-
-    $ ceph fs subvolumegroup snapshot ls <vol_name> <group_name>
 
 
 FS Subvolumes
@@ -127,7 +120,7 @@ subvolume is created within the default subvolume group, and with an octal file
 mode '755', uid of its subvolume group, gid of its subvolume group, data pool layout of
 its parent directory and no size limit.
 
-Remove a subvolume using::
+Remove a subvolume group using::
 
     $ ceph fs subvolume rm <vol_name> <subvol_name> [--group_name <subvol_group_name> --force]
 
@@ -137,7 +130,8 @@ First, it move the subvolume to a trash folder, and then asynchronously purges
 its contents.
 
 The removal of a subvolume fails if it has snapshots, or is non-existent.
-'--force' flag allows the non-existent subvolume remove command to succeed.
+Using the '--force' flag allows the command to succeed even if the subvolume is
+non-existent.
 
 Resize a subvolume using::
 
@@ -152,9 +146,6 @@ Fetch the absolute path of a subvolume using::
 
     $ ceph fs subvolume getpath <vol_name> <subvol_name> [--group_name <subvol_group_name>]
 
-List subvolumes using::
-
-    $ ceph fs subvolume ls <vol_name> [--group_name <subvol_group_name>]
 
 Create a snapshot of a subvolume using::
 
@@ -167,10 +158,6 @@ Remove a snapshot of a subvolume using::
 
 Using the '--force' flag allows the command to succeed that would otherwise
 fail if the snapshot did not exist.
-
-List snapshots of a subvolume using::
-
-    $ ceph fs subvolume snapshot ls <vol_name> <subvol_name> [--group_name <subvol_group_name>]
 
 .. _manila: https://github.com/openstack/manila
 .. _CSI: https://github.com/ceph/ceph-csi

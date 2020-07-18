@@ -14,6 +14,8 @@ from teuthology.orchestra.run import CommandFailedError, ConnectionLostError
 from tasks.cephfs.fuse_mount import FuseMount
 from tasks.cephfs.cephfs_test_case import CephFSTestCase
 from teuthology.packaging import get_package_version
+from unittest import SkipTest
+
 
 log = logging.getLogger(__name__)
 
@@ -447,10 +449,10 @@ class TestClientRecovery(CephFSTestCase):
         self.mount_a.wait_until_mounted()
 
     def test_dir_fsync(self):
-        self._test_fsync(True);
+	self._test_fsync(True);
 
     def test_create_fsync(self):
-        self._test_fsync(False);
+	self._test_fsync(False);
 
     def _test_fsync(self, dirfsync):
         """
@@ -470,22 +472,22 @@ class TestClientRecovery(CephFSTestCase):
 
                 path = "{path}"
 
-                print("Starting creation...")
+                print "Starting creation..."
                 start = time.time()
 
                 os.mkdir(path)
                 dfd = os.open(path, os.O_DIRECTORY)
 
                 fd = open(os.path.join(path, "childfile"), "w")
-                print("Finished creation in {{0}}s".format(time.time() - start))
+                print "Finished creation in {{0}}s".format(time.time() - start)
 
-                print("Starting fsync...")
+                print "Starting fsync..."
                 start = time.time()
                 if {dirfsync}:
                     os.fsync(dfd)
                 else:
                     os.fsync(fd)
-                print("Finished fsync in {{0}}s".format(time.time() - start))
+                print "Finished fsync in {{0}}s".format(time.time() - start)
             """.format(path=path,dirfsync=str(dirfsync)))
         )
 
@@ -517,7 +519,7 @@ class TestClientRecovery(CephFSTestCase):
 
     def test_stale_renew(self):
         if not isinstance(self.mount_a, FuseMount):
-            self.skipTest("Require FUSE client to handle signal STOP/CONT")
+            raise SkipTest("Require FUSE client to handle signal STOP/CONT")
 
         session_timeout = self.fs.get_var("session_timeout")
 
@@ -554,7 +556,7 @@ class TestClientRecovery(CephFSTestCase):
         Check that abort_conn() skips closing mds sessions.
         """
         if not isinstance(self.mount_a, FuseMount):
-            self.skipTest("Testing libcephfs function")
+            raise SkipTest("Testing libcephfs function")
 
         self.fs.mds_asok(['config', 'set', 'mds_defer_session_stale', 'false'])
         session_timeout = self.fs.get_var("session_timeout")
@@ -568,7 +570,7 @@ class TestClientRecovery(CephFSTestCase):
             cephfs.mount()
             client_id = cephfs.get_instance_id()
             cephfs.abort_conn()
-            print(client_id)
+            print client_id
             """)
         )
         gid = int(gid_str);
@@ -591,7 +593,7 @@ class TestClientRecovery(CephFSTestCase):
         SESSION_AUTOCLOSE = 50
         time_at_beg = time.time()
         mount_a_gid = self.mount_a.get_global_id()
-        _ = self.mount_a.client_pid
+        mount_a_pid = self.mount_a.client_pid
         self.fs.set_var('session_timeout', SESSION_TIMEOUT)
         self.fs.set_var('session_autoclose', SESSION_AUTOCLOSE)
         self.assert_session_count(2, self.fs.mds_asok(['session', 'ls']))

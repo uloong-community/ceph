@@ -21,7 +21,7 @@
 #define CEPH_ERASURE_CODE_SHEC_TABLE_CACHE_H
 
 // -----------------------------------------------------------------------------
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "erasure-code/ErasureCodeInterface.h"
 // -----------------------------------------------------------------------------
 #include <list>
@@ -78,10 +78,14 @@ class ErasureCodeShecTableCache {
   typedef std::map< uint64_t, lru_entry_t > lru_map_t;
   typedef std::list< uint64_t > lru_list_t;
 
-  ErasureCodeShecTableCache()  = default;
+ ErasureCodeShecTableCache() :
+  codec_tables_guard("shec-lru-cache")
+    {
+    }
+  
   virtual ~ErasureCodeShecTableCache();
-  // mutex used to protect modifications in encoding/decoding table maps
-  ceph::mutex codec_tables_guard = ceph::make_mutex("shec-lru-cache");
+  
+  Mutex codec_tables_guard; // mutex used to protect modifications in encoding/decoding table maps
   
   bool getDecodingTableFromCache(int* matrix,
                                  int* dm_row, int* dm_column,
@@ -114,7 +118,7 @@ class ErasureCodeShecTableCache {
   uint64_t getDecodingCacheSignature(int k, int m, int c, int w,
                                      int *want, int *avails);
 
-  ceph::mutex* getLock();
+  Mutex* getLock();
 };
 
 #endif

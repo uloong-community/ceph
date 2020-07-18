@@ -61,16 +61,15 @@ export class CrushmapComponent implements OnInit {
     const status: string = node.status;
 
     const children: any[] = [];
-    const resultNode = { value, status, settings, id, type: node.type };
     if (node.children) {
       node.children.sort().forEach((childId) => {
         children.push(treeNodeMap[childId]);
       });
 
-      resultNode['children'] = children;
+      return { value, status, settings, id, children };
     }
 
-    return resultNode;
+    return { value, status, settings, id };
   }
 
   onNodeSelected(e: NodeEvent) {

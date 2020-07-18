@@ -34,7 +34,7 @@ interface KeyValueItem {
   styleUrls: ['./table-key-value.component.scss']
 })
 export class TableKeyValueComponent implements OnInit, OnChanges {
-  @ViewChild(TableComponent, { static: true })
+  @ViewChild(TableComponent)
   table: TableComponent;
 
   @Input()
@@ -48,8 +48,6 @@ export class TableKeyValueComponent implements OnInit, OnChanges {
   appendParentKey = true;
   @Input()
   hideEmpty = false;
-  @Input()
-  hideKeys = []; // Keys of pairs not to be displayed
 
   // If set, the classAddingTpl is used to enable different css for different values
   @Input()
@@ -102,11 +100,7 @@ export class TableKeyValueComponent implements OnInit, OnChanges {
     if (!this.data) {
       return; // Wait for data
     }
-    let pairs = this.makePairs(this.data);
-    if (this.hideKeys) {
-      pairs = pairs.filter((pair) => !this.hideKeys.includes(pair.key));
-    }
-    this.tableData = pairs;
+    this.tableData = this.makePairs(this.data);
   }
 
   private makePairs(data: any): KeyValueItem[] {

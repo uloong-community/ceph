@@ -44,7 +44,7 @@ struct ImageDispatchSpec<librbd::MockTestImageCtx> {
   static ImageDispatchSpec* create_write_request(
       librbd::MockTestImageCtx &image_ctx, AioCompletion *aio_comp,
       Extents &&image_extents, bufferlist &&bl, int op_flags,
-      const ZTracer::Trace &parent_trace, uint64_t tid) {
+      const ZTracer::Trace &parent_trace) {
     ceph_assert(s_instance != nullptr);
     s_instance->aio_comp = aio_comp;
     return s_instance;
@@ -66,9 +66,6 @@ struct ImageDispatchSpec<librbd::MockTestImageCtx> {
   MOCK_CONST_METHOD0(were_all_throttled, bool());
   MOCK_CONST_METHOD1(set_throttled, void(uint64_t));
   MOCK_CONST_METHOD2(tokens_requested, bool(uint64_t, uint64_t *));
-  MOCK_CONST_METHOD0(get_image_extents, Extents());
-  MOCK_CONST_METHOD0(get_aio_completion, AioCompletion*());
-  MOCK_CONST_METHOD0(get_tid, uint64_t());
 
   ImageDispatchSpec() {
     s_instance = this;
@@ -91,10 +88,10 @@ struct ThreadPool::PointerWQ<librbd::io::ImageDispatchSpec<librbd::MockTestImage
   typedef librbd::io::ImageDispatchSpec<librbd::MockTestImageCtx> ImageDispatchSpec;
   static PointerWQ* s_instance;
 
-  ceph::mutex m_lock;
+  Mutex m_lock;
 
   PointerWQ(const std::string &name, time_t, int, ThreadPool *)
-    : m_lock(ceph::make_mutex(name)) {
+    : m_lock(name) {
     s_instance = this;
   }
   virtual ~PointerWQ() {
@@ -116,12 +113,12 @@ struct ThreadPool::PointerWQ<librbd::io::ImageDispatchSpec<librbd::MockTestImage
   void register_work_queue() {
     // no-op
   }
-  ceph::mutex &get_pool_lock() {
+  Mutex &get_pool_lock() {
     return m_lock;
   }
 
   void* invoke_dequeue() {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
     return _void_dequeue();
   }
   void invoke_process(ImageDispatchSpec *image_request) {
@@ -220,6 +217,7 @@ struct TestMockIoImageRequestWQ : public TestMockFixture {
   void expect_fail(MockImageDispatchSpec &mock_image_request, int r) {
     EXPECT_CALL(mock_image_request, fail(r))
       .WillOnce(Invoke([&mock_image_request](int r) {
+                    mock_image_request.aio_comp->get();
                     mock_image_request.aio_comp->fail(r);
                   }));
   }
@@ -255,16 +253,6 @@ struct TestMockIoImageRequestWQ : public TestMockFixture {
   void expect_start_op(MockImageDispatchSpec &mock_image_request) {
     EXPECT_CALL(mock_image_request, start_op()).Times(1);
   }
-
-  void expect_get_image_extents(MockImageDispatchSpec &mock_image_request,
-                                const Extents &extents) {
-    EXPECT_CALL(mock_image_request, get_image_extents())
-      .WillOnce(Return(extents));
-  }
-
-  void expect_get_tid(MockImageDispatchSpec &mock_image_request, uint64_t tid) {
-    EXPECT_CALL(mock_image_request, get_tid()).WillOnce(Return(tid));
-  }
 };
 
 TEST_F(TestMockIoImageRequestWQ, AcquireLockError) {
@@ -280,8 +268,6 @@ TEST_F(TestMockIoImageRequestWQ, AcquireLockError) {
   auto mock_queued_image_request = new MockImageDispatchSpec();
   expect_was_throttled(*mock_queued_image_request, false);
   expect_set_throttled(*mock_queued_image_request);
-  expect_get_image_extents(*mock_queued_image_request, {});
-  expect_get_tid(*mock_queued_image_request, 0);
 
   InSequence seq;
   MockImageRequestWQ mock_image_request_wq(&mock_image_ctx, "io", 60, nullptr);
@@ -329,8 +315,6 @@ TEST_F(TestMockIoImageRequestWQ, AcquireLockBlacklisted) {
   auto mock_queued_image_request = new MockImageDispatchSpec();
   expect_was_throttled(*mock_queued_image_request, false);
   expect_set_throttled(*mock_queued_image_request);
-  expect_get_image_extents(*mock_queued_image_request, {});
-  expect_get_tid(*mock_queued_image_request, 0);
 
   InSequence seq;
   MockImageRequestWQ mock_image_request_wq(&mock_image_ctx, "io", 60, nullptr);
@@ -371,8 +355,6 @@ TEST_F(TestMockIoImageRequestWQ, RefreshError) {
   auto mock_queued_image_request = new MockImageDispatchSpec();
   expect_was_throttled(*mock_queued_image_request, false);
   expect_set_throttled(*mock_queued_image_request);
-  expect_get_image_extents(*mock_queued_image_request, {});
-  expect_get_tid(*mock_queued_image_request, 0);
 
   InSequence seq;
   MockImageRequestWQ mock_image_request_wq(&mock_image_ctx, "io", 60, nullptr);

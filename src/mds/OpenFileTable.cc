@@ -539,7 +539,7 @@ void OpenFileTable::commit(MDSContext *c, uint64_t log_seq, int op_prio)
   {
     size_t total_items = 0;
     unsigned used_objs = 1;
-    std::vector<unsigned> objs_to_write;
+    std::list<unsigned> objs_to_write;
     bool journaled = false;
     for (unsigned i = 0; i < omap_num_objs; i++) {
       total_items += omap_num_items[i];
@@ -1023,7 +1023,7 @@ void OpenFileTable::_prefetch_dirfrags()
   ceph_assert(prefetch_state == DIRFRAGS);
 
   MDCache *mdcache = mds->mdcache;
-  std::vector<CDir*> fetch_queue;
+  list<CDir*> fetch_queue;
 
   CInode *last_in = nullptr;
   for (auto df : loaded_dirfrags) {
@@ -1060,7 +1060,7 @@ void OpenFileTable::_prefetch_dirfrags()
 
   MDSGatherBuilder gather(g_ceph_context);
   int num_opening_dirfrags = 0;
-  for (const auto& dir : fetch_queue) {
+  for (auto dir : fetch_queue) {
     if (dir->state_test(CDir::STATE_REJOINUNDEF))
       ceph_assert(dir->get_inode()->dirfragtree.is_leaf(dir->get_frag()));
     dir->fetch(gather.new_sub());
@@ -1076,7 +1076,7 @@ void OpenFileTable::_prefetch_dirfrags()
   if (gather.has_subs()) {
     gather.set_finisher(
 	new MDSInternalContextWrapper(mds,
-	  new LambdaContext(std::move(finish_func))));
+	  new FunctionContext(finish_func)));
     gather.activate();
   } else {
     finish_func(0);
@@ -1146,7 +1146,7 @@ bool OpenFileTable::prefetch_inodes()
   if (!load_done) {
     wait_for_load(
 	new MDSInternalContextWrapper(mds,
-	  new LambdaContext([this](int r) {
+	  new FunctionContext([this](int r) {
 	    _prefetch_inodes();
 	    })
 	  )

@@ -10,7 +10,6 @@ import { CriticalConfirmationModalComponent } from '../../../shared/components/c
 import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
 import { TableComponent } from '../../../shared/datatable/table/table.component';
 import { CellTemplate } from '../../../shared/enum/cell-template.enum';
-import { Icons } from '../../../shared/enum/icons.enum';
 import { ViewCacheStatus } from '../../../shared/enum/view-cache-status.enum';
 import { CdTableAction } from '../../../shared/models/cd-table-action';
 import { CdTableColumn } from '../../../shared/models/cd-table-column';
@@ -28,12 +27,12 @@ import { TaskWrapperService } from '../../../shared/services/task-wrapper.servic
   providers: [TaskListService]
 })
 export class NfsListComponent implements OnInit, OnDestroy {
-  @ViewChild('nfsState', { static: false })
+  @ViewChild('nfsState')
   nfsState: TemplateRef<any>;
-  @ViewChild('nfsFsal', { static: true })
+  @ViewChild('nfsFsal')
   nfsFsal: TemplateRef<any>;
 
-  @ViewChild('table', { static: true })
+  @ViewChild('table')
   table: TableComponent;
 
   columns: CdTableColumn[];
@@ -75,7 +74,7 @@ export class NfsListComponent implements OnInit, OnDestroy {
 
     const createAction: CdTableAction = {
       permission: 'create',
-      icon: Icons.add,
+      icon: 'fa-plus',
       routerLink: () => '/nfs/create',
       canBePrimary: (selection: CdTableSelection) => !selection.hasSingleSelection,
       name: this.actionLabels.CREATE
@@ -83,14 +82,14 @@ export class NfsListComponent implements OnInit, OnDestroy {
 
     const editAction: CdTableAction = {
       permission: 'update',
-      icon: Icons.edit,
+      icon: 'fa-pencil',
       routerLink: () => `/nfs/edit/${getNfsUri()}`,
       name: this.actionLabels.EDIT
     };
 
     const deleteAction: CdTableAction = {
       permission: 'delete',
-      icon: Icons.destroy,
+      icon: 'fa-times',
       click: () => this.deleteNfsModal(),
       name: this.actionLabels.DELETE
     };

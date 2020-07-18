@@ -15,7 +15,9 @@
 #ifndef CEPH_LIBRADOS_AIOCOMPLETIONIMPL_H
 #define CEPH_LIBRADOS_AIOCOMPLETIONIMPL_H
 
-#include "common/ceph_mutex.h"
+#include "common/Cond.h"
+#include "common/Mutex.h"
+
 #include "include/buffer.h"
 #include "include/xlist.h"
 #include "osd/osd_types.h"
@@ -23,103 +25,128 @@
 class IoCtxImpl;
 
 struct librados::AioCompletionImpl {
-  ceph::mutex lock = ceph::make_mutex("AioCompletionImpl lock", false);
-  ceph::condition_variable cond;
-  int ref = 1, rval = 0;
-  bool released = false;
-  bool complete = false;
-  version_t objver = 0;
-  ceph_tid_t tid = 0;
+  Mutex lock;
+  Cond cond;
+  int ref, rval;
+  bool released;
+  bool complete;
+  version_t objver;
+  ceph_tid_t tid;
 
-  rados_callback_t callback_complete = nullptr, callback_safe = nullptr;
-  void *callback_complete_arg = nullptr, *callback_safe_arg = nullptr;
+  rados_callback_t callback_complete, callback_safe;
+  void *callback_complete_arg, *callback_safe_arg;
 
   // for read
-  bool is_read = false;
+  bool is_read;
   bufferlist bl;
-  bufferlist *blp = nullptr;
-  char *out_buf = nullptr;
+  bufferlist *blp;
+  char *out_buf;
 
-  IoCtxImpl *io = nullptr;
-  ceph_tid_t aio_write_seq = 0;
+  IoCtxImpl *io;
+  ceph_tid_t aio_write_seq;
   xlist<AioCompletionImpl*>::item aio_write_list_item;
 
-  AioCompletionImpl() : aio_write_list_item(this) { }
+  AioCompletionImpl() : lock("AioCompletionImpl lock", false, false),
+			ref(1), rval(0), released(false),
+			complete(false),
+			objver(0),
+                        tid(0),
+			callback_complete(0),
+			callback_safe(0),
+			callback_complete_arg(0),
+			callback_safe_arg(0),
+			is_read(false), blp(nullptr), out_buf(nullptr),
+			io(NULL), aio_write_seq(0), aio_write_list_item(this) { }
 
   int set_complete_callback(void *cb_arg, rados_callback_t cb) {
-    std::scoped_lock l{lock};
+    lock.Lock();
     callback_complete = cb;
     callback_complete_arg = cb_arg;
+    lock.Unlock();
     return 0;
   }
   int set_safe_callback(void *cb_arg, rados_callback_t cb) {
-    std::scoped_lock l{lock};
+    lock.Lock();
     callback_safe = cb;
     callback_safe_arg = cb_arg;
+    lock.Unlock();
     return 0;
   }
   int wait_for_complete() {
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return complete; });
+    lock.Lock();
+    while (!complete)
+      cond.Wait(lock);
+    lock.Unlock();
     return 0;
   }
   int wait_for_safe() {
     return wait_for_complete();
   }
   int is_complete() {
-    std::scoped_lock l{lock};
-    return complete;
+    lock.Lock();
+    int r = complete;
+    lock.Unlock();
+    return r;
   }
   int is_safe() {
     return is_complete();
   }
   int wait_for_complete_and_cb() {
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return complete && !callback_complete && !callback_safe; });
+    lock.Lock();
+    while (!complete || callback_complete || callback_safe)
+      cond.Wait(lock);
+    lock.Unlock();
     return 0;
   }
   int wait_for_safe_and_cb() {
     return wait_for_complete_and_cb();
   }
   int is_complete_and_cb() {
-    std::scoped_lock l{lock};
-    return complete && !callback_complete && !callback_safe;
+    lock.Lock();
+    int r = complete && !callback_complete && !callback_safe;
+    lock.Unlock();
+    return r;
   }
   int is_safe_and_cb() {
     return is_complete_and_cb();
   }
   int get_return_value() {
-    std::scoped_lock l{lock};
-    return rval;
+    lock.Lock();
+    int r = rval;
+    lock.Unlock();
+    return r;
   }
   uint64_t get_version() {
-    std::scoped_lock l{lock};
-    return objver;
+    lock.Lock();
+    version_t v = objver;
+    lock.Unlock();
+    return v;
   }
 
   void get() {
-    std::scoped_lock l{lock};
+    lock.Lock();
     _get();
+    lock.Unlock();
   }
   void _get() {
-    ceph_assert(ceph_mutex_is_locked(lock));
+    ceph_assert(lock.is_locked());
     ceph_assert(ref > 0);
     ++ref;
   }
   void release() {
-    lock.lock();
+    lock.Lock();
     ceph_assert(!released);
     released = true;
     put_unlock();
   }
   void put() {
-    lock.lock();
+    lock.Lock();
     put_unlock();
   }
   void put_unlock() {
     ceph_assert(ref > 0);
     int n = --ref;
-    lock.unlock();
+    lock.Unlock();
     if (!n)
       delete this;
   }
@@ -144,10 +171,10 @@ struct C_AioComplete : public Context {
     if (cb_safe)
       cb_safe(c, cb_safe_arg);
 
-    c->lock.lock();
+    c->lock.Lock();
     c->callback_complete = NULL;
     c->callback_safe = NULL;
-    c->cond.notify_all();
+    c->cond.Signal();
     c->put_unlock();
   }
 };
@@ -168,10 +195,10 @@ struct C_AioCompleteAndSafe : public Context {
   }
 
   void finish(int r) override {
-    c->lock.lock();
+    c->lock.Lock();
     c->rval = r;
     c->complete = true;
-    c->lock.unlock();
+    c->lock.Unlock();
 
     rados_callback_t cb_complete = c->callback_complete;
     void *cb_complete_arg = c->callback_complete_arg;
@@ -183,10 +210,10 @@ struct C_AioCompleteAndSafe : public Context {
     if (cb_safe)
       cb_safe(c, cb_safe_arg);
 
-    c->lock.lock();
+    c->lock.Lock();
     c->callback_complete = NULL;
     c->callback_safe = NULL;
-    c->cond.notify_all();
+    c->cond.Signal();
     c->put_unlock();
   }
 };

@@ -38,7 +38,7 @@
 #include "common/perf_counters.h"
 #include "common/zipkin_trace.h"
 
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "HashIndex.h"
 #include "IndexManager.h"
 #include "os/ObjectMap.h"
@@ -194,11 +194,11 @@ private:
   int lock_fsid();
 
   // sync thread
-  ceph::mutex lock = ceph::make_mutex("FileStore::lock");
+  Mutex lock;
   bool force_sync;
-  ceph::condition_variable sync_cond;
+  Cond sync_cond;
 
-  ceph::mutex sync_entry_timeo_lock = ceph::make_mutex("FileStore::sync_entry_timeo_lock");
+  Mutex sync_entry_timeo_lock;
   SafeTimer timer;
 
   list<Context*> sync_waiters;
@@ -226,20 +226,16 @@ private:
   };
   class OpSequencer : public CollectionImpl {
     CephContext *cct;
-    // to protect q, for benefit of flush (peek/dequeue also protected by lock)
-    ceph::mutex qlock =
-      ceph::make_mutex("FileStore::OpSequencer::qlock", false);
+    Mutex qlock; // to protect q, for benefit of flush (peek/dequeue also protected by lock)
     list<Op*> q;
     list<uint64_t> jq;
     list<pair<uint64_t, Context*> > flush_commit_waiters;
-    ceph::condition_variable cond;
+    Cond cond;
     string osr_name_str;
     /// hash of pointers to ghobject_t's for in-flight writes
     unordered_multimap<uint32_t,const ghobject_t*> applying;
   public:
-    // for apply mutual exclusion
-    ceph::mutex apply_lock =
-      ceph::make_mutex("FileStore::OpSequencer::apply_lock", false);
+    Mutex apply_lock;  // for apply mutual exclusion
     int id;
     const char *osr_name;
 
@@ -247,6 +243,7 @@ private:
     bool _get_max_uncompleted(
       uint64_t *seq ///< [out] max uncompleted seq
       ) {
+      ceph_assert(qlock.is_locked());
       ceph_assert(seq);
       *seq = 0;
       if (q.empty() && jq.empty())
@@ -264,6 +261,7 @@ private:
     bool _get_min_uncompleted(
       uint64_t *seq ///< [out] min uncompleted seq
       ) {
+      ceph_assert(qlock.is_locked());
       ceph_assert(seq);
       *seq = 0;
       if (q.empty() && jq.empty())
@@ -291,18 +289,18 @@ private:
     }
 
     void queue_journal(Op *o) {
-      std::lock_guard l{qlock};
+      Mutex::Locker l(qlock);
       jq.push_back(o->op);
       _register_apply(o);
     }
     void dequeue_journal(list<Context*> *to_queue) {
-      std::lock_guard l{qlock};
+      Mutex::Locker l(qlock);
       jq.pop_front();
-      cond.notify_all();
+      cond.Signal();
       _wake_flush_waiters(to_queue);
     }
     void queue(Op *o) {
-      std::lock_guard l{qlock};
+      Mutex::Locker l(qlock);
       q.push_back(o);
       _register_apply(o);
       o->trace.keyval("queue depth", q.size());
@@ -311,27 +309,29 @@ private:
     void _unregister_apply(Op *o);
     void wait_for_apply(const ghobject_t& oid);
     Op *peek_queue() {
-      std::lock_guard l{qlock};
-      ceph_assert(ceph_mutex_is_locked(apply_lock));
+      Mutex::Locker l(qlock);
+      ceph_assert(apply_lock.is_locked());
       return q.front();
     }
 
     Op *dequeue(list<Context*> *to_queue) {
       ceph_assert(to_queue);
-      ceph_assert(ceph_mutex_is_locked(apply_lock));
-      std::lock_guard l{qlock};
+      ceph_assert(apply_lock.is_locked());
+      Mutex::Locker l(qlock);
       Op *o = q.front();
       q.pop_front();
-      cond.notify_all();
+      cond.Signal();
       _unregister_apply(o);
       _wake_flush_waiters(to_queue);
       return o;
     }
 
     void flush() override {
-      std::unique_lock l{qlock};
-      // wait forever
-      cond.wait(l, [this] { return !cct->_conf->filestore_blackhole; });
+      Mutex::Locker l(qlock);
+
+      while (cct->_conf->filestore_blackhole)
+	cond.Wait(qlock);  // wait forever
+
 
       // get max for journal _or_ op queues
       uint64_t seq = 0;
@@ -342,14 +342,13 @@ private:
 
       if (seq) {
 	// everything prior to our watermark to drain through either/both queues
-	cond.wait(l, [seq, this] {
-          return ((q.empty() || q.front()->op > seq) &&
-		  (jq.empty() || jq.front() > seq));
-        });
+	while ((!q.empty() && q.front()->op <= seq) ||
+	       (!jq.empty() && jq.front() <= seq))
+	  cond.Wait(qlock);
       }
     }
     bool flush_commit(Context *c) override {
-      std::lock_guard l{qlock};
+      Mutex::Locker l(qlock);
       uint64_t seq = 0;
       if (_get_max_uncompleted(&seq)) {
 	return true;
@@ -359,12 +358,12 @@ private:
       }
     }
 
-  private:
-    FRIEND_MAKE_REF(OpSequencer);
     OpSequencer(CephContext* cct, int i, coll_t cid)
-      : CollectionImpl(cct, cid),
+      : CollectionImpl(cid),
 	cct(cct),
+	qlock("FileStore::OpSequencer::qlock", false, false),
 	osr_name_str(stringify(cid)),
+	apply_lock("FileStore::OpSequencer::apply_lock", false, false),
         id(i),
 	osr_name(osr_name_str.c_str()) {}
     ~OpSequencer() override {
@@ -373,7 +372,7 @@ private:
   };
   typedef boost::intrusive_ptr<OpSequencer> OpSequencerRef;
 
-  ceph::mutex coll_lock = ceph::make_mutex("FileStore::coll_lock");
+  Mutex coll_lock;
   map<coll_t,OpSequencerRef> coll_map;
 
   friend ostream& operator<<(ostream& out, const OpSequencer& s);
@@ -524,8 +523,7 @@ public:
 
   int statfs(struct store_statfs_t *buf,
              osd_alert_list_t* alerts = nullptr) override;
-  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf,
-		  bool *per_pool_omap) override;
+  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf) override;
 
   int _do_transactions(
     vector<Transaction> &tls, uint64_t op_seq,
@@ -663,7 +661,7 @@ public:
   uint64_t estimate_objects_overhead(uint64_t num_objects) override;
 
   // DEBUG read error injection, an object is removed from both on delete()
-  ceph::mutex read_error_lock = ceph::make_mutex("FileStore::read_error_lock");
+  Mutex read_error_lock;
   set<ghobject_t> data_error_set; // read() will return -EIO
   set<ghobject_t> mdata_error_set; // getattr(),stat() will return -EIO
   void inject_data_error(const ghobject_t &oid) override;

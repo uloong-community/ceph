@@ -5,6 +5,7 @@
 #define CEPH_MONCAP_H
 
 #include <ostream>
+using std::ostream;
 
 #include "include/types.h"
 #include "common/entity_name.h"
@@ -31,7 +32,7 @@ struct mon_rwxa_t {
   }
 };
 
-std::ostream& operator<<(std::ostream& out, const mon_rwxa_t& p);
+ostream& operator<<(ostream& out, const mon_rwxa_t& p);
 
 struct StringConstraint {
   enum MatchType {
@@ -42,15 +43,15 @@ struct StringConstraint {
   };
 
   MatchType match_type = MATCH_TYPE_NONE;
-  std::string value;
+  string value;
 
   StringConstraint() {}
-  StringConstraint(MatchType match_type, std::string value)
+  StringConstraint(MatchType match_type, string value)
     : match_type(match_type), value(value) {
   }
 };
 
-std::ostream& operator<<(std::ostream& out, const StringConstraint& c);
+ostream& operator<<(ostream& out, const StringConstraint& c);
 
 struct MonCapGrant {
   /*
@@ -77,7 +78,7 @@ struct MonCapGrant {
   std::string service;
   std::string profile;
   std::string command;
-  std::map<std::string, StringConstraint> command_args;
+  map<std::string,StringConstraint> command_args;
 
   // restrict by network
   std::string network;
@@ -93,17 +94,17 @@ struct MonCapGrant {
 
   // explicit grants that a profile grant expands to; populated as
   // needed by expand_profile() (via is_match()) and cached here.
-  mutable std::list<MonCapGrant> profile_grants;
+  mutable list<MonCapGrant> profile_grants;
 
   void expand_profile(const EntityName& name) const;
 
   MonCapGrant() : allow(0) {}
   // cppcheck-suppress noExplicitConstructor
   MonCapGrant(mon_rwxa_t a) : allow(a) {}
-  MonCapGrant(std::string s, mon_rwxa_t a) : service(std::move(s)), allow(a) {}
-  // cppcheck-suppress noExplicitConstructor
-  MonCapGrant(std::string c) : command(std::move(c)) {}
-  MonCapGrant(std::string c, std::string a, StringConstraint co) : command(std::move(c)) {
+  MonCapGrant(string s, mon_rwxa_t a) : service(std::move(s)), allow(a) {}
+  // cppcheck-suppress noExplicitConstructor  
+  MonCapGrant(string c) : command(std::move(c)) {}
+  MonCapGrant(string c, string a, StringConstraint co) : command(std::move(c)) {
     command_args[a] = co;
   }
 
@@ -121,7 +122,7 @@ struct MonCapGrant {
 			 EntityName name,
 			 const std::string& service,
 			 const std::string& command,
-			 const std::map<std::string, std::string>& command_args) const;
+			 const map<string,string>& command_args) const;
 
   bool is_allow_all() const {
     return
@@ -132,22 +133,22 @@ struct MonCapGrant {
   }
 };
 
-std::ostream& operator<<(std::ostream& out, const MonCapGrant& g);
+ostream& operator<<(ostream& out, const MonCapGrant& g);
 
 struct MonCap {
-  std::string text;
+  string text;
   std::vector<MonCapGrant> grants;
 
   MonCap() {}
   explicit MonCap(const std::vector<MonCapGrant> &g) : grants(g) {}
 
-  std::string get_str() const {
+  string get_str() const {
     return text;
   }
 
   bool is_allow_all() const;
   void set_allow_all();
-  bool parse(const std::string& str, std::ostream *err=NULL);
+  bool parse(const std::string& str, ostream *err=NULL);
 
   /**
    * check if we are capable of something
@@ -165,19 +166,18 @@ struct MonCap {
    */
   bool is_capable(CephContext *cct,
 		  EntityName name,
-		  const std::string& service,
-		  const std::string& command,
-		  const std::map<std::string, std::string>& command_args,
+		  const string& service,
+		  const string& command, const map<string,string>& command_args,
 		  bool op_may_read, bool op_may_write, bool op_may_exec,
 		  const entity_addr_t& addr) const;
 
-  void encode(ceph::buffer::list& bl) const;
-  void decode(ceph::buffer::list::const_iterator& bl);
-  void dump(ceph::Formatter *f) const;
-  static void generate_test_instances(std::list<MonCap*>& ls);
+  void encode(bufferlist& bl) const;
+  void decode(bufferlist::const_iterator& bl);
+  void dump(Formatter *f) const;
+  static void generate_test_instances(list<MonCap*>& ls);
 };
 WRITE_CLASS_ENCODER(MonCap)
 
-std::ostream& operator<<(std::ostream& out, const MonCap& cap);
+ostream& operator<<(ostream& out, const MonCap& cap);
 
 #endif

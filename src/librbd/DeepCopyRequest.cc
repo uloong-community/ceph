@@ -33,13 +33,13 @@ DeepCopyRequest<I>::DeepCopyRequest(I *src_image_ctx, I *dst_image_ctx,
                                     ContextWQ *work_queue, SnapSeqs *snap_seqs,
                                     ProgressContext *prog_ctx,
                                     Context *on_finish)
-  : RefCountedObject(dst_image_ctx->cct), m_src_image_ctx(src_image_ctx),
+  : RefCountedObject(dst_image_ctx->cct, 1), m_src_image_ctx(src_image_ctx),
     m_dst_image_ctx(dst_image_ctx), m_snap_id_start(snap_id_start),
     m_snap_id_end(snap_id_end), m_flatten(flatten),
     m_object_number(object_number), m_work_queue(work_queue),
     m_snap_seqs(snap_seqs), m_prog_ctx(prog_ctx), m_on_finish(on_finish),
     m_cct(dst_image_ctx->cct),
-    m_lock(ceph::make_mutex(unique_lock_name("DeepCopyRequest::m_lock", this))) {
+    m_lock(unique_lock_name("DeepCopyRequest::m_lock", this)) {
 }
 
 template <typename I>
@@ -73,7 +73,7 @@ void DeepCopyRequest<I>::send() {
 
 template <typename I>
 void DeepCopyRequest<I>::cancel() {
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
 
   ldout(m_cct, 20) << dendl;
 
@@ -90,9 +90,9 @@ void DeepCopyRequest<I>::cancel() {
 
 template <typename I>
 void DeepCopyRequest<I>::send_copy_snapshots() {
-  m_lock.lock();
+  m_lock.Lock();
   if (m_canceled) {
-    m_lock.unlock();
+    m_lock.Unlock();
     finish(-ECANCELED);
     return;
   }
@@ -105,7 +105,7 @@ void DeepCopyRequest<I>::send_copy_snapshots() {
     m_src_image_ctx, m_dst_image_ctx, m_snap_id_end, m_flatten, m_work_queue,
     m_snap_seqs, ctx);
   m_snapshot_copy_request->get();
-  m_lock.unlock();
+  m_lock.Unlock();
 
   m_snapshot_copy_request->send();
 }
@@ -115,7 +115,7 @@ void DeepCopyRequest<I>::handle_copy_snapshots(int r) {
   ldout(m_cct, 20) << "r=" << r << dendl;
 
   {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
     m_snapshot_copy_request->put();
     m_snapshot_copy_request = nullptr;
     if (r == 0 && m_canceled) {
@@ -143,9 +143,9 @@ void DeepCopyRequest<I>::handle_copy_snapshots(int r) {
 
 template <typename I>
 void DeepCopyRequest<I>::send_copy_image() {
-  m_lock.lock();
+  m_lock.Lock();
   if (m_canceled) {
-    m_lock.unlock();
+    m_lock.Unlock();
     finish(-ECANCELED);
     return;
   }
@@ -158,7 +158,7 @@ void DeepCopyRequest<I>::send_copy_image() {
       m_src_image_ctx, m_dst_image_ctx, m_snap_id_start, m_snap_id_end,
       m_flatten, m_object_number, *m_snap_seqs, m_prog_ctx, ctx);
   m_image_copy_request->get();
-  m_lock.unlock();
+  m_lock.Unlock();
 
   m_image_copy_request->send();
 }
@@ -168,7 +168,7 @@ void DeepCopyRequest<I>::handle_copy_image(int r) {
   ldout(m_cct, 20) << "r=" << r << dendl;
 
   {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
     m_image_copy_request->put();
     m_image_copy_request = nullptr;
     if (r == 0 && m_canceled) {
@@ -191,19 +191,19 @@ void DeepCopyRequest<I>::handle_copy_image(int r) {
 
 template <typename I>
 void DeepCopyRequest<I>::send_copy_object_map() {
-  m_dst_image_ctx->owner_lock.lock_shared();
-  m_dst_image_ctx->image_lock.lock_shared();
+  m_dst_image_ctx->owner_lock.get_read();
+  m_dst_image_ctx->snap_lock.get_read();
 
   if (!m_dst_image_ctx->test_features(RBD_FEATURE_OBJECT_MAP,
-                                      m_dst_image_ctx->image_lock)) {
-    m_dst_image_ctx->image_lock.unlock_shared();
-    m_dst_image_ctx->owner_lock.unlock_shared();
+                                      m_dst_image_ctx->snap_lock)) {
+    m_dst_image_ctx->snap_lock.put_read();
+    m_dst_image_ctx->owner_lock.put_read();
     send_copy_metadata();
     return;
   }
   if (m_snap_id_end == CEPH_NOSNAP) {
-    m_dst_image_ctx->image_lock.unlock_shared();
-    m_dst_image_ctx->owner_lock.unlock_shared();
+    m_dst_image_ctx->snap_lock.put_read();
+    m_dst_image_ctx->owner_lock.put_read();
     send_refresh_object_map();
     return;
   }
@@ -219,22 +219,23 @@ void DeepCopyRequest<I>::send_copy_object_map() {
   }
   if (finish_op_ctx == nullptr) {
     lderr(m_cct) << "lost exclusive lock" << dendl;
-    m_dst_image_ctx->image_lock.unlock_shared();
-    m_dst_image_ctx->owner_lock.unlock_shared();
+    m_dst_image_ctx->snap_lock.put_read();
+    m_dst_image_ctx->owner_lock.put_read();
     finish(r);
     return;
   }
 
   // rollback the object map (copy snapshot object map to HEAD)
-  auto ctx = new LambdaContext([this, finish_op_ctx](int r) {
+  RWLock::WLocker object_map_locker(m_dst_image_ctx->object_map_lock);
+  auto ctx = new FunctionContext([this, finish_op_ctx](int r) {
       handle_copy_object_map(r);
       finish_op_ctx->complete(0);
     });
   ceph_assert(m_snap_seqs->count(m_snap_id_end) > 0);
   librados::snap_t copy_snap_id = (*m_snap_seqs)[m_snap_id_end];
   m_dst_image_ctx->object_map->rollback(copy_snap_id, ctx);
-  m_dst_image_ctx->image_lock.unlock_shared();
-  m_dst_image_ctx->owner_lock.unlock_shared();
+  m_dst_image_ctx->snap_lock.put_read();
+  m_dst_image_ctx->owner_lock.put_read();
 }
 
 template <typename I>
@@ -256,7 +257,7 @@ void DeepCopyRequest<I>::send_refresh_object_map() {
   int r;
   Context *finish_op_ctx = nullptr;
   {
-    std::shared_lock owner_locker{m_dst_image_ctx->owner_lock};
+    RWLock::RLocker owner_locker(m_dst_image_ctx->owner_lock);
     if (m_dst_image_ctx->exclusive_lock != nullptr) {
       finish_op_ctx = m_dst_image_ctx->exclusive_lock->start_op(&r);
     }
@@ -269,7 +270,7 @@ void DeepCopyRequest<I>::send_refresh_object_map() {
 
   ldout(m_cct, 20) << dendl;
 
-  auto ctx = new LambdaContext([this, finish_op_ctx](int r) {
+  auto ctx = new FunctionContext([this, finish_op_ctx](int r) {
       handle_refresh_object_map(r);
       finish_op_ctx->complete(0);
     });
@@ -291,10 +292,11 @@ void DeepCopyRequest<I>::handle_refresh_object_map(int r) {
   }
 
   {
-    std::unique_lock image_locker{m_dst_image_ctx->image_lock};
+    RWLock::WLocker snap_locker(m_dst_image_ctx->snap_lock);
+    RWLock::WLocker object_map_locker(m_dst_image_ctx->object_map_lock);
     std::swap(m_dst_image_ctx->object_map, m_object_map);
   }
-  m_object_map->put();
+  delete m_object_map;
 
   send_copy_metadata();
 }
@@ -325,7 +327,7 @@ void DeepCopyRequest<I>::handle_copy_metadata(int r) {
 
 template <typename I>
 int DeepCopyRequest<I>::validate_copy_points() {
-  std::shared_lock image_locker{m_src_image_ctx->image_lock};
+  RWLock::RLocker snap_locker(m_src_image_ctx->snap_lock);
 
   if (m_snap_id_start != 0 &&
       m_src_image_ctx->snap_info.find(m_snap_id_start) ==

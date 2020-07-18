@@ -12,9 +12,9 @@ import { ChartTooltip } from '../../../shared/models/chart-tooltip';
   styleUrls: ['./cephfs-chart.component.scss']
 })
 export class CephfsChartComponent implements OnChanges, OnInit {
-  @ViewChild('chartCanvas', { static: true })
+  @ViewChild('chartCanvas')
   chartCanvas: ElementRef;
-  @ViewChild('chartTooltip', { static: true })
+  @ViewChild('chartTooltip')
   chartTooltip: ElementRef;
 
   @Input()
@@ -185,10 +185,13 @@ export class CephfsChartComponent implements OnChanges, OnInit {
     const result = [];
     for (i = 1; i < sourceSeries.length; i++) {
       const cur = sourceSeries[i];
+      const tdelta = cur[0] - prev[0];
+      const vdelta = cur[1] - prev[1];
+      const rate = vdelta / tdelta;
 
       result.push({
         x: cur[0] * 1000,
-        y: cur[1] - prev[1]
+        y: rate
       });
 
       prev = cur;

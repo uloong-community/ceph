@@ -20,19 +20,22 @@
 class CephContext;
 
 class KeyRing : public KeyStore {
-  std::map<EntityName, EntityAuth> keys;
+  map<EntityName, EntityAuth> keys;
 
-  int set_modifier(const char *type, const char *val, EntityName& name, std::map<std::string, ceph::buffer::list>& caps);
+  int set_modifier(const char *type, const char *val, EntityName& name, map<string, bufferlist>& caps);
 public:
-  void decode_plaintext(ceph::buffer::list::const_iterator& bl);
+  void decode_plaintext(bufferlist::const_iterator& bl);
   /* Create a KeyRing from a Ceph context.
    * We will use the configuration stored inside the context. */
   int from_ceph_context(CephContext *cct);
 
-  std::map<EntityName, EntityAuth>& get_keys() { return keys; }  // yuck
+  /* Create an empty KeyRing */
+  static KeyRing *create_empty();
+
+  map<EntityName, EntityAuth>& get_keys() { return keys; }  // yuck
 
   int load(CephContext *cct, const std::string &filename);
-  void print(std::ostream& out);
+  void print(ostream& out);
 
   // accessors
   bool exists(const EntityName& name) const {
@@ -40,14 +43,14 @@ public:
     return p != keys.end();
   }
   bool get_auth(const EntityName& name, EntityAuth &a) const {
-    std::map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
+    map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
     if (k == keys.end())
       return false;
     a = k->second;
     return true;
   }
   bool get_secret(const EntityName& name, CryptoKey& secret) const override {
-    std::map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
+    map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
     if (k == keys.end())
       return false;
     secret = k->second.key;
@@ -59,10 +62,10 @@ public:
   }
   bool get_caps(const EntityName& name,
 		const std::string& type, AuthCapsInfo& caps) const {
-    std::map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
+    map<EntityName, EntityAuth>::const_iterator k = keys.find(name);
     if (k == keys.end())
       return false;
-    std::map<std::string,ceph::buffer::list>::const_iterator i = k->second.caps.find(type);
+    map<string,bufferlist>::const_iterator i = k->second.caps.find(type);
     if (i != k->second.caps.end()) {
       caps.caps = i->second;
     }
@@ -84,7 +87,7 @@ public:
   void remove(const EntityName& name) {
     keys.erase(name);
   }
-  void set_caps(EntityName& name, std::map<std::string, ceph::buffer::list>& caps) {
+  void set_caps(EntityName& name, map<string, bufferlist>& caps) {
     keys[name].caps = caps;
   }
   void set_key(EntityName& ename, CryptoKey& key) {
@@ -93,16 +96,16 @@ public:
   void import(CephContext *cct, KeyRing& other);
 
   // encoders
-  void decode(ceph::buffer::list::const_iterator& bl);
+  void decode(bufferlist::const_iterator& bl);
 
-  void encode_plaintext(ceph::buffer::list& bl);
-  void encode_formatted(std::string label, ceph::Formatter *f, ceph::buffer::list& bl);
+  void encode_plaintext(bufferlist& bl);
+  void encode_formatted(string label, Formatter *f, bufferlist& bl);
 };
 
 // don't use WRITE_CLASS_ENCODER macro because we don't have an encode
 // macro.  don't juse encode_plaintext in that case because it is not
-// wrappable; it assumes it gets the entire ceph::buffer::list.
-static inline void decode(KeyRing& kr, ceph::buffer::list::const_iterator& p) {
+// wrappable; it assumes it gets the entire bufferlist.
+static inline void decode(KeyRing& kr, bufferlist::const_iterator& p) {
   kr.decode(p);
 }
 

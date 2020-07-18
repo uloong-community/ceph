@@ -85,10 +85,12 @@ Optional arguments:
 * [--dmcrypt]           Enable encryption for the underlying OSD devices
 * [--crush-device-class] Define a CRUSH device class to assign the OSD to
 * [--no-systemd]         Do not enable or create any systemd units
-* [--osds-per-device]   Provision more than 1 (the default) OSD per device
-* [--report]         Report what the potential outcome would be for the current input (requires devices to be passed in)
-* [--format]         Output format when reporting (used along with --report), can be one of 'pretty' (default) or 'json'
-* [--block-db-size]     Set (or override) the "bluestore_block_db_size" value, in bytes
+* [--report]         Report what the potential outcome would be for the
+                     current input (requires devices to be passed in)
+* [--format]         Output format when reporting (used along with
+                     --report), can be one of 'pretty' (default) or 'json'
+* [--block-db-size]     Set (or override) the "bluestore_block_db_size" value,
+                        in bytes
 * [--journal-size]      Override the "osd_journal_size" value, in megabytes
 
 Required positional arguments:
@@ -211,7 +213,7 @@ Positional arguments:
 
 **zap**
 Zaps the given logical volume or partition. If given a path to a logical
-volume it must be in the format of vg/lv. Any file systems present
+volume it must be in the format of vg/lv. Any filesystems present
 on the given lv or partition will be removed and all data will be purged.
 
 However, the lv or partition will be kept intact.
@@ -280,7 +282,7 @@ Optionally, the JSON blob can be sent to stdout for further inspection.
 
 Usage on all running OSDs::
 
-    ceph-volume simple scan
+    ceph-voume simple scan
 
 Usage on data devices::
 

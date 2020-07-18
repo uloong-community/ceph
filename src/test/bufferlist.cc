@@ -296,10 +296,7 @@ TEST(BufferPtr, assignment) {
   //
   {
     bufferptr original(len);
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wself-assign-overloaded"
     original = original;
-#pragma clang diagnostic pop
     ASSERT_EQ(1, original.raw_nref());
     ASSERT_EQ((unsigned)0, original.offset());
     ASSERT_EQ(len, original.length());
@@ -744,10 +741,7 @@ TEST(BufferListIterator, operator_assign) {
   bl.append("ABC", 3);
   bufferlist::iterator i(&bl, 1);
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wself-assign-overloaded"
   i = i;
-#pragma clang diagnostic pop
   EXPECT_EQ('B', *i);
   bufferlist::iterator j;
   j = i;
@@ -843,7 +837,7 @@ TEST(BufferListIterator, iterate_with_empties) {
   EXPECT_EQ(bl.length(), 0u);
   EXPECT_EQ(bl.get_num_buffers(), 1u);
 
-  encode(int64_t(42), bl);
+  encode(42l, bl);
   EXPECT_EQ(bl.get_num_buffers(), 2u);
 
   bl.push_back(ceph::buffer::create(0));
@@ -859,11 +853,11 @@ TEST(BufferListIterator, iterate_with_empties) {
     bl.append(bl_with_empty_ptr);
   }
 
-  encode(int64_t(24), bl);
+  encode(24l, bl);
   EXPECT_EQ(bl.get_num_buffers(), 5u);
 
   auto i = bl.cbegin();
-  int64_t val;
+  long val;
   decode(val, i);
   EXPECT_EQ(val, 42l);
 
@@ -871,7 +865,7 @@ TEST(BufferListIterator, iterate_with_empties) {
   EXPECT_EQ(val, 24l);
 
   val = 0;
-  i.seek(sizeof(val));
+  i.seek(sizeof(long));
   decode(val, i);
   EXPECT_EQ(val, 24l);
   EXPECT_TRUE(i == bl.end());
@@ -2671,7 +2665,7 @@ TEST(BufferList, InternalCarriage) {
   ceph::bufferlist bl;
   EXPECT_EQ(bl.get_num_buffers(), 0u);
 
-  encode(int64_t(42), bl);
+  encode(42l, bl);
   EXPECT_EQ(bl.get_num_buffers(), 1u);
 
   {
@@ -2684,7 +2678,7 @@ TEST(BufferList, InternalCarriage) {
     EXPECT_EQ(bl.get_num_buffers(), 2u);
   }
 
-  encode(int64_t(24), bl);
+  encode(24l, bl);
   EXPECT_EQ(bl.get_num_buffers(), 3u);
 }
 
@@ -2696,7 +2690,7 @@ TEST(BufferList, ContiguousAppender) {
   {
     auto ap = bl.get_contiguous_appender(100);
 
-    denc(int64_t(42), ap);
+    denc(42l, ap);
     EXPECT_EQ(bl.get_num_buffers(), 1u);
 
     // append bufferlist with single ptr inside. This should
@@ -2713,11 +2707,11 @@ TEST(BufferList, ContiguousAppender) {
       EXPECT_EQ(bl.get_num_buffers(), 3u);
     }
 
-    denc(int64_t(24), ap);
+    denc(24l, ap);
     EXPECT_EQ(bl.get_num_buffers(), 3u);
-    EXPECT_EQ(bl.length(), sizeof(int64_t) + 3u);
+    EXPECT_EQ(bl.length(), sizeof(long) + 3u);
   }
-  EXPECT_EQ(bl.length(), 2u * sizeof(int64_t) + 3u);
+  EXPECT_EQ(bl.length(), 2u * sizeof(long) + 3u);
 }
 
 TEST(BufferList, TestPtrAppend) {
@@ -2871,6 +2865,46 @@ TEST(BufferList, TestIsProvidedBuffer) {
   ASSERT_FALSE(bl.is_provided_buffer(buff));
 }
 
+TEST(BufferList, TestSHA1) {
+  {
+    bufferlist bl;
+    sha1_digest_t sha1 = bl.sha1();
+    EXPECT_EQ("da39a3ee5e6b4b0d3255bfef95601890afd80709", sha1.to_str());
+  }
+  {
+    bufferlist bl;
+    bl.append("");
+    sha1_digest_t sha1 = bl.sha1();
+    EXPECT_EQ("da39a3ee5e6b4b0d3255bfef95601890afd80709", sha1.to_str());
+  }
+  {
+    bufferlist bl;
+    bl.append("Hello");
+    sha1_digest_t sha1 = bl.sha1();
+    EXPECT_EQ("f7ff9e8b7bb2e09b70935a5d785e0cc5d9d0abf0", sha1.to_str());
+  }
+  {
+    bufferlist bl, bl2;
+    bl.append("Hello");
+    bl2.append(", world!");
+    bl.claim_append(bl2);
+    sha1_digest_t sha1 = bl.sha1();
+    EXPECT_EQ("943a702d06f34599aee1f8da8ef9f7296031d699", sha1.to_str());
+    bl2.append("  How are you today?");
+    bl.claim_append(bl2);
+    sha1 = bl.sha1();
+    EXPECT_EQ("778b5d10e5133aa28fb8de71d35b6999b9a25eb4", sha1.to_str());
+  }
+  {
+    bufferptr p(65536);
+    memset(p.c_str(), 0, 65536);
+    bufferlist bl;
+    bl.append(p);
+    sha1_digest_t sha1 = bl.sha1();
+    EXPECT_EQ("1adc95bebe9eea8c112d40cd04ab7a8d75c4f961", sha1.to_str());
+  }
+}
+
 TEST(BufferList, DanglingLastP) {
   bufferlist bl;
   {
@@ -2898,28 +2932,6 @@ TEST(BufferList, DanglingLastP) {
   // Otherwise `bl::copy_in` will call `seek()` and refresh `last_p`.
   bl.copy_in(2, 1, "C");
   EXPECT_EQ(0, ::memcmp("12C", bl.c_str(), 3));
-}
-
-TEST(BufferList, ClaimingTwoUnsharablePtrs) {
-  // two or more consecutive, to be precise. Otherwise the problem
-  // is nonexistent or self-healing.
-  // See: https://tracker.ceph.com/issues/43814.
-  bufferlist to_claim;
-  {
-    bufferptr one(buffer::create_unshareable(3));
-    one.copy_in(0, 3, "ABC");
-    to_claim.push_back(std::move(one));
-
-    bufferptr two(buffer::create_unshareable(3));
-    two.copy_in(0, 3, "123");
-    to_claim.push_back(std::move(two));
-  }
-  bufferlist claimer;
-  // this is supposed to not fail because of destructing wrong bptr:
-  // [ RUN      ] BufferList.ClaimingTwoUnsharablePtrs
-  // *** Error in `./bin/unittest_bufferlist': free(): invalid pointer: 0x00007ffe20f03e20 ***
-  claimer.claim_append(to_claim);
-  EXPECT_EQ(0, ::memcmp("ABC123", claimer.c_str(), 6));
 }
 
 TEST(BufferHash, all) {

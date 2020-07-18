@@ -43,11 +43,6 @@
 ;
 %include "os.asm"
 
-
-%ifndef AES_CBC_DEC_192
-%define AES_CBC_DEC_192 aes_cbc_dec_192_sse
-%endif
-
 %define MOVDQ	movdqu
 
 %ifdef LINUX
@@ -87,8 +82,8 @@
 
 section .text
 
-MKGLOBAL(AES_CBC_DEC_192,function,internal)
-AES_CBC_DEC_192:
+MKGLOBAL(aes_cbc_dec_192_sse,function,internal)
+aes_cbc_dec_192_sse:
 %ifndef LINUX
 	mov	LEN, [rsp + 8*5]
 %endif

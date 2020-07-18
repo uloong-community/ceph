@@ -17,7 +17,7 @@
  *
  *     http://www.ssrc.ucsc.edu/Papers/weil-sc06.pdf
  *
- * LGPL-2.1 or LGPL-3.0
+ * LGPL2.1
  */
 
 

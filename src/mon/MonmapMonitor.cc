@@ -122,9 +122,9 @@ void MonmapMonitor::encode_pending(MonitorDBStore::TransactionRef t)
 class C_ApplyFeatures : public Context {
   MonmapMonitor *svc;
   mon_feature_t features;
-  ceph_release_t min_mon_release;
+  int min_mon_release;
 public:
-  C_ApplyFeatures(MonmapMonitor *s, const mon_feature_t& f, ceph_release_t mmr) :
+  C_ApplyFeatures(MonmapMonitor *s, const mon_feature_t& f, int mmr) :
     svc(s), features(f), min_mon_release(mmr) { }
   void finish(int r) override {
     if (r >= 0) {
@@ -140,7 +140,7 @@ public:
 };
 
 void MonmapMonitor::apply_mon_features(const mon_feature_t& features,
-				       ceph_release_t min_mon_release)
+				       int min_mon_release)
 {
   if (!is_writeable()) {
     dout(5) << __func__ << " wait for service to be writeable" << dendl;
@@ -180,7 +180,7 @@ void MonmapMonitor::apply_mon_features(const mon_feature_t& features,
   }
   if (min_mon_release > pending_map.min_mon_release) {
     dout(1) << __func__ << " increasing min_mon_release to "
-	    << ceph::to_integer<int>(min_mon_release) << " (" << min_mon_release
+	    << (int)min_mon_release << " (" << ceph_release_name(min_mon_release)
 	    << ")" << dendl;
     pending_map.min_mon_release = min_mon_release;
   }
@@ -216,7 +216,7 @@ void MonmapMonitor::on_active()
 
 bool MonmapMonitor::preprocess_query(MonOpRequestRef op)
 {
-  auto m = op->get_req<PaxosServiceMessage>();
+  PaxosServiceMessage *m = static_cast<PaxosServiceMessage*>(op->get_req());
   switch (m->get_type()) {
     // READs
   case MSG_MON_COMMAND:
@@ -251,7 +251,7 @@ void MonmapMonitor::dump_info(Formatter *f)
 
 bool MonmapMonitor::preprocess_command(MonOpRequestRef op)
 {
-  auto m = op->get_req<MMonCommand>();
+  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
   int r = -1;
   bufferlist rdata;
   stringstream ss;
@@ -426,7 +426,7 @@ reply:
 
 bool MonmapMonitor::prepare_update(MonOpRequestRef op)
 {
-  auto m = op->get_req<PaxosServiceMessage>();
+  PaxosServiceMessage *m = static_cast<PaxosServiceMessage*>(op->get_req());
   dout(7) << __func__ << " " << *m << " from " << m->get_orig_source_inst() << dendl;
   
   switch (m->get_type()) {
@@ -449,7 +449,7 @@ bool MonmapMonitor::prepare_update(MonOpRequestRef op)
 
 bool MonmapMonitor::prepare_command(MonOpRequestRef op)
 {
-  auto m = op->get_req<MMonCommand>();
+  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
   stringstream ss;
   string rs;
   int err = -EINVAL;
@@ -782,23 +782,6 @@ bool MonmapMonitor::prepare_command(MonOpRequestRef op)
     pending_map.set_addrvec(name, av);
     pending_map.last_changed = ceph_clock_now();
     propose = true;
-  } else if (prefix == "mon set-weight") {
-    string name;
-    int64_t weight;
-    if (!cmd_getval(g_ceph_context, cmdmap, "name", name) ||
-        !cmd_getval(g_ceph_context, cmdmap, "weight", weight)) {
-      err = -EINVAL;
-      goto reply;
-    }
-    if (!pending_map.contains(name)) {
-      ss << "mon." << name << " does not exist";
-      err = -ENOENT;
-      goto reply;
-    }
-    err = 0;
-    pending_map.set_weight(name, weight);
-    pending_map.last_changed = ceph_clock_now();
-    propose = true;
   } else if (prefix == "mon enable-msgr2") {
     if (!monmap.get_required_features().contains_all(
 	  ceph::features::mon::FEATURE_NAUTILUS)) {
@@ -839,7 +822,7 @@ reply:
 
 bool MonmapMonitor::preprocess_join(MonOpRequestRef op)
 {
-  auto join = op->get_req<MMonJoin>();
+  MMonJoin *join = static_cast<MMonJoin*>(op->get_req());
   dout(10) << __func__ << " " << join->name << " at " << join->addrs << dendl;
 
   MonSession *session = op->get_session();
@@ -863,7 +846,7 @@ bool MonmapMonitor::preprocess_join(MonOpRequestRef op)
 }
 bool MonmapMonitor::prepare_join(MonOpRequestRef op)
 {
-  auto join = op->get_req<MMonJoin>();
+  MMonJoin *join = static_cast<MMonJoin*>(op->get_req());
   dout(0) << "adding/updating " << join->name
 	  << " at " << join->addrs << " to monitor cluster" << dendl;
   if (pending_map.contains(join->name))

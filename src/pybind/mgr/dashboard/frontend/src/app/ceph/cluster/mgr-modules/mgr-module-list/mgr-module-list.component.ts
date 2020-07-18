@@ -7,7 +7,6 @@ import { timer as observableTimer } from 'rxjs';
 import { MgrModuleService } from '../../../../shared/api/mgr-module.service';
 import { TableComponent } from '../../../../shared/datatable/table/table.component';
 import { CellTemplate } from '../../../../shared/enum/cell-template.enum';
-import { Icons } from '../../../../shared/enum/icons.enum';
 import { CdTableAction } from '../../../../shared/models/cd-table-action';
 import { CdTableColumn } from '../../../../shared/models/cd-table-column';
 import { CdTableFetchDataContext } from '../../../../shared/models/cd-table-fetch-data-context';
@@ -22,7 +21,7 @@ import { NotificationService } from '../../../../shared/services/notification.se
   styleUrls: ['./mgr-module-list.component.scss']
 })
 export class MgrModuleListComponent {
-  @ViewChild(TableComponent, { static: true })
+  @ViewChild(TableComponent)
   table: TableComponent;
   @BlockUI()
   blockUI: NgBlockUI;
@@ -68,14 +67,14 @@ export class MgrModuleListComponent {
           return Object.values(this.selection.first().options).length === 0;
         },
         routerLink: () => `/mgr-modules/edit/${getModuleUri()}`,
-        icon: Icons.edit
+        icon: 'fa-pencil'
       },
       {
         name: this.i18n('Enable'),
         permission: 'update',
         click: () => this.updateModuleState(),
         disable: () => this.isTableActionDisabled('enabled'),
-        icon: Icons.start
+        icon: 'fa-play'
       },
       {
         name: this.i18n('Disable'),
@@ -83,7 +82,7 @@ export class MgrModuleListComponent {
         click: () => this.updateModuleState(),
         disable: () => this.isTableActionDisabled('disabled'),
         disableDesc: () => this.getTableActionDisabledDesc(),
-        icon: Icons.stop
+        icon: 'fa-stop'
       }
     ];
   }

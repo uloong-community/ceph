@@ -40,7 +40,6 @@
 #define SPDK_ENV_H
 
 #include "spdk/stdinc.h"
-#include "spdk/queue.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -67,6 +66,8 @@ extern "C" {
  */
 #define SPDK_MEMZONE_NO_IOVA_CONTIG 0x00100000 /**< no iova contiguity */
 
+struct spdk_pci_device;
+
 /**
  * \brief Environment initialization options
  */
@@ -81,7 +82,6 @@ struct spdk_env_opts {
 	bool			hugepage_single_segments;
 	bool			unlink_hugepage;
 	size_t			num_pci_addr;
-	const char		*hugedir;
 	struct spdk_pci_addr	*pci_blacklist;
 	struct spdk_pci_addr	*pci_whitelist;
 
@@ -90,16 +90,15 @@ struct spdk_env_opts {
 };
 
 /**
- * Allocate dma/sharable memory based on a given dma_flg. It is a memory buffer
- * with the given size, alignment and socket id.
+ * Allocate dma/sharable memory based on a given dma_flg. It is a physically
+ * contiguous memory buffer with the given size, alignment and socket id.
  *
  * \param size Size in bytes.
  * \param align Alignment value for the allocated memory. If '0', the allocated
  * buffer is suitably aligned (in the same manner as malloc()). Otherwise, the
  * allocated buffer is aligned to the multiple of align. In this case, it must
  * be a power of two.
- * \param phys_addr **Deprecated**. Please use spdk_vtophys() for retrieving physical
- * addresses. A pointer to the variable to hold the physical address of
+ * \param phys_addr A pointer to the variable to hold the physical address of
  * the allocated buffer is passed. If NULL, the physical address is not returned.
  * \param socket_id Socket ID to allocate memory on, or SPDK_ENV_SOCKET_ID_ANY
  * for any socket.
@@ -111,16 +110,16 @@ struct spdk_env_opts {
 void *spdk_malloc(size_t size, size_t align, uint64_t *phys_addr, int socket_id, uint32_t flags);
 
 /**
- * Allocate dma/sharable memory based on a given dma_flg. It is a memory buffer
- * with the given size, alignment and socket id. Also, the buffer will be zeroed.
+ * Allocate dma/sharable memory based on a given dma_flg. It is a physically
+ * contiguous memory buffer with the given size, alignment and socket id.
+ * Also, the buffer will be zeroed.
  *
  * \param size Size in bytes.
  * \param align Alignment value for the allocated memory. If '0', the allocated
  * buffer is suitably aligned (in the same manner as malloc()). Otherwise, the
  * allocated buffer is aligned to the multiple of align. In this case, it must
  * be a power of two.
- * \param phys_addr **Deprecated**. Please use spdk_vtophys() for retrieving physical
- * addresses. A pointer to the variable to hold the physical address of
+ * \param phys_addr A pointer to the variable to hold the physical address of
  * the allocated buffer is passed. If NULL, the physical address is not returned.
  * \param socket_id Socket ID to allocate memory on, or SPDK_ENV_SOCKET_ID_ANY
  * for any socket.
@@ -129,21 +128,6 @@ void *spdk_malloc(size_t size, size_t align, uint64_t *phys_addr, int socket_id,
  * \return a pointer to the allocated memory buffer.
  */
 void *spdk_zmalloc(size_t size, size_t align, uint64_t *phys_addr, int socket_id, uint32_t flags);
-
-/**
- * Resize a dma/sharable memory buffer with the given new size and alignment.
- * Existing contents are preserved.
- *
- * \param buf Buffer to resize.
- * \param size Size in bytes.
- * \param align Alignment value for the allocated memory. If '0', the allocated
- * buffer is suitably aligned (in the same manner as malloc()). Otherwise, the
- * allocated buffer is aligned to the multiple of align. In this case, it must
- * be a power of two.
- *
- * \return a pointer to the resized memory buffer.
- */
-void *spdk_realloc(void *buf, size_t size, size_t align);
 
 /**
  * Free buffer memory that was previously allocated with spdk_malloc() or spdk_zmalloc().
@@ -169,15 +153,8 @@ void spdk_env_opts_init(struct spdk_env_opts *opts);
 int spdk_env_init(const struct spdk_env_opts *opts);
 
 /**
- * Release any resources of the environment library that were alllocated with
- * spdk_env_init(). After this call, no SPDK env function calls may be made.
- * It is expected that common usage of this function is to call it just before
- * terminating the process.
- */
-void spdk_env_fini(void);
-
-/**
- * Allocate a pinned memory buffer with the given size and alignment.
+ * Allocate a pinned, physically contiguous memory buffer with the given size
+ * and alignment.
  *
  * \param size Size in bytes.
  * \param align Alignment value for the allocated memory. If '0', the allocated
@@ -192,7 +169,8 @@ void spdk_env_fini(void);
 void *spdk_dma_malloc(size_t size, size_t align, uint64_t *phys_addr);
 
 /**
- * Allocate a pinned, memory buffer with the given size, alignment and socket id.
+ * Allocate a pinned, physically contiguous memory buffer with the given size,
+ * alignment and socket id.
  *
  * \param size Size in bytes.
  * \param align Alignment value for the allocated memory. If '0', the allocated
@@ -209,8 +187,8 @@ void *spdk_dma_malloc(size_t size, size_t align, uint64_t *phys_addr);
 void *spdk_dma_malloc_socket(size_t size, size_t align, uint64_t *phys_addr, int socket_id);
 
 /**
- * Allocate a pinned memory buffer with the given size and alignment. The buffer
- * will be zeroed.
+ * Allocate a pinned, physically contiguous memory buffer with the given size
+ * and alignment. The buffer will be zeroed.
  *
  * \param size Size in bytes.
  * \param align Alignment value for the allocated memory. If '0', the allocated
@@ -225,8 +203,8 @@ void *spdk_dma_malloc_socket(size_t size, size_t align, uint64_t *phys_addr, int
 void *spdk_dma_zmalloc(size_t size, size_t align, uint64_t *phys_addr);
 
 /**
- * Allocate a pinned memory buffer with the given size, alignment and socket id.
- * The buffer will be zeroed.
+ * Allocate a pinned, physically contiguous memory buffer with the given size,
+ * alignment and socket id. The buffer will be zeroed.
  *
  * \param size Size in bytes.
  * \param align Alignment value for the allocated memory. If '0', the allocated
@@ -269,8 +247,7 @@ void spdk_dma_free(void *buf);
 
 /**
  * Reserve a named, process shared memory zone with the given size, socket_id
- * and flags. Unless `SPDK_MEMZONE_NO_IOVA_CONTIG` flag is provided, the returned
- * memory will be IOVA contiguous.
+ * and flags.
  *
  * \param name Name to set for this memory zone.
  * \param len Length in bytes.
@@ -284,8 +261,7 @@ void *spdk_memzone_reserve(const char *name, size_t len, int socket_id, unsigned
 
 /**
  * Reserve a named, process shared memory zone with the given size, socket_id,
- * flags and alignment. Unless `SPDK_MEMZONE_NO_IOVA_CONTIG` flag is provided,
- * the returned memory will be IOVA contiguous.
+ * flags and alignment.
  *
  * \param name Name to set for this memory zone.
  * \param len Length in bytes.
@@ -431,18 +407,6 @@ void spdk_mempool_put_bulk(struct spdk_mempool *mp, void **ele_arr, size_t count
 size_t spdk_mempool_count(const struct spdk_mempool *pool);
 
 /**
- * Iterate through all elements of the pool and call a function on each one.
- *
- * \param mp Memory pool to iterate on.
- * \param obj_cb Function to call on each element.
- * \param obj_cb_arg Opaque pointer passed to the callback function.
- *
- * \return Number of elements iterated.
- */
-uint32_t spdk_mempool_obj_iter(struct spdk_mempool *mp, spdk_mempool_obj_cb_t obj_cb,
-			       void *obj_cb_arg);
-
-/**
  * Get the number of dedicated CPU cores utilized by this env abstraction.
  *
  * \return the number of dedicated CPU cores.
@@ -547,11 +511,6 @@ uint64_t spdk_get_ticks_hz(void);
  */
 void spdk_delay_us(unsigned int us);
 
-/**
- * Pause CPU execution for a short while
- */
-void spdk_pause(void);
-
 struct spdk_ring;
 
 enum spdk_ring_type {
@@ -594,12 +553,10 @@ size_t spdk_ring_count(struct spdk_ring *ring);
  * \param ring A pointer to the ring.
  * \param objs A pointer to the array to be queued.
  * \param count Length count of the array of objects.
- * \param free_space If non-NULL, amount of free space after the enqueue has finished.
  *
  * \return the number of objects enqueued.
  */
-size_t spdk_ring_enqueue(struct spdk_ring *ring, void **objs, size_t count,
-			 size_t *free_space);
+size_t spdk_ring_enqueue(struct spdk_ring *ring, void **objs, size_t count);
 
 /**
  * Dequeue count objects from the ring into the array objs.
@@ -612,27 +569,17 @@ size_t spdk_ring_enqueue(struct spdk_ring *ring, void **objs, size_t count,
  */
 size_t spdk_ring_dequeue(struct spdk_ring *ring, void **objs, size_t count);
 
-/**
- * Reports whether the SPDK application is using the IOMMU for DMA
- *
- * \return True if we are using the IOMMU, false otherwise.
- */
-bool spdk_iommu_is_enabled(void);
-
 #define SPDK_VTOPHYS_ERROR	(0xFFFFFFFFFFFFFFFFULL)
 
 /**
  * Get the physical address of a buffer.
  *
  * \param buf A pointer to a buffer.
- * \param size Contains the size of the memory region pointed to by vaddr.
- * If vaddr is successfully translated, then this is updated with the size of
- * the memory region for which the translation is valid.
  *
  * \return the physical address of this buffer on success, or SPDK_VTOPHYS_ERROR
  * on failure.
  */
-uint64_t spdk_vtophys(void *buf, uint64_t *size);
+uint64_t spdk_vtophys(void *buf);
 
 struct spdk_pci_addr {
 	uint32_t			domain;
@@ -648,88 +595,48 @@ struct spdk_pci_id {
 	uint16_t	subdevice_id;
 };
 
-struct spdk_pci_device {
-	void				*dev_handle;
-	struct spdk_pci_addr		addr;
-	struct spdk_pci_id		id;
-	int				socket_id;
-
-	int (*map_bar)(struct spdk_pci_device *dev, uint32_t bar,
-		       void **mapped_addr, uint64_t *phys_addr, uint64_t *size);
-	int (*unmap_bar)(struct spdk_pci_device *dev, uint32_t bar,
-			 void *addr);
-	int (*cfg_read)(struct spdk_pci_device *dev, void *value,
-			uint32_t len, uint32_t offset);
-	int (*cfg_write)(struct spdk_pci_device *dev, void *value,
-			 uint32_t len, uint32_t offset);
-	void (*detach)(struct spdk_pci_device *dev);
-
-	struct _spdk_pci_device_internal {
-		struct spdk_pci_driver		*driver;
-		bool				attached;
-		bool				pending_removal;
-		TAILQ_ENTRY(spdk_pci_device)	tailq;
-	} internal;
-};
-
 typedef int (*spdk_pci_enum_cb)(void *enum_ctx, struct spdk_pci_device *pci_dev);
 
 /**
- * Get the NVMe PCI driver object.
+ * Enumerate NVMe devices.
  *
- * \return PCI driver.
+ * \param enum_cb Called when the enumerate operation completes.
+ * \param enum_ctx Argument passed to the callback function.
+ *
+ * \return 0 on success, -1 on failure.
  */
-struct spdk_pci_driver *spdk_pci_nvme_get_driver(void);
+int spdk_pci_nvme_enumerate(spdk_pci_enum_cb enum_cb, void *enum_ctx);
 
 /**
- * Get the VMD PCI driver object.
+ * Enumerate I/OAT device.
  *
- * \return PCI driver.
+ * \param enum_cb Called when the enumerate operation completes.
+ * \param enum_ctx Argument passed to the callback function.
+ *
+ * \return 0 on success, -1 on failure.
  */
-struct spdk_pci_driver *spdk_pci_vmd_get_driver(void);
+int spdk_pci_ioat_enumerate(spdk_pci_enum_cb enum_cb, void *enum_ctx);
 
 /**
- * Get the I/OAT PCI driver object.
+ * Enumerate virtio device.
  *
- * \return PCI driver.
+ * \param enum_cb Called when the enumerate operation completes.
+ * \param enum_ctx Argument passed to the callback function.
+ *
+ * \return 0 on success, -1 on failure.
  */
-struct spdk_pci_driver *spdk_pci_ioat_get_driver(void);
+int spdk_pci_virtio_enumerate(spdk_pci_enum_cb enum_cb, void *enum_ctx);
 
 /**
- * Get the Virtio PCI driver object.
- *
- * \return PCI driver.
- */
-struct spdk_pci_driver *spdk_pci_virtio_get_driver(void);
-
-/**
- * Enumerate all PCI devices supported by the provided driver and try to
- * attach those that weren't attached yet. The provided callback will be
- * called for each such device and its return code will decide whether that
- * device is attached or not. Attached devices have to be manually detached
- * with spdk_pci_device_detach() to be attach-able again.
- *
- * \param driver Driver for a specific device type.
- * \param enum_cb Callback to be called for each non-attached PCI device.
- * The return code can be as follows:
- *  -1 - device was not attached, the enumeration is stopped
- *   0 - device attached successfully, enumeration continues
- *   1 - device was not attached, enumeration continues
- * \param enum_ctx Additional context passed to the callback function.
- *
- * \return -1 if an internal error occured or the provided callback returned -1,
- *         0 otherwise
- */
-int spdk_pci_enumerate(struct spdk_pci_driver *driver, spdk_pci_enum_cb enum_cb, void *enum_ctx);
-
-/**
- * Map a PCI BAR in the current process.
+ * Get a mapping of the virtual address to the BAR of the PCI device.
  *
  * \param dev PCI device.
- * \param bar BAR number.
- * \param mapped_addr A variable to store the virtual address of the mapping.
- * \param phys_addr A variable to store the physical address of the mapping.
- * \param size A variable to store the size of the bar (in bytes).
+ * \param bar Index to the BAR.
+ * \param mapped_addr A pointer to the pointer to hold the virtual address of
+ *  the mapping.
+ * \param phys_addr A pointer to the variable to hold the physical address of
+ * the mapping.
+ * \param size A pointer to the variable to hold the mapped size in bytes.
  *
  * \return 0 on success.
  */
@@ -737,125 +644,122 @@ int spdk_pci_device_map_bar(struct spdk_pci_device *dev, uint32_t bar,
 			    void **mapped_addr, uint64_t *phys_addr, uint64_t *size);
 
 /**
- * Unmap a PCI BAR from the current process. This happens automatically when
- * the PCI device is detached.
+ * Remove the mapping of the virtual address to the BAR of the PCI device.
  *
  * \param dev PCI device.
- * \param bar BAR number.
- * \param mapped_addr Virtual address of the bar.
+ * \param bar Index to the BAR.
+ * \param addr Virtual address to remove that must be the mapped_addr returned
+ * by a previous call to spdk_pci_device_map_bar().
  *
  * \return 0 on success.
  */
-int spdk_pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar,
-			      void *mapped_addr);
+int spdk_pci_device_unmap_bar(struct spdk_pci_device *dev, uint32_t bar, void *addr);
 
 /**
- * Get the domain of a PCI device.
+ * Get the domain address of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return PCI device domain.
+ * \return the domain address of PCI device.
  */
 uint32_t spdk_pci_device_get_domain(struct spdk_pci_device *dev);
 
 /**
- * Get the bus number of a PCI device.
+ * Get the bus address of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return PCI bus number.
+ * \return the bus address of PCI device.
  */
 uint8_t spdk_pci_device_get_bus(struct spdk_pci_device *dev);
 
 /**
- * Get the device number within the PCI bus the device is on.
+ * Get the device address of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return PCI device number.
+ * \return the device address of PCI device.
  */
 uint8_t spdk_pci_device_get_dev(struct spdk_pci_device *dev);
 
 /**
- * Get the particular function number represented by struct spdk_pci_device.
+ * Get the function address of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return PCI function number.
+ * \return the function address of PCI device.
  */
 uint8_t spdk_pci_device_get_func(struct spdk_pci_device *dev);
 
 /**
- * Get the full DomainBDF address of a PCI device.
+ * Get the PCI address of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return PCI address.
+ * \return the PCI address structure.
  */
 struct spdk_pci_addr spdk_pci_device_get_addr(struct spdk_pci_device *dev);
 
 /**
  * Get the vendor ID of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return vendor ID.
+ * \return the vendor ID of PCI device.
  */
 uint16_t spdk_pci_device_get_vendor_id(struct spdk_pci_device *dev);
 
 /**
  * Get the device ID of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return device ID.
+ * \return the device ID of PCI device.
  */
 uint16_t spdk_pci_device_get_device_id(struct spdk_pci_device *dev);
 
 /**
  * Get the subvendor ID of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return subvendor ID.
+ * \return the subvendor ID of PCI device.
  */
 uint16_t spdk_pci_device_get_subvendor_id(struct spdk_pci_device *dev);
 
 /**
  * Get the subdevice ID of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return subdevice ID.
+ * \return the subdevice ID of PCI device.
  */
 uint16_t spdk_pci_device_get_subdevice_id(struct spdk_pci_device *dev);
 
 /**
- * Get the PCI ID of a PCI device.
+ * Allocate a PCI ID struct for the PCI device.
  *
- * \param dev PCI device.
+ * \param dev A pointer to the PCI device.
  *
- * \return PCI ID.
+ * \return a PCI ID struct.
  */
 struct spdk_pci_id spdk_pci_device_get_id(struct spdk_pci_device *dev);
 
 /**
- * Get the NUMA node the PCI device is on.
+ * Get the NUMA socket ID of a PCI device.
  *
- * \param dev PCI device.
+ * \param dev PCI device to get the socket ID of.
  *
- * \return NUMA node index (>= 0).
+ * \return the socket ID (>= 0) of PCI device.
  */
 int spdk_pci_device_get_socket_id(struct spdk_pci_device *dev);
 
 /**
- * Serialize the PCIe Device Serial Number into the provided buffer.
- * The buffer will contain a 16-character-long serial number followed by
- * a NULL terminator.
+ * Get the serial number of a PCI device.
  *
- * \param dev PCI device.
- * \param sn Buffer to store the serial number in.
- * \param len Length of buffer. Must be at least 17.
+ * \param dev A pointer to the PCI device.
+ * \param sn String to store the serial number.
+ * \param len Length of the 'sn'.
  *
  * \return 0 on success, -1 on failure.
  */
@@ -877,140 +781,138 @@ int spdk_pci_device_get_serial_number(struct spdk_pci_device *dev, char *sn, siz
 int spdk_pci_device_claim(const struct spdk_pci_addr *pci_addr);
 
 /**
- * Release all resources associated with the given device and detach it. As long
- * as the PCI device is physically available, it will attachable again.
+ * Detach a PCI device.
  *
- * \param device PCI device.
+ * \param device PCI device to detach.
  */
 void spdk_pci_device_detach(struct spdk_pci_device *device);
 
 /**
- * Attach a PCI device. This will bypass all blacklist rules and explicitly
- * attach a device at the provided address. The return code of the provided
- * callback will decide whether that device is attached or not. Attached
- * devices have to be manually detached with spdk_pci_device_detach() to be
- * attach-able again.
+ * Attach a NVMe device.
  *
- * \param driver Driver for a specific device type. The device will only be
- * attached if it's supported by this driver.
- * \param enum_cb Callback to be called for the PCI device once it's found.
- * The return code can be as follows:
- *  -1, 1 - an error occured, fail the attach request entirely
- *   0 - device attached successfully
- * \param enum_ctx Additional context passed to the callback function.
- * \param pci_address Address of the device to attach.
- *
- * \return -1 if a device at the provided PCI address couldn't be found,
- *         -1 if an internal error happened or the provided callback returned non-zero,
- *         0 otherwise
- */
-int spdk_pci_device_attach(struct spdk_pci_driver *driver, spdk_pci_enum_cb enum_cb,
-			   void *enum_ctx, struct spdk_pci_addr *pci_address);
-
-/**
- * Read \c len bytes from the PCI configuration space.
- *
- * \param dev PCI device.
- * \param buf A buffer to copy the data into.
- * \param len Number of bytes to read.
- * \param offset Offset (in bytes) in the PCI config space to start reading from.
+ * \param enum_cb Called when the attach operation completes.
+ * \param enum_ctx Argument passed to the callback function.
+ * \param pci_address PCI address of the NVMe device.
  *
  * \return 0 on success, -1 on failure.
  */
-int spdk_pci_device_cfg_read(struct spdk_pci_device *dev, void *buf, uint32_t len,
+int spdk_pci_nvme_device_attach(spdk_pci_enum_cb enum_cb, void *enum_ctx,
+				struct spdk_pci_addr *pci_address);
+
+/**
+ * Attach a I/OAT device.
+ *
+ * \param enum_cb Called when the attach operation completes.
+ * \param enum_ctx Argument passed to the callback function.
+ * \param pci_address PCI address of the I/OAT device.
+ *
+ * \return 0 on success, -1 on failure.
+ */
+int spdk_pci_ioat_device_attach(spdk_pci_enum_cb enum_cb, void *enum_ctx,
+				struct spdk_pci_addr *pci_address);
+
+/**
+ * Attach a virtio device.
+ *
+ * \param enum_cb Called when the attach operation completes.
+ * \param enum_ctx Argument passed to the callback function.
+ * \param pci_address PCI address of the virtio device.
+ *
+ * \return 0 on success, -1 on failure.
+ */
+int spdk_pci_virtio_device_attach(spdk_pci_enum_cb enum_cb, void *enum_ctx,
+				  struct spdk_pci_addr *pci_address);
+
+/**
+ * Read PCI configuration space in any specified size.
+ *
+ * \param dev PCI device.
+ * \param value A pointer to the buffer to hold the value.
+ * \param len Length in bytes to read.
+ * \param offset Offset in bytes.
+ *
+ * \return 0 on success, -1 on failure.
+ */
+int spdk_pci_device_cfg_read(struct spdk_pci_device *dev, void *value, uint32_t len,
 			     uint32_t offset);
 
 /**
- * Write \c len bytes into the PCI configuration space.
+ * Write PCI configuration space in any specified size.
  *
  * \param dev PCI device.
- * \param buf A buffer to copy the data from.
- * \param len Number of bytes to write.
- * \param offset Offset (in bytes) in the PCI config space to start writing to.
+ * \param value A pointer to the value to write.
+ * \param len Length in bytes to write.
+ * \param offset Offset in bytes.
  *
  * \return 0 on success, -1 on failure.
  */
-int spdk_pci_device_cfg_write(struct spdk_pci_device *dev, void *buf, uint32_t len,
+int spdk_pci_device_cfg_write(struct spdk_pci_device *dev, void *value, uint32_t len,
 			      uint32_t offset);
-
 /**
- * Read 1 byte from the PCI configuration space.
+ * Read 1 byte from PCI configuration space.
  *
  * \param dev PCI device.
- * \param value A buffer to copy the data into.
- * \param offset Offset (in bytes) in the PCI config space to start reading from.
+ * \param value A pointer to the buffer to hold the value.
+ * \param offset Offset in bytes.
  *
  * \return 0 on success, -1 on failure.
  */
 int spdk_pci_device_cfg_read8(struct spdk_pci_device *dev, uint8_t *value, uint32_t offset);
 
 /**
- * Write 1 byte into the PCI configuration space.
+ * Write 1 byte to PCI configuration space.
  *
  * \param dev PCI device.
  * \param value A value to write.
- * \param offset Offset (in bytes) in the PCI config space to start writing to.
+ * \param offset Offset in bytes.
  *
  * \return 0 on success, -1 on failure.
  */
 int spdk_pci_device_cfg_write8(struct spdk_pci_device *dev, uint8_t value, uint32_t offset);
 
 /**
- * Read 2 bytes from the PCI configuration space.
+ * Read 2 bytes from PCI configuration space.
  *
  * \param dev PCI device.
- * \param value A buffer to copy the data into.
- * \param offset Offset (in bytes) in the PCI config space to start reading from.
+ * \param value A pointer to the buffer to hold the value.
+ * \param offset Offset in bytes.
  *
  * \return 0 on success, -1 on failure.
  */
 int spdk_pci_device_cfg_read16(struct spdk_pci_device *dev, uint16_t *value, uint32_t offset);
 
 /**
- * Write 2 bytes into the PCI configuration space.
+ * Write 2 bytes to PCI configuration space.
  *
  * \param dev PCI device.
  * \param value A value to write.
- * \param offset Offset (in bytes) in the PCI config space to start writing to.
+ * \param offset Offset in bytes.
  *
  * \return 0 on success, -1 on failure.
  */
 int spdk_pci_device_cfg_write16(struct spdk_pci_device *dev, uint16_t value, uint32_t offset);
 
 /**
- * Read 4 bytes from the PCI configuration space.
+ * Read 4 bytes from PCI configuration space.
  *
  * \param dev PCI device.
- * \param value A buffer to copy the data into.
- * \param offset Offset (in bytes) in the PCI config space to start reading from.
+ * \param value A pointer to the buffer to hold the value.
+ * \param offset Offset in bytes.
  *
  * \return 0 on success, -1 on failure.
  */
 int spdk_pci_device_cfg_read32(struct spdk_pci_device *dev, uint32_t *value, uint32_t offset);
 
 /**
- * Write 4 bytes into the PCI configuration space.
+ * Write 4 bytes to PCI configuration space.
  *
  * \param dev PCI device.
  * \param value A value to write.
- * \param offset Offset (in bytes) in the PCI config space to start writing to.
+ * \param offset Offset in bytes.
  *
  * \return 0 on success, -1 on failure.
  */
 int spdk_pci_device_cfg_write32(struct spdk_pci_device *dev, uint32_t value, uint32_t offset);
-
-/**
- * Check if device was requested to be removed from the process. This can be
- * caused either by physical device hotremoval or OS-triggered removal. In the
- * latter case, the device may continue to function properly even if this
- * function returns \c true . The upper-layer driver may check this function
- * periodically and eventually detach the device.
- *
- * \param dev PCI device.
- *
- * \return if device was requested to be removed
- */
-bool spdk_pci_device_is_removed(struct spdk_pci_device *dev);
 
 /**
  * Compare two PCI addresses.
@@ -1044,23 +946,6 @@ int spdk_pci_addr_parse(struct spdk_pci_addr *addr, const char *bdf);
  * \return 0 on success, or a negated errno on failure.
  */
 int spdk_pci_addr_fmt(char *bdf, size_t sz, const struct spdk_pci_addr *addr);
-
-/**
- * Hook a custom PCI device into the PCI layer. The device will be attachable,
- * enumerable, and will call provided callbacks on each PCI resource access
- * request.
- *
- * \param drv driver that will be able to attach the device
- * \param dev fully initialized PCI device struct
- */
-void spdk_pci_hook_device(struct spdk_pci_driver *drv, struct spdk_pci_device *dev);
-
-/**
- * Un-hook a custom PCI device from the PCI layer. The device must not be attached.
- *
- * \param dev fully initialized PCI device struct
- */
-void spdk_pci_unhook_device(struct spdk_pci_device *dev);
 
 /**
  * Remove any CPU affinity from the current thread.
@@ -1159,8 +1044,7 @@ int spdk_mem_map_clear_translation(struct spdk_mem_map *map, uint64_t vaddr, uin
  * \param map Memory map.
  * \param vaddr Virtual address.
  * \param size Contains the size of the memory region pointed to by vaddr.
- * If vaddr is successfully translated, then this is updated with the size of
- * the memory region for which the translation is valid.
+ * Updated with the size of the memory region for which the translation is valid.
  *
  * \return the translation of vaddr stored in the map, or default_translation
  * as specified in spdk_mem_map_alloc() if vaddr is not present in the map.

@@ -95,9 +95,8 @@ class RocksDBStore : public KeyValueDB {
   int load_rocksdb_options(bool create_if_missing, rocksdb::Options& opt);
 
   // manage async compactions
-  ceph::mutex compact_queue_lock =
-    ceph::make_mutex("RocksDBStore::compact_thread_lock");
-  ceph::condition_variable compact_queue_cond;
+  Mutex compact_queue_lock;
+  Cond compact_queue_cond;
   list< pair<string,string> > compact_queue;
   bool compact_queue_stop;
   class CompactThread : public Thread {
@@ -115,25 +114,21 @@ class RocksDBStore : public KeyValueDB {
 
   void compact_range(const string& start, const string& end);
   void compact_range_async(const string& start, const string& end);
-  int tryInterpret(const string& key, const string& val, rocksdb::Options& opt);
 
 public:
   /// compact the underlying rocksdb store
   bool compact_on_mount;
   bool disableWAL;
-  const uint64_t delete_range_threshold;
+  bool enable_rmrange;
+  const uint64_t max_items_rmrange;
   void compact() override;
 
   void compact_async() override {
     compact_range_async(string(), string());
   }
 
-  int ParseOptionsFromString(const string& opt_str, rocksdb::Options& opt);
-  static int ParseOptionsFromStringStatic(
-    CephContext* cct,
-    const string& opt_str,
-    rocksdb::Options &opt,
-    function<int(const string&, const string&, rocksdb::Options&)> interp);
+  int tryInterpret(const string& key, const string& val, rocksdb::Options &opt);
+  int ParseOptionsFromString(const string& opt_str, rocksdb::Options &opt);
   static int _test_init(const string& dir);
   int init(string options_str) override;
   /// compact rocksdb for all keys with a given prefix
@@ -160,11 +155,13 @@ public:
     db(NULL),
     env(static_cast<rocksdb::Env*>(p)),
     dbstats(NULL),
+    compact_queue_lock("RocksDBStore::compact_thread_lock"),
     compact_queue_stop(false),
     compact_thread(this),
     compact_on_mount(false),
     disableWAL(false),
-    delete_range_threshold(cct->_conf.get_val<uint64_t>("rocksdb_delete_range_threshold"))
+    enable_rmrange(cct->_conf->rocksdb_enable_rmrange),
+    max_items_rmrange(cct->_conf.get_val<uint64_t>("rocksdb_max_items_rmrange"))
   {}
 
   ~RocksDBStore() override;
@@ -200,12 +197,7 @@ public:
     return logger;
   }
 
-  bool get_property(
-    const std::string &property,
-    uint64_t *out) final;
-
-  int64_t estimate_prefix_size(const string& prefix,
-			       const string& key_prefix) override;
+  int64_t estimate_prefix_size(const string& prefix) override;
 
   struct  RocksWBHandler: public rocksdb::WriteBatch::Handler {
     std::string seen ;

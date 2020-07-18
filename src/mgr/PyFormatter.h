@@ -18,12 +18,9 @@
 #define PY_FORMATTER_H_
 
 // Python.h comes first because otherwise it clobbers ceph's assert
-#include <Python.h>
+#include "PythonCompat.h"
 
 #include <stack>
-#include <string>
-#include <string_view>
-#include <sstream>
 #include <memory>
 #include <list>
 

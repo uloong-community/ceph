@@ -1,7 +1,7 @@
 add_library(crimson-os
-  futurized_store.cc
-  ${PROJECT_SOURCE_DIR}/src/os/Transaction.cc)
-add_subdirectory(cyanstore)
+  cyan_store.cc
+  cyan_collection.cc
+  cyan_object.cc
+  Transaction.cc)
 target_link_libraries(crimson-os
-  crimson-cyanstore
   crimson)

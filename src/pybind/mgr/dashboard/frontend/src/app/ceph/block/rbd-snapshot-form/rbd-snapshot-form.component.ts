@@ -9,7 +9,6 @@ import { RbdService } from '../../../shared/api/rbd.service';
 import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
 import { CdFormGroup } from '../../../shared/forms/cd-form-group';
 import { FinishedTask } from '../../../shared/models/finished-task';
-import { ImageSpec } from '../../../shared/models/image-spec';
 import { NotificationService } from '../../../shared/services/notification.service';
 import { TaskManagerService } from '../../../shared/services/task-manager.service';
 
@@ -20,7 +19,6 @@ import { TaskManagerService } from '../../../shared/services/task-manager.servic
 })
 export class RbdSnapshotFormComponent implements OnInit {
   poolName: string;
-  namespace: string;
   imageName: string;
   snapName: string;
 
@@ -74,15 +72,15 @@ export class RbdSnapshotFormComponent implements OnInit {
 
   editAction() {
     const snapshotName = this.snapshotForm.getValue('snapshotName');
-    const imageSpec = new ImageSpec(this.poolName, this.namespace, this.imageName);
     const finishedTask = new FinishedTask();
     finishedTask.name = 'rbd/snap/edit';
     finishedTask.metadata = {
-      image_spec: imageSpec.toString(),
+      pool_name: this.poolName,
+      image_name: this.imageName,
       snapshot_name: snapshotName
     };
     this.rbdService
-      .renameSnapshot(imageSpec, this.snapName, snapshotName)
+      .renameSnapshot(this.poolName, this.imageName, this.snapName, snapshotName)
       .toPromise()
       .then(() => {
         this.taskManagerService.subscribe(
@@ -102,15 +100,15 @@ export class RbdSnapshotFormComponent implements OnInit {
 
   createAction() {
     const snapshotName = this.snapshotForm.getValue('snapshotName');
-    const imageSpec = new ImageSpec(this.poolName, this.namespace, this.imageName);
     const finishedTask = new FinishedTask();
     finishedTask.name = 'rbd/snap/create';
     finishedTask.metadata = {
-      image_spec: imageSpec.toString(),
+      pool_name: this.poolName,
+      image_name: this.imageName,
       snapshot_name: snapshotName
     };
     this.rbdService
-      .createSnapshot(imageSpec, snapshotName)
+      .createSnapshot(this.poolName, this.imageName, snapshotName)
       .toPromise()
       .then(() => {
         this.taskManagerService.subscribe(

@@ -10,25 +10,22 @@
 #include "crimson/net/Fwd.h"
 
 class MOSDPing;
+class OSDMapService;
 
-namespace crimson::osd {
-  class ShardServices;
-}
-
-namespace crimson::mon {
+namespace ceph::mon {
   class Client;
 }
 
 template<typename Message> using Ref = boost::intrusive_ptr<Message>;
 
-class Heartbeat : public crimson::net::Dispatcher {
+class Heartbeat : public ceph::net::Dispatcher {
 public:
   using osd_id_t = int;
 
-  Heartbeat(const crimson::osd::ShardServices& service,
-	    crimson::mon::Client& monc,
-	    crimson::net::Messenger& front_msgr,
-	    crimson::net::Messenger& back_msgr);
+  Heartbeat(int whoami,
+	    uint32_t nonce,
+	    const OSDMapService& service,
+	    ceph::mon::Client& monc);
 
   seastar::future<> start(entity_addrvec_t front,
 			  entity_addrvec_t back);
@@ -44,19 +41,16 @@ public:
   const entity_addrvec_t& get_front_addrs() const;
   const entity_addrvec_t& get_back_addrs() const;
 
-  void set_require_authorizer(bool);
-
   // Dispatcher methods
-  seastar::future<> ms_dispatch(crimson::net::Connection* conn,
+  seastar::future<> ms_dispatch(ceph::net::ConnectionRef conn,
 				MessageRef m) override;
-  seastar::future<> ms_handle_reset(crimson::net::ConnectionRef conn) override;
 
 private:
-  seastar::future<> handle_osd_ping(crimson::net::Connection* conn,
+  seastar::future<> handle_osd_ping(ceph::net::ConnectionRef conn,
 				    Ref<MOSDPing> m);
-  seastar::future<> handle_ping(crimson::net::Connection* conn,
+  seastar::future<> handle_ping(ceph::net::ConnectionRef conn,
 				Ref<MOSDPing> m);
-  seastar::future<> handle_reply(crimson::net::Connection* conn,
+  seastar::future<> handle_reply(ceph::net::ConnectionRef conn,
 				 Ref<MOSDPing> m);
   seastar::future<> handle_you_died();
 
@@ -67,15 +61,17 @@ private:
   /// @return peers not needed in this epoch
   seastar::future<osds_t> remove_down_peers();
   /// add enough reporters for fast failure detection
-  seastar::future<> add_reporter_peers(int whoami);
+  void add_reporter_peers(int whoami);
 
-  seastar::future<> start_messenger(crimson::net::Messenger& msgr,
+  seastar::future<> start_messenger(ceph::net::Messenger* msgr,
 				    const entity_addrvec_t& addrs);
 private:
-  const crimson::osd::ShardServices& service;
-  crimson::mon::Client& monc;
-  crimson::net::Messenger& front_msgr;
-  crimson::net::Messenger& back_msgr;
+  const int whoami;
+  const uint32_t nonce;
+  ceph::net::Messenger* front_msgr = nullptr;
+  ceph::net::Messenger* back_msgr = nullptr;
+  const OSDMapService& service;
+  ceph::mon::Client& monc;
 
   seastar::timer<seastar::lowres_clock> timer;
   // use real_clock so it can be converted to utime_t
@@ -88,9 +84,9 @@ private:
   };
   struct PeerInfo {
     /// peer connection (front)
-    crimson::net::ConnectionRef con_front;
+    ceph::net::ConnectionRef con_front;
     /// peer connection (back)
-    crimson::net::ConnectionRef con_back;
+    ceph::net::ConnectionRef con_back;
     /// time we sent our first ping request
     clock::time_point first_tx;
     /// last time we sent a ping request

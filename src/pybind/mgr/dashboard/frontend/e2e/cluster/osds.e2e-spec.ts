@@ -1,71 +1,34 @@
-import { $$, by, element } from 'protractor';
-import { OSDsPageHelper } from './osds.po';
+import { Helper } from '../helper.po';
+import { OSDsPage } from './osds.po';
 
 describe('OSDs page', () => {
-  let osds: OSDsPageHelper;
+  let page: OSDsPage;
 
-  beforeAll(async () => {
-    osds = new OSDsPageHelper();
-    await osds.navigateTo();
+  beforeAll(() => {
+    page = new OSDsPage();
   });
 
-  afterEach(async () => {
-    await OSDsPageHelper.checkConsole();
+  afterEach(() => {
+    Helper.checkConsole();
   });
 
-  describe('breadcrumb and tab tests', () => {
-    it('should open and show breadcrumb', async () => {
-      await osds.waitTextToBePresent(osds.getBreadcrumb(), 'OSDs');
-    });
-
-    it('should show two tabs', async () => {
-      await expect(osds.getTabsCount()).toEqual(2);
-    });
-
-    it('should show OSDs list tab at first', async () => {
-      await expect(osds.getTabText(0)).toEqual('OSDs List');
-    });
-
-    it('should show overall performance as a second tab', async () => {
-      await expect(osds.getTabText(1)).toEqual('Overall Performance');
-    });
+  it('should open and show breadcrumb', () => {
+    page.navigateTo();
+    Helper.waitTextToBePresent(Helper.getBreadcrumb(), 'OSDs');
   });
 
-  describe('check existence of fields on OSD page', () => {
-    it('should check that number of rows and count in footer match', async () => {
-      await expect(osds.getTableTotalCount()).toEqual(osds.getTableRows().count());
-    });
+  it('should show two tabs', () => {
+    page.navigateTo();
+    expect(Helper.getTabsCount()).toEqual(2);
+  });
 
-    it('should verify that buttons exist', async () => {
-      await expect(element(by.cssContainingText('button', 'Create')).isPresent()).toBe(true);
-      await expect(
-        element(by.cssContainingText('button', 'Cluster-wide configuration')).isPresent()
-      ).toBe(true);
-    });
+  it('should show OSDs list tab at first', () => {
+    page.navigateTo();
+    expect(Helper.getTabText(0)).toEqual('OSDs List');
+  });
 
-    describe('by selecting one row in OSDs List', () => {
-      beforeAll(async () => {
-        await osds.getFirstCell().click();
-      });
-
-      it('should verify that selected footer increases', async () => {
-        await expect(osds.getTableSelectedCount()).toEqual(1);
-      });
-
-      it('should show the correct text for the tab labels', async () => {
-        const tabHeadings = $$('#tabset-osd-details > div > tab').map((e) =>
-          e.getAttribute('heading')
-        );
-        await expect(tabHeadings).toEqual([
-          'Devices',
-          'Attributes (OSD map)',
-          'Metadata',
-          'Device health',
-          'Performance counter',
-          'Histogram',
-          'Performance Details'
-        ]);
-      });
-    });
+  it('should show overall performance as a second tab', () => {
+    page.navigateTo();
+    expect(Helper.getTabText(1)).toEqual('Overall Performance');
   });
 });

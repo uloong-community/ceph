@@ -10,9 +10,9 @@ import { DimlessBinaryPipe } from '../../pipes/dimless-binary.pipe';
   styleUrls: ['./sparkline.component.scss']
 })
 export class SparklineComponent implements OnInit, OnChanges {
-  @ViewChild('sparkCanvas', { static: true })
+  @ViewChild('sparkCanvas')
   chartCanvasRef: ElementRef;
-  @ViewChild('sparkTooltip', { static: true })
+  @ViewChild('sparkTooltip')
   chartTooltipRef: ElementRef;
 
   @Input()

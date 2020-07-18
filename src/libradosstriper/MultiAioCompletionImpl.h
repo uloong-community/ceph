@@ -15,15 +15,15 @@
 #ifndef CEPH_LIBRADOSSTRIPERSTRIPER_MULTIAIOCOMPLETIONIMPL_H
 #define CEPH_LIBRADOSSTRIPERSTRIPER_MULTIAIOCOMPLETIONIMPL_H
 
-#include <list>
-#include <mutex>
-#include "common/ceph_mutex.h"
+#include "common/Cond.h"
+#include "common/Mutex.h"
+
 #include "include/radosstriper/libradosstriper.hpp"
 
 struct libradosstriper::MultiAioCompletionImpl {
 
-  ceph::mutex lock = ceph::make_mutex("MultiAioCompletionImpl lock", false);
-  ceph::condition_variable cond;
+  Mutex lock;
+  Cond cond;
   int ref, rval;
   int pending_complete, pending_safe;
   rados_callback_t callback_complete, callback_safe;
@@ -32,8 +32,8 @@ struct libradosstriper::MultiAioCompletionImpl {
   bufferlist bl;       /// only used for read case in C api of rados striper
   std::list<bufferlist*> bllist; /// keep temporary buffer lists used for destriping
 
-  MultiAioCompletionImpl()
-  : ref(1), rval(0),
+  MultiAioCompletionImpl() : lock("MultiAioCompletionImpl lock", false, false),
+    ref(1), rval(0),
     pending_complete(0), pending_safe(0),
     callback_complete(0), callback_safe(0),
     callback_complete_arg(0), callback_safe_arg(0),
@@ -50,102 +50,125 @@ struct libradosstriper::MultiAioCompletionImpl {
   }
 
   int set_complete_callback(void *cb_arg, rados_callback_t cb) {
-    std::scoped_lock l{lock};
+    lock.Lock();
     callback_complete = cb;
     callback_complete_arg = cb_arg;
+    lock.Unlock();
     return 0;
   }
   int set_safe_callback(void *cb_arg, rados_callback_t cb) {
-    std::scoped_lock l{lock};
+    lock.Lock();
     callback_safe = cb;
     callback_safe_arg = cb_arg;
+    lock.Unlock();
     return 0;
   }
   int wait_for_complete() {
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return !pending_complete; });
+    lock.Lock();
+    while (pending_complete)
+      cond.Wait(lock);
+    lock.Unlock();
     return 0;
   }
   int wait_for_safe() {
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return !pending_safe; });
+    lock.Lock();
+    while (pending_safe)
+      cond.Wait(lock);
+    lock.Unlock();
     return 0;
   }
   bool is_complete() {
-    std::scoped_lock l{lock};
-    return pending_complete == 0;
+    lock.Lock();
+    int r = pending_complete;
+    lock.Unlock();
+    return 0 == r;
   }
   bool is_safe() {
-    std::scoped_lock l{lock};
-    return pending_safe == 0;
+    lock.Lock();
+    int r = pending_safe;
+    lock.Unlock();
+    return r == 0;
   }
   void wait_for_complete_and_cb() {
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return !pending_complete && !callback_complete; });
+    lock.Lock();
+    while (pending_complete || callback_complete)
+      cond.Wait(lock);
+    lock.Unlock();
   }
   void wait_for_safe_and_cb() {
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return !pending_safe && !callback_safe; });
+    lock.Lock();
+    while (pending_safe || callback_safe)
+      cond.Wait(lock);
+    lock.Unlock();
   }
   bool is_complete_and_cb() {
-    std::scoped_lock l{lock};
-    return ((0 == pending_complete) && !callback_complete);
+    lock.Lock();
+    bool r = ((0 == pending_complete) && !callback_complete);
+    lock.Unlock();
+    return r;
   }
   bool is_safe_and_cb() {
-    std::scoped_lock l{lock};
-    return ((0 == pending_safe) && !callback_safe);
+    lock.Lock();
+    int r = ((0 == pending_safe) && !callback_safe);
+    lock.Unlock();
+    return r;
   }
   int get_return_value() {
-    std::scoped_lock l{lock};
-    return rval;
+    lock.Lock();
+    int r = rval;
+    lock.Unlock();
+    return r;
   }
   void get() {
-    std::scoped_lock l{lock};
+    lock.Lock();
     _get();
+    lock.Unlock();
   }
   void _get() {
-    ceph_assert(ceph_mutex_is_locked(lock));
+    ceph_assert(lock.is_locked());
     ceph_assert(ref > 0);
     ++ref;
   }
   void put() {
-    lock.lock();
+    lock.Lock();
     put_unlock();
   }
   void put_unlock() {
     ceph_assert(ref > 0);
     int n = --ref;
-    lock.unlock();
+    lock.Unlock();
     if (!n)
       delete this;
   }
   void add_request() {
-    std::scoped_lock l{lock};
+    lock.Lock();
     pending_complete++;
     _get();
     pending_safe++;
     _get();
+    lock.Unlock();
   }
   void add_safe_request() {
-    std::scoped_lock l{lock};
+    lock.Lock();
     pending_complete++;
     _get();
+    lock.Unlock();
   }
   void complete() {
-    ceph_assert(ceph_mutex_is_locked(lock));
+    ceph_assert(lock.is_locked());
     if (callback_complete) {
       callback_complete(this, callback_complete_arg);
       callback_complete = 0;
     }
-    cond.notify_all();
+    cond.Signal();
   }
   void safe() {
-    ceph_assert(ceph_mutex_is_locked(lock));
+    ceph_assert(lock.is_locked());
     if (callback_safe) {
       callback_safe(this, callback_safe_arg);
       callback_safe = 0;
     }
-    cond.notify_all();
+    cond.Signal();
   };
 
   void complete_request(ssize_t r);

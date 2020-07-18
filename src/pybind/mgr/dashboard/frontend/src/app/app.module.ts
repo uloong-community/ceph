@@ -11,12 +11,10 @@ import { BrowserAnimationsModule } from '@angular/platform-browser/animations';
 
 import { JwtModule } from '@auth0/angular-jwt';
 import { I18n } from '@ngx-translate/i18n-polyfill';
-import { NgBootstrapFormValidationModule } from 'ng-bootstrap-form-validation';
-
+import { BlockUIModule } from 'ng-block-ui';
 import { AccordionModule } from 'ngx-bootstrap/accordion';
 import { BsDropdownModule } from 'ngx-bootstrap/dropdown';
 import { TabsModule } from 'ngx-bootstrap/tabs';
-import { WebStorageModule } from 'ngx-store';
 import { ToastrModule } from 'ngx-toastr';
 
 import { AppRoutingModule } from './app-routing.module';
@@ -37,6 +35,7 @@ export function jwtTokenGetter() {
   declarations: [AppComponent],
   imports: [
     HttpClientModule,
+    BlockUIModule.forRoot(),
     BrowserModule,
     BrowserAnimationsModule,
     ToastrModule.forRoot({
@@ -55,9 +54,7 @@ export function jwtTokenGetter() {
       config: {
         tokenGetter: jwtTokenGetter
       }
-    }),
-    NgBootstrapFormValidationModule.forRoot(),
-    WebStorageModule
+    })
   ],
   exports: [SharedModule],
   providers: [
@@ -75,7 +72,7 @@ export function jwtTokenGetter() {
       useFactory: (locale) => {
         locale = locale || environment.default_lang;
         try {
-          return require(`raw-loader!locale/messages.${locale}.xlf`).default;
+          return require(`raw-loader!locale/messages.${locale}.xlf`);
         } catch (error) {
           return [];
         }

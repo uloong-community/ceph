@@ -38,7 +38,7 @@ like this:
    :align: center
 
 For additional details on setting up a cluster, see `Ceph Object Gateway for
-Production <https://access.redhat.com/documentation/en-us/red_hat_ceph_storage/3/html/ceph_object_gateway_for_production/index/>`__.
+Production <https://access.redhat.com/documentation/en-us/red_hat_ceph_storage/2/html/ceph_object_gateway_for_production/>`__.
 
 Functional Changes from Infernalis
 ==================================
@@ -82,10 +82,6 @@ of the master zone group.
 See `Pools`_ for instructions on creating and tuning pools for Ceph
 Object Storage.
 
-See `Sync Policy Config`_ for instructions on defining fine grained bucket sync
-policy rules.
-
-.. _master-zone-label:
 
 Configuring a Master Zone
 =========================
@@ -325,8 +321,6 @@ service:
 
     # systemctl start ceph-radosgw@rgw.`hostname -s`
     # systemctl enable ceph-radosgw@rgw.`hostname -s`
-
-.. _secondary-zone-label:
 
 Configure Secondary Zones
 =========================
@@ -1451,4 +1445,3 @@ instance.
 
 
 .. _`Pools`: ../pools
-.. _`Sync Policy Config`: ../multisite-sync-policy

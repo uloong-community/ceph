@@ -1,6 +1,6 @@
 # Orchestrator CLI
 
-See also [orchestrator cli doc](https://docs.ceph.com/docs/master/mgr/orchestrator_cli/).
+See also [../../../doc/mgr/orchestrator_cli.rst](../../../doc/mgr/orchestrator_cli.rst).
 
 ## Running the Teuthology tests
 
@@ -11,4 +11,6 @@ framework and the `test_orchestrator` backend.
 
     $ pushd ../dashboard ; source ./run-backend-api-tests.sh ; popd
     $ run_teuthology_tests tasks.mgr.test_orchestrator_cli
-    $ cleanup_teuthology
+    $ cleanup_teuthology  
+
+ 

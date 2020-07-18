@@ -88,42 +88,19 @@ with_scheduling_group(scheduling_group sg, Func func, Args&&... args) {
     }
 }
 
-namespace internal {
-
-template <typename Iterator, typename IteratorCategory>
-inline
-size_t
-iterator_range_estimate_vector_capacity(Iterator begin, Iterator end, IteratorCategory category) {
-    // For InputIterators we can't estimate needed capacity
-    return 0;
-}
-
-template <typename Iterator>
-inline
-size_t
-iterator_range_estimate_vector_capacity(Iterator begin, Iterator end, std::forward_iterator_tag category) {
-    // May be linear time below random_access_iterator_tag, but still better than reallocation
-    return std::distance(begin, end);
-}
-
-}
-
 /// \cond internal
 
-class parallel_for_each_state final : private continuation_base<> {
-    std::vector<future<>> _incomplete;
-    promise<> _result;
-    std::exception_ptr _ex;
-private:
-    // Wait for one of the futures in _incomplete to complete, and then
-    // decide what to do: wait for another one, or deliver _result if all
-    // are complete.
-    void wait_for_one() noexcept;
-    virtual void run_and_dispose() noexcept override;
-public:
-    parallel_for_each_state(size_t n);
-    void add_future(future<>&& f);
-    future<> get_future();
+struct parallel_for_each_state {
+    // use optional<> to avoid out-of-line constructor
+    compat::optional<std::exception_ptr> ex;
+    promise<> pr;
+    ~parallel_for_each_state() {
+        if (ex) {
+            pr.set_exception(std::move(*ex));
+        } else {
+            pr.set_value();
+        }
+    }
 };
 
 /// \endcond
@@ -146,29 +123,31 @@ template <typename Iterator, typename Func>
 GCC6_CONCEPT( requires requires (Func f, Iterator i) { { f(*i++) } -> future<>; } )
 inline
 future<>
-parallel_for_each(Iterator begin, Iterator end, Func&& func) noexcept {
-    parallel_for_each_state* s = nullptr;
-    // Process all elements, giving each future the following treatment:
-    //   - available, not failed: do nothing
-    //   - available, failed: collect exception in ex
-    //   - not available: collect in s (allocating it if needed)
+parallel_for_each(Iterator begin, Iterator end, Func&& func) {
+    lw_shared_ptr<parallel_for_each_state> state;
     while (begin != end) {
         auto f = futurize_apply(std::forward<Func>(func), *begin++);
-        if (!f.available() || f.failed()) {
-            if (!s) {
-                using itraits = std::iterator_traits<Iterator>;
-                auto n = (internal::iterator_range_estimate_vector_capacity(begin, end, typename itraits::iterator_category()) + 1);
-                s = new parallel_for_each_state(n);
+        if (__builtin_expect(!f.available() || f.failed(), false)) {
+            if (!state) {
+              [&state] () noexcept {
+                memory::disable_failure_guard dfg;
+                state = make_lw_shared<parallel_for_each_state>();
+              }();
             }
-            s->add_future(std::move(f));
+            f.then_wrapped([state] (future<> f) {
+                if (f.failed()) {
+                    // We can only store one exception.  For more, use when_all().
+                    if (!state->ex) {
+                        state->ex = f.get_exception();
+                    } else {
+                        f.ignore_ready_future();
+                    }
+                }
+            });
         }
     }
-    // If any futures were not available, hand off to parallel_for_each_state::start().
-    // Otherwise we can return a result immediately.
-    if (s) {
-        // s->get_future() takes ownership of s (and chains it to one of the futures it contains)
-        // so this isn't a leak
-        return s->get_future();
+    if (__builtin_expect(bool(state), false)) {
+        return state->pr.get_future();
     }
     return make_ready_future<>();
 }
@@ -209,7 +188,6 @@ namespace internal {
 
 template <typename AsyncAction>
 class repeater final : public continuation_base<stop_iteration> {
-    using futurator = futurize<std::result_of_t<AsyncAction()>>;
     promise<> _promise;
     AsyncAction _action;
 public:
@@ -219,40 +197,61 @@ public:
     }
     future<> get_future() { return _promise.get_future(); }
     virtual void run_and_dispose() noexcept override {
+        std::unique_ptr<repeater> zis{this};
         if (_state.failed()) {
             _promise.set_exception(std::move(_state).get_exception());
-            delete this;
             return;
         } else {
             if (std::get<0>(_state.get()) == stop_iteration::yes) {
                 _promise.set_value();
-                delete this;
                 return;
             }
             _state = {};
         }
         try {
             do {
-                auto f = futurator::apply(_action);
+                auto f = _action();
                 if (!f.available()) {
-                    internal::set_callback(f, this);
+                    internal::set_callback(f, std::move(zis));
                     return;
                 }
                 if (f.get0() == stop_iteration::yes) {
                     _promise.set_value();
-                    delete this;
                     return;
                 }
             } while (!need_preempt());
         } catch (...) {
             _promise.set_exception(std::current_exception());
-            delete this;
             return;
         }
         _state.set(stop_iteration::no);
-        schedule(this);
+        schedule(std::move(zis));
     }
 };
+
+template <typename AsyncAction, bool ReturnsFuture = true>
+struct futurized_action_helper {
+    using type = AsyncAction;
+};
+
+template <typename AsyncAction>
+struct futurized_action_helper<AsyncAction, false> {
+    struct wrapper {
+        AsyncAction action;
+        using orig_ret = std::result_of_t<AsyncAction()>;
+        explicit wrapper(AsyncAction&& action) : action(std::move(action)) {}
+        futurize_t<orig_ret> operator()() {
+            return futurize<orig_ret>::convert(action());
+        };
+    };
+    using type = wrapper;
+};
+
+template <typename AsyncAction>
+struct futurized_action {
+    using type = typename futurized_action_helper<AsyncAction, is_future<std::result_of_t<AsyncAction()>>::value>::type;
+};
+
 
 }
 
@@ -270,20 +269,22 @@ public:
 template<typename AsyncAction>
 GCC6_CONCEPT( requires seastar::ApplyReturns<AsyncAction, stop_iteration> || seastar::ApplyReturns<AsyncAction, future<stop_iteration>> )
 inline
-future<> repeat(AsyncAction action) noexcept {
+future<> repeat(AsyncAction action) {
     using futurator = futurize<std::result_of_t<AsyncAction()>>;
     static_assert(std::is_same<future<stop_iteration>, typename futurator::type>::value, "bad AsyncAction signature");
+    using futurized_action_type = typename internal::futurized_action<AsyncAction>::type;
+    auto futurized_action = futurized_action_type(std::move(action));
     try {
         do {
             // Do not type-erase here in case this is a short repeat()
-            auto f = futurator::apply(action);
+            auto f = futurized_action();
 
             if (!f.available()) {
               return [&] () noexcept {
                 memory::disable_failure_guard dfg;
-                auto repeater = new internal::repeater<AsyncAction>(std::move(action));
+                auto repeater = std::make_unique<internal::repeater<futurized_action_type>>(std::move(futurized_action));
                 auto ret = repeater->get_future();
-                internal::set_callback(f, repeater);
+                internal::set_callback(f, std::move(repeater));
                 return ret;
               }();
             }
@@ -293,9 +294,9 @@ future<> repeat(AsyncAction action) noexcept {
             }
         } while (!need_preempt());
 
-        auto repeater = new internal::repeater<AsyncAction>(stop_iteration::no, std::move(action));
+        auto repeater = std::make_unique<internal::repeater<futurized_action_type>>(stop_iteration::no, std::move(futurized_action));
         auto ret = repeater->get_future();
-        schedule(repeater);
+        schedule(std::move(repeater));
         return ret;
     } catch (...) {
         return make_exception_future(std::current_exception());
@@ -318,18 +319,19 @@ struct repeat_until_value_type_helper<future<compat::optional<T>>> {
     using optional_type = compat::optional<T>;
     /// Return type of repeat_until_value()
     using future_type = future<value_type>;
+    /// Return type of \c AsyncAction
+    using future_optional_type = future<optional_type>;
 };
 
 /// Return value of repeat_until_value()
 template <typename AsyncAction>
 using repeat_until_value_return_type
-        = typename repeat_until_value_type_helper<typename futurize<std::result_of_t<AsyncAction()>>::type>::future_type;
+        = typename repeat_until_value_type_helper<std::result_of_t<AsyncAction()>>::future_type;
 
 namespace internal {
 
 template <typename AsyncAction, typename T>
 class repeat_until_value_state final : public continuation_base<compat::optional<T>> {
-    using futurator = futurize<std::result_of_t<AsyncAction()>>;
     promise<T> _promise;
     AsyncAction _action;
 public:
@@ -339,77 +341,75 @@ public:
     }
     future<T> get_future() { return _promise.get_future(); }
     virtual void run_and_dispose() noexcept override {
+        std::unique_ptr<repeat_until_value_state> zis{this};
         if (this->_state.failed()) {
             _promise.set_exception(std::move(this->_state).get_exception());
-            delete this;
             return;
         } else {
             auto v = std::get<0>(std::move(this->_state).get());
             if (v) {
                 _promise.set_value(std::move(*v));
-                delete this;
                 return;
             }
             this->_state = {};
         }
         try {
             do {
-                auto f = futurator::apply(_action);
+                auto f = _action();
                 if (!f.available()) {
-                    internal::set_callback(f, this);
+                    internal::set_callback(f, std::move(zis));
                     return;
                 }
                 auto ret = f.get0();
                 if (ret) {
                     _promise.set_value(std::make_tuple(std::move(*ret)));
-                    delete this;
                     return;
                 }
             } while (!need_preempt());
         } catch (...) {
             _promise.set_exception(std::current_exception());
-            delete this;
             return;
         }
         this->_state.set(compat::nullopt);
-        schedule(this);
+        schedule(std::move(zis));
     }
 };
 
 }
-
+    
 /// Invokes given action until it fails or the function requests iteration to stop by returning
-/// an engaged \c future<compat::optional<T>> or compat::optional<T>.  The value is extracted
-/// from the \c optional, and returned, as a future, from repeat_until_value().
+/// an engaged \c future<compat::optional<T>>.  The value is extracted from the
+/// \c optional, and returned, as a future, from repeat_until_value().
 ///
-/// \param action a callable taking no arguments, returning a future<compat::optional<T>>
-///               or compat::optional<T>.  Will be called again as soon as the future
-///               resolves, unless the future fails, action throws, or it resolves with
-///               an engaged \c optional.  If \c action is an r-value it can be moved
-///               in the middle of iteration.
+/// \param action a callable taking no arguments, returning a future<compat::optional<T>>.
+///               Will be called again as soon as the future resolves, unless the
+///               future fails, action throws, or it resolves with an engaged \c optional.
+///               If \c action is an r-value it can be moved in the middle of iteration.
 /// \return a ready future if we stopped successfully, or a failed future if
 ///         a call to to \c action failed.  The \c optional's value is returned.
 template<typename AsyncAction>
 GCC6_CONCEPT( requires requires (AsyncAction aa) {
-    bool(futurize<std::result_of_t<AsyncAction()>>::apply(aa).get0());
-    futurize<std::result_of_t<AsyncAction()>>::apply(aa).get0().value();
+    requires is_future<decltype(aa())>::value;
+    bool(aa().get0());
+    aa().get0().value();
 } )
 repeat_until_value_return_type<AsyncAction>
-repeat_until_value(AsyncAction action) noexcept {
-    using futurator = futurize<std::result_of_t<AsyncAction()>>;
-    using type_helper = repeat_until_value_type_helper<typename futurator::type>;
+repeat_until_value(AsyncAction action) {
+    using type_helper = repeat_until_value_type_helper<std::result_of_t<AsyncAction()>>;
     // the "T" in the documentation
     using value_type = typename type_helper::value_type;
     using optional_type = typename type_helper::optional_type;
+    using futurized_action_type = typename internal::futurized_action<AsyncAction>::type;
+    auto futurized_action = futurized_action_type(std::move(action));
     do {
-        auto f = futurator::apply(action);
+        auto f = futurized_action();
 
         if (!f.available()) {
           return [&] () noexcept {
             memory::disable_failure_guard dfg;
-            auto state = new internal::repeat_until_value_state<AsyncAction, value_type>(std::move(action));
+            auto state = std::make_unique<internal::repeat_until_value_state<futurized_action_type, value_type>>(std::move(futurized_action));
             auto ret = state->get_future();
-            internal::set_callback(f, state);
+            internal::set_callback(f, std::move(state));
             return ret;
           }();
         }
@@ -425,9 +425,9 @@ repeat_until_value(AsyncAction action) noexcept {
     } while (!need_preempt());
 
     try {
-        auto state = new internal::repeat_until_value_state<AsyncAction, value_type>(compat::nullopt, std::move(action));
+        auto state = std::make_unique<internal::repeat_until_value_state<futurized_action_type, value_type>>(compat::nullopt, std::move(futurized_action));
         auto f = state->get_future();
-        schedule(state);
+        schedule(std::move(state));
         return f;
     } catch (...) {
         return make_exception_future<value_type>(std::current_exception());
@@ -445,10 +445,10 @@ public:
     explicit do_until_state(StopCondition stop, AsyncAction action) : _stop(std::move(stop)), _action(std::move(action)) {}
     future<> get_future() { return _promise.get_future(); }
     virtual void run_and_dispose() noexcept override {
+        std::unique_ptr<do_until_state> zis{this};
         if (_state.available()) {
             if (_state.failed()) {
-                _promise.set_urgent_state(std::move(_state));
-                delete this;
+                _state.forward_to(_promise);
                 return;
             }
             _state = {}; // allow next cycle to overrun state
@@ -457,26 +457,23 @@ public:
             do {
                 if (_stop()) {
                     _promise.set_value();
-                    delete this;
                     return;
                 }
                 auto f = _action();
                 if (!f.available()) {
-                    internal::set_callback(f, this);
+                    internal::set_callback(f, std::move(zis));
                     return;
                 }
                 if (f.failed()) {
                     f.forward_to(std::move(_promise));
-                    delete this;
                     return;
                 }
             } while (!need_preempt());
         } catch (...) {
             _promise.set_exception(std::current_exception());
-            delete this;
             return;
         }
-        schedule(this);
+        schedule(std::move(zis));
     }
 };
 
@@ -495,7 +492,7 @@ public:
 template<typename AsyncAction, typename StopCondition>
 GCC6_CONCEPT( requires seastar::ApplyReturns<StopCondition, bool> && seastar::ApplyReturns<AsyncAction, future<>> )
 inline
-future<> do_until(StopCondition stop_cond, AsyncAction action) noexcept {
+future<> do_until(StopCondition stop_cond, AsyncAction action) {
     using namespace internal;
     using futurator = futurize<void>;
     do {
@@ -506,9 +503,9 @@ future<> do_until(StopCondition stop_cond, AsyncAction action) noexcept {
         if (!f.available()) {
           return [&] () noexcept {
             memory::disable_failure_guard dfg;
-            auto task = new do_until_state<StopCondition, AsyncAction>(std::move(stop_cond), std::move(action));
+            auto task = std::make_unique<do_until_state<StopCondition, AsyncAction>>(std::move(stop_cond), std::move(action));
             auto ret = task->get_future();
-            internal::set_callback(f, task);
+            internal::set_callback(f, std::move(task));
             return ret;
           }();
         }
@@ -517,9 +514,9 @@ future<> do_until(StopCondition stop_cond, AsyncAction action) noexcept {
         }
     } while (!need_preempt());
 
-    auto task = new do_until_state<StopCondition, AsyncAction>(std::move(stop_cond), std::move(action));
+    auto task = std::make_unique<do_until_state<StopCondition, AsyncAction>>(std::move(stop_cond), std::move(action));
     auto f = task->get_future();
-    schedule(task);
+    schedule(std::move(task));
     return f;
 }
 
@@ -575,7 +572,7 @@ future<> do_for_each(Iterator begin, Iterator end, AsyncAction action) {
             });
         }
         if (f.failed()) {
-            return f;
+            return std::move(f);
         }
     }
 }
@@ -593,7 +590,7 @@ future<> do_for_each(Iterator begin, Iterator end, AsyncAction action) {
 ///         \c action failed.
 template<typename Container, typename AsyncAction>
 GCC6_CONCEPT( requires requires (Container c, AsyncAction aa) {
-    { futurize_apply(aa, *c.begin()) } -> future<>;
+    { futurize_apply(aa, *c.begin()) } -> future<>
 } )
 inline
 future<> do_for_each(Container& c, AsyncAction action) {
@@ -685,7 +682,7 @@ public:
             return true;
         } else {
             auto c = new (continuation) when_all_state_component(wasb, f);
-            set_callback(*f, c);
+            set_callback(*f, std::unique_ptr<when_all_state_component>(c));
             return false;
         }
     }
@@ -745,10 +742,7 @@ public:
             return ResolvedTupleTransform::make_ready_future(std::make_tuple(std::move(futures)...));
         }
 #endif
-        auto state = [&] () noexcept {
-            memory::disable_failure_guard dfg;
-            return new when_all_state(std::move(futures)...);
-        }();
+        auto state = new when_all_state(std::move(futures)...);
         auto ret = state->p.get_future();
         state->do_wait_all();
         return ret;
@@ -786,46 +780,44 @@ concept bool AllAreFutures = impl::is_tuple_of_futures<std::tuple<Futs...>>::val
 
 )
 
-template<typename Fut, std::enable_if_t<is_future<Fut>::value, int> = 0>
-auto futurize_apply_if_func(Fut&& fut) {
-    return std::forward<Fut>(fut);
-}
 
-template<typename Func, std::enable_if_t<!is_future<Func>::value, int> = 0>
-auto futurize_apply_if_func(Func&& func) {
-    return futurize_apply(std::forward<Func>(func));
-}
-
+/// Wait for many futures to complete, capturing possible errors (variadic version).
+///
+/// Given a variable number of futures as input, wait for all of them
+/// to resolve (either successfully or with an exception), and return
+/// them as a tuple so individual values or exceptions can be examined.
+///
+/// \param futs futures to wait for
+/// \return an \c std::tuple<> of all the futures in the input; when
+///         ready, all contained futures will be ready as well.
 template <typename... Futs>
 GCC6_CONCEPT( requires seastar::AllAreFutures<Futs...> )
 inline
 future<std::tuple<Futs...>>
-when_all_impl(Futs&&... futs) {
+when_all(Futs&&... futs) {
     namespace si = internal;
     using state = si::when_all_state<si::identity_futures_tuple<Futs...>, Futs...>;
     return state::wait_all(std::forward<Futs>(futs)...);
 }
 
-/// Wait for many futures to complete, capturing possible errors (variadic version).
-///
-/// Each future can be passed directly, or a function that returns a
-/// future can be given instead.
-///
-/// If any function throws, an exceptional future is created for it.
-///
-/// Returns a tuple of futures so individual values or exceptions can be
-/// examined.
-///
-/// \param fut_or_funcs futures or functions that return futures
-/// \return an \c std::tuple<> of all futures returned; when ready,
-///         all contained futures will be ready as well.
-template <typename... FutOrFuncs>
-inline auto when_all(FutOrFuncs&&... fut_or_funcs) {
-    return when_all_impl(futurize_apply_if_func(std::forward<FutOrFuncs>(fut_or_funcs))...);
-}
-
 /// \cond internal
 namespace internal {
+
+template <typename Iterator, typename IteratorCategory>
+inline
+size_t
+when_all_estimate_vector_capacity(Iterator begin, Iterator end, IteratorCategory category) {
+    // For InputIterators we can't estimate needed capacity
+    return 0;
+}
+
+template <typename Iterator>
+inline
+size_t
+when_all_estimate_vector_capacity(Iterator begin, Iterator end, std::forward_iterator_tag category) {
+    // May be linear time below random_access_iterator_tag, but still better than reallocation
+    return std::distance(begin, end);
+}
 
 template<typename Future>
 struct identity_futures_vector {
@@ -860,7 +852,7 @@ inline auto
 do_when_all(FutureIterator begin, FutureIterator end) {
     using itraits = std::iterator_traits<FutureIterator>;
     std::vector<typename itraits::value_type> ret;
-    ret.reserve(iterator_range_estimate_vector_capacity(begin, end, typename itraits::iterator_category()));
+    ret.reserve(when_all_estimate_vector_capacity(begin, end, typename itraits::iterator_category()));
     // Important to invoke the *begin here, in case it's a function iterator,
     // so we launch all computation in parallel.
     std::move(begin, end, std::back_inserter(ret));
@@ -1141,8 +1133,7 @@ future<T...> with_timeout(std::chrono::time_point<Clock, Duration> timeout, futu
         pr.set_exception(std::make_exception_ptr(ExceptionFactory::timeout()));
     });
     timer.arm(timeout);
-    // Future is returned indirectly.
-    (void)f.then_wrapped([pr = std::move(pr), timer = std::move(timer)] (auto&& f) mutable {
+    f.then_wrapped([pr = std::move(pr), timer = std::move(timer)] (auto&& f) mutable {
         if (timer.cancel()) {
             f.forward_to(std::move(*pr));
         } else {
@@ -1177,7 +1168,7 @@ struct tuple_to_future<std::tuple<Elements...>> {
     }
 
     static auto make_failed(std::exception_ptr excp) {
-        return seastar::make_exception_future<Elements...>(std::move(excp));
+        return make_exception_future<Elements...>(std::move(excp));
     }
 };
 
@@ -1245,7 +1236,7 @@ struct extract_values_from_futures_vector {
             }
         }
         if (excp) {
-            return seastar::make_exception_future<std::vector<value_type>>(std::move(excp));
+            return make_exception_future<std::vector<value_type>>(std::move(excp));
         }
         return make_ready_future<std::vector<value_type>>(std::move(values));
     }
@@ -1267,7 +1258,7 @@ struct extract_values_from_futures_vector<future<>> {
             }
         }
         if (excp) {
-            return seastar::make_exception_future<>(std::move(excp));
+            return make_exception_future<>(std::move(excp));
         }
         return make_ready_future<>();
     }
@@ -1275,26 +1266,21 @@ struct extract_values_from_futures_vector<future<>> {
 
 }
 
-template<typename... Futures>
-GCC6_CONCEPT( requires seastar::AllAreFutures<Futures...> )
-inline auto when_all_succeed_impl(Futures&&... futures) {
-    using state = internal::when_all_state<internal::extract_values_from_futures_tuple<Futures...>, Futures...>;
-    return state::wait_all(std::forward<Futures>(futures)...);
-}
-
 /// Wait for many futures to complete (variadic version).
 ///
-/// Each future can be passed directly, or a function that returns a
-/// future can be given instead.
+/// Given a variable number of futures as input, wait for all of them
+/// to resolve, and return a future containing the values of each individual
+/// resolved future.
+/// In case any of the given futures fails one of the exceptions is returned
+/// by this function as a failed future.
 ///
-/// If any function throws, or if the returned future fails, one of
-/// the exceptions is returned by this function as a failed future.
-///
-/// \param fut_or_funcs futures or functions that return futures
-/// \return future containing values of futures returned by funcs
-template <typename... FutOrFuncs>
-inline auto when_all_succeed(FutOrFuncs&&... fut_or_funcs) {
-    return when_all_succeed_impl(futurize_apply_if_func(std::forward<FutOrFuncs>(fut_or_funcs))...);
+/// \param futures futures to wait for
+/// \return future containing values of input futures
+template<typename... Futures>
+GCC6_CONCEPT( requires seastar::AllAreFutures<Futures...> )
+inline auto when_all_succeed(Futures&&... futures) {
+    using state = internal::when_all_state<internal::extract_values_from_futures_tuple<Futures...>, Futures...>;
+    return state::wait_all(std::forward<Futures>(futures)...);
 }
 
 /// Wait for many futures to complete (iterator version).

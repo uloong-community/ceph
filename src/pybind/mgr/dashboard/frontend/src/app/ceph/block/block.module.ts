@@ -3,7 +3,6 @@ import { NgModule } from '@angular/core';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { RouterModule, Routes } from '@angular/router';
 
-import { NgBootstrapFormValidationModule } from 'ng-bootstrap-form-validation';
 import { TreeModule } from 'ng2-tree';
 import { BsDatepickerModule } from 'ngx-bootstrap/datepicker';
 import { BsDropdownModule } from 'ngx-bootstrap/dropdown';
@@ -32,8 +31,6 @@ import { RbdDetailsComponent } from './rbd-details/rbd-details.component';
 import { RbdFormComponent } from './rbd-form/rbd-form.component';
 import { RbdImagesComponent } from './rbd-images/rbd-images.component';
 import { RbdListComponent } from './rbd-list/rbd-list.component';
-import { RbdNamespaceFormComponent } from './rbd-namespace-form/rbd-namespace-form.component';
-import { RbdNamespaceListComponent } from './rbd-namespace-list/rbd-namespace-list.component';
 import { RbdSnapshotFormComponent } from './rbd-snapshot-form/rbd-snapshot-form.component';
 import { RbdSnapshotListComponent } from './rbd-snapshot-list/rbd-snapshot-list.component';
 import { RbdTrashListComponent } from './rbd-trash-list/rbd-trash-list.component';
@@ -44,7 +41,6 @@ import { RbdTrashRestoreModalComponent } from './rbd-trash-restore-modal/rbd-tra
 @NgModule({
   entryComponents: [
     RbdDetailsComponent,
-    RbdNamespaceFormComponent,
     RbdSnapshotFormComponent,
     RbdTrashMoveModalComponent,
     RbdTrashRestoreModalComponent,
@@ -67,8 +63,7 @@ import { RbdTrashRestoreModalComponent } from './rbd-trash-restore-modal/rbd-tra
     ModalModule.forRoot(),
     SharedModule,
     RouterModule,
-    TreeModule,
-    NgBootstrapFormValidationModule
+    TreeModule
   ],
   declarations: [
     RbdListComponent,
@@ -78,8 +73,6 @@ import { RbdTrashRestoreModalComponent } from './rbd-trash-restore-modal/rbd-tra
     IscsiTargetListComponent,
     RbdDetailsComponent,
     RbdFormComponent,
-    RbdNamespaceFormComponent,
-    RbdNamespaceListComponent,
     RbdSnapshotListComponent,
     RbdSnapshotFormComponent,
     RbdTrashListComponent,
@@ -117,22 +110,22 @@ const routes: Routes = [
         data: { breadcrumbs: ActionLabels.CREATE }
       },
       {
-        path: `${URLVerbs.EDIT}/:image_spec`,
+        path: `${URLVerbs.EDIT}/:pool/:name`,
         component: RbdFormComponent,
         data: { breadcrumbs: ActionLabels.EDIT }
       },
       {
-        path: `${URLVerbs.CLONE}/:image_spec/:snap`,
+        path: `${URLVerbs.CLONE}/:pool/:name/:snap`,
         component: RbdFormComponent,
         data: { breadcrumbs: ActionLabels.CLONE }
       },
       {
-        path: `${URLVerbs.COPY}/:image_spec`,
+        path: `${URLVerbs.COPY}/:pool/:name`,
         component: RbdFormComponent,
         data: { breadcrumbs: ActionLabels.COPY }
       },
       {
-        path: `${URLVerbs.COPY}/:image_spec/:snap`,
+        path: `${URLVerbs.COPY}/:pool/:name/:snap`,
         component: RbdFormComponent,
         data: { breadcrumbs: ActionLabels.COPY }
       }

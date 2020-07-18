@@ -6,8 +6,6 @@ from cStringIO import StringIO
 import contextlib
 import logging
 
-import six
-
 from teuthology.orchestra import run
 from teuthology.contextutil import safe_while
 
@@ -43,10 +41,10 @@ def task(ctx, config):
     clients = config.get('clients', ['client.0'])
     assert len(clients) == 1
     role = clients[0]
-    assert isinstance(role, six.string_types)
+    assert isinstance(role, basestring)
     PREFIX = 'client.'
     assert role.startswith(PREFIX)
-    (remote,) = ctx.cluster.only(role).remotes.keys()
+    (remote,) = ctx.cluster.only(role).remotes.iterkeys()
     manager = ctx.managers['ceph']
     manager.raw_cluster_cmd('osd', 'set', 'noout')
 

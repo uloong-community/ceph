@@ -10,7 +10,6 @@ import { CriticalConfirmationModalComponent } from '../../../shared/components/c
 import { ActionLabelsI18n, URLVerbs } from '../../../shared/constants/app.constants';
 import { TableComponent } from '../../../shared/datatable/table/table.component';
 import { CellTemplate } from '../../../shared/enum/cell-template.enum';
-import { Icons } from '../../../shared/enum/icons.enum';
 import { ViewCacheStatus } from '../../../shared/enum/view-cache-status.enum';
 import { CdTableAction } from '../../../shared/models/cd-table-action';
 import { CdTableColumn } from '../../../shared/models/cd-table-column';
@@ -39,12 +38,12 @@ const BASE_URL = 'pool';
   styleUrls: ['./pool-list.component.scss']
 })
 export class PoolListComponent implements OnInit {
-  @ViewChild(TableComponent, { static: true })
+  @ViewChild(TableComponent)
   table: TableComponent;
-  @ViewChild('poolUsageTpl', { static: true })
+  @ViewChild('poolUsageTpl')
   poolUsageTpl: TemplateRef<any>;
 
-  @ViewChild('poolConfigurationSourceTpl', { static: false })
+  @ViewChild('poolConfigurationSourceTpl')
   poolConfigurationSourceTpl: TemplateRef<any>;
 
   pools: Pool[] = [];
@@ -75,20 +74,20 @@ export class PoolListComponent implements OnInit {
     this.tableActions = [
       {
         permission: 'create',
-        icon: Icons.add,
+        icon: 'fa-plus',
         routerLink: () => this.urlBuilder.getCreate(),
         name: this.actionLabels.CREATE
       },
       {
         permission: 'update',
-        icon: Icons.edit,
+        icon: 'fa-pencil',
         routerLink: () =>
           this.urlBuilder.getEdit(encodeURIComponent(this.selection.first().pool_name)),
         name: this.actionLabels.EDIT
       },
       {
         permission: 'delete',
-        icon: Icons.destroy,
+        icon: 'fa-trash-o',
         click: () => this.deletePoolModal(),
         name: this.actionLabels.DELETE,
         disable: () => !this.selection.first() || !this.monAllowPoolDelete,
@@ -208,7 +207,7 @@ export class PoolListComponent implements OnInit {
       },
       (task) => task.name.startsWith(`${BASE_URL}/`),
       (pool, task) => task.metadata['pool_name'] === pool.pool_name,
-      { default: (metadata: any) => new Pool(metadata['pool_name']) }
+      { default: (task: ExecutingTask) => new Pool(task.metadata['pool_name']) }
     );
   }
 
@@ -279,9 +278,7 @@ export class PoolListComponent implements OnInit {
   }
 
   getSelectionTiers() {
-    const cacheTierIds = this.selection.hasSingleSelection
-      ? this.selection.first()['tiers'] || []
-      : [];
+    const cacheTierIds = this.selection.hasSingleSelection ? this.selection.first()['tiers'] : [];
     this.selectionCacheTiers = this.pools.filter((pool) => cacheTierIds.includes(pool.pool));
   }
 

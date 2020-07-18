@@ -177,7 +177,6 @@ class Module(MgrModule):
                 self._health[check] = {
                     "severity": str(info["severity"]),
                     "summary": str(info["summary"]),
-                    "count": 123,
                     "detail": [str(m) for m in info["detail"]]
                 }
         except Exception as e:
@@ -444,17 +443,6 @@ class Module(MgrModule):
         else:
             raise RuntimeError("KeyError not raised")
 
-    def remote_from_orchestrator_cli_self_test(self, what):
-        import orchestrator
-        if what == 'OrchestratorError':
-            c = orchestrator.TrivialReadCompletion(result=None)
-            c.fail(orchestrator.OrchestratorError('hello', 'world'))
-            return c
-        elif what == "ZeroDivisionError":
-            c = orchestrator.TrivialReadCompletion(result=None)
-            c.fail(ZeroDivisionError('hello', 'world'))
-            return c
-        assert False, repr(what)
 
     def shutdown(self):
         self._workload = self.SHUTDOWN

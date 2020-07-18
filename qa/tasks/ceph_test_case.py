@@ -1,5 +1,6 @@
 
 import unittest
+from unittest import case
 import time
 import logging
 
@@ -39,7 +40,7 @@ class CephTestCase(unittest.TestCase):
             if objectstore != "memstore":
                 # You certainly *could* run this on a real OSD, but you don't want to sit
                 # here for hours waiting for the test to fill up a 1TB drive!
-                raise self.skipTest("Require `memstore` OSD backend (test " \
+                raise case.SkipTest("Require `memstore` OSD backend (test " \
                         "would take too long on full sized OSDs")
 
 
@@ -104,7 +105,7 @@ class CephTestCase(unittest.TestCase):
         def seen_health_warning():
             health = self.ceph_cluster.mon_manager.get_mon_health()
             codes = [s for s in health['checks']]
-            summary_strings = [s[1]['summary']['message'] for s in health['checks'].items()]
+            summary_strings = [s[1]['summary']['message'] for s in health['checks'].iteritems()]
             if len(summary_strings) == 0:
                 log.debug("Not expected number of summary strings ({0})".format(summary_strings))
                 return False
@@ -145,7 +146,7 @@ class CephTestCase(unittest.TestCase):
                         elapsed, expect_val, val
                     ))
                 else:
-                    log.debug("wait_until_equal: {0} != {1}, waiting (timeout={2})...".format(val, expect_val, timeout))
+                    log.debug("wait_until_equal: {0} != {1}, waiting...".format(val, expect_val))
                 time.sleep(period)
                 elapsed += period
 
@@ -162,6 +163,8 @@ class CephTestCase(unittest.TestCase):
                 if elapsed >= timeout:
                     raise RuntimeError("Timed out after {0}s".format(elapsed))
                 else:
-                    log.debug("wait_until_true: waiting (timeout={0})...".format(timeout))
+                    log.debug("wait_until_true: waiting...")
                 time.sleep(period)
                 elapsed += period
+
+

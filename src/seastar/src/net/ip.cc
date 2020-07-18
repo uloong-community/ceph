@@ -31,14 +31,13 @@ namespace seastar {
 
 namespace net {
 
-ipv4_address::ipv4_address(const std::string& addr) {
-    boost::system::error_code ec;
-    auto ipv4 = boost::asio::ip::address_v4::from_string(addr, ec);
-    if (ec) {
-        throw std::runtime_error(
-            format("Wrong format for IPv4 address {}. Please ensure it's in dotted-decimal format", addr));
-    }
-    ip = static_cast<uint32_t>(std::move(ipv4).to_ulong());
+std::ostream& operator<<(std::ostream& os, ipv4_address a) {
+    auto ip = a.ip;
+    return fmt_print(os, "{:d}.{:d}.{:d}.{:d}",
+            (ip >> 24) & 0xff,
+            (ip >> 16) & 0xff,
+            (ip >> 8) & 0xff,
+            (ip >> 0) & 0xff);
 }
 
 constexpr std::chrono::seconds ipv4::_frag_timeout;
@@ -325,7 +324,7 @@ void ipv4::set_host_address(ipv4_address ip) {
     _arp.set_self_addr(ip);
 }
 
-ipv4_address ipv4::host_address() const {
+ipv4_address ipv4::host_address() {
     return _host_address;
 }
 
@@ -471,8 +470,7 @@ void icmp::received(packet p, ipaddr from, ipaddr to) {
     hdr->csum = csum.get();
 
     if (_queue_space.try_wait(p.len())) { // drop packets that do not fit the queue
-        // FIXME: future is discarded
-        (void)_inet.get_l2_dst_address(from).then([this, from, p = std::move(p)] (ethernet_address e_dst) mutable {
+        _inet.get_l2_dst_address(from).then([this, from, p = std::move(p)] (ethernet_address e_dst) mutable {
             _packetq.emplace_back(ipv4_traits::l4packet{from, std::move(p), e_dst, ip_protocol_num::icmp});
         });
     }

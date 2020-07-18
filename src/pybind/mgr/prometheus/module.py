@@ -32,7 +32,6 @@ if cherrypy is not None:
         from cherrypy.process import servers
         servers.wait_for_occupied_port = lambda host, port: None
 
-
 # cherrypy likes to sys.exit on error.  don't let it take us down too!
 def os_exit_noop(*args, **kwargs):
     pass
@@ -318,7 +317,14 @@ class Module(MgrModule):
         metrics['pg_total'] = Metric(
             'gauge',
             'pg_total',
-            'PG Total Count'
+            'PG Total Count per Pool',
+            ('pool_id',)
+        )
+
+        metrics['scrape_duration_seconds'] = Metric(
+            'gauge',
+            'scrape_duration_secs',
+            'Time taken to gather metrics from Ceph (secs)'
         )
 
         for flag in OSD_FLAGS:
@@ -349,7 +355,7 @@ class Module(MgrModule):
             metrics[path] = Metric(
                 'gauge',
                 path,
-                "OSD pool stats: {}".format(stat),
+                "OSD POOL STATS: {}".format(stat),
                 ('pool_id',)
             )
         for state in PG_STATES:
@@ -357,7 +363,8 @@ class Module(MgrModule):
             metrics[path] = Metric(
                 'gauge',
                 path,
-                'PG {}'.format(state),
+                'PG {} per pool'.format(state),
+                ('pool_id',)
             )
         for state in DF_CLUSTER:
             path = 'cluster_{}'.format(state)
@@ -417,16 +424,7 @@ class Module(MgrModule):
     def get_fs(self):
         fs_map = self.get('fs_map')
         servers = self.get_service_list()
-        self.log.debug('standbys: {}'.format(fs_map['standbys']))
-        # export standby mds metadata, default standby fs_id is '-1'
-        for standby in fs_map['standbys']:
-            id_ = standby['name']
-            host_version = servers.get((id_, 'mds'), ('', ''))
-            self.metrics['mds_metadata'].set(1, (
-                'mds.{}'.format(id_), '-1',
-                host_version[0], standby['addr'],
-                standby['rank'], host_version[1]
-            ))
+        active_daemons = []
         for fs in fs_map['filesystems']:
             # collect fs metadata
             data_pools = ",".join([str(pool)
@@ -510,32 +508,34 @@ class Module(MgrModule):
             self.metrics['mgr_module_can_run'].set(_can_run, (mod_name,))
 
     def get_pg_status(self):
-        # TODO add per pool status?
-        pg_status = self.get('pg_status')
 
-        # Set total count of PGs, first
-        self.metrics['pg_total'].set(pg_status['num_pgs'])
+        pg_summary = self.get('pg_summary')
 
-        reported_states = {}
-        for pg in pg_status['pgs_by_state']:
-            for state in pg['state_name'].split('+'):
-                reported_states[state] = reported_states.get(
-                    state, 0) + pg['count']
+        for pool in pg_summary['by_pool']:
+            total = 0
+            for state_name, count in pg_summary['by_pool'][pool].items():
+                reported_states = {}
 
-        for state in reported_states:
-            path = 'pg_{}'.format(state)
-            try:
-                self.metrics[path].set(reported_states[state])
-            except KeyError:
-                self.log.warn("skipping pg in unknown state {}".format(state))
+                for state in state_name.split('+'):
+                    reported_states[state] = reported_states.get(
+                        state, 0) + count
 
-        for state in PG_STATES:
-            if state not in reported_states:
-                try:
-                    self.metrics['pg_{}'.format(state)].set(0)
-                except KeyError:
-                    self.log.warn(
-                        "skipping pg in unknown state {}".format(state))
+                for state in reported_states:
+                    path = 'pg_{}'.format(state)
+                    try:
+                        self.metrics[path].set(reported_states[state],(pool,))
+                    except KeyError:
+                        self.log.warn("skipping pg in unknown state {}".format(state))
+
+                for state in PG_STATES:
+                    if state not in reported_states:
+                        try:
+                            self.metrics['pg_{}'.format(state)].set(0,(pool,))
+                        except KeyError:
+                            self.log.warn(
+                                "skipping pg in unknown state {}".format(state))
+                total = total + count
+            self.metrics['pg_total'].set(total,(pool,))
 
     def get_osd_stats(self):
         osd_stats = self.get('osd_stats')
@@ -586,8 +586,9 @@ class Module(MgrModule):
                     break
 
             if dev_class is None:
-                self.log.info("OSD {0} is missing from CRUSH map, "
-                              "skipping output".format(id_))
+                self.log.info(
+                    "OSD {0} is missing from CRUSH map, skipping output".format(
+                        id_))
                 continue
 
             host_version = servers.get((str(id_), 'osd'), ('', ''))
@@ -654,6 +655,7 @@ class Module(MgrModule):
                 self.log.info("Missing dev node metadata for osd {0}, skipping "
                               "occupation record for this osd".format(id_))
 
+        pool_meta = []
         for pool in osd_map['pools']:
             self.metrics['pool_metadata'].set(
                 1, (pool['pool'], pool['pool_name']))
@@ -665,8 +667,7 @@ class Module(MgrModule):
                 hostname, version = value
                 self.metrics['rgw_metadata'].set(
                     1,
-                    ('{}.{}'.format(service_type, service_id),
-                     hostname, version)
+                    ('{}.{}'.format(service_type, service_id), hostname, version)
                 )
             elif service_type == 'rbd-mirror':
                 mirror_metadata = self.get_metadata('rbd-mirror', service_id)
@@ -912,6 +913,8 @@ class Module(MgrModule):
         for k in self.metrics.keys():
             self.metrics[k].clear()
 
+        _start_time = time.time()
+
         self.get_health()
         self.get_df()
         self.get_pool_stats()
@@ -970,6 +973,9 @@ class Module(MgrModule):
                     self.metrics[path].set(value, labels)
 
         self.get_rbd_stats()
+
+        _end_time = time.time()
+        self.metrics['scrape_duration_seconds'].set(_end_time - _start_time)
 
         # Return formatted metrics and clear no longer used data
         _metrics = [m.str_expfmt() for m in self.metrics.values()]
@@ -1038,11 +1044,11 @@ class Module(MgrModule):
             def index(self):
                 return '''<!DOCTYPE html>
 <html>
-    <head><title>Ceph Exporter</title></head>
-    <body>
-        <h1>Ceph Exporter</h1>
-        <p><a href='/metrics'>Metrics</a></p>
-    </body>
+	<head><title>Ceph Exporter</title></head>
+	<body>
+		<h1>Ceph Exporter</h1>
+		<p><a href='/metrics'>Metrics</a></p>
+	</body>
 </html>'''
 
             @cherrypy.expose
@@ -1057,8 +1063,7 @@ class Module(MgrModule):
 
             @staticmethod
             def _metrics(instance):
-                # Return cached data if available and collected before the
-                # cache times out
+                # Return cached data if available and collected before the cache times out
                 if instance.collect_cache and time.time() - instance.collect_time < instance.collect_timeout:
                     cherrypy.response.headers['Content-Type'] = 'text/plain'
                     return instance.collect_cache
@@ -1139,11 +1144,11 @@ class StandbyModule(MgrStandbyModule):
                 active_uri = module.get_active_uri()
                 return '''<!DOCTYPE html>
 <html>
-    <head><title>Ceph Exporter</title></head>
-    <body>
-        <h1>Ceph Exporter</h1>
+	<head><title>Ceph Exporter</title></head>
+	<body>
+		<h1>Ceph Exporter</h1>
         <p><a href='{}metrics'>Metrics</a></p>
-    </body>
+	</body>
 </html>'''.format(active_uri)
 
             @cherrypy.expose

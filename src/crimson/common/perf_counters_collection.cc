@@ -1,6 +1,6 @@
 #include "perf_counters_collection.h"
 
-namespace crimson::common {
+namespace ceph::common {
 PerfCountersCollection::PerfCountersCollection()
 {
   perf_collection = std::make_unique<PerfCountersCollectionImpl>();

@@ -15,15 +15,6 @@ the result behaves as expected.
 
        $ ./run-make-check.sh
 
-Optionally if you want to work on a specific component of Ceph,
-install the dependencies and build Ceph in debug mode with required cmake flags.
-
-Example:
-
-.. code::
-
-    $ ./install-deps.sh
-    $ ./do_cmake.sh -DWITH_MANPAGE=OFF -DWITH_BABELTRACE=OFF -DWITH_MGR_DASHBOARD_FRONTEND=OFF
 
 Running a development deployment
 --------------------------------
@@ -75,7 +66,7 @@ Make a pool and run some benchmarks against it:
 
 .. code::
 
-	$ bin/ceph osd pool create mypool
+	$ bin/ceph osd pool create mypool 8
 	$ bin/rados -p mypool bench 10 write -b 123
 
 Place a file into the new pool:

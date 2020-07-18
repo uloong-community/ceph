@@ -49,9 +49,7 @@ describe('RbdTrashRestoreModalComponent', () => {
       modalRef = TestBed.get(BsModalRef);
 
       component.poolName = 'foo';
-      component.imageName = 'bar';
-      component.imageId = '113cb6963793';
-      component.ngOnInit();
+      component.imageId = 'bar';
 
       spyOn(modalRef, 'hide').and.stub();
       spyOn(component.restoreForm, 'setErrors').and.stub();
@@ -59,7 +57,7 @@ describe('RbdTrashRestoreModalComponent', () => {
 
       component.restore();
 
-      req = httpTesting.expectOne('api/block/image/trash/foo%2F113cb6963793/restore');
+      req = httpTesting.expectOne('api/block/image/trash/foo/bar/restore');
     });
 
     it('with success', () => {

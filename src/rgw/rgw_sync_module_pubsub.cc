@@ -1,7 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
-
-#include "services/svc_zone.h"
 #include "rgw_common.h"
 #include "rgw_coroutine.h"
 #include "rgw_sync_module.h"
@@ -19,9 +15,6 @@
 #include "rgw_perf_counters.h"
 #ifdef WITH_RADOSGW_AMQP_ENDPOINT
 #include "rgw_amqp.h"
-#endif
-#ifdef WITH_RADOSGW_KAFKA_ENDPOINT
-#include "rgw_kafka.h"
 #endif
 
 #include <boost/algorithm/hex.hpp>
@@ -148,12 +141,10 @@ using  PSSubConfigRef = std::shared_ptr<PSSubConfig>;
 struct PSTopicConfig {
   std::string name;
   std::set<std::string> subs;
-  std::string opaque_data;
 
   void dump(Formatter *f) const {
     encode_json("name", name, f);
     encode_json("subs", subs, f);
-    encode_json("opaque", opaque_data, f);
   }
 };
 
@@ -197,10 +188,10 @@ using PSTopicConfigRef = std::shared_ptr<PSTopicConfig>;
 using TopicsRef = std::shared_ptr<std::vector<PSTopicConfigRef>>;
 
 struct PSConfig {
-  const std::string id{"pubsub"};
+  string id{"pubsub"};
   rgw_user user;
-  std::string data_bucket_prefix;
-  std::string data_oid_prefix;
+  string data_bucket_prefix;
+  string data_oid_prefix;
 
   int events_retention_days{0};
 
@@ -236,7 +227,7 @@ struct PSConfig {
     }
     {
       Formatter::ObjectSection section(*f, "notifications");
-      std::string last;
+      string last;
       for (auto& notif : notifications) {
         const string& n = notif.first;
         if (n != last) {
@@ -290,7 +281,7 @@ struct PSConfig {
   }
 
   void get_topics(CephContext *cct, const rgw_bucket& bucket, const rgw_obj_key& key, TopicsRef *result) {
-    const std::string path = bucket.name + "/" + key.name;
+    string path = bucket.name + "/" + key.name;
 
     auto iter = notifications.upper_bound(path);
     if (iter == notifications.begin()) {
@@ -584,7 +575,6 @@ class PSSubscription {
   friend class InitCR;
   friend class RGWPSHandleObjEventCR;
 
-  RGWDataSyncCtx *sc;
   RGWDataSyncEnv *sync_env;
   PSEnvRef env;
   PSSubConfigRef sub_conf;
@@ -596,7 +586,6 @@ class PSSubscription {
   InitCR *init_cr{nullptr};
 
   class InitBucketLifecycleCR : public RGWCoroutine {
-    RGWDataSyncCtx *sc;
     RGWDataSyncEnv *sync_env;
     PSConfigRef& conf;
     LCRule rule;
@@ -606,11 +595,11 @@ class PSSubscription {
     rgw_bucket_lifecycle_config_params lc_config;
 
   public:
-    InitBucketLifecycleCR(RGWDataSyncCtx *_sc,
+    InitBucketLifecycleCR(RGWDataSyncEnv *_sync_env,
            PSConfigRef& _conf,
            RGWBucketInfo& _bucket_info,
-           std::map<string, bufferlist>& _bucket_attrs) : RGWCoroutine(_sc->cct),
-                                                     sc(_sc), sync_env(_sc->env),
+           std::map<string, bufferlist>& _bucket_attrs) : RGWCoroutine(_sync_env->cct),
+                                                     sync_env(_sync_env),
                                                      conf(_conf) {
       lc_config.bucket_info = _bucket_info;
       lc_config.bucket_attrs = _bucket_attrs;
@@ -631,7 +620,7 @@ class PSSubscription {
             try {
               old_config.decode(iter);
             } catch (const buffer::error& e) {
-              ldpp_dout(sync_env->dpp, 0) << __func__ <<  "(): decode life cycle config failed" << dendl;
+              ldout(cct, 0) << __func__ <<  "(): decode life cycle config failed" << dendl;
             }
           }
 
@@ -642,7 +631,7 @@ class PSSubscription {
             if (old_rule.get_prefix().empty() && 
                 old_rule.get_expiration().get_days() == retention_days &&
                 old_rule.is_enabled()) {
-              ldpp_dout(sync_env->dpp, 20) << "no need to set lifecycle rule on bucket, existing rule matches config" << dendl;
+              ldout(sync_env->cct, 20) << "no need to set lifecycle rule on bucketi, existing rule matches config" << dendl;
               return set_cr_done();
             }
           }
@@ -651,10 +640,9 @@ class PSSubscription {
         lc_config.config.add_rule(rule);
         yield call(new RGWBucketLifecycleConfigCR(sync_env->async_rados,
                                                   sync_env->store,
-                                                  lc_config,
-                                                  sync_env->dpp));
+                                                  lc_config));
         if (retcode < 0) {
-          ldpp_dout(sync_env->dpp, 1) << "ERROR: failed to set lifecycle on bucket: ret=" << retcode << dendl;
+          ldout(sync_env->cct, 0) << "ERROR: failed to set lifecycle on bucket: ret=" << retcode << dendl;
           return set_cr_error(retcode);
         }
 
@@ -665,7 +653,6 @@ class PSSubscription {
   };
 
   class InitCR : public RGWSingletonCR<bool> {
-    RGWDataSyncCtx *sc;
     RGWDataSyncEnv *sync_env;
     PSSubscriptionRef sub;
     rgw_get_bucket_info_params get_bucket_info;
@@ -675,9 +662,9 @@ class PSSubscription {
     int i;
 
   public:
-    InitCR(RGWDataSyncCtx *_sc,
-           PSSubscriptionRef& _sub) : RGWSingletonCR<bool>(_sc->cct),
-                                    sc(_sc), sync_env(_sc->env),
+    InitCR(RGWDataSyncEnv *_sync_env,
+           PSSubscriptionRef& _sub) : RGWSingletonCR<bool>(_sync_env->cct),
+                                    sync_env(_sync_env),
                                     sub(_sub), conf(sub->env->conf),
                                     sub_conf(sub->sub_conf) {
     }
@@ -694,7 +681,7 @@ class PSSubscription {
                                             get_bucket_info,
                                             sub->get_bucket_info_result));
           if (retcode < 0 && retcode != -ENOENT) {
-            ldpp_dout(sync_env->dpp, 1) << "ERROR: failed to geting bucket info: " << "tenant="
+            ldout(sync_env->cct, 0) << "ERROR: failed to geting bucket info: " << "tenant="
               << get_bucket_info.tenant << " name=" << get_bucket_info.bucket_name << ": ret=" << retcode << dendl;
           }
           if (retcode == 0) {
@@ -704,16 +691,16 @@ class PSSubscription {
 
               int ret = sub->data_access->get_bucket(result->bucket_info, result->attrs, &sub->bucket);
               if (ret < 0) {
-                ldpp_dout(sync_env->dpp, 1) << "ERROR: data_access.get_bucket() bucket=" << result->bucket_info.bucket << " failed, ret=" << ret << dendl;
+                ldout(sync_env->cct, 0) << "ERROR: data_access.get_bucket() bucket=" << result->bucket_info.bucket << " failed, ret=" << ret << dendl;
                 return set_cr_error(ret);
               }
             }
 
-            yield call(new InitBucketLifecycleCR(sc, conf,
+            yield call(new InitBucketLifecycleCR(sync_env, conf,
                                                  sub->get_bucket_info_result->bucket_info,
                                                  sub->get_bucket_info_result->attrs));
             if (retcode < 0) {
-              ldpp_dout(sync_env->dpp, 1) << "ERROR: failed to init lifecycle on bucket (bucket=" << sub_conf->data_bucket_name << ") ret=" << retcode << dendl;
+              ldout(sync_env->cct, 0) << "ERROR: failed to init lifecycle on bucket (bucket=" << sub_conf->data_bucket_name << ") ret=" << retcode << dendl;
               return set_cr_error(retcode);
             }
 
@@ -722,13 +709,12 @@ class PSSubscription {
 
           create_bucket.user_info = sub->env->data_user_info;
           create_bucket.bucket_name = sub_conf->data_bucket_name;
-          ldpp_dout(sync_env->dpp, 20) << "pubsub: bucket create: using user info: " << json_str("obj", *sub->env->data_user_info, true) << dendl;
+          ldout(sync_env->cct, 20) << "pubsub: bucket create: using user info: " << json_str("obj", *sub->env->data_user_info, true) << dendl;
           yield call(new RGWBucketCreateLocalCR(sync_env->async_rados,
                                                 sync_env->store,
-                                                create_bucket,
-                                                sync_env->dpp));
+                                                create_bucket));
           if (retcode < 0) {
-            ldpp_dout(sync_env->dpp, 1) << "ERROR: failed to create bucket: " << "tenant="
+            ldout(sync_env->cct, 0) << "ERROR: failed to create bucket: " << "tenant="
               << get_bucket_info.tenant << " name=" << get_bucket_info.bucket_name << ": ret=" << retcode << dendl;
             return set_cr_error(retcode);
           }
@@ -737,7 +723,7 @@ class PSSubscription {
         }
 
         /* failed twice on -ENOENT, unexpected */
-        ldpp_dout(sync_env->dpp, 1) << "ERROR: failed to create bucket " << "tenant=" << get_bucket_info.tenant
+        ldout(sync_env->cct, 0) << "ERROR: failed to create bucket " << "tenant=" << get_bucket_info.tenant
           << " name=" << get_bucket_info.bucket_name << dendl;
         return set_cr_error(-EIO);
       }
@@ -747,17 +733,16 @@ class PSSubscription {
 
   template<typename EventType>
   class StoreEventCR : public RGWCoroutine {
-    RGWDataSyncCtx* const sc;
     RGWDataSyncEnv* const sync_env;
     const PSSubscriptionRef sub;
     const PSEvent<EventType> pse;
     const string oid_prefix;
 
   public:
-    StoreEventCR(RGWDataSyncCtx* const _sc,
+    StoreEventCR(RGWDataSyncEnv* const _sync_env,
                  const PSSubscriptionRef& _sub,
-                 const EventRef<EventType>& _event) : RGWCoroutine(_sc->cct),
-                                     sc(_sc), sync_env(_sc->env),
+                 const EventRef<EventType>& _event) : RGWCoroutine(_sync_env->cct),
+                                     sync_env(_sync_env),
                                      sub(_sub),
                                      pse(_event),
                                      oid_prefix(sub->sub_conf->data_oid_prefix) {
@@ -782,8 +767,7 @@ class PSSubscription {
         
         yield call(new RGWObjectSimplePutCR(sync_env->async_rados,
                                             sync_env->store,
-                                            put_obj,
-                                            sync_env->dpp));
+                                            put_obj));
         if (retcode < 0) {
           ldpp_dout(sync_env->dpp, 10) << "failed to store event: " << put_obj.bucket << "/" << put_obj.key << " ret=" << retcode << dendl;
           return set_cr_error(retcode);
@@ -799,16 +783,15 @@ class PSSubscription {
 
   template<typename EventType>
   class PushEventCR : public RGWCoroutine {
-    RGWDataSyncCtx* const sc;
     RGWDataSyncEnv* const sync_env;
     const EventRef<EventType> event;
     const PSSubConfigRef& sub_conf;
 
   public:
-    PushEventCR(RGWDataSyncCtx* const _sc,
+    PushEventCR(RGWDataSyncEnv* const _sync_env,
                  const PSSubscriptionRef& _sub,
-                 const EventRef<EventType>& _event) : RGWCoroutine(_sc->cct),
-                                     sc(_sc), sync_env(_sc->env),
+                 const EventRef<EventType>& _event) : RGWCoroutine(_sync_env->cct),
+                                     sync_env(_sync_env),
                                      event(_event),
                                      sub_conf(_sub->sub_conf) {
     }
@@ -833,16 +816,16 @@ class PSSubscription {
   };
 
 public:
-  PSSubscription(RGWDataSyncCtx *_sc,
+  PSSubscription(RGWDataSyncEnv *_sync_env,
                  PSEnvRef _env,
-                 PSSubConfigRef& _sub_conf) : sc(_sc), sync_env(_sc->env),
+                 PSSubConfigRef& _sub_conf) : sync_env(_sync_env),
                                       env(_env),
                                       sub_conf(_sub_conf),
                                       data_access(std::make_shared<RGWDataAccess>(sync_env->store)) {}
 
-  PSSubscription(RGWDataSyncCtx *_sc,
+  PSSubscription(RGWDataSyncEnv *_sync_env,
                  PSEnvRef _env,
-                 rgw_pubsub_sub_config& user_sub_conf) : sc(_sc), sync_env(_sc->env),
+                 rgw_pubsub_sub_config& user_sub_conf) : sync_env(_sync_env),
                                       env(_env),
                                       sub_conf(std::make_shared<PSSubConfig>()),
                                       data_access(std::make_shared<RGWDataAccess>(sync_env->store)) {
@@ -855,11 +838,11 @@ public:
   }
 
   template <class C>
-  static PSSubscriptionRef get_shared(RGWDataSyncCtx *_sc,
+  static PSSubscriptionRef get_shared(RGWDataSyncEnv *_sync_env,
                                 PSEnvRef _env,
                                 C& _sub_conf) {
-    auto sub = std::make_shared<PSSubscription>(_sc, _env, _sub_conf);
-    sub->init_cr = new InitCR(_sc, sub);
+    auto sub = std::make_shared<PSSubscription>(_sync_env, _env, _sub_conf);
+    sub->init_cr = new InitCR(_sync_env, sub);
     sub->init_cr->get();
     return sub;
   }
@@ -869,27 +852,25 @@ public:
   }
 
   template<typename EventType>
-  static RGWCoroutine *store_event_cr(RGWDataSyncCtx* const sc, const PSSubscriptionRef& sub, const EventRef<EventType>& event) {
-    return new StoreEventCR<EventType>(sc, sub, event);
+  static RGWCoroutine *store_event_cr(RGWDataSyncEnv* const sync_env, const PSSubscriptionRef& sub, const EventRef<EventType>& event) {
+    return new StoreEventCR<EventType>(sync_env, sub, event);
   }
 
   template<typename EventType>
-  static RGWCoroutine *push_event_cr(RGWDataSyncCtx* const sc, const PSSubscriptionRef& sub, const EventRef<EventType>& event) {
-    return new PushEventCR<EventType>(sc, sub, event);
+  static RGWCoroutine *push_event_cr(RGWDataSyncEnv* const sync_env, const PSSubscriptionRef& sub, const EventRef<EventType>& event) {
+    return new PushEventCR<EventType>(sync_env, sub, event);
   }
   friend class InitCR;
 };
 
 class PSManager
 {
-  RGWDataSyncCtx *sc;
   RGWDataSyncEnv *sync_env;
   PSEnvRef env;
 
   std::map<string, PSSubscriptionRef> subs;
 
   class GetSubCR : public RGWSingletonCR<PSSubscriptionRef> {
-    RGWDataSyncCtx *sc;
     RGWDataSyncEnv *sync_env;
     PSManagerRef mgr;
     rgw_user owner;
@@ -903,12 +884,12 @@ class PSManager
     rgw_pubsub_sub_config user_sub_conf;
 
   public:
-    GetSubCR(RGWDataSyncCtx *_sc,
+    GetSubCR(RGWDataSyncEnv *_sync_env,
                       PSManagerRef& _mgr,
                       const rgw_user& _owner,
                       const string& _sub_name,
-                      PSSubscriptionRef *_ref) : RGWSingletonCR<PSSubscriptionRef>(_sc->cct),
-                                                 sc(_sc), sync_env(_sc->env),
+                      PSSubscriptionRef *_ref) : RGWSingletonCR<PSSubscriptionRef>(_sync_env->cct),
+                                                 sync_env(_sync_env),
                                                  mgr(_mgr),
                                                  owner(_owner),
                                                  sub_name(_sub_name),
@@ -926,7 +907,7 @@ class PSManager
             return set_cr_error(-ENOENT);
           }
 
-          *ref = PSSubscription::get_shared(sc, mgr->env, sub_conf);
+          *ref = PSSubscription::get_shared(sync_env, mgr->env, sub_conf);
         } else {
           using ReadInfoCR = RGWSimpleRadosReadCR<rgw_pubsub_sub_config>;
           yield {
@@ -934,7 +915,7 @@ class PSManager
             rgw_raw_obj obj;
             ups.get_sub_meta_obj(sub_name, &obj);
             bool empty_on_enoent = false;
-            call(new ReadInfoCR(sync_env->async_rados, sync_env->store->svc()->sysobj,
+            call(new ReadInfoCR(sync_env->async_rados, sync_env->store->svc.sysobj,
                                 obj,
                                 &user_sub_conf, empty_on_enoent));
           }
@@ -943,7 +924,7 @@ class PSManager
             return set_cr_error(retcode);
           }
 
-          *ref = PSSubscription::get_shared(sc, mgr->env, user_sub_conf);
+          *ref = PSSubscription::get_shared(sync_env, mgr->env, user_sub_conf);
         }
 
         yield (*ref)->call_init_cr(this);
@@ -999,28 +980,28 @@ class PSManager
     return false;
   }
 
-  PSManager(RGWDataSyncCtx *_sc,
-            PSEnvRef _env) : sc(_sc), sync_env(_sc->env),
+  PSManager(RGWDataSyncEnv *_sync_env,
+            PSEnvRef _env) : sync_env(_sync_env),
                              env(_env) {}
 
 public:
-  static PSManagerRef get_shared(RGWDataSyncCtx *_sc,
+  static PSManagerRef get_shared(RGWDataSyncEnv *_sync_env,
                                  PSEnvRef _env) {
-    return std::shared_ptr<PSManager>(new PSManager(_sc, _env));
+    return std::shared_ptr<PSManager>(new PSManager(_sync_env, _env));
   }
 
-  static int call_get_subscription_cr(RGWDataSyncCtx *sc, PSManagerRef& mgr, 
+  static int call_get_subscription_cr(RGWDataSyncEnv *sync_env, PSManagerRef& mgr, 
       RGWCoroutine *caller, const rgw_user& owner, const string& sub_name, PSSubscriptionRef *ref) {
     if (mgr->find_sub_instance(owner, sub_name, ref)) {
       /* found it! nothing to execute */
-      ldout(sc->cct, 20) << __func__ << "(): found sub instance" << dendl;
+      ldout(sync_env->cct, 20) << __func__ << "(): found sub instance" << dendl;
     }
     auto& gs = mgr->get_get_subs(owner, sub_name);
     if (!gs) {
-      ldout(sc->cct, 20) << __func__ << "(): first get subs" << dendl;
-      gs = new GetSubCR(sc, mgr, owner, sub_name, ref);
+      ldout(sync_env->cct, 20) << __func__ << "(): first get subs" << dendl;
+      gs = new GetSubCR(sync_env, mgr, owner, sub_name, ref);
     }
-    ldout(sc->cct, 20) << __func__ << "(): executing get subs" << dendl;
+    ldout(sync_env->cct, 20) << __func__ << "(): executing get subs" << dendl;
     return gs->execute(caller, ref);
   }
 
@@ -1033,7 +1014,6 @@ void PSEnv::init_instance(const RGWRealm& realm, uint64_t instance_id, PSManager
 }
 
 class RGWPSInitEnvCBCR : public RGWCoroutine {
-  RGWDataSyncCtx *sc;
   RGWDataSyncEnv *sync_env;
   PSEnvRef env;
   PSConfigRef& conf;
@@ -1041,33 +1021,33 @@ class RGWPSInitEnvCBCR : public RGWCoroutine {
   rgw_user_create_params create_user;
   rgw_get_user_info_params get_user_info;
 public:
-  RGWPSInitEnvCBCR(RGWDataSyncCtx *_sc,
-                       PSEnvRef& _env) : RGWCoroutine(_sc->cct),
-                                                    sc(_sc), sync_env(_sc->env),
+  RGWPSInitEnvCBCR(RGWDataSyncEnv *_sync_env,
+                       PSEnvRef& _env) : RGWCoroutine(_sync_env->cct),
+                                                    sync_env(_sync_env),
                                                     env(_env), conf(env->conf) {}
   int operate() override {
     reenter(this) {
-      ldpp_dout(sync_env->dpp, 1) << ": init pubsub config zone=" << sc->source_zone << dendl;
+      ldout(sync_env->cct, 0) << ": init pubsub config zone=" << sync_env->source_zone << dendl;
 
       /* nothing to do here right now */
       create_user.user = conf->user;
       create_user.max_buckets = 0; /* unlimited */
       create_user.display_name = "pubsub";
       create_user.generate_key = false;
-      yield call(new RGWUserCreateCR(sync_env->async_rados, sync_env->store, create_user, sync_env->dpp));
+      yield call(new RGWUserCreateCR(sync_env->async_rados, sync_env->store, create_user));
       if (retcode < 0) {
-        ldpp_dout(sync_env->dpp, 1) << "ERROR: failed to create rgw user: ret=" << retcode << dendl;
+        ldout(sync_env->store->ctx(), 0) << "ERROR: failed to create rgw user: ret=" << retcode << dendl;
         return set_cr_error(retcode);
       }
 
       get_user_info.user = conf->user;
       yield call(new RGWGetUserInfoCR(sync_env->async_rados, sync_env->store, get_user_info, env->data_user_info));
       if (retcode < 0) {
-        ldpp_dout(sync_env->dpp, 1) << "ERROR: failed to create rgw user: ret=" << retcode << dendl;
+        ldout(sync_env->store->ctx(), 0) << "ERROR: failed to create rgw user: ret=" << retcode << dendl;
         return set_cr_error(retcode);
       }
 
-      ldpp_dout(sync_env->dpp, 20) << "pubsub: get user info cr returned: " << json_str("obj", *env->data_user_info, true) << dendl;
+      ldout(sync_env->cct, 20) << "pubsub: get user info cr returned: " << json_str("obj", *env->data_user_info, true) << dendl;
 
 
       return set_cr_done();
@@ -1087,7 +1067,6 @@ bool match(const rgw_pubsub_topic_filter& filter, const std::string& key_name, r
 }
 
 class RGWPSFindBucketTopicsCR : public RGWCoroutine {
-  RGWDataSyncCtx *sc;
   RGWDataSyncEnv *sync_env;
   PSEnvRef env;
   rgw_user owner;
@@ -1103,20 +1082,20 @@ class RGWPSFindBucketTopicsCR : public RGWCoroutine {
   rgw_pubsub_user_topics user_topics;
   TopicsRef *topics;
 public:
-  RGWPSFindBucketTopicsCR(RGWDataSyncCtx *_sc,
+  RGWPSFindBucketTopicsCR(RGWDataSyncEnv *_sync_env,
                       PSEnvRef& _env,
                       const rgw_user& _owner,
                       const rgw_bucket& _bucket,
                       const rgw_obj_key& _key,
                       rgw::notify::EventType _event_type,
-                      TopicsRef *_topics) : RGWCoroutine(_sc->cct),
-                                                          sc(_sc), sync_env(_sc->env),
+                      TopicsRef *_topics) : RGWCoroutine(_sync_env->cct),
+                                                          sync_env(_sync_env),
                                                           env(_env),
                                                           owner(_owner),
                                                           bucket(_bucket),
                                                           key(_key),
                                                           event_type(_event_type),
-                                                          ups(sync_env->store, owner),
+                                                          ups(_sync_env->store, owner),
                                                           topics(_topics) {
     *topics = std::make_shared<vector<PSTopicConfigRef> >();
   }
@@ -1128,7 +1107,7 @@ public:
       using ReadInfoCR = RGWSimpleRadosReadCR<rgw_pubsub_bucket_topics>;
       yield {
         bool empty_on_enoent = true;
-        call(new ReadInfoCR(sync_env->async_rados, sync_env->store->svc()->sysobj,
+        call(new ReadInfoCR(sync_env->async_rados, sync_env->store->svc.sysobj,
                             bucket_obj,
                             &bucket_topics, empty_on_enoent));
       }
@@ -1142,7 +1121,7 @@ public:
 	using ReadUserTopicsInfoCR = RGWSimpleRadosReadCR<rgw_pubsub_user_topics>;
 	yield {
 	  bool empty_on_enoent = true;
-	  call(new ReadUserTopicsInfoCR(sync_env->async_rados, sync_env->store->svc()->sysobj,
+	  call(new ReadUserTopicsInfoCR(sync_env->async_rados, sync_env->store->svc.sysobj,
 					user_obj,
 					&user_topics, empty_on_enoent));
 	}
@@ -1160,7 +1139,6 @@ public:
         std::shared_ptr<PSTopicConfig> tc = std::make_shared<PSTopicConfig>();
         tc->name = info.name;
         tc->subs = user_topics.topics[info.name].subs;
-        tc->opaque_data = info.opaque_data;
         (*topics)->push_back(tc);
       }
 
@@ -1172,7 +1150,7 @@ public:
 };
 
 class RGWPSHandleObjEventCR : public RGWCoroutine {
-  RGWDataSyncCtx* const sc;
+  RGWDataSyncEnv* const sync_env;
   const PSEnvRef env;
   const rgw_user& owner;
   const EventRef<rgw_pubsub_event> event;
@@ -1185,17 +1163,17 @@ class RGWPSHandleObjEventCR : public RGWCoroutine {
   PSSubscriptionRef sub;
   std::array<rgw_user, 2>::const_iterator oiter;
   std::vector<PSTopicConfigRef>::const_iterator titer;
-  std::set<std::string>::const_iterator siter;
+  std::set<string>::const_iterator siter;
   int last_sub_conf_error;
 
 public:
-  RGWPSHandleObjEventCR(RGWDataSyncCtx* const _sc,
+  RGWPSHandleObjEventCR(RGWDataSyncEnv* const _sync_env,
                       const PSEnvRef _env,
                       const rgw_user& _owner,
                       const EventRef<rgw_pubsub_event>& _event,
                       const EventRef<rgw_pubsub_s3_record>& _record,
-                      const TopicsRef& _topics) : RGWCoroutine(_sc->cct),
-                                          sc(_sc),
+                      const TopicsRef& _topics) : RGWCoroutine(_sync_env->cct),
+                                          sync_env(_sync_env),
                                           env(_env),
                                           owner(_owner),
                                           event(_event),
@@ -1207,11 +1185,11 @@ public:
 
   int operate() override {
     reenter(this) {
-      ldout(sc->cct, 20) << ": handle event: obj: z=" << sc->source_zone
+      ldout(sync_env->cct, 20) << ": handle event: obj: z=" << sync_env->source_zone
                                << " event=" << json_str("event", *event, false)
                                << " owner=" << owner << dendl;
 
-      ldout(sc->cct, 20) << "pubsub: " << topics->size() << " topics found for path" << dendl;
+      ldout(sync_env->cct, 20) << "pubsub: " << topics->size() << " topics found for path" << dendl;
      
       // outside caller should check that
       ceph_assert(!topics->empty());
@@ -1220,17 +1198,17 @@ public:
 
       // loop over all topics related to the bucket/object
       for (titer = topics->begin(); titer != topics->end(); ++titer) {
-        ldout(sc->cct, 20) << ": notification for " << event->source << ": topic=" << 
+        ldout(sync_env->cct, 20) << ": notification for " << event->source << ": topic=" << 
           (*titer)->name << ", has " << (*titer)->subs.size() << " subscriptions" << dendl;
         // loop over all subscriptions of the topic
         for (siter = (*titer)->subs.begin(); siter != (*titer)->subs.end(); ++siter) {
-          ldout(sc->cct, 20) << ": subscription: " << *siter << dendl;
+          ldout(sync_env->cct, 20) << ": subscription: " << *siter << dendl;
           has_subscriptions = true;
           sub_conf_found = false;
           // try to read subscription configuration from global/user cond
           // configuration is considered missing only if does not exist in either
           for (oiter = owners.begin(); oiter != owners.end(); ++oiter) {
-            yield PSManager::call_get_subscription_cr(sc, env->manager, this, *oiter, *siter, &sub);
+            yield PSManager::call_get_subscription_cr(sync_env, env->manager, this, *oiter, *siter, &sub);
             if (retcode < 0) {
               if (sub_conf_found) {
                 // not a real issue, sub conf already found
@@ -1242,21 +1220,21 @@ public:
             sub_conf_found = true;
             if (sub->sub_conf->s3_id.empty()) {
               // subscription was not made by S3 compatible API
-              ldout(sc->cct, 20) << "storing event for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
-              yield call(PSSubscription::store_event_cr(sc, sub, event));
+              ldout(sync_env->cct, 20) << "storing event for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
+              yield call(PSSubscription::store_event_cr(sync_env, sub, event));
               if (retcode < 0) {
                 if (perfcounter) perfcounter->inc(l_rgw_pubsub_store_fail);
-                ldout(sc->cct, 1) << "ERROR: failed to store event for subscription=" << *siter << " ret=" << retcode << dendl;
+                ldout(sync_env->cct, 1) << "ERROR: failed to store event for subscription=" << *siter << " ret=" << retcode << dendl;
               } else {
                 if (perfcounter) perfcounter->inc(l_rgw_pubsub_store_ok);
                 event_handled = true;
               }
               if (sub->sub_conf->push_endpoint) {
-                ldout(sc->cct, 20) << "push event for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
-                yield call(PSSubscription::push_event_cr(sc, sub, event));
+                ldout(sync_env->cct, 20) << "push event for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
+                yield call(PSSubscription::push_event_cr(sync_env, sub, event));
                 if (retcode < 0) {
                   if (perfcounter) perfcounter->inc(l_rgw_pubsub_push_failed);
-                  ldout(sc->cct, 1) << "ERROR: failed to push event for subscription=" << *siter << " ret=" << retcode << dendl;
+                  ldout(sync_env->cct, 1) << "ERROR: failed to push event for subscription=" << *siter << " ret=" << retcode << dendl;
                 } else {
                   if (perfcounter) perfcounter->inc(l_rgw_pubsub_push_ok);
                   event_handled = true;
@@ -1264,23 +1242,22 @@ public:
               } 
             } else {
               // subscription was made by S3 compatible API
-              ldout(sc->cct, 20) << "storing record for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
+              ldout(sync_env->cct, 20) << "storing record for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
               record->configurationId = sub->sub_conf->s3_id;
-              record->opaque_data = (*titer)->opaque_data;
-              yield call(PSSubscription::store_event_cr(sc, sub, record));
+              yield call(PSSubscription::store_event_cr(sync_env, sub, record));
               if (retcode < 0) {
                 if (perfcounter) perfcounter->inc(l_rgw_pubsub_store_fail);
-                ldout(sc->cct, 1) << "ERROR: failed to store record for subscription=" << *siter << " ret=" << retcode << dendl;
+                ldout(sync_env->cct, 1) << "ERROR: failed to store record for subscription=" << *siter << " ret=" << retcode << dendl;
               } else {
                 if (perfcounter) perfcounter->inc(l_rgw_pubsub_store_ok);
                 event_handled = true;
               }
               if (sub->sub_conf->push_endpoint) {
-                  ldout(sc->cct, 20) << "push record for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
-                yield call(PSSubscription::push_event_cr(sc, sub, record));
+                  ldout(sync_env->cct, 20) << "push record for subscription=" << *siter << " owner=" << *oiter << " ret=" << retcode << dendl;
+                yield call(PSSubscription::push_event_cr(sync_env, sub, record));
                 if (retcode < 0) {
                   if (perfcounter) perfcounter->inc(l_rgw_pubsub_push_failed);
-                  ldout(sc->cct, 1) << "ERROR: failed to push record for subscription=" << *siter << " ret=" << retcode << dendl;
+                  ldout(sync_env->cct, 1) << "ERROR: failed to push record for subscription=" << *siter << " ret=" << retcode << dendl;
                 } else {
                   if (perfcounter) perfcounter->inc(l_rgw_pubsub_push_ok);
                   event_handled = true;
@@ -1291,7 +1268,7 @@ public:
           if (!sub_conf_found) {
             // could not find conf for subscription at user or global levels
             if (perfcounter) perfcounter->inc(l_rgw_pubsub_missing_conf);
-            ldout(sc->cct, 1) << "ERROR: failed to find subscription config for subscription=" << *siter 
+            ldout(sync_env->cct, 1) << "ERROR: failed to find subscription config for subscription=" << *siter 
               << " ret=" << last_sub_conf_error << dendl;
               if (retcode == -ENOENT) {
                 // missing subscription info should be reflected back as invalid argument
@@ -1317,33 +1294,31 @@ public:
 
 // coroutine invoked on remote object creation
 class RGWPSHandleRemoteObjCBCR : public RGWStatRemoteObjCBCR {
-  RGWDataSyncCtx *sc;
-  rgw_bucket_sync_pipe sync_pipe;
+  RGWDataSyncEnv *sync_env;
   PSEnvRef env;
   std::optional<uint64_t> versioned_epoch;
   EventRef<rgw_pubsub_event> event;
   EventRef<rgw_pubsub_s3_record> record;
   TopicsRef topics;
 public:
-  RGWPSHandleRemoteObjCBCR(RGWDataSyncCtx *_sc,
-                          rgw_bucket_sync_pipe& _sync_pipe, rgw_obj_key& _key,
+  RGWPSHandleRemoteObjCBCR(RGWDataSyncEnv *_sync_env,
+                          RGWBucketInfo& _bucket_info, rgw_obj_key& _key,
                           PSEnvRef _env, std::optional<uint64_t> _versioned_epoch,
-                          TopicsRef& _topics) : RGWStatRemoteObjCBCR(_sc, _sync_pipe.info.source_bs.bucket, _key),
-                                                                      sc(_sc),
-                                                                      sync_pipe(_sync_pipe),
+                          TopicsRef& _topics) : RGWStatRemoteObjCBCR(_sync_env, _bucket_info, _key),
+                                                                      sync_env(_sync_env),
                                                                       env(_env),
                                                                       versioned_epoch(_versioned_epoch),
                                                                       topics(_topics) {
   }
   int operate() override {
     reenter(this) {
-      ldout(sc->cct, 20) << ": stat of remote obj: z=" << sc->source_zone
-                               << " b=" << sync_pipe.info.source_bs.bucket << " k=" << key << " size=" << size << " mtime=" << mtime
+      ldout(sync_env->cct, 20) << ": stat of remote obj: z=" << sync_env->source_zone
+                               << " b=" << bucket_info.bucket << " k=" << key << " size=" << size << " mtime=" << mtime
                                << " attrs=" << attrs << dendl;
       {
         std::vector<std::pair<std::string, std::string> > attrs;
         for (auto& attr : attrs) {
-          std::string k = attr.first;
+          string k = attr.first;
           if (boost::algorithm::starts_with(k, RGW_ATTR_PREFIX)) {
             k = k.substr(sizeof(RGW_ATTR_PREFIX) - 1);
           }
@@ -1352,17 +1327,17 @@ public:
         // at this point we don't know whether we need the ceph event or S3 record
         // this is why both are created here, once we have information about the 
         // subscription, we will store/push only the relevant ones
-        make_event_ref(sc->cct,
-                       sync_pipe.info.source_bs.bucket, key,
+        make_event_ref(sync_env->cct,
+                       bucket_info.bucket, key,
                        mtime, &attrs,
                        rgw::notify::ObjectCreated, &event);
-        make_s3_record_ref(sc->cct,
-                       sync_pipe.info.source_bs.bucket, sync_pipe.dest_bucket_info.owner, key,
+        make_s3_record_ref(sync_env->cct,
+                       bucket_info.bucket, bucket_info.owner, key,
                        mtime, &attrs,
                        rgw::notify::ObjectCreated, &record);
       }
 
-      yield call(new RGWPSHandleObjEventCR(sc, env, sync_pipe.source_bucket_info.owner, event, record, topics));
+      yield call(new RGWPSHandleObjEventCR(sync_env, env, bucket_info.owner, event, record, topics));
       if (retcode < 0) {
         return set_cr_error(retcode);
       }
@@ -1373,16 +1348,14 @@ public:
 };
 
 class RGWPSHandleRemoteObjCR : public RGWCallStatRemoteObjCR {
-  rgw_bucket_sync_pipe sync_pipe;
   PSEnvRef env;
   std::optional<uint64_t> versioned_epoch;
   TopicsRef topics;
 public:
-  RGWPSHandleRemoteObjCR(RGWDataSyncCtx *_sc,
-                        rgw_bucket_sync_pipe& _sync_pipe, rgw_obj_key& _key,
+  RGWPSHandleRemoteObjCR(RGWDataSyncEnv *_sync_env,
+                        RGWBucketInfo& _bucket_info, rgw_obj_key& _key,
                         PSEnvRef _env, std::optional<uint64_t> _versioned_epoch,
-                        TopicsRef& _topics) : RGWCallStatRemoteObjCR(_sc, _sync_pipe.info.source_bs.bucket, _key),
-                                                           sync_pipe(_sync_pipe),
+                        TopicsRef& _topics) : RGWCallStatRemoteObjCR(_sync_env, _bucket_info, _key),
                                                            env(_env), versioned_epoch(_versioned_epoch),
                                                            topics(_topics) {
   }
@@ -1390,23 +1363,24 @@ public:
   ~RGWPSHandleRemoteObjCR() override {}
 
   RGWStatRemoteObjCBCR *allocate_callback() override {
-    return new RGWPSHandleRemoteObjCBCR(sc, sync_pipe, key, env, versioned_epoch, topics);
+    return new RGWPSHandleRemoteObjCBCR(sync_env, bucket_info, key, env, versioned_epoch, topics);
   }
 };
 
 class RGWPSHandleObjCreateCR : public RGWCoroutine {
-  RGWDataSyncCtx *sc;
-  rgw_bucket_sync_pipe sync_pipe;
+  
+  RGWDataSyncEnv *sync_env;
+  RGWBucketInfo bucket_info;
   rgw_obj_key key;
   PSEnvRef env;
   std::optional<uint64_t> versioned_epoch;
   TopicsRef topics;
 public:
-  RGWPSHandleObjCreateCR(RGWDataSyncCtx *_sc,
-                       rgw_bucket_sync_pipe& _sync_pipe, rgw_obj_key& _key,
-                       PSEnvRef _env, std::optional<uint64_t> _versioned_epoch) : RGWCoroutine(_sc->cct),
-                                                                   sc(_sc),
-                                                                   sync_pipe(_sync_pipe),
+  RGWPSHandleObjCreateCR(RGWDataSyncEnv *_sync_env,
+                       RGWBucketInfo& _bucket_info, rgw_obj_key& _key,
+                       PSEnvRef _env, std::optional<uint64_t> _versioned_epoch) : RGWCoroutine(_sync_env->cct),
+                                                                   sync_env(_sync_env),
+                                                                   bucket_info(_bucket_info),
                                                                    key(_key),
                                                                    env(_env),
                                                                    versioned_epoch(_versioned_epoch) {
@@ -1416,19 +1390,19 @@ public:
 
   int operate() override {
     reenter(this) {
-      yield call(new RGWPSFindBucketTopicsCR(sc, env, sync_pipe.dest_bucket_info.owner,
-                                             sync_pipe.info.source_bs.bucket, key,
+      yield call(new RGWPSFindBucketTopicsCR(sync_env, env, bucket_info.owner,
+                                             bucket_info.bucket, key,
                                              rgw::notify::ObjectCreated,
                                              &topics));
       if (retcode < 0) {
-        ldout(sc->cct, 1) << "ERROR: RGWPSFindBucketTopicsCR returned ret=" << retcode << dendl;
+        ldout(sync_env->cct, 1) << "ERROR: RGWPSFindBucketTopicsCR returned ret=" << retcode << dendl;
         return set_cr_error(retcode);
       }
       if (topics->empty()) {
-        ldout(sc->cct, 20) << "no topics found for " << sync_pipe.info.source_bs.bucket << "/" << key << dendl;
+        ldout(sync_env->cct, 20) << "no topics found for " << bucket_info.bucket << "/" << key << dendl;
         return set_cr_done();
       }
-      yield call(new RGWPSHandleRemoteObjCR(sc, sync_pipe, key, env, versioned_epoch, topics));
+      yield call(new RGWPSHandleRemoteObjCR(sync_env, bucket_info, key, env, versioned_epoch, topics));
       if (retcode < 0) {
         return set_cr_error(retcode);
       }
@@ -1440,7 +1414,7 @@ public:
 
 // coroutine invoked on remote object deletion
 class RGWPSGenericObjEventCBCR : public RGWCoroutine {
-  RGWDataSyncCtx *sc;
+  RGWDataSyncEnv *sync_env;
   PSEnvRef env;
   rgw_user owner;
   rgw_bucket bucket;
@@ -1451,41 +1425,41 @@ class RGWPSGenericObjEventCBCR : public RGWCoroutine {
   EventRef<rgw_pubsub_s3_record> record;
   TopicsRef topics;
 public:
-  RGWPSGenericObjEventCBCR(RGWDataSyncCtx *_sc,
+  RGWPSGenericObjEventCBCR(RGWDataSyncEnv *_sync_env,
                            PSEnvRef _env,
-                           rgw_bucket_sync_pipe& _sync_pipe, rgw_obj_key& _key, const ceph::real_time& _mtime,
-                           rgw::notify::EventType _event_type) : RGWCoroutine(_sc->cct),
-                                                             sc(_sc),
+                           RGWBucketInfo& _bucket_info, rgw_obj_key& _key, const ceph::real_time& _mtime,
+                           rgw::notify::EventType _event_type) : RGWCoroutine(_sync_env->cct),
+                                                             sync_env(_sync_env),
                                                              env(_env),
-                                                             owner(_sync_pipe.dest_bucket_info.owner),
-                                                             bucket(_sync_pipe.dest_bucket_info.bucket),
+                                                             owner(_bucket_info.owner),
+                                                             bucket(_bucket_info.bucket),
                                                              key(_key),
                                                              mtime(_mtime), event_type(_event_type) {}
   int operate() override {
     reenter(this) {
-      ldout(sc->cct, 20) << ": remove remote obj: z=" << sc->source_zone
+      ldout(sync_env->cct, 20) << ": remove remote obj: z=" << sync_env->source_zone
                                << " b=" << bucket << " k=" << key << " mtime=" << mtime << dendl;
-      yield call(new RGWPSFindBucketTopicsCR(sc, env, owner, bucket, key, event_type, &topics));
+      yield call(new RGWPSFindBucketTopicsCR(sync_env, env, owner, bucket, key, event_type, &topics));
       if (retcode < 0) {
-        ldout(sc->cct, 1) << "ERROR: RGWPSFindBucketTopicsCR returned ret=" << retcode << dendl;
+        ldout(sync_env->cct, 1) << "ERROR: RGWPSFindBucketTopicsCR returned ret=" << retcode << dendl;
         return set_cr_error(retcode);
       }
       if (topics->empty()) {
-        ldout(sc->cct, 20) << "no topics found for " << bucket << "/" << key << dendl;
+        ldout(sync_env->cct, 20) << "no topics found for " << bucket << "/" << key << dendl;
         return set_cr_done();
       }
       // at this point we don't know whether we need the ceph event or S3 record
       // this is why both are created here, once we have information about the 
       // subscription, we will store/push only the relevant ones
-      make_event_ref(sc->cct,
+      make_event_ref(sync_env->cct,
                      bucket, key,
                      mtime, nullptr,
                      event_type, &event);
-      make_s3_record_ref(sc->cct,
+      make_s3_record_ref(sync_env->cct,
                      bucket, owner, key,
                      mtime, nullptr,
                      event_type, &record);
-      yield call(new RGWPSHandleObjEventCR(sc, env, owner, event, record, topics));
+      yield call(new RGWPSHandleObjEventCR(sync_env, env, owner, event, record, topics));
       if (retcode < 0) {
         return set_cr_error(retcode);
       }
@@ -1507,36 +1481,35 @@ public:
 
   ~RGWPSDataSyncModule() override {}
 
-  void init(RGWDataSyncCtx *sc, uint64_t instance_id) override {
-    auto sync_env = sc->env;
-    PSManagerRef mgr = PSManager::get_shared(sc, env);
-    env->init_instance(sync_env->svc->zone->get_realm(), instance_id, mgr);
+  void init(RGWDataSyncEnv *sync_env, uint64_t instance_id) override {
+    PSManagerRef mgr = PSManager::get_shared(sync_env, env);
+    env->init_instance(sync_env->store->svc.zone->get_realm(), instance_id, mgr);
   }
 
-  RGWCoroutine *start_sync(RGWDataSyncCtx *sc) override {
-    ldout(sc->cct, 5) << conf->id << ": start" << dendl;
-    return new RGWPSInitEnvCBCR(sc, env);
+  RGWCoroutine *start_sync(RGWDataSyncEnv *sync_env) override {
+    ldout(sync_env->cct, 5) << conf->id << ": start" << dendl;
+    return new RGWPSInitEnvCBCR(sync_env, env);
   }
 
-  RGWCoroutine *sync_object(RGWDataSyncCtx *sc, rgw_bucket_sync_pipe& sync_pipe, 
+  RGWCoroutine *sync_object(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, 
       rgw_obj_key& key, std::optional<uint64_t> versioned_epoch, rgw_zone_set *zones_trace) override {
-    ldout(sc->cct, 10) << conf->id << ": sync_object: b=" << sync_pipe << 
+    ldout(sync_env->cct, 10) << conf->id << ": sync_object: b=" << bucket_info.bucket << 
           " k=" << key << " versioned_epoch=" << versioned_epoch.value_or(0) << dendl;
-    return new RGWPSHandleObjCreateCR(sc, sync_pipe, key, env, versioned_epoch);
+    return new RGWPSHandleObjCreateCR(sync_env, bucket_info, key, env, versioned_epoch);
   }
 
-  RGWCoroutine *remove_object(RGWDataSyncCtx *sc, rgw_bucket_sync_pipe& sync_pipe, 
+  RGWCoroutine *remove_object(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, 
       rgw_obj_key& key, real_time& mtime, bool versioned, uint64_t versioned_epoch, rgw_zone_set *zones_trace) override {
-    ldout(sc->cct, 10) << conf->id << ": rm_object: b=" << sync_pipe << 
+    ldout(sync_env->cct, 10) << conf->id << ": rm_object: b=" << bucket_info.bucket << 
           " k=" << key << " mtime=" << mtime << " versioned=" << versioned << " versioned_epoch=" << versioned_epoch << dendl;
-    return new RGWPSGenericObjEventCBCR(sc, env, sync_pipe, key, mtime, rgw::notify::ObjectRemovedDelete);
+    return new RGWPSGenericObjEventCBCR(sync_env, env, bucket_info, key, mtime, rgw::notify::ObjectRemovedDelete);
   }
 
-  RGWCoroutine *create_delete_marker(RGWDataSyncCtx *sc, rgw_bucket_sync_pipe& sync_pipe, 
+  RGWCoroutine *create_delete_marker(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, 
       rgw_obj_key& key, real_time& mtime, rgw_bucket_entry_owner& owner, bool versioned, uint64_t versioned_epoch, rgw_zone_set *zones_trace) override {
-    ldout(sc->cct, 10) << conf->id << ": create_delete_marker: b=" << sync_pipe << 
+    ldout(sync_env->cct, 10) << conf->id << ": create_delete_marker: b=" << bucket_info.bucket << 
           " k=" << key << " mtime=" << mtime << " versioned=" << versioned << " versioned_epoch=" << versioned_epoch << dendl;
-    return new RGWPSGenericObjEventCBCR(sc, env, sync_pipe, key, mtime, rgw::notify::ObjectRemovedDeleteMarkerCreated);
+    return new RGWPSGenericObjEventCBCR(sync_env, env, bucket_info, key, mtime, rgw::notify::ObjectRemovedDeleteMarkerCreated);
   }
 
   PSConfigRef& get_conf() { return conf; }
@@ -1545,7 +1518,7 @@ public:
 RGWPSSyncModuleInstance::RGWPSSyncModuleInstance(CephContext *cct, const JSONFormattable& config)
 {
   data_handler = std::unique_ptr<RGWPSDataSyncModule>(new RGWPSDataSyncModule(cct, config));
-  const std::string jconf = json_str("conf", *data_handler->get_conf());
+  string jconf = json_str("conf", *data_handler->get_conf());
   JSONParser p;
   if (!p.parse(jconf.c_str(), jconf.size())) {
     ldout(cct, 1) << "ERROR: failed to parse sync module effective conf: " << jconf << dendl;
@@ -1558,19 +1531,11 @@ RGWPSSyncModuleInstance::RGWPSSyncModuleInstance(CephContext *cct, const JSONFor
     ldout(cct, 1) << "ERROR: failed to initialize AMQP manager in pubsub sync module" << dendl;
   }
 #endif
-#ifdef WITH_RADOSGW_KAFKA_ENDPOINT
-  if (!rgw::kafka::init(cct)) {
-    ldout(cct, 1) << "ERROR: failed to initialize Kafka manager in pubsub sync module" << dendl;
-  }
-#endif
 }
 
 RGWPSSyncModuleInstance::~RGWPSSyncModuleInstance() {
 #ifdef WITH_RADOSGW_AMQP_ENDPOINT
   rgw::amqp::shutdown();
-#endif
-#ifdef WITH_RADOSGW_KAFKA_ENDPOINT
-  rgw::kafka::shutdown();
 #endif
 }
 

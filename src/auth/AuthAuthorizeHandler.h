@@ -31,10 +31,10 @@ struct AuthAuthorizeHandler {
   virtual ~AuthAuthorizeHandler() {}
   virtual bool verify_authorizer(
     CephContext *cct,
-    const KeyStore& keys,
-    const ceph::buffer::list& authorizer_data,
+    KeyStore *keys,
+    const bufferlist& authorizer_data,
     size_t connection_secret_required_len,
-    ceph::buffer::list *authorizer_reply,
+    bufferlist *authorizer_reply,
     EntityName *entity_name,
     uint64_t *global_id,
     AuthCapsInfo *caps_info,

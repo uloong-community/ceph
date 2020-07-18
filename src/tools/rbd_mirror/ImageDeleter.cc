@@ -30,7 +30,6 @@
 #include "librbd/Utils.h"
 #include "ImageDeleter.h"
 #include "tools/rbd_mirror/Threads.h"
-#include "tools/rbd_mirror/Throttler.h"
 #include "tools/rbd_mirror/image_deleter/TrashMoveRequest.h"
 #include "tools/rbd_mirror/image_deleter/TrashRemoveRequest.h"
 #include "tools/rbd_mirror/image_deleter/TrashWatcher.h"
@@ -52,14 +51,12 @@ using namespace librbd;
 namespace rbd {
 namespace mirror {
 
-using librbd::util::create_async_context_callback;
-
 namespace {
 
 class ImageDeleterAdminSocketCommand {
 public:
   virtual ~ImageDeleterAdminSocketCommand() {}
-  virtual int call(Formatter *f) = 0;
+  virtual bool call(Formatter *f, stringstream *ss) = 0;
 };
 
 template <typename I>
@@ -67,9 +64,9 @@ class StatusCommand : public ImageDeleterAdminSocketCommand {
 public:
   explicit StatusCommand(ImageDeleter<I> *image_del) : image_del(image_del) {}
 
-  int call(Formatter *f) override {
-    image_del->print_status(f);
-    return 0;
+  bool call(Formatter *f, stringstream *ss) override {
+    image_del->print_status(f, ss);
+    return true;
   }
 
 private:
@@ -89,7 +86,7 @@ public:
     int r;
 
     command = "rbd mirror deletion status " + pool_name;
-    r = admin_socket->register_command(command, this,
+    r = admin_socket->register_command(command, command, this,
 				       "get status for image deleter");
     if (r == 0) {
       commands[command] = new StatusCommand<I>(image_del);
@@ -98,20 +95,23 @@ public:
   }
 
   ~ImageDeleterAdminSocketHook() override {
-    (void)admin_socket->unregister_commands(this);
     for (Commands::const_iterator i = commands.begin(); i != commands.end();
 	 ++i) {
+      (void)admin_socket->unregister_command(i->first);
       delete i->second;
     }
   }
 
-  int call(std::string_view command, const cmdmap_t& cmdmap,
-	   Formatter *f,
-	   std::ostream& errss,
-	   bufferlist& out) override {
+  bool call(std::string_view command, const cmdmap_t& cmdmap,
+	    std::string_view format, bufferlist& out) override {
     Commands::const_iterator i = commands.find(command);
     ceph_assert(i != commands.end());
-    return i->second->call(f);
+    Formatter *f = Formatter::create(format);
+    stringstream ss;
+    bool r = i->second->call(f, &ss);
+    delete f;
+    out.append(ss);
+    return r;
   }
 
 private:
@@ -122,16 +122,13 @@ private:
 };
 
 template <typename I>
-ImageDeleter<I>::ImageDeleter(
-    librados::IoCtx& local_io_ctx, Threads<librbd::ImageCtx>* threads,
-    Throttler<librbd::ImageCtx>* image_deletion_throttler,
-    ServiceDaemon<librbd::ImageCtx>* service_daemon)
+ImageDeleter<I>::ImageDeleter(librados::IoCtx& local_io_ctx,
+                              Threads<librbd::ImageCtx>* threads,
+                              ServiceDaemon<librbd::ImageCtx>* service_daemon)
   : m_local_io_ctx(local_io_ctx), m_threads(threads),
-    m_image_deletion_throttler(image_deletion_throttler),
     m_service_daemon(service_daemon), m_trash_listener(this),
-    m_lock(ceph::make_mutex(
-      librbd::util::unique_lock_name("rbd::mirror::ImageDeleter::m_lock",
-				     this))) {
+    m_lock(librbd::util::unique_lock_name("rbd::mirror::ImageDeleter::m_lock",
+                                          this)) {
 }
 
 #undef dout_prefix
@@ -175,9 +172,6 @@ void ImageDeleter<I>::shut_down(Context* on_finish) {
   delete m_asok_hook;
   m_asok_hook = nullptr;
 
-  m_image_deletion_throttler->drain(m_local_io_ctx.get_namespace(),
-                                    -ESTALE);
-
   shut_down_trash_watcher(on_finish);
 }
 
@@ -185,7 +179,7 @@ template <typename I>
 void ImageDeleter<I>::shut_down_trash_watcher(Context* on_finish) {
   dout(10) << dendl;
   ceph_assert(m_trash_watcher);
-  auto ctx = new LambdaContext([this, on_finish](int r) {
+  auto ctx = new FunctionContext([this, on_finish](int r) {
       delete m_trash_watcher;
       m_trash_watcher = nullptr;
 
@@ -197,12 +191,13 @@ void ImageDeleter<I>::shut_down_trash_watcher(Context* on_finish) {
 template <typename I>
 void ImageDeleter<I>::wait_for_ops(Context* on_finish) {
   {
-    std::scoped_lock locker{m_threads->timer_lock, m_lock};
+    Mutex::Locker timer_locker(m_threads->timer_lock);
+    Mutex::Locker locker(m_lock);
     m_running = false;
     cancel_retry_timer();
   }
 
-  auto ctx = new LambdaContext([this, on_finish](int) {
+  auto ctx = new FunctionContext([this, on_finish](int) {
       cancel_all_deletions(on_finish);
     });
   m_async_op_tracker.wait_for_ops(ctx);
@@ -210,10 +205,8 @@ void ImageDeleter<I>::wait_for_ops(Context* on_finish) {
 
 template <typename I>
 void ImageDeleter<I>::cancel_all_deletions(Context* on_finish) {
-  m_image_deletion_throttler->drain(m_local_io_ctx.get_namespace(),
-                                    -ECANCELED);
   {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
     // wake up any external state machines waiting on deletions
     ceph_assert(m_in_flight_delete_queue.empty());
     for (auto& queue : {&m_delete_queue, &m_retry_delete_queue}) {
@@ -232,11 +225,11 @@ void ImageDeleter<I>::wait_for_deletion(const std::string& image_id,
                                         Context* on_finish) {
   dout(5) << "image_id=" << image_id << dendl;
 
-  on_finish = new LambdaContext([this, on_finish](int r) {
+  on_finish = new FunctionContext([this, on_finish](int r) {
       m_threads->work_queue->queue(on_finish, r);
     });
 
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
   auto del_info = find_delete_info(image_id);
   if (!del_info && scheduled_only) {
     // image not scheduled for deletion
@@ -252,7 +245,7 @@ template <typename I>
 void ImageDeleter<I>::complete_active_delete(DeleteInfoRef* delete_info,
                                              int r) {
   dout(20) << "info=" << *delete_info << ", r=" << r << dendl;
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
   notify_on_delete((*delete_info)->image_id, r);
   delete_info->reset();
 }
@@ -263,19 +256,20 @@ void ImageDeleter<I>::enqueue_failed_delete(DeleteInfoRef* delete_info,
                                             double retry_delay) {
   dout(20) << "info=" << *delete_info << ", r=" << error_code << dendl;
   if (error_code == -EBLACKLISTED) {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
     derr << "blacklisted while deleting local image" << dendl;
     complete_active_delete(delete_info, error_code);
     return;
   }
 
-  std::scoped_lock locker{m_threads->timer_lock, m_lock};
+  Mutex::Locker timer_locker(m_threads->timer_lock);
+  Mutex::Locker locker(m_lock);
   auto& delete_info_ref = *delete_info;
   notify_on_delete(delete_info_ref->image_id, error_code);
   delete_info_ref->error_code = error_code;
   ++delete_info_ref->retries;
-  delete_info_ref->retry_time = (clock_t::now() +
-				 ceph::make_timespan(retry_delay));
+  delete_info_ref->retry_time = ceph_clock_now();
+  delete_info_ref->retry_time += retry_delay;
   m_retry_delete_queue.push_back(delete_info_ref);
 
   schedule_retry_timer();
@@ -284,7 +278,7 @@ void ImageDeleter<I>::enqueue_failed_delete(DeleteInfoRef* delete_info,
 template <typename I>
 typename ImageDeleter<I>::DeleteInfoRef
 ImageDeleter<I>::find_delete_info(const std::string &image_id) {
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+  ceph_assert(m_lock.is_locked());
   DeleteQueue delete_queues[] = {m_in_flight_delete_queue,
                                  m_retry_delete_queue,
                                  m_delete_queue};
@@ -303,32 +297,40 @@ ImageDeleter<I>::find_delete_info(const std::string &image_id) {
 }
 
 template <typename I>
-void ImageDeleter<I>::print_status(Formatter *f) {
+void ImageDeleter<I>::print_status(Formatter *f, stringstream *ss) {
   dout(20) << dendl;
 
-  f->open_object_section("image_deleter_status");
-  f->open_array_section("delete_images_queue");
+  if (f) {
+    f->open_object_section("image_deleter_status");
+    f->open_array_section("delete_images_queue");
+  }
 
-  std::lock_guard l{m_lock};
+  Mutex::Locker l(m_lock);
   for (const auto& image : m_delete_queue) {
-    image->print_status(f);
+    image->print_status(f, ss);
   }
 
-  f->close_section();
-  f->open_array_section("failed_deletes_queue");
+  if (f) {
+    f->close_section();
+    f->open_array_section("failed_deletes_queue");
+  }
+
   for (const auto& image : m_retry_delete_queue) {
-    image->print_status(f, true);
+    image->print_status(f, ss, true);
   }
 
-  f->close_section();
-  f->close_section();
+  if (f) {
+    f->close_section();
+    f->close_section();
+    f->flush(*ss);
+  }
 }
 
 template <typename I>
 vector<string> ImageDeleter<I>::get_delete_queue_items() {
   vector<string> items;
 
-  std::lock_guard l{m_lock};
+  Mutex::Locker l(m_lock);
   for (const auto& del_info : m_delete_queue) {
     items.push_back(del_info->image_id);
   }
@@ -340,7 +342,7 @@ template <typename I>
 vector<pair<string, int> > ImageDeleter<I>::get_failed_queue_items() {
   vector<pair<string, int> > items;
 
-  std::lock_guard l{m_lock};
+  Mutex::Locker l(m_lock);
   for (const auto& del_info : m_retry_delete_queue) {
     items.push_back(make_pair(del_info->image_id,
                               del_info->error_code));
@@ -353,39 +355,34 @@ template <typename I>
 void ImageDeleter<I>::remove_images() {
   dout(10) << dendl;
 
-  std::lock_guard locker{m_lock};
-  while (m_running && !m_delete_queue.empty()) {
+  auto cct = reinterpret_cast<CephContext *>(m_local_io_ctx.cct());
+  uint64_t max_concurrent_deletions = cct->_conf.get_val<uint64_t>(
+    "rbd_mirror_concurrent_image_deletions");
+
+  Mutex::Locker locker(m_lock);
+  while (true) {
+    if (!m_running || m_delete_queue.empty() ||
+        m_in_flight_delete_queue.size() >= max_concurrent_deletions) {
+      return;
+    }
 
     DeleteInfoRef delete_info = m_delete_queue.front();
     m_delete_queue.pop_front();
 
     ceph_assert(delete_info);
-
-    auto on_start = create_async_context_callback(
-        m_threads->work_queue, new LambdaContext(
-            [this, delete_info](int r) {
-              if (r < 0) {
-                notify_on_delete(delete_info->image_id, r);
-                return;
-              }
-              remove_image(delete_info);
-            }));
-
-    m_image_deletion_throttler->start_op(m_local_io_ctx.get_namespace(),
-                                         delete_info->image_id, on_start);
+    remove_image(delete_info);
   }
 }
 
 template <typename I>
 void ImageDeleter<I>::remove_image(DeleteInfoRef delete_info) {
   dout(10) << "info=" << *delete_info << dendl;
-
-  std::lock_guard locker{m_lock};
+  ceph_assert(m_lock.is_locked());
 
   m_in_flight_delete_queue.push_back(delete_info);
   m_async_op_tracker.start_op();
 
-  auto ctx = new LambdaContext([this, delete_info](int r) {
+  auto ctx = new FunctionContext([this, delete_info](int r) {
       handle_remove_image(delete_info, r);
       m_async_op_tracker.finish_op();
     });
@@ -401,11 +398,9 @@ void ImageDeleter<I>::handle_remove_image(DeleteInfoRef delete_info,
                                           int r) {
   dout(10) << "info=" << *delete_info << ", r=" << r << dendl;
 
-  m_image_deletion_throttler->finish_op(m_local_io_ctx.get_namespace(),
-                                        delete_info->image_id);
   {
-    std::lock_guard locker{m_lock};
-    ceph_assert(ceph_mutex_is_locked(m_lock));
+    Mutex::Locker locker(m_lock);
+    ceph_assert(m_lock.is_locked());
     auto it = std::find(m_in_flight_delete_queue.begin(),
                         m_in_flight_delete_queue.end(), delete_info);
     ceph_assert(it != m_in_flight_delete_queue.end());
@@ -434,15 +429,15 @@ void ImageDeleter<I>::handle_remove_image(DeleteInfoRef delete_info,
 
 template <typename I>
 void ImageDeleter<I>::schedule_retry_timer() {
-  ceph_assert(ceph_mutex_is_locked(m_threads->timer_lock));
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+  ceph_assert(m_threads->timer_lock.is_locked());
+  ceph_assert(m_lock.is_locked());
   if (!m_running || m_timer_ctx != nullptr || m_retry_delete_queue.empty()) {
     return;
   }
 
   dout(10) << dendl;
   auto &delete_info = m_retry_delete_queue.front();
-  m_timer_ctx = new LambdaContext([this](int r) {
+  m_timer_ctx = new FunctionContext([this](int r) {
       handle_retry_timer();
     });
   m_threads->timer->add_event_at(delete_info->retry_time, m_timer_ctx);
@@ -451,7 +446,7 @@ void ImageDeleter<I>::schedule_retry_timer() {
 template <typename I>
 void ImageDeleter<I>::cancel_retry_timer() {
   dout(10) << dendl;
-  ceph_assert(ceph_mutex_is_locked(m_threads->timer_lock));
+  ceph_assert(m_threads->timer_lock.is_locked());
   if (m_timer_ctx != nullptr) {
     bool canceled = m_threads->timer->cancel_event(m_timer_ctx);
     m_timer_ctx = nullptr;
@@ -462,8 +457,8 @@ void ImageDeleter<I>::cancel_retry_timer() {
 template <typename I>
 void ImageDeleter<I>::handle_retry_timer() {
   dout(10) << dendl;
-  ceph_assert(ceph_mutex_is_locked(m_threads->timer_lock));
-  std::lock_guard locker{m_lock};
+  ceph_assert(m_threads->timer_lock.is_locked());
+  Mutex::Locker locker(m_lock);
 
   ceph_assert(m_timer_ctx != nullptr);
   m_timer_ctx = nullptr;
@@ -472,7 +467,7 @@ void ImageDeleter<I>::handle_retry_timer() {
   ceph_assert(!m_retry_delete_queue.empty());
 
   // move all ready-to-ready items back to main queue
-  auto now = clock_t::now();
+  utime_t now = ceph_clock_now();
   while (!m_retry_delete_queue.empty()) {
     auto &delete_info = m_retry_delete_queue.front();
     if (delete_info->retry_time > now) {
@@ -488,7 +483,7 @@ void ImageDeleter<I>::handle_retry_timer() {
 
   // start (concurrent) removal of images
   m_async_op_tracker.start_op();
-  auto ctx = new LambdaContext([this](int r) {
+  auto ctx = new FunctionContext([this](int r) {
       remove_images();
       m_async_op_tracker.finish_op();
     });
@@ -497,8 +492,9 @@ void ImageDeleter<I>::handle_retry_timer() {
 
 template <typename I>
 void ImageDeleter<I>::handle_trash_image(const std::string& image_id,
-  const ImageDeleter<I>::clock_t::time_point& deferment_end_time) {
-  std::scoped_lock locker{m_threads->timer_lock, m_lock};
+                                         const utime_t& deferment_end_time) {
+  Mutex::Locker timer_locker(m_threads->timer_lock);
+  Mutex::Locker locker(m_lock);
 
   auto del_info = find_delete_info(image_id);
   if (del_info != nullptr) {
@@ -508,7 +504,7 @@ void ImageDeleter<I>::handle_trash_image(const std::string& image_id,
   }
 
   dout(10) << "image_id=" << image_id << ", "
-           << "deferment_end_time=" << utime_t{deferment_end_time} << dendl;
+           << "deferment_end_time=" << deferment_end_time << dendl;
 
   del_info.reset(new DeleteInfo(image_id));
   del_info->retry_time = deferment_end_time;
@@ -531,15 +527,20 @@ void ImageDeleter<I>::notify_on_delete(const std::string& image_id,
 }
 
 template <typename I>
-void ImageDeleter<I>::DeleteInfo::print_status(Formatter *f,
+void ImageDeleter<I>::DeleteInfo::print_status(Formatter *f, stringstream *ss,
                                                bool print_failure_info) {
-  f->open_object_section("delete_info");
-  f->dump_string("image_id", image_id);
-  if (print_failure_info) {
-    f->dump_string("error_code", cpp_strerror(error_code));
-    f->dump_int("retries", retries);
+  if (f) {
+    f->open_object_section("delete_info");
+    f->dump_string("image_id", image_id);
+    if (print_failure_info) {
+      f->dump_string("error_code", cpp_strerror(error_code));
+      f->dump_int("retries", retries);
+    }
+    f->close_section();
+    f->flush(*ss);
+  } else {
+    *ss << *this;
   }
-  f->close_section();
 }
 
 } // namespace mirror

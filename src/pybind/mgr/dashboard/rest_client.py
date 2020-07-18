@@ -13,21 +13,18 @@
 """
 from __future__ import absolute_import
 
+from .settings import Settings
+from .tools import build_url
 import inspect
-import logging
 import re
 import requests
 from requests.exceptions import ConnectionError, InvalidURL, Timeout
-from .settings import Settings
-from .tools import build_url
+from . import logger
 
 try:
     from requests.packages.urllib3.exceptions import SSLError
 except ImportError:
     from urllib3.exceptions import SSLError
-
-
-logger = logging.getLogger('rest_client')
 
 
 class TimeoutRequestsSession(requests.Session):
@@ -424,6 +421,7 @@ class RestClient(object):
                 logger.error(
                     "%s REST API failed %s req status: %s", self.client_name,
                     method.upper(), resp.status_code)
+                from pprint import pprint as pp
                 from pprint import pformat as pf
 
                 raise RequestException(
@@ -439,8 +437,8 @@ class RestClient(object):
                     errno = "n/a"
                     strerror = "SSL error. Probably trying to access a non " \
                                "SSL connection."
-                    logger.error("%s REST API failed %s, SSL error (url=%s).",
-                                 self.client_name, method.upper(), ex.request.url)
+                    logger.error("%s REST API failed %s, SSL error.",
+                                 self.client_name, method.upper())
                 else:
                     try:
                         match = re.match(r'.*: \[Errno (-?\d+)\] (.+)',
@@ -451,21 +449,20 @@ class RestClient(object):
                         errno = match.group(1)
                         strerror = match.group(2)
                         logger.error(
-                            "%s REST API failed %s, connection error (url=%s): "
+                            "%s REST API failed %s, connection error: "
                             "[errno: %s] %s",
-                            self.client_name, method.upper(), ex.request.url,
-                            errno, strerror)
+                            self.client_name, method.upper(), errno, strerror)
                     else:
                         errno = "n/a"
                         strerror = "n/a"
                         logger.error(
-                            "%s REST API failed %s, connection error (url=%s).",
-                            self.client_name, method.upper(), ex.request.url)
+                            "%s REST API failed %s, connection error.",
+                            self.client_name, method.upper())
             else:
                 errno = "n/a"
                 strerror = "n/a"
-                logger.error("%s REST API failed %s, connection error (url=%s).",
-                             self.client_name, method.upper(), ex.request.url)
+                logger.error("%s REST API failed %s, connection error.",
+                             self.client_name, method.upper())
 
             if errno != "n/a":
                 ex_msg = (

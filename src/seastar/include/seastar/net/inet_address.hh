@@ -34,7 +34,6 @@ namespace seastar {
 namespace net {
 
 struct ipv4_address;
-struct ipv6_address;
 
 class unknown_host : public std::invalid_argument {
 public:
@@ -43,7 +42,7 @@ public:
 
 class inet_address {
 public:
-    enum class family : sa_family_t {
+    enum class family {
         INET = AF_INET, INET6 = AF_INET6
     };
 private:
@@ -53,15 +52,11 @@ private:
         ::in_addr _in;
         ::in6_addr _in6;
     };
-
-    uint32_t _scope = invalid_scope;
 public:
-    static constexpr uint32_t invalid_scope = std::numeric_limits<uint32_t>::max();
 
     inet_address();
-    inet_address(family);
     inet_address(::in_addr i);
-    inet_address(::in6_addr i, uint32_t scope = invalid_scope);
+    inet_address(::in6_addr i);
     // NOTE: does _not_ resolve the address. Only parses
     // ipv4/ipv6 numerical address
     inet_address(const sstring&);
@@ -69,11 +64,9 @@ public:
     inet_address(const inet_address&) = default;
 
     inet_address(const ipv4_address&);
-    inet_address(const ipv6_address&, uint32_t scope = invalid_scope);
 
     // throws iff ipv6
     ipv4_address as_ipv4_address() const;
-    ipv6_address as_ipv6_address() const;
 
     inet_address& operator=(const inet_address&) = default;
     bool operator==(const inet_address&) const;
@@ -82,24 +75,11 @@ public:
         return _in_family;
     }
 
-    bool is_ipv6() const {
-        return _in_family == family::INET6;
-    }
-    bool is_ipv4() const {
-        return _in_family == family::INET;
-    }
-
     size_t size() const;
     const void * data() const;
 
-    uint32_t scope() const {
-        return _scope;
-    }
-
-    operator ::in_addr() const;
-    operator ::in6_addr() const;
-
-    operator ipv6_address() const;
+    operator const ::in_addr&() const;
+    operator const ::in6_addr&() const;
 
     future<sstring> hostname() const;
     future<std::vector<sstring>> aliases() const;
@@ -108,19 +88,10 @@ public:
     static future<inet_address> find(const sstring&, family);
     static future<std::vector<inet_address>> find_all(const sstring&);
     static future<std::vector<inet_address>> find_all(const sstring&, family);
-
-    static compat::optional<inet_address> parse_numerical(const sstring&);
 };
 
 std::ostream& operator<<(std::ostream&, const inet_address&);
 std::ostream& operator<<(std::ostream&, const inet_address::family&);
 
 }
-}
-
-namespace std {
-template<>
-struct hash<seastar::net::inet_address> {
-    size_t operator()(const seastar::net::inet_address&) const;
-};
 }

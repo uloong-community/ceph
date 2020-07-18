@@ -20,11 +20,10 @@ set(common_srcs
   HeartbeatMap.cc
   LogClient.cc
   LogEntry.cc
-  ostream_temp.cc
+  Mutex.cc
   OutputDataSocket.cc
   PluginRegistry.cc
   Readahead.cc
-  RefCountedObj.cc
   SloppyCRCMap.cc
   SubProcess.cc
   Thread.cc
@@ -43,12 +42,12 @@ set(common_srcs
   ceph_argparse.cc
   ceph_context.cc
   ceph_crypto.cc
+  ceph_crypto_cms.cc
   ceph_frag.cc
   ceph_fs.cc
   ceph_hash.cc
   ceph_json.cc
   ceph_strings.cc
-  ceph_releases.cc
   ceph_time.cc
   cmdparse.cc
   code_environment.cc
@@ -83,8 +82,6 @@ set(common_srcs
   perf_counters_collection.cc
   perf_histogram.cc
   pick_address.cc
-  rabin.cc
-  random_string.cc
   reverse.c
   run_cmd.cc
   scrub_types.cc
@@ -98,7 +95,8 @@ set(common_srcs
   url_escape.cc
   utf8.c
   util.cc
-  version.cc)
+  version.cc
+  xattr.c)
 
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/common/version.cc
   APPEND PROPERTY OBJECT_DEPENDS ${CMAKE_BINARY_DIR}/src/include/ceph_ver.h)
@@ -120,7 +118,9 @@ elseif(AIX)
   list(APPEND common_srcs aix_errno.cc)
 endif()
 
-if(WITH_EVENTTRACE)
+if(WITH_LTTNG AND WITH_EVENTTRACE)
+  message(STATUS " Using EventTrace class.")
+  add_definitions("-DWITH_EVENTTRACE")
   list(APPEND common_srcs EventTrace.cc)
 endif()
 

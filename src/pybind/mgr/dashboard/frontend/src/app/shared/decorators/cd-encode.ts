@@ -41,12 +41,11 @@ export function cdEncodeNot(target: Object, propertyKey: string, index: number) 
 }
 
 function encodeClass(target: Function) {
-  for (const propertyName of Object.getOwnPropertyNames(target.prototype)) {
+  for (const propertyName of Object.keys(target.prototype)) {
     const descriptor = Object.getOwnPropertyDescriptor(target.prototype, propertyName);
 
     const isMethod = descriptor.value instanceof Function;
-    const isConstructor = propertyName === 'constructor';
-    if (!isMethod || isConstructor) {
+    if (!isMethod) {
       continue;
     }
 

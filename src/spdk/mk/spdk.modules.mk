@@ -31,75 +31,85 @@
 #  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #
 
-BLOCKDEV_MODULES_LIST = bdev_lvol blobfs blob blob_bdev lvol
-BLOCKDEV_MODULES_LIST += bdev_malloc bdev_null bdev_nvme nvme bdev_passthru bdev_error bdev_gpt bdev_split bdev_delay vmd
-BLOCKDEV_MODULES_LIST += bdev_raid
+LVOL_MODULES_LIST = vbdev_lvol
+# Modules below are added as dependency for vbdev_lvol
+LVOL_MODULES_LIST += blob blob_bdev lvol
+
+BLOCKDEV_MODULES_LIST = $(LVOL_MODULES_LIST)
+BLOCKDEV_MODULES_LIST += bdev_malloc bdev_null bdev_nvme nvme vbdev_passthru vbdev_error vbdev_gpt vbdev_split
+BLOCKDEV_MODULES_LIST += vbdev_raid
 
 ifeq ($(CONFIG_CRYPTO),y)
-BLOCKDEV_MODULES_LIST += bdev_crypto
-endif
-
-ifeq ($(CONFIG_OCF),y)
-BLOCKDEV_MODULES_LIST += bdev_ocf
-BLOCKDEV_MODULES_LIST += ocfenv
-endif
-
-ifeq ($(CONFIG_REDUCE),y)
-BLOCKDEV_MODULES_LIST += bdev_compress reduce
-SYS_LIBS += -lpmem
+BLOCKDEV_MODULES_LIST += vbdev_crypto
 endif
 
 ifeq ($(CONFIG_RDMA),y)
-SYS_LIBS += -libverbs -lrdmacm
+BLOCKDEV_MODULES_DEPS += -libverbs -lrdmacm
 endif
 
 ifeq ($(OS),Linux)
-BLOCKDEV_MODULES_LIST += ftl
 BLOCKDEV_MODULES_LIST += bdev_aio
-SYS_LIBS += -laio
+BLOCKDEV_MODULES_DEPS += -laio
 ifeq ($(CONFIG_VIRTIO),y)
 BLOCKDEV_MODULES_LIST += bdev_virtio virtio
 endif
 ifeq ($(CONFIG_ISCSI_INITIATOR),y)
 BLOCKDEV_MODULES_LIST += bdev_iscsi
 # Fedora installs libiscsi to /usr/lib64/iscsi for some reason.
-SYS_LIBS += -L/usr/lib64/iscsi -liscsi
-endif
-endif
-
-ifeq ($(CONFIG_URING),y)
-BLOCKDEV_MODULES_LIST += bdev_uring
-SYS_LIBS += -luring
-ifneq ($(strip $(CONFIG_URING_PATH)),)
-CFLAGS += -I$(CONFIG_URING_PATH)
-LDFLAGS += -L$(CONFIG_URING_PATH)
+BLOCKDEV_MODULES_DEPS += -L/usr/lib64/iscsi -liscsi
 endif
 endif
 
 ifeq ($(CONFIG_RBD),y)
 BLOCKDEV_MODULES_LIST += bdev_rbd
-SYS_LIBS += -lrados -lrbd
+BLOCKDEV_MODULES_DEPS += -lrados -lrbd
 endif
 
 ifeq ($(CONFIG_PMDK),y)
 BLOCKDEV_MODULES_LIST += bdev_pmem
-SYS_LIBS += -lpmemblk
+BLOCKDEV_MODULES_DEPS += -lpmemblk
 endif
 
-SOCK_MODULES_LIST = sock_posix
+SOCK_MODULES_LIST = sock
+SOCK_MODULES_LIST += sock_posix
 
 ifeq ($(CONFIG_VPP),y)
-SYS_LIBS += -Wl,--whole-archive
 ifneq ($(CONFIG_VPP_DIR),)
-SYS_LIBS += -l:libvppinfra.a -l:libsvm.a -l:libvapiclient.a
-SYS_LIBS += -l:libvppcom.a -l:libvlibmemoryclient.a
+SOCK_MODULES_DEPS = -l:libvppinfra.a -l:libsvm.a -l:libvapiclient.a
+SOCK_MODULES_DEPS += -l:libvppcom.a -l:libvlibmemoryclient.a
 else
-SYS_LIBS += -lvppcom
+SOCK_MODULES_DEPS = -lvppcom
 endif
-SYS_LIBS += -Wl,--no-whole-archive
 SOCK_MODULES_LIST += sock_vpp
 endif
 
 COPY_MODULES_LIST = copy_ioat ioat
 
-ALL_MODULES_LIST = $(BLOCKDEV_MODULES_LIST) $(COPY_MODULES_LIST) $(SOCK_MODULES_LIST)
+BLOCKDEV_MODULES_LINKER_ARGS = -Wl,--whole-archive \
+			       $(BLOCKDEV_MODULES_LIST:%=-lspdk_%) \
+			       -Wl,--no-whole-archive \
+			       $(BLOCKDEV_MODULES_DEPS)
+
+BLOCKDEV_MODULES_FILES = $(call spdk_lib_list_to_static_libs,$(BLOCKDEV_MODULES_LIST))
+
+BLOCKDEV_NO_LVOL_MODULES_LIST = $(filter-out $(LVOL_MODULES_LIST),$(BLOCKDEV_MODULES_LIST))
+BLOCKDEV_NO_LVOL_MODULES_LINKER_ARGS = -Wl,--whole-archive \
+			       $(BLOCKDEV_NO_LVOL_MODULES_LIST:%=-lspdk_%) \
+			       -Wl,--no-whole-archive \
+			       $(BLOCKDEV_MODULES_DEPS)
+
+BLOCKDEV_NO_LVOL_MODULES_FILES = $(call spdk_lib_list_to_static_libs,$(BLOCKDEV_NO_LVOL_MODULES_LIST))
+
+COPY_MODULES_LINKER_ARGS = -Wl,--whole-archive \
+			   $(COPY_MODULES_LIST:%=-lspdk_%) \
+			   -Wl,--no-whole-archive \
+			   $(COPY_MODULES_DEPS)
+
+COPY_MODULES_FILES = $(call spdk_lib_list_to_static_libs,$(COPY_MODULES_LIST))
+
+SOCK_MODULES_LINKER_ARGS = -Wl,--whole-archive \
+			   $(SOCK_MODULES_LIST:%=-lspdk_%) \
+			   $(SOCK_MODULES_DEPS) \
+			   -Wl,--no-whole-archive
+
+SOCK_MODULES_FILES = $(call spdk_lib_list_to_static_libs,$(SOCK_MODULES_LIST))

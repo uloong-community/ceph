@@ -2,4 +2,5 @@
 # Copyright(c) 2018 Intel Corporation
 
 sources = files('main.c')
-deps += ['ethdev', 'kvargs', 'pdump']
+allow_experimental_apis = true
+deps = ['ethdev', 'kvargs', 'pdump']

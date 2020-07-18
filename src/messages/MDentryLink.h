@@ -20,11 +20,10 @@
 
 #include "msg/Message.h"
 
-class MDentryLink : public SafeMessage {
+class MDentryLink : public MessageInstance<MDentryLink> {
+public:
+  friend factory;
 private:
-  static const int HEAD_VERSION = 1;
-  static const int COMPAT_VERSION = 1;
-  
   dirfrag_t subtree;
   dirfrag_t dirfrag;
   string dn;
@@ -40,9 +39,9 @@ private:
 
 protected:
   MDentryLink() :
-    SafeMessage(MSG_MDS_DENTRYLINK, HEAD_VERSION, COMPAT_VERSION) { }
+    MessageInstance(MSG_MDS_DENTRYLINK) { }
   MDentryLink(dirfrag_t r, dirfrag_t df, std::string_view n, bool p) :
-    SafeMessage(MSG_MDS_DENTRYLINK, HEAD_VERSION, COMPAT_VERSION),
+    MessageInstance(MSG_MDS_DENTRYLINK),
     subtree(r),
     dirfrag(df),
     dn(n),
@@ -71,9 +70,6 @@ public:
     encode(is_primary, payload);
     encode(bl, payload);
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

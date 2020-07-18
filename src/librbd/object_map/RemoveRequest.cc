@@ -21,7 +21,8 @@ using util::create_rados_callback;
 
 template <typename I>
 RemoveRequest<I>::RemoveRequest(I *image_ctx, Context *on_finish)
-  : m_image_ctx(image_ctx), m_on_finish(on_finish) {
+  : m_image_ctx(image_ctx), m_on_finish(on_finish),
+    m_lock("object_map::RemoveRequest::m_lock") {
 }
 
 template <typename I>
@@ -34,14 +35,14 @@ void RemoveRequest<I>::send_remove_object_map() {
   CephContext *cct = m_image_ctx->cct;
   ldout(cct, 20) << __func__ << dendl;
 
-  std::unique_lock image_locker{m_image_ctx->image_lock};
+  RWLock::WLocker snap_locker(m_image_ctx->snap_lock);
   std::vector<uint64_t> snap_ids;
   snap_ids.push_back(CEPH_NOSNAP);
   for (auto it : m_image_ctx->snap_info) {
     snap_ids.push_back(it.first);
   }
 
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
   ceph_assert(m_ref_counter == 0);
 
   for (auto snap_id : snap_ids) {
@@ -63,7 +64,7 @@ Context *RemoveRequest<I>::handle_remove_object_map(int *result) {
   ldout(cct, 20) << __func__ << ": r=" << *result << dendl;
 
   {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
     ceph_assert(m_ref_counter > 0);
     m_ref_counter--;
 

@@ -47,7 +47,8 @@ Notify::Notify(
     notify_id(notify_id),
     version(version),
     osd(osd),
-    cb(NULL) {}
+    cb(NULL),
+    lock("Notify::lock") {}
 
 NotifyRef Notify::makeNotifyRef(
   ConnectionRef client,
@@ -74,27 +75,27 @@ class NotifyTimeoutCB : public CancelableContext {
 public:
   explicit NotifyTimeoutCB(NotifyRef notif) : notif(notif), canceled(false) {}
   void finish(int) override {
-    notif->osd->watch_lock.unlock();
-    notif->lock.lock();
+    notif->osd->watch_lock.Unlock();
+    notif->lock.Lock();
     if (!canceled)
       notif->do_timeout(); // drops lock
     else
-      notif->lock.unlock();
-    notif->osd->watch_lock.lock();
+      notif->lock.Unlock();
+    notif->osd->watch_lock.Lock();
   }
   void cancel() override {
-    ceph_assert(ceph_mutex_is_locked(notif->lock));
+    ceph_assert(notif->lock.is_locked_by_me());
     canceled = true;
   }
 };
 
 void Notify::do_timeout()
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked_by_me());
   dout(10) << "timeout" << dendl;
   cb = nullptr;
   if (is_discarded()) {
-    lock.unlock();
+    lock.Unlock();
     return;
   }
 
@@ -103,7 +104,7 @@ void Notify::do_timeout()
   ceph_assert(complete);
   set<WatchRef> _watchers;
   _watchers.swap(watchers);
-  lock.unlock();
+  lock.Unlock();
 
   for (set<WatchRef>::iterator i = _watchers.begin();
        i != _watchers.end();
@@ -119,26 +120,28 @@ void Notify::do_timeout()
 
 void Notify::register_cb()
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked_by_me());
   {
-    std::lock_guard l{osd->watch_lock};
+    osd->watch_lock.Lock();
     cb = new NotifyTimeoutCB(self.lock());
     if (!osd->watch_timer.add_event_after(timeout, cb)) {
       cb = nullptr;
     }
+    osd->watch_lock.Unlock();
   }
 }
 
 void Notify::unregister_cb()
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked_by_me());
   if (!cb)
     return;
   cb->cancel();
   {
-    std::lock_guard l{osd->watch_lock};
+    osd->watch_lock.Lock();
     osd->watch_timer.cancel_event(cb);
     cb = nullptr;
+    osd->watch_lock.Unlock();
   }
 }
 
@@ -242,14 +245,14 @@ public:
     OSDService *osd(watch->osd);
     ldout(osd->cct, 10) << "HandleWatchTimeout" << dendl;
     boost::intrusive_ptr<PrimaryLogPG> pg(watch->pg);
-    osd->watch_lock.unlock();
+    osd->watch_lock.Unlock();
     pg->lock();
     watch->cb = nullptr;
     if (!watch->is_discarded() && !canceled)
       watch->pg->handle_watch_timeout(watch);
     delete this; // ~Watch requires pg lock!
     pg->unlock();
-    osd->watch_lock.lock();
+    osd->watch_lock.Lock();
   }
 };
 

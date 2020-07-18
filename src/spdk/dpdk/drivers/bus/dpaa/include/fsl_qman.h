@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: (BSD-3-Clause OR GPL-2.0)
  *
  * Copyright 2008-2012 Freescale Semiconductor, Inc.
- * Copyright 2019 NXP
  *
  */
 
@@ -1225,7 +1224,6 @@ struct qman_fq {
 	struct rte_event ev;
 	/* affined portal in case of static queue */
 	struct qman_portal *qp;
-	struct dpaa_bp_info *bp_array;
 
 	volatile unsigned long flags;
 
@@ -1235,7 +1233,6 @@ struct qman_fq {
 
 	struct rb_node node;
 #ifdef CONFIG_FSL_QMAN_FQ_LOOKUP
-	void **qman_fq_lookup_table;
 	u32 key;
 #endif
 };
@@ -1310,10 +1307,6 @@ struct qman_cgr {
 #define QMAN_CGR_FLAG_USE_INIT       0x00000001
 #define QMAN_CGR_MODE_FRAME          0x00000001
 
-#ifdef CONFIG_FSL_QMAN_FQ_LOOKUP
-void qman_set_fq_lookup_table(void **table);
-#endif
-
 /**
  * qman_get_portal_index - get portal configuration index
  */
@@ -1321,26 +1314,6 @@ int qman_get_portal_index(void);
 
 u32 qman_portal_dequeue(struct rte_event ev[], unsigned int poll_limit,
 			void **bufs);
-
-/**
- * qman_irqsource_add - add processing sources to be interrupt-driven
- * @bits: bitmask of QM_PIRQ_**I processing sources
- *
- * Adds processing sources that should be interrupt-driven (rather than
- * processed via qman_poll_***() functions). Returns zero for success, or
- * -EINVAL if the current CPU is sharing a portal hosted on another CPU.
- */
-int qman_irqsource_add(u32 bits);
-
-/**
- * qman_irqsource_remove - remove processing sources from being interrupt-driven
- * @bits: bitmask of QM_PIRQ_**I processing sources
- *
- * Removes processing sources from being interrupt-driven, so that they will
- * instead be processed via qman_poll_***() functions. Returns zero for success,
- * or -EINVAL if the current CPU is sharing a portal hosted on another CPU.
- */
-int qman_irqsource_remove(u32 bits);
 
 /**
  * qman_affine_channel - return the channel ID of an portal

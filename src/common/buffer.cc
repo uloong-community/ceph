@@ -13,7 +13,6 @@
  */
 
 #include <atomic>
-#include <cstring>
 #include <errno.h>
 #include <limits.h>
 
@@ -36,6 +35,10 @@
 #include "include/spinlock.h"
 #include "include/scope_guard.h"
 
+#if defined(HAVE_XIO)
+#include "msg/xio/XioMsg.h"
+#endif
+
 using namespace ceph;
 
 #define CEPH_BUFFER_ALLOC_UNIT  4096u
@@ -50,9 +53,9 @@ static ceph::spinlock debug_lock;
 # define bendl std::endl; }
 #endif
 
-  static ceph::atomic<unsigned> buffer_cached_crc { 0 };
-  static ceph::atomic<unsigned> buffer_cached_crc_adjusted { 0 };
-  static ceph::atomic<unsigned> buffer_missed_crc { 0 };
+  static std::atomic<unsigned> buffer_cached_crc { 0 };
+  static std::atomic<unsigned> buffer_cached_crc_adjusted { 0 };
+  static std::atomic<unsigned> buffer_missed_crc { 0 };
 
   static bool buffer_track_crc = get_env_bool("CEPH_BUFFER_TRACK");
 
@@ -304,6 +307,59 @@ static ceph::spinlock debug_lock;
       return new buffer::raw_char(len);
     }
   };
+
+#if defined(HAVE_XIO)
+  class buffer::xio_msg_buffer : public buffer::raw {
+  private:
+    XioDispatchHook* m_hook;
+  public:
+    xio_msg_buffer(XioDispatchHook* _m_hook, const char *d,
+	unsigned l) :
+      raw((char*)d, l), m_hook(_m_hook->get()) {}
+
+    bool is_shareable() const override { return false; }
+    static void operator delete(void *p)
+    {
+      xio_msg_buffer *buf = static_cast<xio_msg_buffer*>(p);
+      // return hook ref (counts against pool);  it appears illegal
+      // to do this in our dtor, because this fires after that
+      buf->m_hook->put();
+    }
+    raw* clone_empty() {
+      return new buffer::raw_char(len);
+    }
+  };
+
+  class buffer::xio_mempool : public buffer::raw {
+  public:
+    struct xio_reg_mem *mp;
+    xio_mempool(struct xio_reg_mem *_mp, unsigned l) :
+      raw((char*)_mp->addr, l), mp(_mp)
+    { }
+    ~xio_mempool() {}
+    raw* clone_empty() {
+      return new buffer::raw_char(len);
+    }
+  };
+
+  struct xio_reg_mem* get_xio_mp(const buffer::ptr& bp)
+  {
+    buffer::xio_mempool *mb = dynamic_cast<buffer::xio_mempool*>(bp.get_raw());
+    if (mb) {
+      return mb->mp;
+    }
+    return NULL;
+  }
+
+  buffer::raw* buffer::create_msg(
+      unsigned len, char *buf, XioDispatchHook* m_hook) {
+    XioPool& pool = m_hook->get_pool();
+    buffer::raw* bp =
+      static_cast<buffer::raw*>(pool.alloc(sizeof(xio_msg_buffer)));
+    new (bp) xio_msg_buffer(m_hook, buf, len);
+    return bp;
+  }
+#endif /* HAVE_XIO */
 
   ceph::unique_leakable_ptr<buffer::raw> buffer::copy(const char *c, unsigned len) {
     auto r = buffer::create_aligned(len, sizeof(size_t));
@@ -1007,27 +1063,6 @@ static ceph::spinlock debug_lock;
     }
   }
 
-  bool buffer::list::contents_equal(const void* const other,
-                                    size_t length) const
-  {
-    if (this->length() != length) {
-      return false;
-    }
-
-    const auto* other_buf = reinterpret_cast<const char*>(other);
-    for (const auto& bp : buffers()) {
-      const auto round_length = std::min<size_t>(length, bp.length());
-      if (std::memcmp(bp.c_str(), other_buf, round_length) != 0) {
-        return false;
-      } else {
-        length -= round_length;
-        other_buf += round_length;
-      }
-    }
-
-    return true;
-  }
-
   bool buffer::list::is_provided_buffer(const char* const dst) const
   {
     if (_buffers.empty()) {
@@ -1309,8 +1344,7 @@ static ceph::spinlock debug_lock;
 	if (unlikely(raw && !raw->is_shareable())) {
 	  auto* clone = ptr_node::copy_hypercombined(*curbuf);
 	  curbuf = bl._buffers.erase_after_and_dispose(curbuf_prev);
-	  bl._buffers.insert_after(curbuf_prev, *clone);
-	  ++curbuf_prev;
+	  bl._buffers.insert_after(curbuf_prev++, *clone);
 	} else {
 	  curbuf_prev = curbuf++;
 	}
@@ -1750,65 +1784,6 @@ void buffer::list::decode_base64(buffer::list& e)
   push_back(std::move(bp));
 }
 
-ssize_t buffer::list::pread_file(const char *fn, uint64_t off, uint64_t len, std::string *error)
-{
-  int fd = TEMP_FAILURE_RETRY(::open(fn, O_RDONLY|O_CLOEXEC));
-  if (fd < 0) {
-    int err = errno;
-    std::ostringstream oss;
-    oss << "can't open " << fn << ": " << cpp_strerror(err);
-    *error = oss.str();
-    return -err;
-  }
-
-  struct stat st;
-  // FIPS zeroization audit 20191115: this memset is not security related.
-  memset(&st, 0, sizeof(st));
-  if (::fstat(fd, &st) < 0) {
-    int err = errno;
-    std::ostringstream oss;
-    oss << "bufferlist::read_file(" << fn << "): stat error: "
-        << cpp_strerror(err);
-    *error = oss.str();
-    VOID_TEMP_FAILURE_RETRY(::close(fd));
-    return -err;
-  }
-
-  if (off > (uint64_t)st.st_size) {
-    std::ostringstream oss;
-    oss << "bufferlist::read_file(" << fn << "): read error: size < offset";
-    *error = oss.str();
-    VOID_TEMP_FAILURE_RETRY(::close(fd));
-    return 0;
-  }
-
-  if (len > st.st_size - off) {
-    len = st.st_size - off;
-  }
-  ssize_t ret = lseek64(fd, off, SEEK_SET);
-  if (ret != (ssize_t)off) {
-    return -errno;
-  }
-
-  ret = read_fd(fd, len);
-  if (ret < 0) {
-    std::ostringstream oss;
-    oss << "bufferlist::read_file(" << fn << "): read error:"
-	<< cpp_strerror(ret);
-    *error = oss.str();
-    VOID_TEMP_FAILURE_RETRY(::close(fd));
-    return ret;
-  } else if (ret != (ssize_t)len) {
-    // Premature EOF.
-    // Perhaps the file changed between stat() and read()?
-    std::ostringstream oss;
-    oss << "bufferlist::read_file(" << fn << "): warning: got premature EOF.";
-    *error = oss.str();
-    // not actually an error, but weird
-  }
-  VOID_TEMP_FAILURE_RETRY(::close(fd));
-  return 0;
-}
 
 int buffer::list::read_file(const char *fn, std::string *error)
 {
@@ -2069,6 +2044,20 @@ void buffer::list::invalidate_crc()
   }
 }
 
+#include "common/ceph_crypto.h"
+using ceph::crypto::SHA1;
+
+sha1_digest_t buffer::list::sha1()
+{
+  unsigned char fingerprint[CEPH_CRYPTO_SHA1_DIGESTSIZE];
+  SHA1 sha1_gen;
+  for (auto& p : _buffers) {
+    sha1_gen.Update((const unsigned char *)p.c_str(), p.length());
+  }
+  sha1_gen.Final(fingerprint);
+  return sha1_digest_t(fingerprint);
+}
+
 /**
  * Binary write all contents to a C++ stream
  */
@@ -2096,38 +2085,26 @@ void buffer::list::hexdump(std::ostream &out, bool trailing_newline) const
   out.fill('0');
 
   unsigned per = 16;
-  char last_row_char = '\0';
-  bool was_same = false, did_star = false;
+  bool was_zeros = false, did_star = false;
   for (unsigned o=0; o<length(); o += per) {
-    if (o == 0) {
-      last_row_char = (*this)[o];
-    }
-
     if (o + per < length()) {
-      bool row_is_same = true;
+      bool row_is_zeros = true;
       for (unsigned i=0; i<per && o+i<length(); i++) {
-        char current_char = (*this)[o+i];
-        if (current_char != last_row_char) {
-          if (i == 0) {
-            last_row_char = current_char;
-            was_same = false;
-            did_star = false;
-          } else {
-	    row_is_same = false;
-          }
+	if ((*this)[o+i]) {
+	  row_is_zeros = false;
 	}
       }
-      if (row_is_same) {
-	if (was_same) {
+      if (row_is_zeros) {
+	if (was_zeros) {
 	  if (!did_star) {
 	    out << "\n*";
 	    did_star = true;
 	  }
 	  continue;
 	}
-	was_same = true;
+	was_zeros = true;
       } else {
-	was_same = false;
+	was_zeros = false;
 	did_star = false;
       }
     }

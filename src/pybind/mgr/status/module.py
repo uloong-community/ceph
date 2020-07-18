@@ -10,7 +10,6 @@ import fnmatch
 import mgr_util
 import prettytable
 import six
-import json
 
 from mgr_module import MgrModule
 
@@ -44,15 +43,13 @@ class Module(MgrModule):
         data = self.get_counter(daemon_type, daemon_name, stat)[stat]
 
         #self.log.error("get_latest {0} data={1}".format(stat, data))
-        if data and len(data) > 1 and data[-1][0] != data[-2][0]:
+        if data and len(data) > 1:
             return (data[-1][1] - data[-2][1]) / float(data[-1][0] - data[-2][0])
         else:
             return 0
 
     def handle_fs_status(self, cmd):
         output = ""
-        json_output = defaultdict(list)
-        output_format = cmd.get('format', 'plain')
 
         fs_filter = cmd.get('fs', None)
 
@@ -105,38 +102,24 @@ class Module(MgrModule):
                     activity = ""
 
                     if state == "active":
-                        rate = self.get_rate("mds", info['name'], "mds_server.handle_client_request")
-                        if output_format not in ('json', 'json-pretty'):
-                            activity = "Reqs: " + mgr_util.format_dimless(rate, 5) + "/s"
+                        activity = "Reqs: " + mgr_util.format_dimless(
+                            self.get_rate("mds", info['name'], "mds_server.handle_client_request"),
+                            5
+                        ) + "/s"
 
                     metadata = self.get_metadata('mds', info['name'])
                     mds_versions[metadata.get('ceph_version', "unknown")].append(info['name'])
-                    if output_format in ('json', 'json-pretty'):
-                        json_output['mdsmap'].append({
-                            'rank': rank,
-                            'name': info['name'],
-                            'state': state,
-                            'rate': rate if state == "active" else "0",
-                            'dns': dns,
-                            'inos': inos
-                        })
-                    else:
-                        rank_table.add_row([
-                            mgr_util.bold(rank.__str__()), c_state, info['name'],
-                            activity,
-                            mgr_util.format_dimless(dns, 5),
-                            mgr_util.format_dimless(inos, 5)
-                        ])
+                    rank_table.add_row([
+                        mgr_util.bold(rank.__str__()), c_state, info['name'],
+                        activity,
+                        mgr_util.format_dimless(dns, 5),
+                        mgr_util.format_dimless(inos, 5)
+                    ])
+
                 else:
-                    if output_format in ('json', 'json-pretty'):
-                        json_output['mdsmap'].append({
-                            'rank': rank,
-                            'state': "failed"
-                        })
-                    else:
-                        rank_table.add_row([
-                            rank, "failed", "", "", "", ""
-                        ])
+                    rank_table.add_row([
+                        rank, "failed", "", "", "", ""
+                    ])
 
             # Find the standby replays
             for gid_str, daemon_info in six.iteritems(mdsmap['info']):
@@ -146,29 +129,20 @@ class Module(MgrModule):
                 inos = self.get_latest("mds", daemon_info['name'], "mds_mem.ino")
                 dns = self.get_latest("mds", daemon_info['name'], "mds_mem.dn")
 
-                events = self.get_rate("mds", daemon_info['name'], "mds_log.replayed")
-                if output_format not in ('json', 'json-pretty'):
-                    activity = "Evts: " + mgr_util.format_dimless(events, 5) + "/s"
+                activity = "Evts: " + mgr_util.format_dimless(
+                    self.get_rate("mds", daemon_info['name'], "mds_log.replayed"),
+                    5
+                ) + "/s"
 
                 metadata = self.get_metadata('mds', daemon_info['name'])
                 mds_versions[metadata.get('ceph_version', "unknown")].append(daemon_info['name'])
 
-                if output_format in ('json', 'json-pretty'):
-                    json_output['mdsmap'].append({
-                        'rank': rank,
-                        'name': daemon_info['name'],
-                        'state': 'standby-replay',
-                        'events': events,
-                        'dns': 5,
-                        'inos': 5
-                    })
-                else:
-                    rank_table.add_row([
-                        "{0}-s".format(daemon_info['rank']), "standby-replay",
-                        daemon_info['name'], activity,
-                        mgr_util.format_dimless(dns, 5),
-                        mgr_util.format_dimless(inos, 5)
-                    ])
+                rank_table.add_row([
+                    "{0}-s".format(daemon_info['rank']), "standby-replay",
+                    daemon_info['name'], activity,
+                    mgr_util.format_dimless(dns, 5),
+                    mgr_util.format_dimless(inos, 5)
+                ])
 
             df = self.get("df")
             pool_stats = dict([(p['id'], p['stats']) for p in df['pools']])
@@ -181,35 +155,19 @@ class Module(MgrModule):
             for pool_id in [metadata_pool_id] + data_pool_ids:
                 pool_type = "metadata" if pool_id == metadata_pool_id else "data"
                 stats = pool_stats[pool_id]
-                
-                if output_format in ('json', 'json-pretty'):
-                    json_output['pools'].append({
-                        'id': pool_id,
-                        'name': pools[pool_id]['pool_name'],
-                        'type': pool_type,
-                        'used': stats['bytes_used'],
-                        'avail': stats['max_avail']
-                    })
-                else:
-                    pools_table.add_row([
-                        pools[pool_id]['pool_name'], pool_type,
-                        mgr_util.format_bytes(stats['bytes_used'], 5),
-                        mgr_util.format_bytes(stats['max_avail'], 5)
-                    ])
-            
-            if output_format in ('json', 'json-pretty'):
-                json_output['clients'].append({
-                    'fs': mdsmap['fs_name'],
-                    'clients': client_count,
-                })
-            else:
-                output += "{0} - {1} clients\n".format(
-                    mdsmap['fs_name'], client_count)
-                output += "=" * len(mdsmap['fs_name']) + "\n"
-                output += rank_table.get_string()
-                output += "\n" + pools_table.get_string() + "\n"
+                pools_table.add_row([
+                    pools[pool_id]['pool_name'], pool_type,
+                    mgr_util.format_bytes(stats['bytes_used'], 5),
+                    mgr_util.format_bytes(stats['max_avail'], 5)
+                ])
 
-        if not output and not json_output and fs_filter is not None:
+            output += "{0} - {1} clients\n".format(
+                mdsmap['fs_name'], client_count)
+            output += "=" * len(mdsmap['fs_name']) + "\n"
+            output += rank_table.get_string()
+            output += "\n" + pools_table.get_string() + "\n"
+
+        if not output and fs_filter is not None:
             return errno.EINVAL, "", "Invalid filesystem: " + fs_filter
 
         standby_table = PrettyTable(["Standby MDS"])
@@ -217,44 +175,22 @@ class Module(MgrModule):
             metadata = self.get_metadata('mds', standby['name'])
             mds_versions[metadata.get('ceph_version', "unknown")].append(standby['name'])
 
-            if output_format in ('json', 'json-pretty'):
-                json_output['mdsmap'].append({
-                    'name': standby['name'],
-                    'state': "standby"
-                })
-            else:
-                standby_table.add_row([standby['name']])
+            standby_table.add_row([standby['name']])
 
-        if output_format not in ('json', 'json-pretty'):
-            output += "\n" + standby_table.get_string() + "\n"
+        output += "\n" + standby_table.get_string() + "\n"
 
         if len(mds_versions) == 1:
-            if output_format in ('json', 'json-pretty'):
-                json_output['mds_version'] = list(mds_versions)[0]
-            else:
-                output += "MDS version: {0}".format(list(mds_versions)[0])
+            output += "MDS version: {0}".format(list(mds_versions)[0])
         else:
             version_table = PrettyTable(["version", "daemons"])
             for version, daemons in six.iteritems(mds_versions):
-                if output_format in ('json', 'json-pretty'):
-                    json_output['mds_version'].append({
-                        'version': version,
-                        'daemons': daemons
-                    })
-                else:
-                    version_table.add_row([
-                        version,
-                        ", ".join(daemons)
-                    ])
-            if output_format not in ('json', 'json-pretty'):
-                output += version_table.get_string() + "\n"
+                version_table.add_row([
+                    version,
+                    ", ".join(daemons)
+                ])
+            output += version_table.get_string() + "\n"
 
-        if output_format == "json":
-            return 0, "", json.dumps(json_output, sort_keys=True)
-        elif output_format == "json-pretty":
-            return 0, "", json.dumps(json_output, sort_keys=True, indent=4, separators=(',', ': '))
-        else:
-            return 0, output, ""
+        return 0, output, ""
 
     def handle_osd_status(self, cmd):
         osd_table = PrettyTable(['id', 'host', 'used', 'avail', 'wr ops', 'wr data', 'rd ops', 'rd data', 'state'])

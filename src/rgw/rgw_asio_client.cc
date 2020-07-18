@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/write.hpp>
@@ -70,16 +70,15 @@ int ClientIO::init_env(CephContext *cct)
   env.set("REQUEST_METHOD", request.method_string().to_string());
 
   // split uri from query
-  auto uri = request.target();
-  auto pos = uri.find('?');
-  if (pos != uri.npos) {
-    auto query = uri.substr(pos + 1);
+  auto url = request.target();
+  auto pos = url.find('?');
+  if (pos != url.npos) {
+    auto query = url.substr(pos + 1);
     env.set("QUERY_STRING", query.to_string());
-    uri = uri.substr(0, pos);
+    url = url.substr(0, pos);
   }
-  env.set("SCRIPT_URI", uri.to_string());
-
-  env.set("REQUEST_URI", request.target().to_string());
+  env.set("REQUEST_URI", url.to_string());
+  env.set("SCRIPT_URI", url.to_string()); /* FIXME */
 
   char port_buf[16];
   snprintf(port_buf, sizeof(port_buf), "%d", local_endpoint.port());

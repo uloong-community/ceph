@@ -111,17 +111,18 @@ struct RadosStriperImpl {
 
   // reference counting
   void get() {
-    std::lock_guard l{lock};
+    lock.Lock();
     m_refCnt ++ ;
+    lock.Unlock();
   }
   void put() {
     bool deleteme = false;
-    lock.lock();
+    lock.Lock();
     m_refCnt --;
     if (m_refCnt == 0)
       deleteme = true;
-    cond.notify_all();
-    lock.unlock();
+    cond.Signal();
+    lock.Unlock();
     if (deleteme)
       delete this;
   }
@@ -256,9 +257,9 @@ struct RadosStriperImpl {
   }
 
   // reference counting
-  std::condition_variable cond;
+  Cond  cond;
   int m_refCnt;
-  std::mutex lock;
+  Mutex lock;
 
 
   // Context

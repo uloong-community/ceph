@@ -11,7 +11,6 @@ describe('NavigationComponent', () => {
   let component: NavigationComponent;
   let fixture: ComponentFixture<NavigationComponent>;
   let ifAlertmanagerConfiguredSpy: jasmine.Spy;
-  let ifPrometheusConfigured: jasmine.Spy;
 
   configureTestBed({
     imports: [AppModule],
@@ -23,10 +22,6 @@ describe('NavigationComponent', () => {
       TestBed.get(PrometheusService),
       'ifAlertmanagerConfigured'
     ).and.stub();
-    ifPrometheusConfigured = spyOn(
-      TestBed.get(PrometheusService),
-      'ifPrometheusConfigured'
-    ).and.stub();
     fixture = TestBed.createComponent(NavigationComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
@@ -35,7 +30,6 @@ describe('NavigationComponent', () => {
   it('should create and PrometheusService methods should not have been called', () => {
     expect(component).toBeTruthy();
     expect(ifAlertmanagerConfiguredSpy).toHaveBeenCalledTimes(0);
-    expect(ifPrometheusConfigured).toHaveBeenCalledTimes(0);
   });
 
   it('PrometheusService methods should have been called', () => {
@@ -49,6 +43,5 @@ describe('NavigationComponent', () => {
     fixture.detectChanges();
 
     expect(ifAlertmanagerConfiguredSpy).toHaveBeenCalledTimes(1);
-    expect(ifPrometheusConfigured).toHaveBeenCalledTimes(1);
   });
 });

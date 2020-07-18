@@ -23,15 +23,22 @@ export LC_ALL=C # the following is vulnerable to i18n
 
 ARCH=$(uname -m)
 
+function install_seastar_deps {
+    if [ $WITH_SEASTAR ]; then
+        $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              ragel libc-ares-dev libhwloc-dev libnuma-dev libpciaccess-dev \
+              libcrypto++-dev libgnutls28-dev libsctp-dev libprotobuf-dev \
+              protobuf-compiler systemtap-sdt-dev libyaml-cpp-dev
+    fi
+}
+
 function munge_ceph_spec_in {
-    local with_seastar=$1
-    shift
     local for_make_check=$1
     shift
     local OUTFILE=$1
     sed -e 's/@//g' < ceph.spec.in > $OUTFILE
     # http://rpm.org/user_doc/conditional_builds.html
-    if $with_seastar; then
+    if [ $WITH_SEASTAR ]; then
         sed -i -e 's/%bcond_with seastar/%bcond_without seastar/g' $OUTFILE
     fi
     if $for_make_check; then
@@ -42,8 +49,6 @@ function munge_ceph_spec_in {
 function munge_debian_control {
     local version=$1
     shift
-    local with_seastar=$1
-    shift
     local for_make_check=$1
     shift
     local control=$1
@@ -53,9 +58,6 @@ function munge_debian_control {
 	    grep -v babeltrace debian/control > $control
 	    ;;
     esac
-    if $with_seastar; then
-	sed -i -e 's/^# Crimson[[:space:]]//g' $control
-    fi
     if $for_make_check; then
         sed -i 's/^# Make-Check[[:space:]]/             /g' $control
     fi
@@ -75,8 +77,8 @@ function ensure_decent_gcc_on_ubuntu {
     if [ ! -f /usr/bin/g++-${new} ]; then
 	$SUDO tee /etc/apt/sources.list.d/ubuntu-toolchain-r.list <<EOF
 deb [lang=none] http://ppa.launchpad.net/ubuntu-toolchain-r/test/ubuntu $codename main
-deb [arch=amd64 lang=none] http://mirror.nullivex.com/ppa/ubuntu-toolchain-r-test $codename main
-deb [arch=amd64 lang=none] http://deb.rug.nl/ppa/mirror/ppa.launchpad.net/ubuntu-toolchain-r/test/ubuntu $codename main
+deb [arch=amd64 lang=none] http://mirror.cs.uchicago.edu/ubuntu-toolchain-r $codename main
+deb [arch=amd64,i386 lang=none] http://mirror.yandex.ru/mirrors/launchpad/ubuntu-toolchain-r $codename main
 EOF
 	# import PPA's signing key into APT's keyring
 	cat << ENDOFKEY | $SUDO apt-key add -
@@ -103,8 +105,6 @@ ENDOFKEY
             old=4.8;;
         xenial)
             old=5;;
-        bionic)
-            old=7;;
     esac
     $SUDO update-alternatives --remove-all gcc || true
     $SUDO update-alternatives \
@@ -131,19 +131,13 @@ function install_pkg_on_ubuntu {
     shift
     local codename=$1
     shift
-    local force=$1
-    shift
     local pkgs=$@
     local missing_pkgs
-    if [ $force = "force" ]; then
-	missing_pkgs="$@"
-    else
-	for pkg in $pkgs; do
-	    if ! apt -qq list $pkg 2>/dev/null | grep -q installed; then
-		missing_pkgs+=" $pkg"
-	    fi
-	done
-    fi
+    for pkg in $pkgs; do
+	if ! dpkg -s $pkg &> /dev/null; then
+	    missing_pkgs+=" $pkg"
+	fi
+    done
     if test -n "$missing_pkgs"; then
 	local shaman_url="https://shaman.ceph.com/api/repos/${project}/master/${sha1}/ubuntu/${codename}/repo"
 	$SUDO curl --silent --location $shaman_url --output /etc/apt/sources.list.d/$project.list
@@ -154,7 +148,7 @@ function install_pkg_on_ubuntu {
 
 function install_boost_on_ubuntu {
     local codename=$1
-    if apt -qq list ceph-libboost1.67-dev 2>/dev/null | grep -q installed; then
+    if dpkg -s ceph-libboost1.67-dev &> /dev/null; then
 	$SUDO env DEBIAN_FRONTEND=noninteractive apt-get -y remove 'ceph-libboost.*1.67.*'
 	$SUDO rm /etc/apt/sources.list.d/ceph-libboost1.67.list
     fi
@@ -165,7 +159,6 @@ function install_boost_on_ubuntu {
 	$project \
 	$sha1 \
 	$codename \
-	check \
 	ceph-libboost-atomic$ver-dev \
 	ceph-libboost-chrono$ver-dev \
 	ceph-libboost-container$ver-dev \
@@ -213,16 +206,6 @@ EOF
     fi
 }
 
-for_make_check=false
-if tty -s; then
-    # interactive
-    for_make_check=true
-elif [ $FOR_MAKE_CHECK ]; then
-    for_make_check=true
-else
-    for_make_check=false
-fi
-
 if [ x$(uname)x = xFreeBSDx ]; then
     $SUDO pkg install -yq \
         devel/babeltrace \
@@ -258,10 +241,11 @@ if [ x$(uname)x = xFreeBSDx ]; then
         textproc/py-sphinx \
         emulators/fuse \
         java/junit \
+        lang/python \
+        lang/python27 \
         lang/python36 \
         devel/py-pip \
         devel/py-flake8 \
-        devel/py-tox \
         devel/py-argparse \
         devel/py-nose \
         devel/py-prettytable \
@@ -271,7 +255,7 @@ if [ x$(uname)x = xFreeBSDx ]; then
         www/npm \
         www/fcgi \
         security/nss \
-        security/krb5 \
+        security/kbr5 \
         security/oath-toolkit \
         sysutils/flock \
         sysutils/fusefs-libs \
@@ -281,7 +265,15 @@ if [ x$(uname)x = xFreeBSDx ]; then
 
     exit
 else
-    [ $WITH_SEASTAR ] && with_seastar=true || with_seastar=false
+    for_make_check=false
+    if tty -s; then
+        # interactive
+        for_make_check=true
+    elif [ $FOR_MAKE_CHECK ]; then
+        for_make_check=true
+    else
+        for_make_check=false
+    fi
     source /etc/os-release
     case "$ID" in
     debian|ubuntu|devuan)
@@ -289,12 +281,15 @@ else
         $SUDO apt-get install -y devscripts equivs
         $SUDO apt-get install -y dpkg-dev
         case "$VERSION" in
-            *Bionic*)
-                ensure_decent_gcc_on_ubuntu 9 bionic
-                [ ! $NO_BOOST_PKGS ] && install_boost_on_ubuntu bionic
+            *Trusty*)
+                ensure_decent_gcc_on_ubuntu 8 trusty
                 ;;
-            *Disco*)
-                [ ! $NO_BOOST_PKGS ] && apt-get install -y libboost1.67-all-dev
+            *Xenial*)
+                ensure_decent_gcc_on_ubuntu 8 xenial
+                install_boost_on_ubuntu xenial
+                ;;
+            *Bionic*)
+                install_boost_on_ubuntu bionic
                 ;;
             *)
                 $SUDO apt-get install -y gcc
@@ -307,7 +302,7 @@ else
         touch $DIR/status
 
 	backports=""
-	control=$(munge_debian_control "$VERSION" "$with_seastar" "$for_make_check" "debian/control")
+	control=$(munge_debian_control "$VERSION" "$for_make_check" "debian/control")
         case "$VERSION" in
             *squeeze*|*wheezy*)
                 backports="-t $codename-backports"
@@ -319,14 +314,16 @@ else
 	# work is done
 	$SUDO env DEBIAN_FRONTEND=noninteractive mk-build-deps --install --remove --tool="apt-get -y --no-install-recommends $backports" $control || exit 1
 	$SUDO env DEBIAN_FRONTEND=noninteractive apt-get -y remove ceph-build-deps
+	install_seastar_deps
 	if [ "$control" != "debian/control" ] ; then rm $control; fi
+	$SUDO apt-get install -y libxmlsec1 libxmlsec1-nss libxmlsec1-openssl libxmlsec1-dev
         ;;
     centos|fedora|rhel|ol|virtuozzo)
-        yumdnf="dnf"
-        builddepcmd="dnf -y builddep --allowerasing"
-        if [[ $ID =~ centos|rhel ]] && version_lt $VERSION_ID 8; then
-            yumdnf="yum"
-            builddepcmd="yum-builddep -y --setopt=*.skip_if_unavailable=true"
+        yumdnf="yum"
+        builddepcmd="yum-builddep -y --setopt=*.skip_if_unavailable=true"
+        if test "$(echo "$VERSION_ID >= 22" | bc)" -ne 0; then
+            yumdnf="dnf"
+            builddepcmd="dnf -y builddep --allowerasing"
         fi
         echo "Using $yumdnf to install dependencies"
 	if [ "$ID" = "centos" -a "$ARCH" = "aarch64" ]; then
@@ -336,26 +333,29 @@ else
 	fi
         case "$ID" in
             fedora)
-                $SUDO $yumdnf install -y $yumdnf-utils
+                if test $yumdnf = yum; then
+                    $SUDO $yumdnf install -y yum-utils
+                fi
                 ;;
             centos|rhel|ol|virtuozzo)
                 MAJOR_VERSION="$(echo $VERSION_ID | cut -d. -f1)"
-                $SUDO $yumdnf install -y $yumdnf-utils
+                $SUDO yum install -y yum-utils
                 if test $ID = rhel ; then
                     $SUDO yum-config-manager --enable rhel-$MAJOR_VERSION-server-optional-rpms
                 fi
                 rpm --quiet --query epel-release || \
-		    $SUDO $yumdnf -y install --nogpgcheck https://dl.fedoraproject.org/pub/epel/epel-release-latest-$MAJOR_VERSION.noarch.rpm
+		    $SUDO yum -y install --nogpgcheck https://dl.fedoraproject.org/pub/epel/epel-release-latest-$MAJOR_VERSION.noarch.rpm
                 $SUDO rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-$MAJOR_VERSION
                 $SUDO rm -f /etc/yum.repos.d/dl.fedoraproject.org*
                 if test $ID = centos -a $MAJOR_VERSION = 7 ; then
+		    $SUDO $yumdnf install -y python36-devel
 		    case "$ARCH" in
 			x86_64)
-			    $SUDO $yumdnf -y install centos-release-scl
+			    $SUDO yum -y install centos-release-scl
 			    dts_ver=8
 			    ;;
 			aarch64)
-			    $SUDO $yumdnf -y install centos-release-scl-rh
+			    $SUDO yum -y install centos-release-scl-rh
 			    $SUDO yum-config-manager --disable centos-sclo-rh
 			    $SUDO yum-config-manager --enable centos-sclo-rh-testing
 			    dts_ver=8
@@ -366,34 +366,31 @@ else
 			  --enable rhel-server-rhscl-7-rpms \
 			  --enable rhel-7-server-devtools-rpms
                     dts_ver=8
-                elif test $ID = centos -a $MAJOR_VERSION = 8 ; then
-                    $SUDO dnf config-manager --set-enabled PowerTools
-		    # before EPEL8 and PowerTools provide all dependencies, we use sepia for the dependencies
-		    $SUDO dnf config-manager --add-repo http://apt-mirror.front.sepia.ceph.com/lab-extras/8/
-		    $SUDO dnf config-manager --setopt gpgcheck=0 apt-mirror.front.sepia.ceph.com_lab-extras_8_ --save
-		    $SUDO dnf copr enable -y ktdreyer/ceph-el8
-                elif test $ID = rhel -a $MAJOR_VERSION = 8 ; then
-                    $SUDO subscription-manager repos --enable "codeready-builder-for-rhel-8-*-rpms"
                 fi
                 ;;
         esac
-        munge_ceph_spec_in $with_seastar $for_make_check $DIR/ceph.spec
-        # for python3_pkgversion macro defined by python-srpm-macros, which is required by python3-devel
-        $SUDO $yumdnf install -y python3-devel
+        munge_ceph_spec_in $for_make_check $DIR/ceph.spec
+        $SUDO $yumdnf install -y \*rpm-macros
         $SUDO $builddepcmd $DIR/ceph.spec 2>&1 | tee $DIR/yum-builddep.out
         [ ${PIPESTATUS[0]} -ne 0 ] && exit 1
 	if [ -n "$dts_ver" ]; then
             ensure_decent_gcc_on_rh $dts_ver
 	fi
-        IGNORE_YUM_BUILDEP_ERRORS="ValueError: SELinux policy is not managed or store cannot be accessed."
-        sed "/$IGNORE_YUM_BUILDEP_ERRORS/d" $DIR/yum-builddep.out | grep -qi "error:" && exit 1
+        ! grep -q -i error: $DIR/yum-builddep.out || exit 1
+        # for building python-saml and its dependencies
+        $SUDO $yumdnf install -y xmlsec1 xmlsec1-nss xmlsec1-openssl xmlsec1-devel xmlsec1-openssl-devel libtool-ltdl-devel
         ;;
     opensuse*|suse|sles)
         echo "Using zypper to install dependencies"
         zypp_install="zypper --gpg-auto-import-keys --non-interactive install --no-recommends"
         $SUDO $zypp_install systemd-rpm-macros rpm-build || exit 1
-        munge_ceph_spec_in $with_seastar $for_make_check $DIR/ceph.spec
+        if [ -e /usr/bin/python2 ] ; then
+            # see https://tracker.ceph.com/issues/23981
+            $SUDO $zypp_install python2-virtualenv python2-devel || exit 1
+        fi
+        munge_ceph_spec_in $for_make_check $DIR/ceph.spec
         $SUDO $zypp_install $(rpmspec -q --buildrequires $DIR/ceph.spec) || exit 1
+        $SUDO $zypp_install libxmlsec1-1 libxmlsec1-nss1 libxmlsec1-openssl1 xmlsec1-devel xmlsec1-openssl-devel
         ;;
     alpine)
         # for now we need the testing repo for leveldb
@@ -420,28 +417,27 @@ function populate_wheelhouse() {
 
     # although pip comes with virtualenv, having a recent version
     # of pip matters when it comes to using wheel packages
-    PIP_OPTS="--timeout 300 --exists-action i"
-    pip $PIP_OPTS $install \
-      'setuptools >= 0.8' 'pip >= 7.0' 'wheel >= 0.24' 'tox >= 2.9.1' || return 1
+    pip --timeout 300 $install 'setuptools >= 0.8' 'pip >= 7.0' 'wheel >= 0.24' || return 1
     if test $# != 0 ; then
-        pip $PIP_OPTS $install $@ || return 1
+        pip --timeout 300 $install $@ || return 1
     fi
 }
 
 function activate_virtualenv() {
     local top_srcdir=$1
-    local env_dir=$top_srcdir/install-deps-python3
+    local interpreter=$2
+    local env_dir=$top_srcdir/install-deps-$interpreter
 
     if ! test -d $env_dir ; then
         # Make a temporary virtualenv to get a fresh version of virtualenv
         # because CentOS 7 has a buggy old version (v1.10.1)
         # https://github.com/pypa/virtualenv/issues/463
-        virtualenv --python=python3 ${env_dir}_tmp
+        virtualenv ${env_dir}_tmp
         # install setuptools before upgrading virtualenv, as the latter needs
         # a recent setuptools for setup commands like `extras_require`.
         ${env_dir}_tmp/bin/pip install --upgrade setuptools
         ${env_dir}_tmp/bin/pip install --upgrade virtualenv
-        ${env_dir}_tmp/bin/virtualenv --python python3 $env_dir
+        ${env_dir}_tmp/bin/virtualenv --python $interpreter $env_dir
         rm -rf ${env_dir}_tmp
 
         . $env_dir/bin/activate
@@ -453,46 +449,41 @@ function activate_virtualenv() {
     . $env_dir/bin/activate
 }
 
-function preload_wheels_for_tox() {
-    local ini=$1
-    shift
-    pushd . > /dev/null
-    cd $(dirname $ini)
-    local require_files=$(ls *requirements*.txt 2>/dev/null) || true
-    local constraint_files=$(ls *constraints*.txt 2>/dev/null) || true
-    local require=$(echo -n "$require_files" | sed -e 's/^/-r /')
-    local constraint=$(echo -n "$constraint_files" | sed -e 's/^/-c /')
-    local md5=wheelhouse/md5
-    if test "$require"; then
-        if ! test -f $md5 || ! md5sum -c $md5 > /dev/null; then
-            rm -rf wheelhouse
-        fi
-    fi
-    if test "$require" && ! test -d wheelhouse ; then
-        type python3 > /dev/null 2>&1 || continue
-        activate_virtualenv $top_srcdir || exit 1
-        populate_wheelhouse "wheel -w $wip_wheelhouse" $require $constraint || exit 1
-        mv $wip_wheelhouse wheelhouse
-        md5sum $require_files $constraint_files > $md5
-    fi
-    popd > /dev/null
-}
-
 # use pip cache if possible but do not store it outside of the source
 # tree
 # see https://pip.pypa.io/en/stable/reference/pip_install.html#caching
-if $for_make_check; then
-    mkdir -p install-deps-cache
-    top_srcdir=$(pwd)
-    export XDG_CACHE_HOME=$top_srcdir/install-deps-cache
-    wip_wheelhouse=wheelhouse-wip
-    #
-    # preload python modules so that tox can run without network access
-    #
-    find . -name tox.ini | while read ini ; do
-        preload_wheels_for_tox $ini
-    done
-    rm -rf $top_srcdir/install-deps-python3
-    rm -rf $XDG_CACHE_HOME
-    type git > /dev/null || (echo "Dashboard uses git to pull dependencies." ; false)
-fi
+mkdir -p install-deps-cache
+top_srcdir=$(pwd)
+export XDG_CACHE_HOME=$top_srcdir/install-deps-cache
+wip_wheelhouse=wheelhouse-wip
+
+#
+# preload python modules so that tox can run without network access
+#
+find . -name tox.ini | while read ini ; do
+    (
+        cd $(dirname $ini)
+        require=$(ls *requirements.txt 2>/dev/null | sed -e 's/^/-r /')
+        md5=wheelhouse/md5
+        if test "$require"; then
+            if ! test -f $md5 || ! md5sum -c $md5 ; then
+                rm -rf wheelhouse
+            fi
+        fi
+        if test "$require" && ! test -d wheelhouse ; then
+            for interpreter in python2.7 python3 ; do
+                type $interpreter > /dev/null 2>&1 || continue
+                activate_virtualenv $top_srcdir $interpreter || exit 1
+                populate_wheelhouse "wheel -w $wip_wheelhouse" $require || exit 1
+            done
+            mv $wip_wheelhouse wheelhouse
+            md5sum *requirements.txt > $md5
+        fi
+    )
+done
+
+for interpreter in python2.7 python3 ; do
+    rm -rf $top_srcdir/install-deps-$interpreter
+done
+rm -rf $XDG_CACHE_HOME
+git --version || (echo "Dashboard uses git to pull dependencies." ; false)

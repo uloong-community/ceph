@@ -3,15 +3,17 @@
 
 #include "msg/Message.h"
 
-class MClientQuota : public SafeMessage {
+class MClientQuota : public MessageInstance<MClientQuota> {
 public:
+  friend factory;
+
   inodeno_t ino;
   nest_info_t rstat;
   quota_info_t quota;
 
 protected:
   MClientQuota() :
-    SafeMessage{CEPH_MSG_CLIENT_QUOTA},
+    MessageInstance(CEPH_MSG_CLIENT_QUOTA),
     ino(0)
   {}
   ~MClientQuota() override {}
@@ -45,9 +47,6 @@ public:
     decode(quota, p);
     ceph_assert(p.end());
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

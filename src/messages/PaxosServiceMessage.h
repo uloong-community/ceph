@@ -1,12 +1,10 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-
 #ifndef CEPH_PAXOSSERVICEMESSAGE_H
 #define CEPH_PAXOSSERVICEMESSAGE_H
 
 #include "msg/Message.h"
 #include "mon/Session.h"
 
-class PaxosServiceMessage : public Message {
+class PaxosServiceMessage : public MessageSubType<PaxosServiceMessage> {
 public:
   version_t version;
   __s16 deprecated_session_mon;
@@ -15,13 +13,13 @@ public:
   // track which epoch the leader received a forwarded request in, so we can
   // discard forwarded requests appropriately on election boundaries.
   epoch_t rx_election_epoch;
-
+  
   PaxosServiceMessage()
-    : Message{MSG_PAXOS},
+    : MessageSubType(MSG_PAXOS),
       version(0), deprecated_session_mon(-1), deprecated_session_mon_tid(0),
       rx_election_epoch(0) { }
   PaxosServiceMessage(int type, version_t v, int enc_version=1, int compat_enc_version=0)
-    : Message{type, enc_version, compat_enc_version},
+    : MessageSubType(type, enc_version, compat_enc_version),
       version(v), deprecated_session_mon(-1), deprecated_session_mon_tid(0),
       rx_election_epoch(0)  { }
  protected:
@@ -35,8 +33,7 @@ public:
     encode(deprecated_session_mon_tid, payload);
   }
 
-  void paxos_decode(ceph::buffer::list::const_iterator& p ) {
-    using ceph::decode;
+  void paxos_decode(bufferlist::const_iterator& p ) {
     decode(version, p);
     decode(deprecated_session_mon, p);
     decode(deprecated_session_mon_tid, p);

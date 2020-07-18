@@ -10,7 +10,8 @@ set(auth_srcs
   cephx/CephxClientHandler.cc
   cephx/CephxProtocol.cc
   cephx/CephxSessionHandler.cc
-  none/AuthNoneAuthorizeHandler.cc)
+  none/AuthNoneAuthorizeHandler.cc
+  unknown/AuthUnknownAuthorizeHandler.cc)
 
 if(HAVE_GSSAPI)
   list(APPEND auth_srcs

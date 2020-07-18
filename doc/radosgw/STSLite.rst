@@ -97,7 +97,9 @@ configurable options will be::
   rgw keystone admin user = keystone service tenant user password}
   rgw keystone accepted roles = {accepted user roles}
   rgw keystone token cache size = {number of tokens to cache}
+  rgw keystone revocation interval = {number of seconds before checking revoked tickets}
   rgw s3 auth use keystone = true
+  rgw nss db path = {path to nss db}
 
 Note: By default, STS and S3 APIs co-exist in the same namespace, and both S3
 and STS APIs can be accessed via the same endpoint in Ceph Object Gateway.
@@ -212,7 +214,7 @@ Lines 13-16 have been added as a workaround in the code block below:
     def __init__(self, credentials, service_name, region_name):
         self.credentials = credentials
         # We initialize these value here so the unit tests can have
-        # valid values.  But these will get overridden in ``add_auth``
+        # valid values.  But these will get overriden in ``add_auth``
         # later for real requests.
         self._region_name = region_name
         if service_name == 'sts':

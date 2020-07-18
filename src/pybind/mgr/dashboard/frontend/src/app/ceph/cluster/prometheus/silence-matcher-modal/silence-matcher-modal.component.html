@@ -9,17 +9,20 @@
   </button>
 </div>
 
-<form class="form"
+<form class="form-horizontal"
       #formDir="ngForm"
       [formGroup]="form"
       novalidate>
   <div class="modal-body">
     <!-- Name -->
-    <div class="form-group row">
-      <label class="cd-col-form-label required"
-             for="name"
-             i18n>Name</label>
-      <div class="cd-col-form-input">
+    <div class="form-group"
+         [ngClass]="{'has-error': form.showError('name', formDir)}">
+      <label class="control-label col-sm-3"
+             for="name">
+        <ng-container i18n>Name</ng-container>
+        <span class="required"></span>
+      </label>
+      <div class="col-sm-9">
         <select class="form-control"
                 id="name"
                 formControlName="name"
@@ -38,11 +41,14 @@
     </div>
 
     <!-- Value -->
-    <div class="form-group row">
-      <label class="cd-col-form-label required"
-             for="value"
-             i18n>Value</label>
-      <div class="cd-col-form-input">
+    <div class="form-group"
+         [ngClass]="{'has-error': form.showError('value', formDir)}">
+      <label class="control-label col-sm-3"
+             for="value">
+        <ng-container i18n>Value</ng-container>
+        <span class="required"></span>
+      </label>
+      <div class="col-sm-9">
         <input id="value"
                class="form-control"
                type="text"
@@ -54,26 +60,25 @@
               i18n>This field is required!</span>
       </div>
       <div *ngIf="form.getValue('value') && !form.getValue('isRegex') && matcherMatch"
-           class="cd-col-form-offset {{matcherMatch.cssClass}}"
+           class="col-sm-offset-3 col-sm-9 {{matcherMatch.cssClass}}"
            id="match-state">
-        <span class="text-muted {{matcherMatch.cssClass}}">
+        <span class="help-block {{matcherMatch.cssClass}}">
           {{matcherMatch.status}}
         </span>
       </div>
     </div>
 
     <!-- isRegex -->
-    <div class="form-group row">
-      <div class="cd-col-form-offset">
-        <div class="custom-control custom-checkbox">
-          <input type="checkbox"
-                 class="custom-control-input"
-                 formControlName="isRegex"
-                 name="is-regex"
-                 id="is-regex">
-          <label for="is-regex"
-                 class="custom-control-label"
-                 i18n>Use regular expression</label>
+    <div class="form-group">
+      <div class="col-sm-offset-3 col-sm-9">
+        <div class="input-group">
+          <div class="checkbox checkbox-primary">
+            <input id="is-regex"
+                   type="checkbox"
+                   formControlName="isRegex">
+            <label for="is-regex"
+                   i18n>Use regular expression</label>
+          </div>
         </div>
       </div>
     </div>
@@ -90,3 +95,4 @@
     </cd-back-button>
   </div>
 </form>
+

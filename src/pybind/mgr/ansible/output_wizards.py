@@ -5,25 +5,26 @@ Output wizards are used to process results in different ways in
 completion objects
 """
 
-import json
-import logging
+# pylint: disable=bad-continuation
 
-from ceph.deployment import inventory
-from orchestrator import InventoryNode
+import json
+
+
+from orchestrator import InventoryDevice, InventoryNode
 
 from .ansible_runner_svc import EVENT_DATA_URL
-
-logger = logging.getLogger(__name__)
 
 class OutputWizard(object):
     """Base class for help to process output in completion objects
     """
-    def __init__(self, ar_client):
+    def __init__(self, ar_client, logger):
         """Make easy to work in output wizards using this attributes:
 
         :param ars_client: Ansible Runner Service client
+        :param logger: log object
         """
         self.ar_client = ar_client
+        self.log = logger
 
     def process(self, operation_id, raw_result):
         """Make the magic here
@@ -65,7 +66,7 @@ class ProcessInventory(OutputWizard):
         for event_key, dummy_data in inventory_events.items():
 
             event_response = self.ar_client.http_get(EVENT_DATA_URL %
-                                                     (operation_id, event_key))
+                            (operation_id, event_key))
 
             # self.pb_execution.play_uuid
 
@@ -76,7 +77,11 @@ class ProcessInventory(OutputWizard):
                 host = event_data["host"]
 
                 devices = json.loads(event_data["res"]["stdout"])
-                devs = inventory.Devices.from_json(devices)
+                devs = []
+                for storage_device in devices:
+                    dev = InventoryDevice.from_ceph_volume_inventory(storage_device)
+                    devs.append(dev)
+
                 inventory_nodes.append(InventoryNode(host, devs))
 
 
@@ -94,14 +99,16 @@ class ProcessPlaybookResult(OutputWizard):
         """
         # Just making more readable the method
         inventory_events = raw_result
+
         result = ""
 
         # Loop over the result events and request the data
         for event_key, dummy_data in inventory_events.items():
             event_response = self.ar_client.http_get(EVENT_DATA_URL %
-                                                     (operation_id, event_key))
+                            (operation_id, event_key))
 
             result += event_response.text
+
         return result
 
 
@@ -137,15 +144,15 @@ class ProcessHostsList(OutputWizard):
             json_resp = json.loads(host_ls_json)
 
             for host in json_resp["data"]["hosts"]:
-                inventory_nodes.append(InventoryNode(host, inventory.Devices([])))
+                inventory_nodes.append(InventoryNode(host, []))
 
         except ValueError:
-            logger.exception("Malformed json response")
+            self.log.exception("Malformed json response")
         except KeyError:
-            logger.exception("Unexpected content in Ansible Runner Service"
+            self.log.exception("Unexpected content in Ansible Runner Service"
                                " response")
         except TypeError:
-            logger.exception("Hosts data must be iterable in Ansible Runner "
+            self.log.exception("Hosts data must be iterable in Ansible Runner "
                                "Service response")
 
         return inventory_nodes

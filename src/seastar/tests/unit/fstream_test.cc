@@ -29,10 +29,9 @@
 #include <seastar/core/do_with.hh>
 #include <seastar/core/seastar.hh>
 #include <seastar/testing/test_case.hh>
-#include <seastar/testing/test_runner.hh>
 #include <seastar/core/thread.hh>
-#include <seastar/core/print.hh>
 #include <seastar/util/defer.hh>
+#include <random>
 #include <boost/range/adaptor/transformed.hpp>
 #include <boost/algorithm/cxx11/any_of.hpp>
 #include "mock_file.hh"
@@ -53,8 +52,7 @@ struct reader {
 SEASTAR_TEST_CASE(test_fstream) {
     auto sem = make_lw_shared<semaphore>(0);
 
-        // Run in background, signal when done.
-        (void)open_file_dma("testfile.tmp",
+        open_file_dma("testfile.tmp",
                       open_flags::rw | open_flags::create | open_flags::truncate).then([sem] (file f) {
             auto w = make_shared<writer>(std::move(f));
             auto buf = static_cast<char*>(::malloc(4096));
@@ -62,7 +60,7 @@ SEASTAR_TEST_CASE(test_fstream) {
             buf[0] = '[';
             buf[1] = 'A';
             buf[4095] = ']';
-            return w->out.write(buf, 4096).then([buf, w] {
+            w->out.write(buf, 4096).then([buf, w] {
                 ::free(buf);
                 return make_ready_future<>();
             }).then([w] {
@@ -177,8 +175,7 @@ SEASTAR_TEST_CASE(test_consume_skip_bytes) {
 SEASTAR_TEST_CASE(test_fstream_unaligned) {
     auto sem = make_lw_shared<semaphore>(0);
 
-    // Run in background, signal when done.
-    (void)open_file_dma("testfile.tmp",
+    open_file_dma("testfile.tmp",
                   open_flags::rw | open_flags::create | open_flags::truncate).then([sem] (file f) {
         auto w = make_shared<writer>(std::move(f));
         auto buf = static_cast<char*>(::malloc(40));
@@ -186,7 +183,7 @@ SEASTAR_TEST_CASE(test_fstream_unaligned) {
         buf[0] = '[';
         buf[1] = 'A';
         buf[39] = ']';
-        return w->out.write(buf, 40).then([buf, w] {
+        w->out.write(buf, 40).then([buf, w] {
             ::free(buf);
             return w->out.close().then([w] {});
         }).then([] {
@@ -248,8 +245,6 @@ future<> test_consume_until_end(uint64_t size) {
                         return in.close();
                     });
                 });
-            }).finally([f] () mutable {
-                return f.close().finally([f]{});
             });
     });
 }
@@ -275,7 +270,7 @@ SEASTAR_TEST_CASE(test_input_stream_esp_around_eof) {
     return seastar::async([] {
         auto flen = uint64_t(5341);
         auto rdist = std::uniform_int_distribution<char>();
-        auto reng = testing::local_random_engine;
+        auto reng = std::default_random_engine();
         auto data = boost::copy_range<std::vector<uint8_t>>(
                 boost::irange<uint64_t>(0, flen)
                 | boost::adaptors::transformed([&] (int x) { return rdist(reng); }));

@@ -1008,7 +1008,9 @@ static int os_unlink(const char *path)
   switch (f) {
   case FN_OBJECT_OMAP_VAL:
     {
-      t.omap_rmkey(cid, oid, key);
+      set<string> keys;
+      keys.insert(key);
+      t.omap_rmkeys(cid, oid, keys);
     }
     break;
 

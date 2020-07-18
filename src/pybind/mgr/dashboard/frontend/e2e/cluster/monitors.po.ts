@@ -1,5 +1,7 @@
-import { PageHelper } from '../page-helper.po';
+import { browser } from 'protractor';
 
-export class MonitorsPageHelper extends PageHelper {
-  pages = { index: '/#/monitor' };
+export class MonitorsPage {
+  navigateTo() {
+    return browser.get('/#/monitor');
+  }
 }

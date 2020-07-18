@@ -122,7 +122,7 @@ namespace mirror {
 
 template <>
 struct Threads<librbd::MockTestImageCtx> {
-  ceph::mutex &timer_lock;
+  Mutex &timer_lock;
   SafeTimer *timer;
   ContextWQ *work_queue;
 

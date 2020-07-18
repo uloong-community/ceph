@@ -74,8 +74,7 @@ protected:
   };
  public:
 
-  ceph::shared_mutex access_lock =
-    ceph::make_shared_mutex("CollectionIndex::access_lock", true, false);
+  RWLock access_lock;
   /// Type of returned paths
   typedef std::shared_ptr<Path> IndexedPath;
 
@@ -182,7 +181,7 @@ protected:
   virtual int prep_delete() { return 0; }
 
   CollectionIndex(CephContext* cct, const coll_t& collection)
-    : cct(cct) {}
+    : cct(cct), access_lock("CollectionIndex::access_lock", true, false) {}
 
   /*
    * Pre-hash the collection, this collection should map to a PG folder.

@@ -27,12 +27,6 @@ class IscsiGatewayDoesNotExist(Exception):
             "iSCSI gateway '{}' does not exist".format(hostname))
 
 
-class IscsiGatewayInUse(Exception):
-    def __init__(self, hostname):
-        super(IscsiGatewayInUse, self).__init__(
-            "iSCSI gateway '{}' is in use".format(hostname))
-
-
 class InvalidServiceUrl(Exception):
     def __init__(self, service_url):
         super(InvalidServiceUrl, self).__init__(
@@ -86,7 +80,7 @@ class IscsiGatewaysConfig(object):
     def _load_config_from_orchestrator():
         config = {'gateways': {}}
         try:
-            instances = OrchClient.instance().services.list("iscsi")
+            instances = OrchClient().list_service_info("iscsi")
             for instance in instances:
                 config['gateways'][instance.nodename] = {
                     'service_url': instance.service_url

@@ -4,7 +4,7 @@
 #include "Messenger.h"
 #include "SocketMessenger.h"
 
-namespace crimson::net {
+namespace ceph::net {
 
 seastar::future<Messenger*>
 Messenger::create(const entity_name_t& name,
@@ -18,4 +18,4 @@ Messenger::create(const entity_name_t& name,
     });
 }
 
-} // namespace crimson::net
+} // namespace ceph::net

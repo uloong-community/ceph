@@ -65,7 +65,6 @@ public:
 	      int = 0)
     : CephContext{}
   {}
-  CephContext(CephContext&&) = default;
   ~CephContext();
 
   uint32_t get_module_type() const;
@@ -75,8 +74,8 @@ public:
   }
   CryptoRandom* random() const;
   PerfCountersCollectionImpl* get_perfcounters_collection();
-  crimson::common::ConfigProxy& _conf;
-  crimson::common::PerfCountersCollection& _perf_counters_collection;
+  ceph::common::ConfigProxy& _conf;
+  ceph::common::PerfCountersCollection& _perf_counters_collection;
   CephContext* get();
   void put();
 private:
@@ -161,14 +160,8 @@ public:
   /**
    * process an admin socket command
    */
-  int do_command(std::string_view command, const cmdmap_t& cmdmap,
-		 Formatter *f,
-		 std::ostream& errss,
-		 ceph::bufferlist *out);
-  int _do_command(std::string_view command, const cmdmap_t& cmdmap,
-		  Formatter *f,
-		  std::ostream& errss,
-		  ceph::bufferlist *out);
+  void do_command(std::string_view command, const cmdmap_t& cmdmap,
+		  std::string_view format, ceph::bufferlist *out);
 
   static constexpr std::size_t largest_singleton = 8 * 72;
 
@@ -208,7 +201,7 @@ public:
   bool check_experimental_feature_enabled(const std::string& feature,
 					  std::ostream *message);
 
-  ceph::PluginRegistry *get_plugin_registry() {
+  PluginRegistry *get_plugin_registry() {
     return _plugin_registry;
   }
 
@@ -320,7 +313,7 @@ private:
   ceph::spinlock _feature_lock;
   std::set<std::string> _experimental_features;
 
-  ceph::PluginRegistry* _plugin_registry;
+  PluginRegistry *_plugin_registry;
 
   md_config_obs_t *_lockdep_obs;
 

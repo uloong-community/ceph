@@ -32,12 +32,8 @@ template <typename I>
 SetSnapRequest<I>::~SetSnapRequest() {
   ceph_assert(!m_writes_blocked);
   delete m_refresh_parent;
-  if (m_object_map) {
-    m_object_map->put();
-  }
-  if (m_exclusive_lock) {
-    m_exclusive_lock->put();
-  }
+  delete m_object_map;
+  delete m_exclusive_lock;
 }
 
 template <typename I>
@@ -52,7 +48,7 @@ void SetSnapRequest<I>::send() {
 template <typename I>
 void SetSnapRequest<I>::send_init_exclusive_lock() {
   {
-    std::shared_lock image_locker{m_image_ctx.image_lock};
+    RWLock::RLocker snap_locker(m_image_ctx.snap_lock);
     if (m_image_ctx.exclusive_lock != nullptr) {
       ceph_assert(m_image_ctx.snap_id == CEPH_NOSNAP);
       send_complete();
@@ -78,7 +74,7 @@ void SetSnapRequest<I>::send_init_exclusive_lock() {
   Context *ctx = create_context_callback<
     klass, &klass::handle_init_exclusive_lock>(this);
 
-  std::shared_lock owner_locker{m_image_ctx.owner_lock};
+  RWLock::RLocker owner_locker(m_image_ctx.owner_lock);
   m_exclusive_lock->init(m_image_ctx.features, ctx);
 }
 
@@ -107,7 +103,7 @@ void SetSnapRequest<I>::send_block_writes() {
   Context *ctx = create_context_callback<
     klass, &klass::handle_block_writes>(this);
 
-  std::shared_lock owner_locker{m_image_ctx.owner_lock};
+  RWLock::RLocker owner_locker(m_image_ctx.owner_lock);
   m_image_ctx.io_work_queue->block_writes(ctx);
 }
 
@@ -124,7 +120,7 @@ Context *SetSnapRequest<I>::handle_block_writes(int *result) {
   }
 
   {
-    std::shared_lock image_locker{m_image_ctx.image_lock};
+    RWLock::RLocker snap_locker(m_image_ctx.snap_lock);
     auto it = m_image_ctx.snap_info.find(m_snap_id);
     if (it == m_image_ctx.snap_info.end()) {
       ldout(cct, 5) << "failed to locate snapshot '" << m_snap_id << "'"
@@ -142,7 +138,7 @@ Context *SetSnapRequest<I>::handle_block_writes(int *result) {
 template <typename I>
 Context *SetSnapRequest<I>::send_shut_down_exclusive_lock(int *result) {
   {
-    std::shared_lock image_locker{m_image_ctx.image_lock};
+    RWLock::RLocker snap_locker(m_image_ctx.snap_lock);
     m_exclusive_lock = m_image_ctx.exclusive_lock;
   }
 
@@ -182,7 +178,8 @@ Context *SetSnapRequest<I>::send_refresh_parent(int *result) {
   ParentImageInfo parent_md;
   bool refresh_parent;
   {
-    std::shared_lock image_locker{m_image_ctx.image_lock};
+    RWLock::RLocker snap_locker(m_image_ctx.snap_lock);
+    RWLock::RLocker parent_locker(m_image_ctx.parent_lock);
 
     const auto parent_info = m_image_ctx.get_parent_info(m_snap_id);
     if (parent_info == nullptr) {
@@ -279,7 +276,7 @@ Context *SetSnapRequest<I>::handle_open_object_map(int *result) {
   if (*result < 0) {
     lderr(cct) << "failed to open object map: " << cpp_strerror(*result)
                << dendl;
-    m_object_map->put();
+    delete m_object_map;
     m_object_map = nullptr;
   }
 
@@ -327,7 +324,9 @@ int SetSnapRequest<I>::apply() {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 10) << __func__ << dendl;
 
-  std::scoped_lock locker{m_image_ctx.owner_lock, m_image_ctx.image_lock};
+  RWLock::WLocker owner_locker(m_image_ctx.owner_lock);
+  RWLock::WLocker snap_locker(m_image_ctx.snap_lock);
+  RWLock::WLocker parent_locker(m_image_ctx.parent_lock);
   if (m_snap_id != CEPH_NOSNAP) {
     ceph_assert(m_image_ctx.exclusive_lock == nullptr);
     int r = m_image_ctx.snap_set(m_snap_id);

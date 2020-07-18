@@ -11,11 +11,11 @@ import { RbdMirroringService } from '../../../../shared/api/rbd-mirroring.servic
   styleUrls: ['./image-list.component.scss']
 })
 export class ImageListComponent implements OnInit, OnDestroy {
-  @ViewChild('stateTmpl', { static: true })
+  @ViewChild('stateTmpl')
   stateTmpl: TemplateRef<any>;
-  @ViewChild('syncTmpl', { static: true })
+  @ViewChild('syncTmpl')
   syncTmpl: TemplateRef<any>;
-  @ViewChild('progressTmpl', { static: true })
+  @ViewChild('progressTmpl')
   progressTmpl: TemplateRef<any>;
 
   subs: Subscription;
