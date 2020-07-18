@@ -1,0 +1,4 @@
+  * New upstream release:
+    - d/p/upstart-tidy.patch: Dropped; included upstream.
+    - debian/*: Sync relevant upstream packaging changes.
+  * d/rules: Enabled radosgw upstart configurations.
