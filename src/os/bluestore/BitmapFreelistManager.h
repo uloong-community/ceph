@@ -54,7 +54,7 @@ public:
   int create(uint64_t size, uint64_t granularity,
 	     KeyValueDB::Transaction txn) override;
 
-  int init(uint64_t dev_size) override;
+  int init() override;
   void shutdown() override;
 
   void dump() override;

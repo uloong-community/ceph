@@ -3,38 +3,32 @@
 testdir=$(readlink -f $(dirname $0))
 rootdir=$(readlink -f $testdir/../../..)
 source $rootdir/scripts/autotest_common.sh
-
-if [ -z "$TARGET_IP" ]; then
-	echo "TARGET_IP not defined in environment"
-	exit 1
-fi
-
-if [ -z "$INITIATOR_IP" ]; then
-	echo "INITIATOR_IP not defined in environment"
-	exit 1
-fi
+source $rootdir/test/iscsi_tgt/common.sh
 
 timing_enter filesystem
 
 # iSCSI target configuration
 PORT=3260
-RPC_PORT=5260
 INITIATOR_TAG=2
-INITIATOR_NAME=ALL
+INITIATOR_NAME=ANY
 NETMASK=$INITIATOR_IP/32
 MALLOC_BDEV_SIZE=256
 MALLOC_BLOCK_SIZE=512
 
 rpc_py="python $rootdir/scripts/rpc.py"
 
-./app/iscsi_tgt/iscsi_tgt -c $testdir/iscsi.conf &
+timing_enter start_iscsi_tgt
+
+$ISCSI_APP -c $testdir/iscsi.conf -m $ISCSI_TEST_CORE_MASK &
 pid=$!
 echo "Process pid: $pid"
 
 trap "killprocess $pid; exit 1" SIGINT SIGTERM EXIT
 
-waitforlisten $pid ${RPC_PORT}
+waitforlisten $pid
 echo "iscsi_tgt is listening. Running tests..."
+
+timing_exit start_iscsi_tgt
 
 $rpc_py add_portal_group 1 $TARGET_IP:$PORT
 $rpc_py add_initiator_group $INITIATOR_TAG $INITIATOR_NAME $NETMASK

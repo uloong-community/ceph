@@ -92,47 +92,48 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    ::encode(pgid.pgid, payload);
-    ::encode(scrub_from, payload);
-    ::encode(scrub_to, payload);
-    ::encode(map_epoch, payload);
-    ::encode(chunky, payload);
-    ::encode(start, payload);
-    ::encode(end, payload);
-    ::encode(deep, payload);
-    ::encode(pgid.shard, payload);
-    ::encode((uint32_t)-1, payload); // seed
-    ::encode(min_epoch, payload);
-    ::encode(allow_preemption, payload);
-    ::encode(priority, payload);
-    ::encode(high_priority, payload);
+    using ceph::encode;
+    encode(pgid.pgid, payload);
+    encode(scrub_from, payload);
+    encode(scrub_to, payload);
+    encode(map_epoch, payload);
+    encode(chunky, payload);
+    encode(start, payload);
+    encode(end, payload);
+    encode(deep, payload);
+    encode(pgid.shard, payload);
+    encode((uint32_t)-1, payload); // seed
+    encode(min_epoch, payload);
+    encode(allow_preemption, payload);
+    encode(priority, payload);
+    encode(high_priority, payload);
   }
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    ::decode(pgid.pgid, p);
-    ::decode(scrub_from, p);
-    ::decode(scrub_to, p);
-    ::decode(map_epoch, p);
-    ::decode(chunky, p);
-    ::decode(start, p);
-    ::decode(end, p);
-    ::decode(deep, p);
-    ::decode(pgid.shard, p);
+    decode(pgid.pgid, p);
+    decode(scrub_from, p);
+    decode(scrub_to, p);
+    decode(map_epoch, p);
+    decode(chunky, p);
+    decode(start, p);
+    decode(end, p);
+    decode(deep, p);
+    decode(pgid.shard, p);
     {
       uint32_t seed;
-      ::decode(seed, p);
+      decode(seed, p);
     }
     if (header.version >= 7) {
-      ::decode(min_epoch, p);
+      decode(min_epoch, p);
     } else {
       min_epoch = map_epoch;
     }
     if (header.version >= 8) {
-      ::decode(allow_preemption, p);
+      decode(allow_preemption, p);
     }
     if (header.version >= 9) {
-      ::decode(priority, p);
-      ::decode(high_priority, p);
+      decode(priority, p);
+      decode(high_priority, p);
     }
   }
 };

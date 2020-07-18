@@ -31,10 +31,7 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
+#include "spdk/stdinc.h"
 
 #include "spdk/nvme.h"
 #include "spdk/env.h"
@@ -111,7 +108,7 @@ read_complete(void *arg, const struct spdk_nvme_cpl *completion)
 	 *  to exit its polling loop.
 	 */
 	printf("%s", sequence->buf);
-	spdk_free(sequence->buf);
+	spdk_dma_free(sequence->buf);
 	sequence->is_completed = 1;
 }
 
@@ -127,8 +124,8 @@ write_complete(void *arg, const struct spdk_nvme_cpl *completion)
 	 *  the write I/O and allocate a new zeroed buffer for reading
 	 *  the data back from the NVMe namespace.
 	 */
-	spdk_free(sequence->buf);
-	sequence->buf = spdk_zmalloc(0x1000, 0x1000, NULL);
+	spdk_dma_free(sequence->buf);
+	sequence->buf = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
 
 	rc = spdk_nvme_ns_cmd_read(ns_entry->ns, ns_entry->qpair, sequence->buf,
 				   0, /* LBA start */
@@ -161,18 +158,18 @@ hello_world(void)
 		 *  qpair.  This enables extremely efficient I/O processing by making all
 		 *  I/O operations completely lockless.
 		 */
-		ns_entry->qpair = spdk_nvme_ctrlr_alloc_io_qpair(ns_entry->ctrlr, 0);
+		ns_entry->qpair = spdk_nvme_ctrlr_alloc_io_qpair(ns_entry->ctrlr, NULL, 0);
 		if (ns_entry->qpair == NULL) {
 			printf("ERROR: spdk_nvme_ctrlr_alloc_io_qpair() failed\n");
 			return;
 		}
 
 		/*
-		 * Use spdk_zmalloc to allocate a 4KB zeroed buffer.  This memory
+		 * Use spdk_dma_zmalloc to allocate a 4KB zeroed buffer.  This memory
 		 * will be pinned, which is required for data buffers used for SPDK NVMe
 		 * I/O operations.
 		 */
-		sequence.buf = spdk_zmalloc(0x1000, 0x1000, NULL);
+		sequence.buf = spdk_dma_zmalloc(0x1000, 0x1000, NULL);
 		sequence.is_completed = 0;
 		sequence.ns_entry = ns_entry;
 
@@ -319,7 +316,11 @@ int main(int argc, char **argv)
 	 */
 	spdk_env_opts_init(&opts);
 	opts.name = "hello_world";
-	spdk_env_init(&opts);
+	opts.shm_id = 0;
+	if (spdk_env_init(&opts) < 0) {
+		fprintf(stderr, "Unable to initialize SPDK env\n");
+		return 1;
+	}
 
 	printf("Initializing NVMe Controllers\n");
 
@@ -333,6 +334,12 @@ int main(int argc, char **argv)
 	rc = spdk_nvme_probe(NULL, NULL, probe_cb, attach_cb, NULL);
 	if (rc != 0) {
 		fprintf(stderr, "spdk_nvme_probe() failed\n");
+		cleanup();
+		return 1;
+	}
+
+	if (g_controllers == NULL) {
+		fprintf(stderr, "no NVMe controllers found\n");
 		cleanup();
 		return 1;
 	}

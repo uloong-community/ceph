@@ -39,11 +39,11 @@
 #ifndef SPDK_JSON_H_
 #define SPDK_JSON_H_
 
-#include <stdlib.h>
-#include <inttypes.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <unistd.h>
+#include "spdk/stdinc.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 enum spdk_json_val_type {
 	SPDK_JSON_VAL_INVALID,
@@ -146,8 +146,10 @@ int spdk_json_decode_object(const struct spdk_json_val *values,
 int spdk_json_decode_array(const struct spdk_json_val *values, spdk_json_decode_fn decode_func,
 			   void *out, size_t max_size, size_t *out_size, size_t stride);
 
+int spdk_json_decode_bool(const struct spdk_json_val *val, void *out);
 int spdk_json_decode_int32(const struct spdk_json_val *val, void *out);
 int spdk_json_decode_uint32(const struct spdk_json_val *val, void *out);
+int spdk_json_decode_uint64(const struct spdk_json_val *val, void *out);
 int spdk_json_decode_string(const struct spdk_json_val *val, void *out);
 
 /**
@@ -179,9 +181,9 @@ bool spdk_json_strequal(const struct spdk_json_val *val, const char *str);
  */
 char *spdk_json_strdup(const struct spdk_json_val *val);
 
-int spdk_json_number_to_double(const struct spdk_json_val *val, double *num);
 int spdk_json_number_to_int32(const struct spdk_json_val *val, int32_t *num);
 int spdk_json_number_to_uint32(const struct spdk_json_val *val, uint32_t *num);
+int spdk_json_number_to_uint64(const struct spdk_json_val *val, uint64_t *num);
 
 struct spdk_json_write_ctx;
 
@@ -200,6 +202,27 @@ int spdk_json_write_int64(struct spdk_json_write_ctx *w, int64_t val);
 int spdk_json_write_uint64(struct spdk_json_write_ctx *w, uint64_t val);
 int spdk_json_write_string(struct spdk_json_write_ctx *w, const char *val);
 int spdk_json_write_string_raw(struct spdk_json_write_ctx *w, const char *val, size_t len);
+
+/**
+ * Write null-terminated UTF-16LE string.
+ *
+ * \param w JSON write context.
+ * \param val UTF-16LE string; must be null terminated.
+ * \return 0 on success or negative on failure.
+ */
+int spdk_json_write_string_utf16le(struct spdk_json_write_ctx *w, const uint16_t *val);
+
+/**
+ * Write UTF-16LE string.
+ *
+ * \param w JSON write context.
+ * \param val UTF-16LE string; may contain embedded null characters.
+ * \param len Length of val in 16-bit code units (i.e. size of string in bytes divided by 2).
+ * \return 0 on success or negative on failure.
+ */
+int spdk_json_write_string_utf16le_raw(struct spdk_json_write_ctx *w, const uint16_t *val,
+				       size_t len);
+
 int spdk_json_write_string_fmt(struct spdk_json_write_ctx *w, const char *fmt,
 			       ...) __attribute__((__format__(__printf__, 2, 3)));
 int spdk_json_write_array_begin(struct spdk_json_write_ctx *w);
@@ -217,5 +240,9 @@ int spdk_json_write_val(struct spdk_json_write_ctx *w, const struct spdk_json_va
  * Can be used to write values with specific encodings that differ from the JSON writer output.
  */
 int spdk_json_write_val_raw(struct spdk_json_write_ctx *w, const void *data, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

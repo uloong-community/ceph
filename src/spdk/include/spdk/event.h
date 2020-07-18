@@ -41,12 +41,15 @@
 #ifndef SPDK_EVENT_H
 #define SPDK_EVENT_H
 
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
+#include "spdk/stdinc.h"
 
+#include "spdk/cpuset.h"
 #include "spdk/queue.h"
+#include "spdk/log.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef void (*spdk_event_fn)(void *arg1, void *arg2);
 
@@ -54,8 +57,6 @@ typedef void (*spdk_event_fn)(void *arg1, void *arg2);
  * \brief An event is a function that is passed to and called on an lcore.
  */
 struct spdk_event;
-
-typedef void (*spdk_poller_fn)(void *arg);
 
 /**
  * \brief A poller is a function that is repeatedly called on an lcore.
@@ -65,14 +66,16 @@ struct spdk_poller;
 typedef void (*spdk_app_shutdown_cb)(void);
 typedef void (*spdk_sighandler_t)(int);
 
+#define SPDK_DEFAULT_RPC_ADDR "/var/tmp/spdk.sock"
+
 /**
  * \brief Event framework initialization options
  */
 struct spdk_app_opts {
 	const char *name;
 	const char *config_file;
+	const char *rpc_addr; /* Can be UNIX domain socket path or IP address + TCP port */
 	const char *reactor_mask;
-	const char *log_facility;
 	const char *tpoint_group_mask;
 
 	int shm_id;
@@ -81,9 +84,11 @@ struct spdk_app_opts {
 	spdk_sighandler_t	usr1_handler;
 
 	bool			enable_coredump;
-	int			dpdk_mem_channel;
-	int	 		dpdk_master_core;
-	int			dpdk_mem_size;
+	int			mem_channel;
+	int	 		master_core;
+	int			mem_size;
+	bool			no_pci;
+	enum spdk_log_level	print_level;
 
 	/* The maximum latency allowed when passing an event
 	 * from one core to another. A value of 0
@@ -95,25 +100,20 @@ struct spdk_app_opts {
 
 /**
  * \brief Initialize the default value of opts
-*/
+ */
 void spdk_app_opts_init(struct spdk_app_opts *opts);
-
-/**
- * \brief Initialize an application to use the event framework. This must be called prior to using
- * any other functions in this library.
-*/
-void spdk_app_init(struct spdk_app_opts *opts);
-
-/**
- * \brief Perform final shutdown operations on an application using the event framework.
-*/
-int spdk_app_fini(void);
 
 /**
  * \brief Start the framework. Once started, the framework will call start_fn on the master
  * core with the arguments provided. This call will block until \ref spdk_app_stop is called.
-*/
-int spdk_app_start(spdk_event_fn start_fn, void *arg1, void *arg2);
+ */
+int spdk_app_start(struct spdk_app_opts *opts, spdk_event_fn start_fn,
+		   void *arg1, void *arg2);
+
+/**
+ * \brief Perform final shutdown operations on an application using the event framework.
+ */
+void spdk_app_fini(void);
 
 /**
  * \brief Start shutting down the framework.  Typically this function is not called directly, and
@@ -125,28 +125,28 @@ void spdk_app_start_shutdown(void);
 /**
  * \brief Stop the framework. This does not wait for all threads to exit. Instead, it kicks off
  * the shutdown process and returns. Once the shutdown process is complete, \ref spdk_app_start will return.
-*/
+ */
 void spdk_app_stop(int rc);
 
 /**
  * \brief Generate a configuration file that corresponds to the current running state.
-*/
+ */
 int spdk_app_get_running_config(char **config_str, char *name);
 
 /**
  * \brief Return the shared memory id for this application.
-*/
+ */
 int spdk_app_get_shm_id(void);
 
 /**
  * \brief Convert a string containing a CPU core mask into a bitmask
  */
-int spdk_app_parse_core_mask(const char *mask, uint64_t *cpumask);
+int spdk_app_parse_core_mask(const char *mask, struct spdk_cpuset *cpumask);
 
 /**
  * \brief Return a mask of the CPU cores active for this application
  */
-uint64_t spdk_app_get_core_mask(void);
+struct spdk_cpuset *spdk_app_get_core_mask(void);
 
 /**
  * \brief Return the number of CPU cores utilized by this application
@@ -157,6 +157,25 @@ int spdk_app_get_core_count(void) __attribute__((deprecated));
  * \brief Return the lcore of the current thread.
  */
 uint32_t spdk_app_get_current_core(void) __attribute__((deprecated));
+
+#define SPDK_APP_GETOPT_STRING "c:de:hi:m:n:p:qr:s:t:"
+
+/**
+ * \brief Helper function for parsing arguments and printing usage messages.
+ *
+ * \param argc Count of arguments in argv parameter array.
+ * \param argv Array of command line arguments.
+ * \param opts Default options for the application.
+ * \param getopt_str String representing the app-specific command line parameters.
+ *		     Characters in this string must not conflict with characters in
+ *		     SPDK_APP_GETOPT_STRING.
+ * \param parse Function pointer to call if an argument in getopt_str is found.
+ * \param usage Function pointer to print usage messages for app-specific command
+ *		line parameters.
+ */
+int spdk_app_parse_args(int argc, char **argv, struct spdk_app_opts *opts,
+			const char *getopt_str, void (*parse)(int ch, char *arg),
+			void (*usage)(void));
 
 /**
  * \brief Allocate an event to be passed to \ref spdk_event_call
@@ -170,18 +189,17 @@ struct spdk_event *spdk_event_allocate(uint32_t lcore, spdk_event_fn fn,
 void spdk_event_call(struct spdk_event *event);
 
 /**
- * \brief Register a poller on the given lcore.
+ * \brief Enable or disable monitoring of context switches.
  */
-void spdk_poller_register(struct spdk_poller **ppoller,
-			  spdk_poller_fn fn,
-			  void *arg,
-			  uint32_t lcore,
-			  uint64_t period_microseconds);
+void spdk_reactor_enable_context_switch_monitor(bool enabled);
 
 /**
- * \brief Unregister a poller on the given lcore.
+ * \brief Return whether context switch monitoring is enabled.
  */
-void spdk_poller_unregister(struct spdk_poller **ppoller,
-			    struct spdk_event *complete);
+bool spdk_reactor_context_switch_monitor_enabled(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

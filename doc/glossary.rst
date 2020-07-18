@@ -25,7 +25,7 @@ reflect either technical terms or legacy ways of referring to Ceph systems.
 	Ceph
 	Ceph Platform
 		All Ceph software, which includes any piece of code hosted at
-		`http://github.com/ceph`_.
+		`https://github.com/ceph`_.
 
 	Ceph System
 	Ceph Stack
@@ -69,7 +69,9 @@ reflect either technical terms or legacy ways of referring to Ceph systems.
 	Ceph Filesystem
 	CephFS
 	Ceph FS
-		The POSIX filesystem components of Ceph.
+		The POSIX filesystem components of Ceph. Refer
+		:ref:`CephFS Architecture <arch-cephfs>` and :ref:`ceph-filesystem` for
+		more details.
 
 	Cloud Platforms
 	Cloud Stacks
@@ -135,7 +137,7 @@ reflect either technical terms or legacy ways of referring to Ceph systems.
 
 	Ceph Kernel Modules
 		The collection of kernel modules which can be used to interact with the
-		Ceph System (e.g,. ``ceph.ko``, ``rbd.ko``).
+		Ceph System (e.g., ``ceph.ko``, ``rbd.ko``).
 
 	Ceph Client Libraries
 		The collection of libraries that can be used to interact with components
@@ -183,5 +185,5 @@ reflect either technical terms or legacy ways of referring to Ceph systems.
 		Ceph-specific information about devices and its relationship with
 		OSDs.
 
-.. _http://github.com/ceph: http://github.com/ceph
+.. _https://github.com/ceph: https://github.com/ceph
 .. _Cluster Map: ../architecture#cluster-map

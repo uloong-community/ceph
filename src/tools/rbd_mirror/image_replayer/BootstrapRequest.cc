@@ -125,7 +125,7 @@ void BootstrapRequest<I>::handle_get_remote_tag_class(int r) {
   librbd::journal::ClientData client_data;
   bufferlist::iterator it = m_client.data.begin();
   try {
-    ::decode(client_data, it);
+    decode(client_data, it);
   } catch (const buffer::error &err) {
     derr << ": failed to decode remote client meta data: " << err.what()
          << dendl;
@@ -251,7 +251,7 @@ void BootstrapRequest<I>::update_client_state() {
 
   librbd::journal::ClientData client_data(client_meta);
   bufferlist data_bl;
-  ::encode(client_data, data_bl);
+  encode(client_data, data_bl);
 
   Context *ctx = create_context_callback<
     BootstrapRequest<I>, &BootstrapRequest<I>::handle_update_client_state>(
@@ -404,7 +404,7 @@ void BootstrapRequest<I>::register_client() {
 
   librbd::journal::ClientData client_data{mirror_peer_client_meta};
   bufferlist client_data_bl;
-  ::encode(client_data, client_data_bl);
+  encode(client_data, client_data_bl);
 
   Context *ctx = create_context_callback<
     BootstrapRequest<I>, &BootstrapRequest<I>::handle_register_client>(
@@ -444,7 +444,7 @@ void BootstrapRequest<I>::update_client_image() {
 
   librbd::journal::ClientData client_data(client_meta);
   bufferlist data_bl;
-  ::encode(client_data, data_bl);
+  encode(client_data, data_bl);
 
   Context *ctx = create_context_callback<
     BootstrapRequest<I>, &BootstrapRequest<I>::handle_update_client_image>(
@@ -498,7 +498,11 @@ void BootstrapRequest<I>::handle_create_local_image(int r) {
   dout(20) << ": r=" << r << dendl;
 
   if (r < 0) {
-    derr << ": failed to create local image: " << cpp_strerror(r) << dendl;
+    if (r == -ENOENT) {
+      dout(10) << ": parent image does not exist" << dendl;
+    } else {
+      derr << ": failed to create local image: " << cpp_strerror(r) << dendl;
+    }
     m_ret_val = r;
     close_remote_image();
     return;
@@ -563,7 +567,7 @@ void BootstrapRequest<I>::handle_get_remote_tags(int r) {
 
     try {
       bufferlist::iterator it = remote_tag.data.begin();
-      ::decode(remote_tag_data, it);
+      decode(remote_tag_data, it);
       remote_tag_data_valid = true;
     } catch (const buffer::error &err) {
       derr << ": failed to decode remote tag " << remote_tag.tid << ": "
@@ -579,11 +583,11 @@ void BootstrapRequest<I>::handle_get_remote_tags(int r) {
     if (!m_local_tag_data.predecessor.commit_valid) {
       // newly synced local image (no predecessor) replays from the first tag
       if (remote_tag_data.mirror_uuid != librbd::Journal<>::LOCAL_MIRROR_UUID) {
-        dout(20) << ": skipping non-primary remote tag" << dendl;
+        dout(15) << ": skipping non-primary remote tag" << dendl;
         continue;
       }
 
-      dout(20) << ": using initial primary remote tag" << dendl;
+      dout(10) << ": using initial primary remote tag" << dendl;
       break;
     }
 
@@ -600,7 +604,7 @@ void BootstrapRequest<I>::handle_get_remote_tags(int r) {
             m_local_tag_data.predecessor.mirror_uuid ==
               librbd::Journal<>::LOCAL_MIRROR_UUID) {
           // local demoted and remote has matching event
-          dout(20) << ": found matching local demotion tag" << dendl;
+          dout(15) << ": found matching local demotion tag" << dendl;
           remote_orphan_tag_tid = remote_tag.tid;
           continue;
         }
@@ -609,7 +613,7 @@ void BootstrapRequest<I>::handle_get_remote_tags(int r) {
             remote_tag_data.predecessor.mirror_uuid ==
               librbd::Journal<>::LOCAL_MIRROR_UUID) {
           // remote demoted and local has matching event
-          dout(20) << ": found matching remote demotion tag" << dendl;
+          dout(15) << ": found matching remote demotion tag" << dendl;
           remote_orphan_tag_tid = remote_tag.tid;
           continue;
         }
@@ -620,7 +624,7 @@ void BootstrapRequest<I>::handle_get_remote_tags(int r) {
           remote_tag_data.predecessor.commit_valid && remote_orphan_tag_tid &&
           remote_tag_data.predecessor.tag_tid == *remote_orphan_tag_tid) {
         // remote promotion tag chained to remote/local demotion tag
-        dout(20) << ": found chained remote promotion tag" << dendl;
+        dout(15) << ": found chained remote promotion tag" << dendl;
         reconnect_orphan = true;
         break;
       }
@@ -634,7 +638,7 @@ void BootstrapRequest<I>::handle_get_remote_tags(int r) {
       m_local_tag_data.mirror_uuid == m_remote_mirror_uuid) {
     dout(10) << ": local image is in clean replay state" << dendl;
   } else if (reconnect_orphan) {
-    dout(20) << ": remote image was demoted/promoted" << dendl;
+    dout(10) << ": remote image was demoted/promoted" << dendl;
   } else {
     derr << ": split-brain detected -- skipping image replay" << dendl;
     m_ret_val = -EEXIST;
