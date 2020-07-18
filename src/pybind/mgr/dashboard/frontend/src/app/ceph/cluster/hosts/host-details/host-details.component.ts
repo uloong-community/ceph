@@ -1,28 +1,27 @@
-import { Component, Input, ViewChild } from '@angular/core';
-
-import { TabsetComponent } from 'ngx-bootstrap/tabs';
+import { Component, Input, OnChanges } from '@angular/core';
 
 import { CdTableSelection } from '../../../../shared/models/cd-table-selection';
-import { Permissions } from '../../../../shared/models/permissions';
+import { Permission } from '../../../../shared/models/permissions';
+import { AuthStorageService } from '../../../../shared/services/auth-storage.service';
 
 @Component({
   selector: 'cd-host-details',
   templateUrl: './host-details.component.html',
   styleUrls: ['./host-details.component.scss']
 })
-export class HostDetailsComponent {
-  @Input()
-  permissions: Permissions;
-
+export class HostDetailsComponent implements OnChanges {
+  grafanaPermission: Permission;
   @Input()
   selection: CdTableSelection;
+  host: any;
 
-  @ViewChild(TabsetComponent, { static: false })
-  tabsetChild: TabsetComponent;
-
-  get selectedHostname(): string {
-    return this.selection.hasSelection ? this.selection.first()['hostname'] : null;
+  constructor(private authStorageService: AuthStorageService) {
+    this.grafanaPermission = this.authStorageService.getPermissions().grafana;
   }
 
-  constructor() {}
+  ngOnChanges() {
+    if (this.selection.hasSelection) {
+      this.host = this.selection.first();
+    }
+  }
 }

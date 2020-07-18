@@ -16,7 +16,9 @@
 #include "msg/Message.h"
 #include "mon/mon_types.h"
 
-class MMonScrub : public Message {
+class MMonScrub : public MessageInstance<MMonScrub> {
+public:
+  friend factory;
 private:
   static constexpr int HEAD_VERSION = 2;
   static constexpr int COMPAT_VERSION = 2;
@@ -42,12 +44,12 @@ public:
   pair<string,string> key;
 
   MMonScrub()
-    : Message{MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION},
+    : MessageInstance(MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION),
       num_keys(-1)
   { }
 
   MMonScrub(op_type_t op, version_t v, int32_t num_keys)
-    : Message{MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION},
+    : MessageInstance(MSG_MON_SCRUB, HEAD_VERSION, COMPAT_VERSION),
       op(op), version(v), num_keys(num_keys)
   { }
 
@@ -83,9 +85,6 @@ public:
     decode(num_keys, p);
     decode(key, p);
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif /* CEPH_MMONSCRUB_H */

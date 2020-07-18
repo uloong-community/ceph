@@ -120,7 +120,8 @@ protected:
     }
     void postpop() {}
     sstring get_str() {
-        return std::move(_builder).get();
+        auto s = std::move(_builder).get();
+        return std::move(s);
     }
 public:
     using unconsumed_remainder = compat::optional<temporary_buffer<char>>;

@@ -36,23 +36,17 @@ struct obj_version {
     tag.clear();
   }
 
-  bool empty() const {
+  bool empty() {
     return tag.empty();
   }
 
-  bool compare(struct obj_version *v) const {
+  bool compare(struct obj_version *v) {
     return (ver == v->ver &&
             tag.compare(v->tag) == 0);
   }
 
-  bool operator==(const struct obj_version& v) const {
-    return (ver == v.ver &&
-            tag.compare(v.tag) == 0);
-  }
-
   void dump(Formatter *f) const;
   void decode_json(JSONObj *obj);
-  static void generate_test_instances(list<obj_version*>& o);
 };
 WRITE_CLASS_ENCODER(obj_version)
 

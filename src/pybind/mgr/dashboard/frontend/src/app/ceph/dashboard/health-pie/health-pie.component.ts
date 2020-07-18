@@ -23,9 +23,9 @@ import { HealthPieColor } from './health-pie-color.enum';
   styleUrls: ['./health-pie.component.scss']
 })
 export class HealthPieComponent implements OnChanges, OnInit {
-  @ViewChild('chartCanvas', { static: true })
+  @ViewChild('chartCanvas')
   chartCanvasRef: ElementRef;
-  @ViewChild('chartTooltip', { static: true })
+  @ViewChild('chartTooltip')
   chartTooltipRef: ElementRef;
 
   @Input()
@@ -54,7 +54,7 @@ export class HealthPieComponent implements OnChanges, OnInit {
         display: true,
         position: 'right',
         labels: { usePointStyle: true },
-        onClick: (event: any, legendItem: any) => {
+        onClick: (event, legendItem) => {
           this.onLegendClick(event, legendItem);
         }
       },
@@ -67,7 +67,7 @@ export class HealthPieComponent implements OnChanges, OnInit {
       }
     }
   };
-  private hiddenSlices: any[] = [];
+  private hiddenSlices = [];
 
   constructor(private dimlessBinary: DimlessBinaryPipe, private dimless: DimlessPipe) {}
 
@@ -75,7 +75,7 @@ export class HealthPieComponent implements OnChanges, OnInit {
     // An extension to Chart.js to enable rendering some
     // text in the middle of a doughnut
     Chart.pluginService.register({
-      beforeDraw: function(chart: any) {
+      beforeDraw: function(chart) {
         if (!chart.options.center_text) {
           return;
         }
@@ -98,11 +98,11 @@ export class HealthPieComponent implements OnChanges, OnInit {
       }
     });
 
-    const getStyleTop = (tooltip: any, positionY: number) => {
+    const getStyleTop = (tooltip, positionY) => {
       return positionY + tooltip.caretY - tooltip.height - 10 + 'px';
     };
 
-    const getStyleLeft = (tooltip: any, positionX: number) => {
+    const getStyleLeft = (tooltip, positionX) => {
       return positionX + tooltip.caretX + 'px';
     };
 
@@ -113,13 +113,13 @@ export class HealthPieComponent implements OnChanges, OnInit {
       getStyleTop
     );
 
-    const getBody = (body: any) => {
+    const getBody = (body) => {
       return this.getChartTooltipBody(body);
     };
 
     chartTooltip.getBody = getBody;
 
-    this.chartConfig.options.tooltips.custom = (tooltip: any) => {
+    this.chartConfig.options.tooltips.custom = (tooltip) => {
       chartTooltip.customTooltips(tooltip);
     };
 
@@ -146,7 +146,7 @@ export class HealthPieComponent implements OnChanges, OnInit {
     this.setChartSliceBorderWidth();
   }
 
-  private getChartTooltipBody(body: string[]) {
+  private getChartTooltipBody(body) {
     const bodySplit = body[0].split(': ');
 
     if (this.showLabelAsTooltip) {
@@ -171,14 +171,14 @@ export class HealthPieComponent implements OnChanges, OnInit {
     this.chartConfig.dataset[0].borderWidth = nonZeroValueSlices > 1 ? 1 : 0;
   }
 
-  private onLegendClick(event: any, legendItem: any) {
+  private onLegendClick(event, legendItem) {
     event.stopPropagation();
     this.hiddenSlices[legendItem.index] = !legendItem.hidden;
     this.ngOnChanges();
   }
 
   private hideSlices() {
-    _.forEach(this.chartConfig.dataset[0].data, (_slice, sliceIndex: number) => {
+    _.forEach(this.chartConfig.dataset[0].data, (_slice, sliceIndex) => {
       if (this.hiddenSlices[sliceIndex]) {
         this.chartConfig.dataset[0].data[sliceIndex] = undefined;
       }

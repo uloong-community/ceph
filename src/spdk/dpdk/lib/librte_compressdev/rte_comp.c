@@ -83,8 +83,8 @@ struct rte_comp_op_pool_private {
  * @param nb_ops
  *   Number of operations to allocate
  * @return
- *   - nb_ops: Success, the nb_ops requested was allocated
- *   - 0: Not enough entries in the mempool; no ops are retrieved.
+ *   - 0: Success
+ *   - -ENOENT: Not enough entries in the mempool; no ops are retrieved.
  */
 static inline int
 rte_comp_op_raw_bulk_alloc(struct rte_mempool *mempool,
@@ -174,7 +174,7 @@ rte_comp_op_alloc(struct rte_mempool *mempool)
 	int retval;
 
 	retval = rte_comp_op_raw_bulk_alloc(mempool, &op, 1);
-	if (unlikely(retval != 1))
+	if (unlikely(retval < 0))
 		return NULL;
 
 	rte_comp_op_reset(op);
@@ -186,12 +186,12 @@ int __rte_experimental
 rte_comp_op_bulk_alloc(struct rte_mempool *mempool,
 		struct rte_comp_op **ops, uint16_t nb_ops)
 {
-	int retval;
+	int ret;
 	uint16_t i;
 
-	retval = rte_comp_op_raw_bulk_alloc(mempool, ops, nb_ops);
-	if (unlikely(retval != nb_ops))
-		return 0;
+	ret = rte_comp_op_raw_bulk_alloc(mempool, ops, nb_ops);
+	if (unlikely(ret < nb_ops))
+		return ret;
 
 	for (i = 0; i < nb_ops; i++)
 		rte_comp_op_reset(ops[i]);
@@ -212,16 +212,4 @@ rte_comp_op_free(struct rte_comp_op *op)
 {
 	if (op != NULL && op->mempool != NULL)
 		rte_mempool_put(op->mempool, op);
-}
-
-void __rte_experimental
-rte_comp_op_bulk_free(struct rte_comp_op **ops, uint16_t nb_ops)
-{
-	uint16_t i;
-
-	for (i = 0; i < nb_ops; i++) {
-		if (ops[i] != NULL && ops[i]->mempool != NULL)
-			rte_mempool_put(ops[i]->mempool, ops[i]);
-		ops[i] = NULL;
-	}
 }

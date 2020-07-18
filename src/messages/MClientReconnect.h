@@ -20,7 +20,9 @@
 #include "include/ceph_features.h"
 
 
-class MClientReconnect : public SafeMessage {
+class MClientReconnect : public MessageInstance<MClientReconnect> {
+public:
+  friend factory;
 private:
   static constexpr int HEAD_VERSION = 5;
   static constexpr int COMPAT_VERSION = 4;
@@ -30,9 +32,9 @@ public:
   vector<snaprealm_reconnect_t> realms;
   bool more = false;
 
-private:
   MClientReconnect() :
-    SafeMessage{CEPH_MSG_CLIENT_RECONNECT, HEAD_VERSION, COMPAT_VERSION} {}
+    MessageInstance(CEPH_MSG_CLIENT_RECONNECT, HEAD_VERSION, COMPAT_VERSION) {}
+private:
   ~MClientReconnect() override {}
 
   size_t cap_size = 0;
@@ -166,9 +168,6 @@ public:
       }
     }
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 

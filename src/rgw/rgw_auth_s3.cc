@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #include <algorithm>
 #include <map>
@@ -33,8 +33,6 @@ static const auto signed_subresources = {
   "notification",
   "partNumber",
   "policy",
-  "policyStatus",
-  "publicAccessBlock",
   "requestPayment",
   "response-cache-control",
   "response-content-disposition",
@@ -58,7 +56,7 @@ static const auto signed_subresources = {
  */
 
 static std::string
-get_canon_amz_hdr(const meta_map_t& meta_map)
+get_canon_amz_hdr(const std::map<std::string, std::string>& meta_map)
 {
   std::string dest;
 
@@ -119,8 +117,8 @@ void rgw_create_s3_canonical_header(
   const char* const content_md5,
   const char* const content_type,
   const char* const date,
-  const meta_map_t& meta_map,
-  const meta_map_t& qs_map,
+  const std::map<std::string, std::string>& meta_map,
+  const std::map<std::string, std::string>& qs_map,
   const char* const request_uri,
   const std::map<std::string, std::string>& sub_resources,
   std::string& dest_str)
@@ -159,12 +157,12 @@ static inline bool is_base64_for_content_md5(unsigned char c) {
 }
 
 static inline void get_v2_qs_map(const req_info& info,
-				 meta_map_t& qs_map) {
+				 std::map<std::string, std::string>& qs_map) {
   const auto& params = const_cast<RGWHTTPArgs&>(info.args).get_params();
   for (const auto& elt : params) {
     std::string k = boost::algorithm::to_lower_copy(elt.first);
     if (k.find("x-amz-meta-") == /* offset */ 0) {
-      rgw_add_amz_meta_header(qs_map, k, elt.second);
+      add_amz_meta_header(qs_map, k, elt.second);
     }
   }
 }
@@ -192,7 +190,7 @@ bool rgw_create_s3_canonical_header(const req_info& info,
   const char *content_type = info.env->get("CONTENT_TYPE");
 
   std::string date;
-  meta_map_t qs_map;
+  std::map<std::string, std::string> qs_map;
 
   if (qsr) {
     get_v2_qs_map(info, qs_map); // handle qs metadata
@@ -240,7 +238,9 @@ bool rgw_create_s3_canonical_header(const req_info& info,
 }
 
 
-namespace rgw::auth::s3 {
+namespace rgw {
+namespace auth {
+namespace s3 {
 
 bool is_time_skew_ok(time_t t)
 {
@@ -1130,4 +1130,6 @@ AWSv4ComplSingle::create(const req_state* const s,
   return std::make_shared<AWSv4ComplSingle>(s);
 }
 
-} // namespace rgw::auth::s3
+} /* namespace s3 */
+} /* namespace auth */
+} /* namespace rgw */

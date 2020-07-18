@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #ifndef CEPH_RGW_CR_RADOS_H
 #define CEPH_RGW_CR_RADOS_H
@@ -7,14 +7,13 @@
 #include <boost/intrusive_ptr.hpp>
 #include "include/ceph_assert.h"
 #include "rgw_coroutine.h"
-#include "rgw_sal.h"
+#include "rgw_rados.h"
 #include "common/WorkQueue.h"
 #include "common/Throttle.h"
 
 #include <atomic>
 
 #include "services/svc_sys_obj.h"
-#include "services/svc_bucket.h"
 
 class RGWAsyncRadosRequest : public RefCountedObject {
   RGWCoroutine *caller;
@@ -22,13 +21,13 @@ class RGWAsyncRadosRequest : public RefCountedObject {
 
   int retcode;
 
-  ceph::mutex lock = ceph::make_mutex("RGWAsyncRadosRequest::lock");
+  Mutex lock;
 
 protected:
   virtual int _send_request() = 0;
 public:
-  RGWAsyncRadosRequest(RGWCoroutine *_caller, RGWAioCompletionNotifier *_cn)
-    : caller(_caller), notifier(_cn), retcode(0) {
+  RGWAsyncRadosRequest(RGWCoroutine *_caller, RGWAioCompletionNotifier *_cn) : caller(_caller), notifier(_cn), retcode(0),
+                                                                               lock("RGWAsyncRadosRequest::lock") {
   }
   ~RGWAsyncRadosRequest() override {
     if (notifier) {
@@ -40,7 +39,7 @@ public:
     get();
     retcode = _send_request();
     {
-      std::lock_guard l{lock};
+      Mutex::Locker l(lock);
       if (notifier) {
         notifier->cb(); // drops its own ref
         notifier = nullptr;
@@ -53,7 +52,7 @@ public:
 
   void finish() {
     {
-      std::lock_guard l{lock};
+      Mutex::Locker l(lock);
       if (notifier) {
         // we won't call notifier->cb() to drop its ref, so drop it here
         notifier->put();
@@ -69,7 +68,7 @@ class RGWAsyncRadosProcessor {
   deque<RGWAsyncRadosRequest *> m_req_queue;
   std::atomic<bool> going_down = { false };
 protected:
-  CephContext *cct;
+  RGWRados *store;
   ThreadPool m_tp;
   Throttle req_throttle;
 
@@ -93,7 +92,7 @@ protected:
   } req_wq;
 
 public:
-  RGWAsyncRadosProcessor(CephContext *_cct, int num_threads);
+  RGWAsyncRadosProcessor(RGWRados *_store, int num_threads);
   ~RGWAsyncRadosProcessor() {}
   void start();
   void stop();
@@ -108,37 +107,31 @@ public:
 template <class P>
 class RGWSimpleWriteOnlyAsyncCR : public RGWSimpleCoroutine {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
 
   P params;
-  const DoutPrefixProvider *dpp;
 
   class Request : public RGWAsyncRadosRequest {
-    rgw::sal::RGWRadosStore *store;
+    RGWRados *store;
     P params;
-    const DoutPrefixProvider *dpp;
   protected:
     int _send_request() override;
   public:
     Request(RGWCoroutine *caller,
             RGWAioCompletionNotifier *cn,
-            rgw::sal::RGWRadosStore *store,
-            const P& _params,
-            const DoutPrefixProvider *dpp) : RGWAsyncRadosRequest(caller, cn),
+            RGWRados *store,
+            const P& _params) : RGWAsyncRadosRequest(caller, cn),
                                 store(store),
-                                params(_params),
-                                dpp(dpp) {}
+                                params(_params) {}
   } *req{nullptr};
 
  public:
   RGWSimpleWriteOnlyAsyncCR(RGWAsyncRadosProcessor *_async_rados,
-			    rgw::sal::RGWRadosStore *_store,
-			    const P& _params,
-                            const DoutPrefixProvider *_dpp) : RGWSimpleCoroutine(_store->ctx()),
+			    RGWRados *_store,
+			    const P& _params) : RGWSimpleCoroutine(_store->ctx()),
                                                 async_rados(_async_rados),
                                                 store(_store),
-				                params(_params),
-                                                dpp(_dpp) {}
+				                params(_params) {}
 
   ~RGWSimpleWriteOnlyAsyncCR() override {
     request_cleanup();
@@ -154,8 +147,7 @@ class RGWSimpleWriteOnlyAsyncCR : public RGWSimpleCoroutine {
     req = new Request(this,
                       stack->create_completion_notifier(),
                       store,
-                      params,
-                      dpp);
+                      params);
 
     async_rados->queue(req);
     return 0;
@@ -169,13 +161,13 @@ class RGWSimpleWriteOnlyAsyncCR : public RGWSimpleCoroutine {
 template <class P, class R>
 class RGWSimpleAsyncCR : public RGWSimpleCoroutine {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
 
   P params;
   std::shared_ptr<R> result;
 
   class Request : public RGWAsyncRadosRequest {
-    rgw::sal::RGWRadosStore *store;
+    RGWRados *store;
     P params;
     std::shared_ptr<R> result;
   protected:
@@ -183,7 +175,7 @@ class RGWSimpleAsyncCR : public RGWSimpleCoroutine {
   public:
     Request(RGWCoroutine *caller,
             RGWAioCompletionNotifier *cn,
-            rgw::sal::RGWRadosStore *_store,
+            RGWRados *_store,
             const P& _params,
             std::shared_ptr<R>& _result) : RGWAsyncRadosRequest(caller, cn),
                                            store(_store),
@@ -193,7 +185,7 @@ class RGWSimpleAsyncCR : public RGWSimpleCoroutine {
 
  public:
   RGWSimpleAsyncCR(RGWAsyncRadosProcessor *_async_rados,
-                   rgw::sal::RGWRadosStore *_store,
+                   RGWRados *_store,
                    const P& _params,
                    std::shared_ptr<R>& _result) : RGWSimpleCoroutine(_store->ctx()),
                                                   async_rados(_async_rados),
@@ -217,73 +209,6 @@ class RGWSimpleAsyncCR : public RGWSimpleCoroutine {
                       store,
                       params,
                       result);
-
-    async_rados->queue(req);
-    return 0;
-  }
-  int request_complete() override {
-    return req->get_ret_status();
-  }
-};
-
-class RGWGenericAsyncCR : public RGWSimpleCoroutine {
-  RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
-
-
-public:
-  class Action {
-  public:
-    virtual ~Action() {}
-    virtual int operate() = 0;
-  };
-
-private:
-  std::shared_ptr<Action> action;
-
-  class Request : public RGWAsyncRadosRequest {
-    std::shared_ptr<Action> action;
-  protected:
-    int _send_request() override {
-      if (!action) {
-	return 0;
-      }
-      return action->operate();
-    }
-  public:
-    Request(RGWCoroutine *caller,
-            RGWAioCompletionNotifier *cn,
-            std::shared_ptr<Action>& _action) : RGWAsyncRadosRequest(caller, cn),
-                                           action(_action) {}
-  } *req{nullptr};
-
- public:
-  RGWGenericAsyncCR(CephContext *_cct,
-		    RGWAsyncRadosProcessor *_async_rados,
-		    std::shared_ptr<Action>& _action) : RGWSimpleCoroutine(_cct),
-                                                  async_rados(_async_rados),
-                                                  action(_action) {}
-  template<typename T>
-  RGWGenericAsyncCR(CephContext *_cct,
-		    RGWAsyncRadosProcessor *_async_rados,
-		    std::shared_ptr<T>& _action) : RGWSimpleCoroutine(_cct),
-                                                  async_rados(_async_rados),
-                                                  action(std::static_pointer_cast<Action>(_action)) {}
-
-  ~RGWGenericAsyncCR() override {
-    request_cleanup();
-  }
-  void request_cleanup() override {
-    if (req) {
-      req->finish();
-      req = NULL;
-    }
-  }
-
-  int send_request() override {
-    req = new Request(this,
-                      stack->create_completion_notifier(),
-                      action);
 
     async_rados->queue(req);
     return 0;
@@ -343,7 +268,7 @@ public:
 };
 
 class RGWAsyncLockSystemObj : public RGWAsyncRadosRequest {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   rgw_raw_obj obj;
   string lock_name;
   string cookie;
@@ -352,13 +277,13 @@ class RGWAsyncLockSystemObj : public RGWAsyncRadosRequest {
 protected:
   int _send_request() override;
 public:
-  RGWAsyncLockSystemObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, rgw::sal::RGWRadosStore *_store,
+  RGWAsyncLockSystemObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, RGWRados *_store,
                         RGWObjVersionTracker *_objv_tracker, const rgw_raw_obj& _obj,
 		        const string& _name, const string& _cookie, uint32_t _duration_secs);
 };
 
 class RGWAsyncUnlockSystemObj : public RGWAsyncRadosRequest {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   rgw_raw_obj obj;
   string lock_name;
   string cookie;
@@ -366,7 +291,7 @@ class RGWAsyncUnlockSystemObj : public RGWAsyncRadosRequest {
 protected:
   int _send_request() override;
 public:
-  RGWAsyncUnlockSystemObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, rgw::sal::RGWRadosStore *_store,
+  RGWAsyncUnlockSystemObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, RGWRados *_store,
                         RGWObjVersionTracker *_objv_tracker, const rgw_raw_obj& _obj,
 		        const string& _name, const string& _cookie);
 };
@@ -571,7 +496,7 @@ public:
 };
 
 class RGWRadosSetOmapKeysCR : public RGWSimpleCoroutine {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   map<string, bufferlist> entries;
 
   rgw_rados_ref ref;
@@ -581,7 +506,7 @@ class RGWRadosSetOmapKeysCR : public RGWSimpleCoroutine {
   boost::intrusive_ptr<RGWAioCompletionNotifier> cn;
 
 public:
-  RGWRadosSetOmapKeysCR(rgw::sal::RGWRadosStore *_store,
+  RGWRadosSetOmapKeysCR(RGWRados *_store,
 		      const rgw_raw_obj& _obj,
 		      map<string, bufferlist>& _entries);
 
@@ -598,7 +523,7 @@ class RGWRadosGetOmapKeysCR : public RGWSimpleCoroutine {
   };
   using ResultPtr = std::shared_ptr<Result>;
 
-  RGWRadosGetOmapKeysCR(rgw::sal::RGWRadosStore *_store, const rgw_raw_obj& _obj,
+  RGWRadosGetOmapKeysCR(RGWRados *_store, const rgw_raw_obj& _obj,
                         const string& _marker, int _max_entries,
                         ResultPtr result);
 
@@ -606,7 +531,7 @@ class RGWRadosGetOmapKeysCR : public RGWSimpleCoroutine {
   int request_complete() override;
 
  private:
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   rgw_raw_obj obj;
   string marker;
   int max_entries;
@@ -615,7 +540,7 @@ class RGWRadosGetOmapKeysCR : public RGWSimpleCoroutine {
 };
 
 class RGWRadosRemoveOmapKeysCR : public RGWSimpleCoroutine {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
 
   rgw_rados_ref ref;
 
@@ -626,7 +551,7 @@ class RGWRadosRemoveOmapKeysCR : public RGWSimpleCoroutine {
   boost::intrusive_ptr<RGWAioCompletionNotifier> cn;
 
 public:
-  RGWRadosRemoveOmapKeysCR(rgw::sal::RGWRadosStore *_store,
+  RGWRadosRemoveOmapKeysCR(RGWRados *_store,
 		      const rgw_raw_obj& _obj,
 		      const set<string>& _keys);
 
@@ -636,13 +561,13 @@ public:
 };
 
 class RGWRadosRemoveCR : public RGWSimpleCoroutine {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   librados::IoCtx ioctx;
   const rgw_raw_obj obj;
   boost::intrusive_ptr<RGWAioCompletionNotifier> cn;
 
 public:
-  RGWRadosRemoveCR(rgw::sal::RGWRadosStore *store, const rgw_raw_obj& obj);
+  RGWRadosRemoveCR(RGWRados *store, const rgw_raw_obj& obj);
 
   int send_request() override;
   int request_complete() override;
@@ -650,7 +575,7 @@ public:
 
 class RGWSimpleRadosLockCR : public RGWSimpleCoroutine {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   string lock_name;
   string cookie;
   uint32_t duration;
@@ -660,7 +585,7 @@ class RGWSimpleRadosLockCR : public RGWSimpleCoroutine {
   RGWAsyncLockSystemObj *req;
 
 public:
-  RGWSimpleRadosLockCR(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
+  RGWSimpleRadosLockCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
 		      const rgw_raw_obj& _obj,
                       const string& _lock_name,
 		      const string& _cookie,
@@ -683,7 +608,7 @@ public:
 
 class RGWSimpleRadosUnlockCR : public RGWSimpleCoroutine {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   string lock_name;
   string cookie;
 
@@ -692,7 +617,7 @@ class RGWSimpleRadosUnlockCR : public RGWSimpleCoroutine {
   RGWAsyncUnlockSystemObj *req;
 
 public:
-  RGWSimpleRadosUnlockCR(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
+  RGWSimpleRadosUnlockCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
 		      const rgw_raw_obj& _obj, 
                       const string& _lock_name,
 		      const string& _cookie);
@@ -709,7 +634,7 @@ public:
 
 class RGWOmapAppend : public RGWConsumerCR<string> {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
 
   rgw_raw_obj obj;
 
@@ -723,7 +648,7 @@ class RGWOmapAppend : public RGWConsumerCR<string> {
   uint64_t window_size;
   uint64_t total_entries;
 public:
-  RGWOmapAppend(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
+  RGWOmapAppend(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
                 const rgw_raw_obj& _obj,
                 uint64_t _window_size = OMAP_APPEND_MAX_ENTRIES_DEFAULT);
   int operate() override;
@@ -742,40 +667,38 @@ public:
 
 class RGWAsyncWait : public RGWAsyncRadosRequest {
   CephContext *cct;
-  ceph::mutex *lock;
-  ceph::condition_variable *cond;
-  std::chrono::seconds interval;
+  Mutex *lock;
+  Cond *cond;
+  utime_t interval;
 protected:
   int _send_request() override {
-    std::unique_lock l{*lock};
-    return (cond->wait_for(l, interval) == std::cv_status::timeout ?
-	    ETIMEDOUT : 0);
+    Mutex::Locker l(*lock);
+    return cond->WaitInterval(*lock, interval);
   }
 public:
   RGWAsyncWait(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, CephContext *_cct,
-               ceph::mutex *_lock, ceph::condition_variable *_cond, int _secs)
-    : RGWAsyncRadosRequest(caller, cn),
-      cct(_cct),
-      lock(_lock), cond(_cond), interval(_secs) {}
+               Mutex *_lock, Cond *_cond, int _secs) : RGWAsyncRadosRequest(caller, cn),
+                                       cct(_cct),
+                                       lock(_lock), cond(_cond), interval(_secs, 0) {}
 
   void wakeup() {
-    std::lock_guard l{*lock};
-    cond->notify_all();
+    Mutex::Locker l(*lock);
+    cond->Signal();
   }
 };
 
 class RGWWaitCR : public RGWSimpleCoroutine {
   CephContext *cct;
   RGWAsyncRadosProcessor *async_rados;
-  ceph::mutex *lock;
-  ceph::condition_variable *cond;
+  Mutex *lock;
+  Cond *cond;
   int secs;
 
   RGWAsyncWait *req;
 
 public:
   RGWWaitCR(RGWAsyncRadosProcessor *_async_rados, CephContext *_cct,
-	    ceph::mutex *_lock, ceph::condition_variable *_cond,
+	    Mutex *_lock, Cond *_cond,
             int _secs) : RGWSimpleCoroutine(_cct), cct(_cct),
                          async_rados(_async_rados), lock(_lock), cond(_cond), secs(_secs), req(NULL) {
   }
@@ -808,14 +731,14 @@ public:
 
 class RGWShardedOmapCRManager {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   RGWCoroutine *op;
 
   int num_shards;
 
   vector<RGWOmapAppend *> shards;
 public:
-  RGWShardedOmapCRManager(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store, RGWCoroutine *_op, int _num_shards, const rgw_pool& pool, const string& oid_prefix)
+  RGWShardedOmapCRManager(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store, RGWCoroutine *_op, int _num_shards, const rgw_pool& pool, const string& oid_prefix)
                       : async_rados(_async_rados),
 		        store(_store), op(_op), num_shards(_num_shards) {
     shards.reserve(num_shards);
@@ -852,36 +775,40 @@ public:
 };
 
 class RGWAsyncGetBucketInstanceInfo : public RGWAsyncRadosRequest {
-  rgw::sal::RGWRadosStore *store;
-  rgw_bucket bucket;
+  RGWRados *store;
+  const std::string oid;
 
 protected:
   int _send_request() override;
 public:
   RGWAsyncGetBucketInstanceInfo(RGWCoroutine *caller, RGWAioCompletionNotifier *cn,
-                                rgw::sal::RGWRadosStore *_store, const rgw_bucket& bucket)
-    : RGWAsyncRadosRequest(caller, cn), store(_store), bucket(bucket) {}
+                                RGWRados *_store, const std::string& oid)
+    : RGWAsyncRadosRequest(caller, cn), store(_store), oid(oid) {}
 
   RGWBucketInfo bucket_info;
-  map<string, bufferlist> attrs;
 };
 
 class RGWGetBucketInstanceInfoCR : public RGWSimpleCoroutine {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
-  rgw_bucket bucket;
+  RGWRados *store;
+  const std::string oid;
   RGWBucketInfo *bucket_info;
-  map<string, bufferlist> *pattrs;
 
   RGWAsyncGetBucketInstanceInfo *req{nullptr};
   
 public:
-  // rgw_bucket constructor
-  RGWGetBucketInstanceInfoCR(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
-                             const rgw_bucket& _bucket, RGWBucketInfo *_bucket_info,
-                             map<string, bufferlist> *_pattrs)
+  // metadata key constructor
+  RGWGetBucketInstanceInfoCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
+                             const std::string& meta_key, RGWBucketInfo *_bucket_info)
     : RGWSimpleCoroutine(_store->ctx()), async_rados(_async_rados), store(_store),
-      bucket(_bucket), bucket_info(_bucket_info), pattrs(_pattrs) {}
+      oid(RGW_BUCKET_INSTANCE_MD_PREFIX + meta_key),
+      bucket_info(_bucket_info) {}
+  // rgw_bucket constructor
+  RGWGetBucketInstanceInfoCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
+                             const rgw_bucket& bucket, RGWBucketInfo *_bucket_info)
+    : RGWSimpleCoroutine(_store->ctx()), async_rados(_async_rados), store(_store),
+      oid(RGW_BUCKET_INSTANCE_MD_PREFIX + bucket.get_key(':')),
+      bucket_info(_bucket_info) {}
   ~RGWGetBucketInstanceInfoCR() override {
     request_cleanup();
   }
@@ -893,16 +820,13 @@ public:
   }
 
   int send_request() override {
-    req = new RGWAsyncGetBucketInstanceInfo(this, stack->create_completion_notifier(), store, bucket);
+    req = new RGWAsyncGetBucketInstanceInfo(this, stack->create_completion_notifier(), store, oid);
     async_rados->queue(req);
     return 0;
   }
   int request_complete() override {
     if (bucket_info) {
       *bucket_info = std::move(req->bucket_info);
-    }
-    if (pattrs) {
-      *pattrs = std::move(req->attrs);
     }
     return req->get_ret_status();
   }
@@ -914,7 +838,7 @@ class RGWRadosBILogTrimCR : public RGWSimpleCoroutine {
   std::string end_marker;
   boost::intrusive_ptr<RGWAioCompletionNotifier> cn;
  public:
-  RGWRadosBILogTrimCR(rgw::sal::RGWRadosStore *store, const RGWBucketInfo& bucket_info,
+  RGWRadosBILogTrimCR(RGWRados *store, const RGWBucketInfo& bucket_info,
                       int shard_id, const std::string& start_marker,
                       const std::string& end_marker);
 
@@ -923,14 +847,11 @@ class RGWRadosBILogTrimCR : public RGWSimpleCoroutine {
 };
 
 class RGWAsyncFetchRemoteObj : public RGWAsyncRadosRequest {
-  rgw::sal::RGWRadosStore *store;
-  rgw_zone_id source_zone;
+  RGWRados *store;
+  string source_zone;
 
-  std::optional<rgw_user> user_id;
-
-  rgw_bucket src_bucket;
+  RGWBucketInfo bucket_info;
   std::optional<rgw_placement_rule> dest_placement_rule;
-  RGWBucketInfo dest_bucket_info;
 
   rgw_obj_key key;
   std::optional<rgw_obj_key> dest_key;
@@ -939,40 +860,29 @@ class RGWAsyncFetchRemoteObj : public RGWAsyncRadosRequest {
   real_time src_mtime;
 
   bool copy_if_newer;
-  std::shared_ptr<RGWFetchObjFilter> filter;
   rgw_zone_set zones_trace;
   PerfCounters* counters;
-  const DoutPrefixProvider *dpp;
 
 protected:
   int _send_request() override;
 public:
-  RGWAsyncFetchRemoteObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, rgw::sal::RGWRadosStore *_store,
-                         const rgw_zone_id& _source_zone,
-                         std::optional<rgw_user>& _user_id,
-                         const rgw_bucket& _src_bucket,
+  RGWAsyncFetchRemoteObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, RGWRados *_store,
+                         const string& _source_zone,
+                         RGWBucketInfo& _bucket_info,
 			 std::optional<rgw_placement_rule> _dest_placement_rule,
-                         const RGWBucketInfo& _dest_bucket_info,
                          const rgw_obj_key& _key,
                          const std::optional<rgw_obj_key>& _dest_key,
                          std::optional<uint64_t> _versioned_epoch,
-                         bool _if_newer,
-                         std::shared_ptr<RGWFetchObjFilter> _filter,
-                         rgw_zone_set *_zones_trace,
-                         PerfCounters* counters, const DoutPrefixProvider *dpp)
+                         bool _if_newer, rgw_zone_set *_zones_trace,
+                         PerfCounters* counters)
     : RGWAsyncRadosRequest(caller, cn), store(_store),
       source_zone(_source_zone),
-      user_id(_user_id),
-      src_bucket(_src_bucket),
+      bucket_info(_bucket_info),
       dest_placement_rule(_dest_placement_rule),
-      dest_bucket_info(_dest_bucket_info),
       key(_key),
       dest_key(_dest_key),
       versioned_epoch(_versioned_epoch),
-      copy_if_newer(_if_newer),
-      filter(_filter),
-      counters(counters),
-      dpp(dpp)
+      copy_if_newer(_if_newer), counters(counters)
   {
     if (_zones_trace) {
       zones_trace = *_zones_trace;
@@ -983,14 +893,11 @@ public:
 class RGWFetchRemoteObjCR : public RGWSimpleCoroutine {
   CephContext *cct;
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
-  rgw_zone_id source_zone;
+  RGWRados *store;
+  string source_zone;
 
-  std::optional<rgw_user> user_id;
-
-  rgw_bucket src_bucket;
+  RGWBucketInfo bucket_info;
   std::optional<rgw_placement_rule> dest_placement_rule;
-  RGWBucketInfo dest_bucket_info;
 
   rgw_obj_key key;
   std::optional<rgw_obj_key> dest_key;
@@ -1000,41 +907,30 @@ class RGWFetchRemoteObjCR : public RGWSimpleCoroutine {
 
   bool copy_if_newer;
 
-  std::shared_ptr<RGWFetchObjFilter> filter;
-
   RGWAsyncFetchRemoteObj *req;
   rgw_zone_set *zones_trace;
   PerfCounters* counters;
-  const DoutPrefixProvider *dpp;
 
 public:
-  RGWFetchRemoteObjCR(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
-                      const rgw_zone_id& _source_zone,
-                      std::optional<rgw_user> _user_id,
-                      const rgw_bucket& _src_bucket,
+  RGWFetchRemoteObjCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
+                      const string& _source_zone,
+                      RGWBucketInfo& _bucket_info,
 		      std::optional<rgw_placement_rule> _dest_placement_rule,
-                      const RGWBucketInfo& _dest_bucket_info,
                       const rgw_obj_key& _key,
                       const std::optional<rgw_obj_key>& _dest_key,
                       std::optional<uint64_t> _versioned_epoch,
-                      bool _if_newer,
-                      std::shared_ptr<RGWFetchObjFilter> _filter,
-                      rgw_zone_set *_zones_trace,
-                      PerfCounters* counters, const DoutPrefixProvider *dpp)
+                      bool _if_newer, rgw_zone_set *_zones_trace,
+                      PerfCounters* counters)
     : RGWSimpleCoroutine(_store->ctx()), cct(_store->ctx()),
       async_rados(_async_rados), store(_store),
       source_zone(_source_zone),
-      user_id(_user_id),
-      src_bucket(_src_bucket),
+      bucket_info(_bucket_info),
       dest_placement_rule(_dest_placement_rule),
-      dest_bucket_info(_dest_bucket_info),
       key(_key),
       dest_key(_dest_key),
       versioned_epoch(_versioned_epoch),
-      copy_if_newer(_if_newer),
-      filter(_filter),
-      req(NULL),
-      zones_trace(_zones_trace), counters(counters), dpp(dpp) {}
+      copy_if_newer(_if_newer), req(NULL),
+      zones_trace(_zones_trace), counters(counters) {}
 
 
   ~RGWFetchRemoteObjCR() override {
@@ -1050,9 +946,9 @@ public:
 
   int send_request() override {
     req = new RGWAsyncFetchRemoteObj(this, stack->create_completion_notifier(), store,
-				     source_zone, user_id, src_bucket, dest_placement_rule, dest_bucket_info,
-                                     key, dest_key, versioned_epoch, copy_if_newer, filter,
-                                     zones_trace, counters, dpp);
+				     source_zone, bucket_info, dest_placement_rule,
+                                     key, dest_key, versioned_epoch, copy_if_newer,
+                                     zones_trace, counters);
     async_rados->queue(req);
     return 0;
   }
@@ -1063,10 +959,11 @@ public:
 };
 
 class RGWAsyncStatRemoteObj : public RGWAsyncRadosRequest {
-  rgw::sal::RGWRadosStore *store;
-  rgw_zone_id source_zone;
+  RGWRados *store;
+  string source_zone;
 
-  rgw_bucket src_bucket;
+  RGWBucketInfo bucket_info;
+
   rgw_obj_key key;
 
   ceph::real_time *pmtime;
@@ -1078,9 +975,9 @@ class RGWAsyncStatRemoteObj : public RGWAsyncRadosRequest {
 protected:
   int _send_request() override;
 public:
-  RGWAsyncStatRemoteObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, rgw::sal::RGWRadosStore *_store,
-                         const rgw_zone_id& _source_zone,
-                         rgw_bucket& _src_bucket,
+  RGWAsyncStatRemoteObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, RGWRados *_store,
+                         const string& _source_zone,
+                         RGWBucketInfo& _bucket_info,
                          const rgw_obj_key& _key,
                          ceph::real_time *_pmtime,
                          uint64_t *_psize,
@@ -1088,7 +985,7 @@ public:
                          map<string, bufferlist> *_pattrs,
                          map<string, string> *_pheaders) : RGWAsyncRadosRequest(caller, cn), store(_store),
                                                       source_zone(_source_zone),
-                                                      src_bucket(_src_bucket),
+                                                      bucket_info(_bucket_info),
                                                       key(_key),
                                                       pmtime(_pmtime),
                                                       psize(_psize),
@@ -1100,10 +997,11 @@ public:
 class RGWStatRemoteObjCR : public RGWSimpleCoroutine {
   CephContext *cct;
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
-  rgw_zone_id source_zone;
+  RGWRados *store;
+  string source_zone;
 
-  rgw_bucket src_bucket;
+  RGWBucketInfo bucket_info;
+
   rgw_obj_key key;
 
   ceph::real_time *pmtime;
@@ -1115,9 +1013,9 @@ class RGWStatRemoteObjCR : public RGWSimpleCoroutine {
   RGWAsyncStatRemoteObj *req;
 
 public:
-  RGWStatRemoteObjCR(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
-                      const rgw_zone_id& _source_zone,
-                      rgw_bucket& _src_bucket,
+  RGWStatRemoteObjCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
+                      const string& _source_zone,
+                      RGWBucketInfo& _bucket_info,
                       const rgw_obj_key& _key,
                       ceph::real_time *_pmtime,
                       uint64_t *_psize,
@@ -1126,7 +1024,7 @@ public:
                       map<string, string> *_pheaders) : RGWSimpleCoroutine(_store->ctx()), cct(_store->ctx()),
                                        async_rados(_async_rados), store(_store),
                                        source_zone(_source_zone),
-                                       src_bucket(_src_bucket),
+                                       bucket_info(_bucket_info),
                                        key(_key),
                                        pmtime(_pmtime),
                                        psize(_psize),
@@ -1149,7 +1047,7 @@ public:
 
   int send_request() override {
     req = new RGWAsyncStatRemoteObj(this, stack->create_completion_notifier(), store, source_zone,
-                                    src_bucket, key, pmtime, psize, petag, pattrs, pheaders);
+                                    bucket_info, key, pmtime, psize, petag, pattrs, pheaders);
     async_rados->queue(req);
     return 0;
   }
@@ -1160,8 +1058,8 @@ public:
 };
 
 class RGWAsyncRemoveObj : public RGWAsyncRadosRequest {
-  rgw::sal::RGWRadosStore *store;
-  rgw_zone_id source_zone;
+  RGWRados *store;
+  string source_zone;
 
   RGWBucketInfo bucket_info;
 
@@ -1179,8 +1077,8 @@ class RGWAsyncRemoveObj : public RGWAsyncRadosRequest {
 protected:
   int _send_request() override;
 public:
-  RGWAsyncRemoveObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, rgw::sal::RGWRadosStore *_store,
-                         const rgw_zone_id& _source_zone,
+  RGWAsyncRemoveObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, RGWRados *_store,
+                         const string& _source_zone,
                          RGWBucketInfo& _bucket_info,
                          const rgw_obj_key& _key,
                          const string& _owner,
@@ -1213,8 +1111,8 @@ public:
 class RGWRemoveObjCR : public RGWSimpleCoroutine {
   CephContext *cct;
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
-  rgw_zone_id source_zone;
+  RGWRados *store;
+  string source_zone;
 
   RGWBucketInfo bucket_info;
 
@@ -1233,8 +1131,8 @@ class RGWRemoveObjCR : public RGWSimpleCoroutine {
   rgw_zone_set *zones_trace;
 
 public:
-  RGWRemoveObjCR(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
-                      const rgw_zone_id& _source_zone,
+  RGWRemoveObjCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
+                      const string& _source_zone,
                       RGWBucketInfo& _bucket_info,
                       const rgw_obj_key& _key,
                       bool _versioned,
@@ -1290,7 +1188,7 @@ public:
 
 class RGWContinuousLeaseCR : public RGWCoroutine {
   RGWAsyncRadosProcessor *async_rados;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
 
   const rgw_raw_obj obj;
 
@@ -1299,7 +1197,7 @@ class RGWContinuousLeaseCR : public RGWCoroutine {
 
   int interval;
 
-  ceph::mutex lock = ceph::make_mutex("RGWContinuousLeaseCR");
+  Mutex lock;
   std::atomic<bool> going_down = { false };
   bool locked{false};
 
@@ -1308,24 +1206,24 @@ class RGWContinuousLeaseCR : public RGWCoroutine {
   bool aborted{false};
 
 public:
-  RGWContinuousLeaseCR(RGWAsyncRadosProcessor *_async_rados, rgw::sal::RGWRadosStore *_store,
+  RGWContinuousLeaseCR(RGWAsyncRadosProcessor *_async_rados, RGWRados *_store,
                        const rgw_raw_obj& _obj,
                        const string& _lock_name, int _interval, RGWCoroutine *_caller)
     : RGWCoroutine(_store->ctx()), async_rados(_async_rados), store(_store),
     obj(_obj), lock_name(_lock_name),
     cookie(RGWSimpleRadosLockCR::gen_random_cookie(cct)),
-    interval(_interval), caller(_caller)
+    interval(_interval), lock("RGWContinuousLeaseCR"), caller(_caller)
   {}
 
   int operate() override;
 
   bool is_locked() {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     return locked;
   }
 
   void set_locked(bool status) {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     locked = status;
   }
 
@@ -1340,7 +1238,7 @@ public:
 };
 
 class RGWRadosTimelogAddCR : public RGWSimpleCoroutine {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   list<cls_log_entry> entries;
 
   string oid;
@@ -1348,7 +1246,7 @@ class RGWRadosTimelogAddCR : public RGWSimpleCoroutine {
   boost::intrusive_ptr<RGWAioCompletionNotifier> cn;
 
 public:
-  RGWRadosTimelogAddCR(rgw::sal::RGWRadosStore *_store, const string& _oid,
+  RGWRadosTimelogAddCR(RGWRados *_store, const string& _oid,
 		        const cls_log_entry& entry);
 
   int send_request() override;
@@ -1356,7 +1254,7 @@ public:
 };
 
 class RGWRadosTimelogTrimCR : public RGWSimpleCoroutine {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   boost::intrusive_ptr<RGWAioCompletionNotifier> cn;
  protected:
   std::string oid;
@@ -1366,7 +1264,7 @@ class RGWRadosTimelogTrimCR : public RGWSimpleCoroutine {
   std::string to_marker;
 
  public:
-  RGWRadosTimelogTrimCR(rgw::sal::RGWRadosStore *store, const std::string& oid,
+  RGWRadosTimelogTrimCR(RGWRados *store, const std::string& oid,
                         const real_time& start_time, const real_time& end_time,
                         const std::string& from_marker,
                         const std::string& to_marker);
@@ -1383,13 +1281,13 @@ class RGWSyncLogTrimCR : public RGWRadosTimelogTrimCR {
   // a marker that compares greater than any timestamp-based index
   static constexpr const char* max_marker = "99999999";
 
-  RGWSyncLogTrimCR(rgw::sal::RGWRadosStore *store, const std::string& oid,
+  RGWSyncLogTrimCR(RGWRados *store, const std::string& oid,
                    const std::string& to_marker, std::string *last_trim_marker);
   int request_complete() override;
 };
 
 class RGWAsyncStatObj : public RGWAsyncRadosRequest {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   RGWBucketInfo bucket_info;
   rgw_obj obj;
   uint64_t *psize;
@@ -1399,7 +1297,7 @@ class RGWAsyncStatObj : public RGWAsyncRadosRequest {
 protected:
   int _send_request() override;
 public:
-  RGWAsyncStatObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, rgw::sal::RGWRadosStore *store,
+  RGWAsyncStatObj(RGWCoroutine *caller, RGWAioCompletionNotifier *cn, RGWRados *store,
                   const RGWBucketInfo& _bucket_info, const rgw_obj& obj, uint64_t *psize = nullptr,
                   real_time *pmtime = nullptr, uint64_t *pepoch = nullptr,
                   RGWObjVersionTracker *objv_tracker = nullptr)
@@ -1408,7 +1306,7 @@ public:
 };
 
 class RGWStatObjCR : public RGWSimpleCoroutine {
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   RGWAsyncRadosProcessor *async_rados;
   RGWBucketInfo bucket_info;
   rgw_obj obj;
@@ -1418,7 +1316,7 @@ class RGWStatObjCR : public RGWSimpleCoroutine {
   RGWObjVersionTracker *objv_tracker;
   RGWAsyncStatObj *req = nullptr;
  public:
-  RGWStatObjCR(RGWAsyncRadosProcessor *async_rados, rgw::sal::RGWRadosStore *store,
+  RGWStatObjCR(RGWAsyncRadosProcessor *async_rados, RGWRados *store,
 	  const RGWBucketInfo& _bucket_info, const rgw_obj& obj, uint64_t *psize = nullptr,
 	  real_time* pmtime = nullptr, uint64_t *pepoch = nullptr,
 	  RGWObjVersionTracker *objv_tracker = nullptr);
@@ -1433,7 +1331,7 @@ class RGWStatObjCR : public RGWSimpleCoroutine {
 
 /// coroutine wrapper for IoCtx::aio_notify()
 class RGWRadosNotifyCR : public RGWSimpleCoroutine {
-  rgw::sal::RGWRadosStore *const store;
+  RGWRados *const store;
   const rgw_raw_obj obj;
   bufferlist request;
   const uint64_t timeout_ms;
@@ -1442,7 +1340,7 @@ class RGWRadosNotifyCR : public RGWSimpleCoroutine {
   boost::intrusive_ptr<RGWAioCompletionNotifier> cn;
 
 public:
-  RGWRadosNotifyCR(rgw::sal::RGWRadosStore *store, const rgw_raw_obj& obj,
+  RGWRadosNotifyCR(RGWRados *store, const rgw_raw_obj& obj,
                    bufferlist& request, uint64_t timeout_ms,
                    bufferlist *response);
 

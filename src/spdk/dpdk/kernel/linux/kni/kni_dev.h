@@ -24,13 +24,10 @@
 #include <linux/spinlock.h>
 #include <linux/list.h>
 
-#include <rte_kni_common.h>
+#include <exec-env/rte_kni_common.h>
 #define KNI_KTHREAD_RESCHEDULE_INTERVAL 5 /* us */
 
 #define MBUF_BURST_SZ 32
-
-/* Default carrier state for created KNI network interfaces */
-extern uint32_t dflt_carrier;
 
 /**
  * A structure describing the private information for a kni device.

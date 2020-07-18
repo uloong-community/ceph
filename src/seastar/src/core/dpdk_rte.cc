@@ -37,19 +37,12 @@ void eal::init(cpuset cpus, boost::program_options::variables_map opts)
     }
 
     std::stringstream mask;
-    cpuset nibble = 0xF;
-    while (cpus.any()) {
-        mask << std::hex << (cpus & nibble).to_ulong();
-        cpus >>= 4;
-    }
-
-    std::string mask_str = mask.str();
-    std::reverse(mask_str.begin(), mask_str.end());
+    mask << std::hex << cpus.to_ulong();
 
     // TODO: Inherit these from the app parameters - "opts"
     std::vector<std::vector<char>> args {
         string2vector(opts["argv0"].as<std::string>()),
-        string2vector("-c"), string2vector(mask_str),
+        string2vector("-c"), string2vector(mask.str()),
         string2vector("-n"), string2vector("1")
     };
 

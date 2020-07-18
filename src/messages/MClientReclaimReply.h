@@ -18,7 +18,7 @@
 
 #include "msg/Message.h"
 
-class MClientReclaimReply: public SafeMessage {
+class MClientReclaimReply: public MessageInstance<MClientReclaimReply> {
 public:
   static constexpr int HEAD_VERSION = 1;
   static constexpr int COMPAT_VERSION = 1;
@@ -51,11 +51,11 @@ public:
   }
 
 protected:
+  friend factory;
   MClientReclaimReply() :
-    MClientReclaimReply{0, 0}
-  {}
+    MessageInstance(CEPH_MSG_CLIENT_RECLAIM_REPLY, HEAD_VERSION, COMPAT_VERSION) {}
   MClientReclaimReply(int r, epoch_t e=0) :
-    SafeMessage{CEPH_MSG_CLIENT_RECLAIM_REPLY, HEAD_VERSION, COMPAT_VERSION},
+    MessageInstance(CEPH_MSG_CLIENT_RECLAIM_REPLY, HEAD_VERSION, COMPAT_VERSION),
     result(r), epoch(e) {}
 
 private:
@@ -64,9 +64,6 @@ private:
   int32_t result;
   epoch_t epoch;
   entity_addrvec_t addrs;
-
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

@@ -41,9 +41,6 @@
 #include "spdk/log.h"
 #include "spdk/string.h"
 #include "spdk/queue.h"
-#include "spdk/util.h"
-
-#include "spdk_internal/thread.h"
 
 #include "config-host.h"
 #include "fio.h"
@@ -54,6 +51,21 @@ struct spdk_fio_options {
 	char *conf;
 	unsigned mem_mb;
 	bool mem_single_seg;
+};
+
+/* Used to pass messages between fio threads */
+struct spdk_fio_msg {
+	spdk_thread_fn	cb_fn;
+	void		*cb_arg;
+};
+
+/* A polling function */
+struct spdk_fio_poller {
+	spdk_poller_fn		cb_fn;
+	void			*cb_arg;
+	uint64_t		period_microseconds;
+
+	TAILQ_ENTRY(spdk_fio_poller)	link;
 };
 
 struct spdk_fio_request {
@@ -72,23 +84,85 @@ struct spdk_fio_target {
 struct spdk_fio_thread {
 	struct thread_data		*td; /* fio thread context */
 	struct spdk_thread		*thread; /* spdk thread context */
+	struct spdk_ring		*ring; /* ring for passing messages to this thread */
+	TAILQ_HEAD(, spdk_fio_poller)	pollers; /* List of registered pollers on this thread */
 
 	TAILQ_HEAD(, spdk_fio_target)	targets;
-	bool				failed; /* true if the thread failed to initialize */
 
-	struct io_u		**iocq;		/* io completion queue */
-	unsigned int		iocq_count;	/* number of iocq entries filled by last getevents */
-	unsigned int		iocq_size;	/* number of iocq entries allocated */
+	struct io_u		**iocq;		// io completion queue
+	unsigned int		iocq_count;	// number of iocq entries filled by last getevents
+	unsigned int		iocq_size;	// number of iocq entries allocated
 };
 
+static struct spdk_fio_thread *g_init_thread = NULL;
+static pthread_t g_init_thread_id = 0;
 static bool g_spdk_env_initialized = false;
 
 static int spdk_fio_init(struct thread_data *td);
 static void spdk_fio_cleanup(struct thread_data *td);
 static size_t spdk_fio_poll_thread(struct spdk_fio_thread *fio_thread);
 
-/* Default polling timeout (ns) */
-#define SPDK_FIO_POLLING_TIMEOUT 1000000000ULL
+static void
+spdk_fio_send_msg(spdk_thread_fn fn, void *ctx, void *thread_ctx)
+{
+	struct spdk_fio_thread *thread = thread_ctx;
+	struct spdk_fio_msg *msg;
+	size_t count;
+
+	msg = calloc(1, sizeof(*msg));
+	assert(msg != NULL);
+
+	msg->cb_fn = fn;
+	msg->cb_arg = ctx;
+
+	count = spdk_ring_enqueue(thread->ring, (void **)&msg, 1);
+	if (count != 1) {
+		SPDK_ERRLOG("Unable to send message to thread %p. rc: %lu\n", thread, count);
+	}
+}
+
+static void
+spdk_fio_bdev_init_done(void *cb_arg, int rc)
+{
+	*(bool *)cb_arg = true;
+}
+
+static struct spdk_poller *
+spdk_fio_start_poller(void *thread_ctx,
+		      spdk_poller_fn fn,
+		      void *arg,
+		      uint64_t period_microseconds)
+{
+	struct spdk_fio_thread *fio_thread = thread_ctx;
+	struct spdk_fio_poller *fio_poller;
+
+	fio_poller = calloc(1, sizeof(*fio_poller));
+	if (!fio_poller) {
+		SPDK_ERRLOG("Unable to allocate poller\n");
+		return NULL;
+	}
+
+	fio_poller->cb_fn = fn;
+	fio_poller->cb_arg = arg;
+	fio_poller->period_microseconds = period_microseconds;
+
+	TAILQ_INSERT_TAIL(&fio_thread->pollers, fio_poller, link);
+
+	return (struct spdk_poller *)fio_poller;
+}
+
+static void
+spdk_fio_stop_poller(struct spdk_poller *poller, void *thread_ctx)
+{
+	struct spdk_fio_poller *fio_poller;
+	struct spdk_fio_thread *fio_thread = thread_ctx;
+
+	fio_poller = (struct spdk_fio_poller *)poller;
+
+	TAILQ_REMOVE(&fio_thread->pollers, fio_poller, link);
+
+	free(fio_poller);
+}
 
 static int
 spdk_fio_init_thread(struct thread_data *td)
@@ -104,13 +178,26 @@ spdk_fio_init_thread(struct thread_data *td)
 	fio_thread->td = td;
 	td->io_ops_data = fio_thread;
 
-	fio_thread->thread = spdk_thread_create("fio_thread", NULL);
+	fio_thread->ring = spdk_ring_create(SPDK_RING_TYPE_MP_SC, 4096, SPDK_ENV_SOCKET_ID_ANY);
+	if (!fio_thread->ring) {
+		SPDK_ERRLOG("failed to allocate ring\n");
+		free(fio_thread);
+		return -1;
+	}
+
+	fio_thread->thread = spdk_allocate_thread(spdk_fio_send_msg,
+			     spdk_fio_start_poller,
+			     spdk_fio_stop_poller,
+			     fio_thread,
+			     "fio_thread");
 	if (!fio_thread->thread) {
+		spdk_ring_free(fio_thread->ring);
 		free(fio_thread);
 		SPDK_ERRLOG("failed to allocate thread\n");
 		return -1;
 	}
-	spdk_set_thread(fio_thread->thread);
+
+	TAILQ_INIT(&fio_thread->pollers);
 
 	fio_thread->iocq_size = td->o.iodepth;
 	fio_thread->iocq = calloc(fio_thread->iocq_size, sizeof(struct io_u *));
@@ -121,149 +208,70 @@ spdk_fio_init_thread(struct thread_data *td)
 	return 0;
 }
 
-static void
-spdk_fio_bdev_close_targets(void *arg)
-{
-	struct spdk_fio_thread *fio_thread = arg;
-	struct spdk_fio_target *target, *tmp;
-
-	TAILQ_FOREACH_SAFE(target, &fio_thread->targets, link, tmp) {
-		TAILQ_REMOVE(&fio_thread->targets, target, link);
-		spdk_put_io_channel(target->ch);
-		spdk_bdev_close(target->desc);
-		free(target);
-	}
-}
-
-static void
-spdk_fio_cleanup_thread(struct spdk_fio_thread *fio_thread)
-{
-	spdk_thread_send_msg(fio_thread->thread, spdk_fio_bdev_close_targets, fio_thread);
-
-	while (!spdk_thread_is_idle(fio_thread->thread)) {
-		spdk_fio_poll_thread(fio_thread);
-	}
-
-	spdk_set_thread(fio_thread->thread);
-
-	spdk_thread_exit(fio_thread->thread);
-	spdk_thread_destroy(fio_thread->thread);
-	free(fio_thread->iocq);
-	free(fio_thread);
-}
-
-static void
-spdk_fio_calc_timeout(struct spdk_fio_thread *fio_thread, struct timespec *ts)
-{
-	uint64_t timeout, now;
-
-	if (spdk_thread_has_active_pollers(fio_thread->thread)) {
-		return;
-	}
-
-	timeout = spdk_thread_next_poller_expiration(fio_thread->thread);
-	now = spdk_get_ticks();
-
-	if (timeout == 0) {
-		timeout = now + (SPDK_FIO_POLLING_TIMEOUT * spdk_get_ticks_hz()) / SPDK_SEC_TO_NSEC;
-	}
-
-	if (timeout > now) {
-		timeout = ((timeout - now) * SPDK_SEC_TO_NSEC) / spdk_get_ticks_hz() +
-			  ts->tv_sec * SPDK_SEC_TO_NSEC + ts->tv_nsec;
-
-		ts->tv_sec  = timeout / SPDK_SEC_TO_NSEC;
-		ts->tv_nsec = timeout % SPDK_SEC_TO_NSEC;
-	}
-}
-
-static pthread_t g_init_thread_id = 0;
-static pthread_mutex_t g_init_mtx = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_init_cond;
-static bool g_poll_loop = true;
-
-static void
-spdk_fio_bdev_init_done(void *cb_arg, int rc)
-{
-	*(bool *)cb_arg = true;
-}
-
-static void
-spdk_fio_bdev_init_start(void *arg)
-{
-	bool *done = arg;
-
-	/* Initialize the copy engine */
-	spdk_copy_engine_initialize();
-
-	/* Initialize the bdev layer */
-	spdk_bdev_initialize(spdk_fio_bdev_init_done, done);
-}
-
-static void
-spdk_fio_bdev_fini_done(void *cb_arg)
-{
-	*(bool *)cb_arg = true;
-}
-
-static void
-spdk_fio_copy_fini_start(void *arg)
-{
-	bool *done = arg;
-
-	spdk_copy_engine_finish(spdk_fio_bdev_fini_done, done);
-}
-
-static void
-spdk_fio_bdev_fini_start(void *arg)
-{
-	bool *done = arg;
-
-	spdk_bdev_finish(spdk_fio_copy_fini_start, done);
-}
-
 static void *
 spdk_init_thread_poll(void *arg)
 {
-	struct spdk_fio_options		*eo = arg;
+	struct spdk_fio_thread *thread = arg;
+	int oldstate;
+	int rc;
+
+	/* Loop until the thread is cancelled */
+	while (true) {
+		rc = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &oldstate);
+		if (rc != 0) {
+			SPDK_ERRLOG("Unable to set cancel state disabled on g_init_thread (%d): %s\n",
+				    rc, spdk_strerror(rc));
+		}
+
+		spdk_fio_poll_thread(thread);
+
+		rc = pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &oldstate);
+		if (rc != 0) {
+			SPDK_ERRLOG("Unable to set cancel state enabled on g_init_thread (%d): %s\n",
+				    rc, spdk_strerror(rc));
+		}
+
+		/* This is a pthread cancellation point and cannot be removed. */
+		sleep(1);
+	}
+
+	return NULL;
+}
+
+static int
+spdk_fio_init_env(struct thread_data *td)
+{
 	struct spdk_fio_thread		*fio_thread;
+	struct spdk_fio_options		*eo;
+	bool				done = false;
+	int				rc;
 	struct spdk_conf		*config;
 	struct spdk_env_opts		opts;
-	bool				done;
-	int				rc;
-	struct timespec			ts;
-	struct thread_data		td = {};
-
-	/* Create a dummy thread data for use on the initialization thread. */
-	td.o.iodepth = 32;
-	td.eo = eo;
+	size_t				count;
 
 	/* Parse the SPDK configuration file */
-	eo = arg;
+	eo = td->eo;
 	if (!eo->conf || !strlen(eo->conf)) {
 		SPDK_ERRLOG("No configuration file provided\n");
-		rc = EINVAL;
-		goto err_exit;
+		return -1;
 	}
 
 	config = spdk_conf_allocate();
 	if (!config) {
 		SPDK_ERRLOG("Unable to allocate configuration file\n");
-		rc = ENOMEM;
-		goto err_exit;
+		return -1;
 	}
 
 	rc = spdk_conf_read(config, eo->conf);
 	if (rc != 0) {
 		SPDK_ERRLOG("Invalid configuration file format\n");
 		spdk_conf_free(config);
-		goto err_exit;
+		return -1;
 	}
 	if (spdk_conf_first_section(config) == NULL) {
 		SPDK_ERRLOG("Invalid configuration file format\n");
 		spdk_conf_free(config);
-		rc = EINVAL;
-		goto err_exit;
+		return -1;
 	}
 	spdk_conf_set_as_default(config);
 
@@ -279,26 +287,26 @@ spdk_init_thread_poll(void *arg)
 	if (spdk_env_init(&opts) < 0) {
 		SPDK_ERRLOG("Unable to initialize SPDK env\n");
 		spdk_conf_free(config);
-		rc = EINVAL;
-		goto err_exit;
+		return -1;
 	}
 	spdk_unaffinitize_thread();
 
-	spdk_thread_lib_init(NULL, 0);
-
 	/* Create an SPDK thread temporarily */
-	rc = spdk_fio_init_thread(&td);
+	rc = spdk_fio_init_thread(td);
 	if (rc < 0) {
 		SPDK_ERRLOG("Failed to create initialization thread\n");
-		goto err_exit;
+		return -1;
 	}
 
-	fio_thread = td.io_ops_data;
+	g_init_thread = fio_thread = td->io_ops_data;
+
+	/* Initialize the copy engine */
+	spdk_copy_engine_initialize();
 
 	/* Initialize the bdev layer */
-	done = false;
-	spdk_thread_send_msg(fio_thread->thread, spdk_fio_bdev_init_start, &done);
+	spdk_bdev_initialize(spdk_fio_bdev_init_done, &done);
 
+	/* First, poll until initialization is done. */
 	do {
 		spdk_fio_poll_thread(fio_thread);
 	} while (!done);
@@ -307,80 +315,21 @@ spdk_init_thread_poll(void *arg)
 	 * Continue polling until there are no more events.
 	 * This handles any final events posted by pollers.
 	 */
-	while (spdk_fio_poll_thread(fio_thread) > 0) {};
-
-	/* Set condition variable */
-	pthread_mutex_lock(&g_init_mtx);
-	pthread_cond_signal(&g_init_cond);
-
-	while (g_poll_loop) {
-		spdk_fio_poll_thread(fio_thread);
-
-		clock_gettime(CLOCK_MONOTONIC, &ts);
-		spdk_fio_calc_timeout(fio_thread, &ts);
-
-		rc = pthread_cond_timedwait(&g_init_cond, &g_init_mtx, &ts);
-		if (rc != ETIMEDOUT) {
-			break;
-		}
-	}
-
-	pthread_mutex_unlock(&g_init_mtx);
-
-	/* Finalize the bdev layer */
-	done = false;
-	spdk_thread_send_msg(fio_thread->thread, spdk_fio_bdev_fini_start, &done);
-
 	do {
-		spdk_fio_poll_thread(fio_thread);
-	} while (!done && !spdk_thread_is_idle(fio_thread->thread));
-
-	spdk_fio_cleanup_thread(fio_thread);
-
-	pthread_exit(NULL);
-
-err_exit:
-	exit(rc);
-	return NULL;
-}
-
-static int
-spdk_fio_init_env(struct thread_data *td)
-{
-	pthread_condattr_t attr;
-	int rc = -1;
-
-	if (pthread_condattr_init(&attr)) {
-		SPDK_ERRLOG("Unable to initialize condition variable\n");
-		return -1;
-	}
-
-	if (pthread_condattr_setclock(&attr, CLOCK_MONOTONIC)) {
-		SPDK_ERRLOG("Unable to initialize condition variable\n");
-		goto out;
-	}
-
-	if (pthread_cond_init(&g_init_cond, &attr)) {
-		SPDK_ERRLOG("Unable to initialize condition variable\n");
-		goto out;
-	}
+		count = spdk_fio_poll_thread(fio_thread);
+	} while (count > 0);
 
 	/*
-	 * Spawn a thread to handle initialization operations and to poll things
-	 * like the admin queues periodically.
+	 * Spawn a thread to continue polling this thread
+	 * occasionally.
 	 */
-	rc = pthread_create(&g_init_thread_id, NULL, &spdk_init_thread_poll, td->eo);
+
+	rc = pthread_create(&g_init_thread_id, NULL, &spdk_init_thread_poll, fio_thread);
 	if (rc != 0) {
 		SPDK_ERRLOG("Unable to spawn thread to poll admin queue. It won't be polled.\n");
 	}
 
-	/* Wait for background thread to advance past the initialization */
-	pthread_mutex_lock(&g_init_mtx);
-	pthread_cond_wait(&g_init_cond, &g_init_mtx);
-	pthread_mutex_unlock(&g_init_mtx);
-out:
-	pthread_condattr_destroy(&attr);
-	return rc;
+	return 0;
 }
 
 /* Called for each thread to fill in the 'real_file_size' member for
@@ -427,14 +376,18 @@ spdk_fio_setup(struct thread_data *td)
 	return 0;
 }
 
-static void
-spdk_fio_bdev_open(void *arg)
+/* Called for each thread, on that thread, shortly after the thread
+ * starts.
+ */
+static int
+spdk_fio_init(struct thread_data *td)
 {
-	struct thread_data *td = arg;
 	struct spdk_fio_thread *fio_thread;
 	unsigned int i;
 	struct fio_file *f;
 	int rc;
+
+	spdk_fio_init_thread(td);
 
 	fio_thread = td->io_ops_data;
 
@@ -444,24 +397,21 @@ spdk_fio_bdev_open(void *arg)
 		target = calloc(1, sizeof(*target));
 		if (!target) {
 			SPDK_ERRLOG("Unable to allocate memory for I/O target.\n");
-			fio_thread->failed = true;
-			return;
+			return -1;
 		}
 
 		target->bdev = spdk_bdev_get_by_name(f->file_name);
 		if (!target->bdev) {
 			SPDK_ERRLOG("Unable to find bdev with name %s\n", f->file_name);
 			free(target);
-			fio_thread->failed = true;
-			return;
+			return -1;
 		}
 
 		rc = spdk_bdev_open(target->bdev, true, NULL, NULL, &target->desc);
 		if (rc) {
 			SPDK_ERRLOG("Unable to open bdev %s\n", f->file_name);
 			free(target);
-			fio_thread->failed = true;
-			return;
+			return -1;
 		}
 
 		target->ch = spdk_bdev_get_io_channel(target->desc);
@@ -469,38 +419,35 @@ spdk_fio_bdev_open(void *arg)
 			SPDK_ERRLOG("Unable to get I/O channel for bdev.\n");
 			spdk_bdev_close(target->desc);
 			free(target);
-			fio_thread->failed = true;
-			return;
+			return -1;
 		}
 
 		f->engine_data = target;
 
 		TAILQ_INSERT_TAIL(&fio_thread->targets, target, link);
 	}
+
+	return 0;
 }
 
-/* Called for each thread, on that thread, shortly after the thread
- * starts.
- */
-static int
-spdk_fio_init(struct thread_data *td)
+static void
+spdk_fio_cleanup_thread(struct spdk_fio_thread *fio_thread)
 {
-	struct spdk_fio_thread *fio_thread;
+	struct spdk_fio_target *target, *tmp;
 
-	spdk_fio_init_thread(td);
-
-	fio_thread = td->io_ops_data;
-	fio_thread->failed = false;
-
-	spdk_thread_send_msg(fio_thread->thread, spdk_fio_bdev_open, td);
+	TAILQ_FOREACH_SAFE(target, &fio_thread->targets, link, tmp) {
+		TAILQ_REMOVE(&fio_thread->targets, target, link);
+		spdk_put_io_channel(target->ch);
+		spdk_bdev_close(target->desc);
+		free(target);
+	}
 
 	while (spdk_fio_poll_thread(fio_thread) > 0) {}
 
-	if (fio_thread->failed) {
-		return -1;
-	}
-
-	return 0;
+	spdk_free_thread();
+	spdk_ring_free(fio_thread->ring);
+	free(fio_thread->iocq);
+	free(fio_thread);
 }
 
 static void
@@ -650,7 +597,23 @@ spdk_fio_event(struct thread_data *td, int event)
 static size_t
 spdk_fio_poll_thread(struct spdk_fio_thread *fio_thread)
 {
-	return spdk_thread_poll(fio_thread->thread, 0, 0);
+	struct spdk_fio_msg *msg;
+	struct spdk_fio_poller *p, *tmp;
+	size_t count;
+
+	/* Process new events */
+	count = spdk_ring_dequeue(fio_thread->ring, (void **)&msg, 1);
+	if (count > 0) {
+		msg->cb_fn(msg->cb_arg);
+		free(msg);
+	}
+
+	/* Call all pollers */
+	TAILQ_FOREACH_SAFE(p, &fio_thread->pollers, link, tmp) {
+		p->cb_fn(p->cb_arg);
+	}
+
+	return count;
 }
 
 static int
@@ -662,7 +625,7 @@ spdk_fio_getevents(struct thread_data *td, unsigned int min,
 	uint64_t timeout = 0;
 
 	if (t) {
-		timeout = t->tv_sec * SPDK_SEC_TO_NSEC + t->tv_nsec;
+		timeout = t->tv_sec * 1000000000L + t->tv_nsec;
 		clock_gettime(CLOCK_MONOTONIC_RAW, &t0);
 	}
 
@@ -677,7 +640,7 @@ spdk_fio_getevents(struct thread_data *td, unsigned int min,
 
 		if (t) {
 			clock_gettime(CLOCK_MONOTONIC_RAW, &t1);
-			uint64_t elapse = ((t1.tv_sec - t0.tv_sec) * SPDK_SEC_TO_NSEC)
+			uint64_t elapse = ((t1.tv_sec - t0.tv_sec) * 1000000000L)
 					  + t1.tv_nsec - t0.tv_nsec;
 			if (elapse > timeout) {
 				break;
@@ -735,20 +698,20 @@ struct ioengine_ops ioengine = {
 	.flags			= FIO_RAWIO | FIO_NOEXTEND | FIO_NODISKUTIL | FIO_MEMALIGN,
 	.setup			= spdk_fio_setup,
 	.init			= spdk_fio_init,
-	/* .prep		= unused, */
+	//.prep			= unused,
 	.queue			= spdk_fio_queue,
-	/* .commit		= unused, */
+	//.commit		= unused,
 	.getevents		= spdk_fio_getevents,
 	.event			= spdk_fio_event,
-	/* .errdetails		= unused, */
-	/* .cancel		= unused, */
+	//.errdetails		= unused,
+	//.cancel		= unused,
 	.cleanup		= spdk_fio_cleanup,
 	.open_file		= spdk_fio_open,
 	.close_file		= spdk_fio_close,
 	.invalidate		= spdk_fio_invalidate,
-	/* .unlink_file		= unused, */
-	/* .get_file_size	= unused, */
-	/* .terminate		= unused, */
+	//.unlink_file		= unused,
+	//.get_file_size	= unused,
+	//.terminate		= unused,
 	.iomem_alloc		= spdk_fio_iomem_alloc,
 	.iomem_free		= spdk_fio_iomem_free,
 	.io_u_init		= spdk_fio_io_u_init,
@@ -763,15 +726,47 @@ static void fio_init spdk_fio_register(void)
 }
 
 static void
+spdk_fio_module_finish_done(void *cb_arg)
+{
+	*(bool *)cb_arg = true;
+}
+
+static void
 spdk_fio_finish_env(void)
 {
-	pthread_mutex_lock(&g_init_mtx);
-	g_poll_loop = false;
-	pthread_cond_signal(&g_init_cond);
-	pthread_mutex_unlock(&g_init_mtx);
-	pthread_join(g_init_thread_id, NULL);
+	struct spdk_fio_thread		*fio_thread;
+	bool				done = false;
+	size_t				count;
 
-	spdk_thread_lib_fini();
+	/* the same thread that called spdk_fio_init_env */
+	fio_thread = g_init_thread;
+
+	if (pthread_cancel(g_init_thread_id) == 0) {
+		pthread_join(g_init_thread_id, NULL);
+	}
+
+	spdk_bdev_finish(spdk_fio_module_finish_done, &done);
+
+	do {
+		spdk_fio_poll_thread(fio_thread);
+	} while (!done);
+
+	do {
+		count = spdk_fio_poll_thread(fio_thread);
+	} while (count > 0);
+
+	done = false;
+	spdk_copy_engine_finish(spdk_fio_module_finish_done, &done);
+
+	do {
+		spdk_fio_poll_thread(fio_thread);
+	} while (!done);
+
+	do {
+		count = spdk_fio_poll_thread(fio_thread);
+	} while (count > 0);
+
+	spdk_fio_cleanup_thread(fio_thread);
 }
 
 static void fio_exit spdk_fio_unregister(void)

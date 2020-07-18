@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 /*
  * create rgw admin user
@@ -19,24 +19,23 @@
 #include <string>
 #include "common/config.h"
 
-#include <boost/intrusive_ptr.hpp>
-#include "rgw_sal.h"
+#include "rgw_rados.h"
 
 namespace rgw {
 
   class RGWLibAdmin
   {
-    rgw::sal::RGWRadosStore *store;
+    RGWRados *store;
     boost::intrusive_ptr<CephContext> cct;
 
   public:
-    rgw::sal::RGWRadosStore* get_store()
+    RGWRados* get_store()
     {
       return store;
     }
 
     int init();
-    int init(std::vector<const char *>& args);
+    int init(vector<const char *>& args);
     int stop();
   };
 }

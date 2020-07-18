@@ -49,7 +49,7 @@ class MonmapMonitor : public PaxosService {
 
   void on_active() override;
   void apply_mon_features(const mon_feature_t& features,
-			  ceph_release_t min_mon_release);
+			  int min_mon_release);
 
   void dump_info(Formatter *f);
 

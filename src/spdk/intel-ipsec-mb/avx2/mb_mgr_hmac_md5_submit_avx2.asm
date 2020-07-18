@@ -30,7 +30,6 @@
 %include "mb_mgr_datastruct.asm"
 %include "memcpy.asm"
 %include "reg_sizes.asm"
-%include "const.inc"
 
 ;%define DO_DBGPRINT
 %include "dbgprint.asm"
@@ -134,8 +133,7 @@ submit_job_hmac_md5_avx2:
         DBGPRINTL64 "SUBMIT job len, num_blks ", len, tmp
         mov	[lane_data + _job_in_lane], job
         mov	dword [lane_data + _outer_done], 0
-
-        VPINSRW_M256 state + _lens_md5, xmm0, xmm1, last_len, p, lane, tmp, scale_x16
+        mov	[state + _lens_md5 + 2*lane], WORD(tmp)
 
         mov	last_len, len
         and	last_len, 63
@@ -182,8 +180,7 @@ end_fast_copy:
         jnz	ge64_bytes
 
 lt64_bytes:
-        VPINSRW_M256 state + _lens_md5, xmm0, xmm1, tmp, len2, lane, extra_blocks, scale_x16
-
+        mov	[state + _lens_md5 + 2*lane], WORD(extra_blocks)
         lea	tmp, [lane_data + _extra_block + start_offset]
         mov	[state + _args_data_ptr_md5 + PTR_SZ*lane], tmp
         mov	dword [lane_data + _extra_blocks], 0
@@ -250,9 +247,7 @@ proc_outer:
         mov	dword [lane_data + _outer_done], 1
         mov	DWORD(size_offset), [lane_data + _size_offset]
         mov	qword [lane_data + _extra_block + size_offset], 0
-
-        VPINSRW_M256 state + _lens_md5, xmm0, xmm1, tmp, job, idx, 1, scale_x16
-
+        mov	word [state + _lens_md5 + 2*idx], 1
         lea	tmp, [lane_data + _outer_block]
         mov	job, [lane_data + _job_in_lane]
         mov	[state + _args_data_ptr_md5 + PTR_SZ*idx], tmp
@@ -274,9 +269,7 @@ proc_outer:
         align	16
 proc_extra_blocks:
         mov	DWORD(start_offset), [lane_data + _start_offset]
-
-        VPINSRW_M256 state + _lens_md5, xmm0, xmm1, tmp, len2, idx, extra_blocks, scale_x16
-
+        mov	[state + _lens_md5 + 2*idx], WORD(extra_blocks)
         lea	tmp, [lane_data + _extra_block + start_offset]
         mov	[state + _args_data_ptr_md5 + PTR_SZ*idx], tmp
         mov	dword [lane_data + _extra_blocks], 0
@@ -323,17 +316,10 @@ end_loop:
         mov	[p + 1*4], DWORD(tmp2)
         mov	[p + 2*4], DWORD(tmp3)
 
-	cmp	DWORD [job_rax + _auth_tag_output_len_in_bytes], 12
-	je 	return
-
-	; copy 16 bytes
-	mov	DWORD(tmp3), [state + _args_digest_md5 + MD5_DIGEST_WORD_SIZE*idx + 3*MD5_DIGEST_ROW_SIZE]
-	mov	[p + 3*4], DWORD(tmp3)
-
+        vzeroupper
 return:
         DBGPRINTL "---------- exit md5 submit -----------"
 
-        vzeroupper
 	mov	rbx, [rsp + _gpr_save + 8*0]
 	mov	rbp, [rsp + _gpr_save + 8*1]
 	mov	r12, [rsp + _gpr_save + 8*2]

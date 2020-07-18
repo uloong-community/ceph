@@ -39,13 +39,13 @@ void SetHeadRequest<I>::send() {
 
 template <typename I>
 void SetHeadRequest<I>::send_set_size() {
-  m_image_ctx->image_lock.lock_shared();
+  m_image_ctx->snap_lock.get_read();
   if (m_image_ctx->size == m_size) {
-    m_image_ctx->image_lock.unlock_shared();
+    m_image_ctx->snap_lock.put_read();
     send_detach_parent();
     return;
   }
-  m_image_ctx->image_lock.unlock_shared();
+  m_image_ctx->snap_lock.put_read();
 
   ldout(m_cct, 20) << dendl;
 
@@ -65,7 +65,7 @@ void SetHeadRequest<I>::send_set_size() {
     return;
   }
 
-  auto ctx = new LambdaContext([this, finish_op_ctx](int r) {
+  auto ctx = new FunctionContext([this, finish_op_ctx](int r) {
       handle_set_size(r);
       finish_op_ctx->complete(0);
     });
@@ -87,8 +87,9 @@ void SetHeadRequest<I>::handle_set_size(int r) {
 
   {
     // adjust in-memory image size now that it's updated on disk
-    std::unique_lock image_locker{m_image_ctx->image_lock};
+    RWLock::WLocker snap_locker(m_image_ctx->snap_lock);
     if (m_image_ctx->size > m_size) {
+      RWLock::WLocker parent_locker(m_image_ctx->parent_lock);
       if (m_image_ctx->parent_md.spec.pool_id != -1 &&
           m_image_ctx->parent_md.overlap > m_size) {
         m_image_ctx->parent_md.overlap = m_size;
@@ -102,15 +103,15 @@ void SetHeadRequest<I>::handle_set_size(int r) {
 
 template <typename I>
 void SetHeadRequest<I>::send_detach_parent() {
-  m_image_ctx->image_lock.lock_shared();
+  m_image_ctx->parent_lock.get_read();
   if (m_image_ctx->parent_md.spec.pool_id == -1 ||
       (m_image_ctx->parent_md.spec == m_parent_spec &&
        m_image_ctx->parent_md.overlap == m_parent_overlap)) {
-    m_image_ctx->image_lock.unlock_shared();
+    m_image_ctx->parent_lock.put_read();
     send_attach_parent();
     return;
   }
-  m_image_ctx->image_lock.unlock_shared();
+  m_image_ctx->parent_lock.put_read();
 
   ldout(m_cct, 20) << dendl;
 
@@ -122,7 +123,7 @@ void SetHeadRequest<I>::send_detach_parent() {
     return;
   }
 
-  auto ctx = new LambdaContext([this, finish_op_ctx](int r) {
+  auto ctx = new FunctionContext([this, finish_op_ctx](int r) {
       handle_detach_parent(r);
       finish_op_ctx->complete(0);
     });
@@ -142,7 +143,7 @@ void SetHeadRequest<I>::handle_detach_parent(int r) {
 
   {
     // adjust in-memory parent now that it's updated on disk
-    std::unique_lock image_locker{m_image_ctx->image_lock};
+    RWLock::WLocker parent_locker(m_image_ctx->parent_lock);
     m_image_ctx->parent_md.spec = {};
     m_image_ctx->parent_md.overlap = 0;
   }
@@ -152,14 +153,14 @@ void SetHeadRequest<I>::handle_detach_parent(int r) {
 
 template <typename I>
 void SetHeadRequest<I>::send_attach_parent() {
-  m_image_ctx->image_lock.lock_shared();
+  m_image_ctx->parent_lock.get_read();
   if (m_image_ctx->parent_md.spec == m_parent_spec &&
       m_image_ctx->parent_md.overlap == m_parent_overlap) {
-    m_image_ctx->image_lock.unlock_shared();
+    m_image_ctx->parent_lock.put_read();
     finish(0);
     return;
   }
-  m_image_ctx->image_lock.unlock_shared();
+  m_image_ctx->parent_lock.put_read();
 
   ldout(m_cct, 20) << dendl;
 
@@ -171,7 +172,7 @@ void SetHeadRequest<I>::send_attach_parent() {
     return;
   }
 
-  auto ctx = new LambdaContext([this, finish_op_ctx](int r) {
+  auto ctx = new FunctionContext([this, finish_op_ctx](int r) {
       handle_attach_parent(r);
       finish_op_ctx->complete(0);
     });
@@ -192,7 +193,7 @@ void SetHeadRequest<I>::handle_attach_parent(int r) {
 
   {
     // adjust in-memory parent now that it's updated on disk
-    std::unique_lock image_locker{m_image_ctx->image_lock};
+    RWLock::WLocker parent_locker(m_image_ctx->parent_lock);
     m_image_ctx->parent_md.spec = m_parent_spec;
     m_image_ctx->parent_md.overlap = m_parent_overlap;
   }
@@ -202,9 +203,9 @@ void SetHeadRequest<I>::handle_attach_parent(int r) {
 
 template <typename I>
 Context *SetHeadRequest<I>::start_lock_op(int* r) {
-  std::shared_lock owner_locker{m_image_ctx->owner_lock};
+  RWLock::RLocker owner_locker(m_image_ctx->owner_lock);
   if (m_image_ctx->exclusive_lock == nullptr) {
-    return new LambdaContext([](int r) {});
+    return new FunctionContext([](int r) {});
   }
   return m_image_ctx->exclusive_lock->start_op(r);
 }

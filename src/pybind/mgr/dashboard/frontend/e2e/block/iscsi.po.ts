@@ -1,5 +1,7 @@
-import { PageHelper } from '../page-helper.po';
+import { browser } from 'protractor';
 
-export class IscsiPageHelper extends PageHelper {
-  pages = { index: '/#/block/iscsi/overview' };
+export class IscsiPage {
+  navigateTo() {
+    return browser.get('/#/block/iscsi');
+  }
 }

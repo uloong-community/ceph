@@ -34,7 +34,6 @@
 #include "spdk/stdinc.h"
 
 #include "spdk/log.h"
-#include "spdk/thread.h"
 
 #include "spdk_internal/event.h"
 #include "spdk/env.h"
@@ -43,12 +42,9 @@ struct spdk_subsystem_list g_subsystems = TAILQ_HEAD_INITIALIZER(g_subsystems);
 struct spdk_subsystem_depend_list g_subsystems_deps = TAILQ_HEAD_INITIALIZER(g_subsystems_deps);
 static struct spdk_subsystem *g_next_subsystem;
 static bool g_subsystems_initialized = false;
-static bool g_subsystems_init_interrupted = false;
-static spdk_msg_fn g_app_start_fn = NULL;
-static void *g_app_start_arg = NULL;
-static spdk_msg_fn g_app_stop_fn = NULL;
-static void *g_app_stop_arg = NULL;
-static struct spdk_thread *g_fini_thread = NULL;
+static struct spdk_event *g_app_start_event;
+static struct spdk_event *g_app_stop_event;
+static uint32_t g_fini_core;
 
 void
 spdk_add_subsystem(struct spdk_subsystem *subsystem)
@@ -120,11 +116,6 @@ subsystem_sort(void)
 void
 spdk_subsystem_init_next(int rc)
 {
-	/* The initialization is interrupted by the spdk_subsystem_fini, so just return */
-	if (g_subsystems_init_interrupted) {
-		return;
-	}
-
 	if (rc) {
 		SPDK_ERRLOG("Init subsystem %s failed\n", g_next_subsystem->name);
 		spdk_app_stop(rc);
@@ -139,7 +130,7 @@ spdk_subsystem_init_next(int rc)
 
 	if (!g_next_subsystem) {
 		g_subsystems_initialized = true;
-		g_app_start_fn(g_app_start_arg);
+		spdk_event_call(g_app_start_event);
 		return;
 	}
 
@@ -150,13 +141,10 @@ spdk_subsystem_init_next(int rc)
 	}
 }
 
-void
-spdk_subsystem_init(spdk_msg_fn cb_fn, void *cb_arg)
+static void
+spdk_subsystem_verify(void *arg1, void *arg2)
 {
 	struct spdk_subsystem_depend *dep;
-
-	g_app_start_fn = cb_fn;
-	g_app_start_arg = cb_arg;
 
 	/* Verify that all dependency name and depends_on subsystems are registered */
 	TAILQ_FOREACH(dep, &g_subsystems_deps, tailq) {
@@ -178,10 +166,21 @@ spdk_subsystem_init(spdk_msg_fn cb_fn, void *cb_arg)
 	spdk_subsystem_init_next(0);
 }
 
-static void
-_spdk_subsystem_fini_next(void *arg1)
+void
+spdk_subsystem_init(struct spdk_event *app_start_event)
 {
-	assert(g_fini_thread == spdk_get_thread());
+	struct spdk_event *verify_event;
+
+	g_app_start_event = app_start_event;
+
+	verify_event = spdk_event_allocate(spdk_env_get_current_core(), spdk_subsystem_verify, NULL, NULL);
+	spdk_event_call(verify_event);
+}
+
+static void
+_spdk_subsystem_fini_next(void *arg1, void *arg2)
+{
+	assert(g_fini_core == spdk_env_get_current_core());
 
 	if (!g_next_subsystem) {
 		/* If the initialized flag is false, then we've failed to initialize
@@ -191,11 +190,11 @@ _spdk_subsystem_fini_next(void *arg1)
 			g_next_subsystem = TAILQ_LAST(&g_subsystems, spdk_subsystem_list);
 		}
 	} else {
-		if (g_subsystems_initialized || g_subsystems_init_interrupted) {
-			g_next_subsystem = TAILQ_PREV(g_next_subsystem, spdk_subsystem_list, tailq);
-		} else {
-			g_subsystems_init_interrupted = true;
-		}
+		/* We rewind the g_next_subsystem unconditionally - even when some subsystem failed
+		 * to initialize. It is assumed that subsystem which failed to initialize does not
+		 * need to be deinitialized.
+		 */
+		g_next_subsystem = TAILQ_PREV(g_next_subsystem, spdk_subsystem_list, tailq);
 	}
 
 	while (g_next_subsystem) {
@@ -206,27 +205,28 @@ _spdk_subsystem_fini_next(void *arg1)
 		g_next_subsystem = TAILQ_PREV(g_next_subsystem, spdk_subsystem_list, tailq);
 	}
 
-	g_app_stop_fn(g_app_stop_arg);
+	spdk_event_call(g_app_stop_event);
 	return;
 }
 
 void
 spdk_subsystem_fini_next(void)
 {
-	if (g_fini_thread != spdk_get_thread()) {
-		spdk_thread_send_msg(g_fini_thread, _spdk_subsystem_fini_next, NULL);
+	if (g_fini_core != spdk_env_get_current_core()) {
+		struct spdk_event *event;
+
+		event = spdk_event_allocate(g_fini_core, _spdk_subsystem_fini_next, NULL, NULL);
+		spdk_event_call(event);
 	} else {
-		_spdk_subsystem_fini_next(NULL);
+		_spdk_subsystem_fini_next(NULL, NULL);
 	}
 }
 
 void
-spdk_subsystem_fini(spdk_msg_fn cb_fn, void *cb_arg)
+spdk_subsystem_fini(struct spdk_event *app_stop_event)
 {
-	g_app_stop_fn = cb_fn;
-	g_app_stop_arg = cb_arg;
-
-	g_fini_thread = spdk_get_thread();
+	g_app_stop_event = app_stop_event;
+	g_fini_core = spdk_env_get_current_core();
 
 	spdk_subsystem_fini_next();
 }
@@ -244,11 +244,13 @@ spdk_subsystem_config(FILE *fp)
 }
 
 void
-spdk_subsystem_config_json(struct spdk_json_write_ctx *w, struct spdk_subsystem *subsystem)
+spdk_subsystem_config_json(struct spdk_json_write_ctx *w, struct spdk_subsystem *subsystem,
+			   struct spdk_event *done_ev)
 {
 	if (subsystem && subsystem->write_config_json) {
-		subsystem->write_config_json(w);
+		subsystem->write_config_json(w, done_ev);
 	} else {
 		spdk_json_write_null(w);
+		spdk_event_call(done_ev);
 	}
 }

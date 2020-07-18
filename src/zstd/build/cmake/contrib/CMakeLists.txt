@@ -7,7 +7,7 @@
 # in the COPYING file in the root directory of this source tree).
 # ################################################################
 
-project(contrib)
+PROJECT(contrib)
 
-add_subdirectory(pzstd)
-add_subdirectory(gen_html)
+ADD_SUBDIRECTORY(pzstd)
+ADD_SUBDIRECTORY(gen_html)

@@ -8,6 +8,7 @@ import { IscsiService } from '../../../shared/api/iscsi.service';
 import { CephShortVersionPipe } from '../../../shared/pipes/ceph-short-version.pipe';
 import { DimlessPipe } from '../../../shared/pipes/dimless.pipe';
 import { IscsiBackstorePipe } from '../../../shared/pipes/iscsi-backstore.pipe';
+import { ListPipe } from '../../../shared/pipes/list.pipe';
 import { RelativeDatePipe } from '../../../shared/pipes/relative-date.pipe';
 import { FormatterService } from '../../../shared/services/formatter.service';
 import { SharedModule } from '../../../shared/shared.module';
@@ -17,7 +18,7 @@ describe('IscsiComponent', () => {
   let component: IscsiComponent;
   let fixture: ComponentFixture<IscsiComponent>;
   let iscsiService: IscsiService;
-  let tcmuiscsiData: Record<string, any>;
+  let tcmuiscsiData;
 
   const fakeService = {
     overview: () => {
@@ -37,6 +38,7 @@ describe('IscsiComponent', () => {
       FormatterService,
       RelativeDatePipe,
       IscsiBackstorePipe,
+      ListPipe,
       { provide: IscsiService, useValue: fakeService },
       i18nProviders
     ]
@@ -66,16 +68,8 @@ describe('IscsiComponent', () => {
   it('should refresh with stats', () => {
     tcmuiscsiData.images.push({
       stats_history: {
-        rd_bytes: [
-          [1540551220, 0.0],
-          [1540551225, 0.0],
-          [1540551230, 0.0]
-        ],
-        wr_bytes: [
-          [1540551220, 0.0],
-          [1540551225, 0.0],
-          [1540551230, 0.0]
-        ]
+        rd_bytes: [[1540551220, 0.0], [1540551225, 0.0], [1540551230, 0.0]],
+        wr_bytes: [[1540551220, 0.0], [1540551225, 0.0], [1540551230, 0.0]]
       }
     });
     component.refresh();

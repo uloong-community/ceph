@@ -174,7 +174,7 @@ def patch_request_unique_id(v):
                 It's evaluated lazily on render.
                 """
                 try:
-                    self._uuid4  # type: ignore
+                    self._uuid4
                 except AttributeError:
                     # evaluate on first access
                     self._uuid4 = uuid.uuid4()

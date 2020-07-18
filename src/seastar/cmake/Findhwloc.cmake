@@ -22,7 +22,9 @@
 
 find_package (PkgConfig REQUIRED)
 
-pkg_search_module (hwloc_PC hwloc)
+pkg_search_module (hwloc_PC
+  QUIET
+  hwloc)
 
 find_library (hwloc_LIBRARY
   NAMES hwloc

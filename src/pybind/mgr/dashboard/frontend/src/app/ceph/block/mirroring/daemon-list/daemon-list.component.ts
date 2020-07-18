@@ -12,7 +12,7 @@ import { CephShortVersionPipe } from '../../../../shared/pipes/ceph-short-versio
   styleUrls: ['./daemon-list.component.scss']
 })
 export class DaemonListComponent implements OnInit, OnDestroy {
-  @ViewChild('healthTmpl', { static: true })
+  @ViewChild('healthTmpl')
   healthTmpl: TemplateRef<any>;
 
   subs: Subscription;

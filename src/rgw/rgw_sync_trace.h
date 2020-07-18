@@ -1,12 +1,12 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #ifndef CEPH_RGW_SYNC_LOG_H
 #define CEPH_RGW_SYNC_LOG_H
 
 #include <atomic>
 
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "common/shunique_lock.h"
 #include "common/admin_socket.h"
 
@@ -41,7 +41,7 @@ class RGWSyncTraceNode final {
   uint16_t state{0};
   std::string status;
 
-  ceph::mutex lock = ceph::make_mutex("RGWSyncTraceNode::lock");
+  Mutex lock{"RGWSyncTraceNode::lock"};
 
   std::string type;
   std::string id;
@@ -133,10 +133,8 @@ public:
                                const std::string& id = "");
 
   int hook_to_admin_command();
-  int call(std::string_view command, const cmdmap_t& cmdmap,
-	   Formatter *f,
-	   std::ostream& ss,
-	   bufferlist& out) override;
+  bool call(std::string_view command, const cmdmap_t& cmdmap,
+            std::string_view format, bufferlist& out) override;
   string get_active_names();
 };
 

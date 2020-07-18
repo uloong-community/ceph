@@ -12,10 +12,11 @@ WBThrottle::WBThrottle(CephContext *cct) :
   cct(cct),
   logger(NULL),
   stopping(true),
+  lock("WBThrottle::lock", false, true, false),
   fs(XFS)
 {
   {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     set_from_conf();
   }
   ceph_assert(cct);
@@ -46,7 +47,7 @@ WBThrottle::~WBThrottle() {
 void WBThrottle::start()
 {
   {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     stopping = false;
   }
   create("wb_throttle");
@@ -55,9 +56,9 @@ void WBThrottle::start()
 void WBThrottle::stop()
 {
   {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     stopping = true;
-    cond.notify_all();
+    cond.Signal();
   }
 
   join();
@@ -85,7 +86,7 @@ const char** WBThrottle::get_tracked_conf_keys() const
 
 void WBThrottle::set_from_conf()
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked());
   if (fs == BTRFS) {
     size_limits.first =
       cct->_conf->filestore_wbthrottle_btrfs_bytes_start_flusher;
@@ -115,13 +116,13 @@ void WBThrottle::set_from_conf()
   } else {
     ceph_abort_msg("invalid value for fs");
   }
-  cond.notify_all();
+  cond.Signal();
 }
 
 void WBThrottle::handle_conf_change(const ConfigProxy& conf,
 				    const std::set<std::string> &changed)
 {
-  std::lock_guard l{lock};
+  Mutex::Locker l(lock);
   for (const char** i = get_tracked_conf_keys(); *i; ++i) {
     if (changed.count(*i)) {
       set_from_conf();
@@ -131,16 +132,12 @@ void WBThrottle::handle_conf_change(const ConfigProxy& conf,
 }
 
 bool WBThrottle::get_next_should_flush(
-  std::unique_lock<ceph::mutex>& locker,
   boost::tuple<ghobject_t, FDRef, PendingWB> *next)
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked());
   ceph_assert(next);
-  {
-    cond.wait(locker, [this] {
-      return stopping || (beyond_limit() && !pending_wbs.empty());
-    });
-  }
+  while (!stopping && (!beyond_limit() || pending_wbs.empty()))
+         cond.Wait(lock);
   if (stopping)
     return false;
   ceph_assert(!pending_wbs.empty());
@@ -156,9 +153,9 @@ bool WBThrottle::get_next_should_flush(
 
 void *WBThrottle::entry()
 {
-  std::unique_lock l{lock};
+  Mutex::Locker l(lock);
   boost::tuple<ghobject_t, FDRef, PendingWB> wb;
-  while (get_next_should_flush(l, &wb)) {
+  while (get_next_should_flush(&wb)) {
     clearing = wb.get<0>();
     cur_ios -= wb.get<2>().ios;
     logger->dec(l_wbthrottle_ios_dirtied, wb.get<2>().ios);
@@ -168,7 +165,7 @@ void *WBThrottle::entry()
     logger->inc(l_wbthrottle_bytes_wb, wb.get<2>().size);
     logger->dec(l_wbthrottle_inodes_dirtied);
     logger->inc(l_wbthrottle_inodes_wb);
-    l.unlock();
+    lock.Unlock();
 #if defined(HAVE_FDATASYNC)
     int r = ::fdatasync(**wb.get<1>());
 #else
@@ -184,9 +181,9 @@ void *WBThrottle::entry()
       ceph_assert(fa_r == 0);
     }
 #endif
-    l.lock();
+    lock.Lock();
     clearing = ghobject_t();
-    cond.notify_all();
+    cond.Signal();
     wb = boost::tuple<ghobject_t, FDRef, PendingWB>();
   }
   return 0;
@@ -196,7 +193,7 @@ void WBThrottle::queue_wb(
   FDRef fd, const ghobject_t &hoid, uint64_t offset, uint64_t len,
   bool nocache)
 {
-  std::lock_guard l{lock};
+  Mutex::Locker l(lock);
   ceph::unordered_map<ghobject_t, pair<PendingWB, FDRef> >::iterator wbiter =
     pending_wbs.find(hoid);
   if (wbiter == pending_wbs.end()) {
@@ -218,12 +215,12 @@ void WBThrottle::queue_wb(
   wbiter->second.first.add(nocache, len, 1);
   insert_object(hoid);
   if (beyond_limit())
-    cond.notify_all();
+    cond.Signal();
 }
 
 void WBThrottle::clear()
 {
-  std::lock_guard l{lock};
+  Mutex::Locker l(lock);
   for (ceph::unordered_map<ghobject_t, pair<PendingWB, FDRef> >::iterator i =
 	 pending_wbs.begin();
        i != pending_wbs.end();
@@ -243,13 +240,14 @@ void WBThrottle::clear()
   pending_wbs.clear();
   lru.clear();
   rev_lru.clear();
-  cond.notify_all();
+  cond.Signal();
 }
 
 void WBThrottle::clear_object(const ghobject_t &hoid)
 {
-  std::unique_lock l{lock};
-  cond.wait(l, [hoid, this] { return clearing != hoid; });
+  Mutex::Locker l(lock);
+  while (clearing == hoid)
+    cond.Wait(lock);
   ceph::unordered_map<ghobject_t, pair<PendingWB, FDRef> >::iterator i =
     pending_wbs.find(hoid);
   if (i == pending_wbs.end())
@@ -263,11 +261,12 @@ void WBThrottle::clear_object(const ghobject_t &hoid)
 
   pending_wbs.erase(i);
   remove_object(hoid);
-  cond.notify_all();
+  cond.Signal();
 }
 
 void WBThrottle::throttle()
 {
-  std::unique_lock l{lock};
-  cond.wait(l, [this] { return stopping || !need_flush(); });
+  Mutex::Locker l(lock);
+  while (!stopping && need_flush())
+    cond.Wait(lock);
 }

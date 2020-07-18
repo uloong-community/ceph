@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, OnInit } from '@angular/core';
 import { I18n } from '@ngx-translate/i18n-polyfill';
 import { SortDirection, SortPropDir } from '@swimlane/ngx-datatable';
 
@@ -24,7 +24,7 @@ import { AuthStorageService } from '../../../../shared/services/auth-storage.ser
 import { NotificationService } from '../../../../shared/services/notification.service';
 import { URLBuilderService } from '../../../../shared/services/url-builder.service';
 
-const BASE_URL = 'monitoring/silence';
+const BASE_URL = 'silence';
 
 @Component({
   providers: [{ provide: URLBuilderService, useValue: new URLBuilderService(BASE_URL) }],
@@ -32,7 +32,7 @@ const BASE_URL = 'monitoring/silence';
   templateUrl: './silence-list.component.html',
   styleUrls: ['./silence-list.component.scss']
 })
-export class SilenceListComponent {
+export class SilenceListComponent implements OnInit {
   silences: AlertmanagerSilence[] = [];
   columns: CdTableColumn[];
   tableActions: CdTableAction[];
@@ -40,9 +40,9 @@ export class SilenceListComponent {
   selection = new CdTableSelection();
   modalRef: BsModalRef;
   customCss = {
-    'badge badge-danger': 'active',
-    'badge badge-warning': 'pending',
-    'badge badge-default': 'expired'
+    'label label-danger': 'active',
+    'label label-warning': 'pending',
+    'label label-default': 'expired'
   };
   sorts: SortPropDir[] = [{ prop: 'endsAt', dir: SortDirection.desc }];
 
@@ -58,14 +58,16 @@ export class SilenceListComponent {
     private succeededLabels: SucceededActionLabelsI18n
   ) {
     this.permission = this.authStorageService.getPermissions().prometheus;
+  }
+
+  ngOnInit() {
     const selectionExpired = (selection: CdTableSelection) =>
-      selection.first() && selection.first().status && selection.first().status.state === 'expired';
+      selection.first() && selection.first().status.state === 'expired';
     this.tableActions = [
       {
         permission: 'create',
         icon: Icons.add,
         routerLink: () => this.urlBuilder.getCreate(),
-        preserveFragment: true,
         canBePrimary: (selection: CdTableSelection) => !selection.hasSingleSelection,
         name: this.actionLabels.CREATE
       },
@@ -80,7 +82,6 @@ export class SilenceListComponent {
           !selectionExpired(selection),
         icon: Icons.copy,
         routerLink: () => this.urlBuilder.getRecreate(this.selection.first().id),
-        preserveFragment: true,
         name: this.actionLabels.RECREATE
       },
       {
@@ -94,7 +95,6 @@ export class SilenceListComponent {
           (selection.first().cdExecuting && !selectionExpired(selection)) ||
           selectionExpired(selection),
         routerLink: () => this.urlBuilder.getEdit(this.selection.first().id),
-        preserveFragment: true,
         name: this.actionLabels.EDIT
       },
       {

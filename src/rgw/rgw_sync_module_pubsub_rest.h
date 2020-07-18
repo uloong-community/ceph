@@ -1,7 +1,5 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
-
-#pragma once
+#ifndef CEPH_RGW_SYNC_MODULE_PUBSUB_REST_H
+#define CEPH_RGW_SYNC_MODULE_PUBSUB_REST_H
 
 #include "rgw_rest.h"
 
@@ -11,3 +9,5 @@ public:
                                const rgw::auth::StrategyRegistry& auth_registry,
                                const std::string& frontend_prefix) override;
 };
+
+#endif

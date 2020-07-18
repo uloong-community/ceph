@@ -3,19 +3,16 @@
 from __future__ import absolute_import
 
 import json
-import logging
 import threading
-import sys
 import time
 
 import cherrypy
 from cherrypy._cptools import HandlerWrapperTool
 from cherrypy.test import helper
-from pyfakefs import fake_filesystem
 
-from mgr_module import CLICommand
+from mgr_module import CLICommand, MgrModule
 
-from .. import mgr
+from .. import logger, mgr
 from ..controllers import json_error_page, generate_controller_routes
 from ..services.auth import AuthManagerTool
 from ..services.exception import dashboard_exception_handler
@@ -26,9 +23,6 @@ from ..plugins import feature_toggles, debug  # noqa # pylint: disable=unused-im
 
 PLUGIN_MANAGER.hook.init()
 PLUGIN_MANAGER.hook.register_commands()
-
-
-logger = logging.getLogger('tests')
 
 
 class CmdException(Exception):
@@ -88,17 +82,6 @@ class CLICommandTestMixin(KVStoreMockMixin):
     @classmethod
     def exec_cmd(cls, cmd, **kwargs):
         return exec_dashboard_cmd(None, cmd, **kwargs)
-
-
-class FakeFsMixin(object):
-    fs = fake_filesystem.FakeFilesystem()
-    f_open = fake_filesystem.FakeFileOpen(fs)
-    f_os = fake_filesystem.FakeOsModule(fs)
-
-    if sys.version_info > (3, 0):
-        builtins_open = 'builtins.open'
-    else:
-        builtins_open = '__builtin__.open'
 
 
 class ControllerTestCase(helper.CPWebCase):
@@ -175,7 +158,7 @@ class ControllerTestCase(helper.CPWebCase):
             logger.info("task finished immediately")
             return
 
-        res = self.json_body()
+        res = self.jsonBody()
         self.assertIsInstance(res, dict)
         self.assertIn('name', res)
         self.assertIn('metadata', res)
@@ -201,7 +184,7 @@ class ControllerTestCase(helper.CPWebCase):
                                 self.task_metadata)
                     time.sleep(1)
                     self.tc._get('/api/task?name={}'.format(self.task_name))
-                    res = self.tc.json_body()
+                    res = self.tc.jsonBody()
                     for task in res['finished_tasks']:
                         if task['metadata'] == self.task_metadata:
                             # task finished
@@ -228,12 +211,13 @@ class ControllerTestCase(helper.CPWebCase):
             elif method == 'DELETE':
                 self.status = '204 No Content'
             return
-
-        if 'status' in thread.res_task['exception']:
-            self.status = thread.res_task['exception']['status']
         else:
-            self.status = 500
-        self.body = json.dumps(thread.res_task['exception'])
+            if 'status' in thread.res_task['exception']:
+                self.status = thread.res_task['exception']['status']
+            else:
+                self.status = 500
+            self.body = json.dumps(thread.res_task['exception'])
+            return
 
     def _task_post(self, url, data=None, timeout=60):
         self._task_request('POST', url, data, timeout)
@@ -244,21 +228,21 @@ class ControllerTestCase(helper.CPWebCase):
     def _task_put(self, url, data=None, timeout=60):
         self._task_request('PUT', url, data, timeout)
 
-    def json_body(self):
+    def jsonBody(self):
         body_str = self.body.decode('utf-8') if isinstance(self.body, bytes) else self.body
         return json.loads(body_str)
 
-    def assertJsonBody(self, data, msg=None):  # noqa: N802
+    def assertJsonBody(self, data, msg=None):
         """Fail if value != self.body."""
-        json_body = self.json_body()
+        json_body = self.jsonBody()
         if data != json_body:
             if msg is None:
                 msg = 'expected body:\n%r\n\nactual body:\n%r' % (
                     data, json_body)
             self._handlewebError(msg)
 
-    def assertInJsonBody(self, data, msg=None):  # noqa: N802
-        json_body = self.json_body()
+    def assertInJsonBody(self, data, msg=None):
+        json_body = self.jsonBody()
         if data not in json_body:
             if msg is None:
                 msg = 'expected %r to be in %r' % (data, json_body)

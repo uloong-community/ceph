@@ -4,9 +4,9 @@
 #ifndef CEPH_RBD_MIRROR_THREADS_H
 #define CEPH_RBD_MIRROR_THREADS_H
 
-#include "include/common_fwd.h"
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 
+class CephContext;
 class ContextWQ;
 class SafeTimer;
 class ThreadPool;
@@ -22,8 +22,7 @@ struct Threads {
   ContextWQ *work_queue = nullptr;
 
   SafeTimer *timer = nullptr;
-  ceph::mutex timer_lock =
-    ceph::make_mutex("Threads::timer_lock");
+  Mutex timer_lock;
 
   explicit Threads(CephContext *cct);
   Threads(const Threads&) = delete;

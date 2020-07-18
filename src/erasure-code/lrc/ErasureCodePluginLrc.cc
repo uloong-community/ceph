@@ -25,9 +25,9 @@
 #define dout_prefix _prefix(_dout)
 
 int ErasureCodePluginLrc::factory(const std::string &directory,
-				  ceph::ErasureCodeProfile &profile,
-				  ceph::ErasureCodeInterfaceRef *erasure_code,
-				  std::ostream *ss) {
+		      ErasureCodeProfile &profile,
+		      ErasureCodeInterfaceRef *erasure_code,
+		      std::ostream *ss) {
     ErasureCodeLrc *interface;
     interface = new ErasureCodeLrc(directory);
     int r = interface->init(profile, ss);
@@ -35,7 +35,7 @@ int ErasureCodePluginLrc::factory(const std::string &directory,
       delete interface;
       return r;
     }
-    *erasure_code = ceph::ErasureCodeInterfaceRef(interface);
+    *erasure_code = ErasureCodeInterfaceRef(interface);
     return 0;
 };
 
@@ -43,6 +43,6 @@ const char *__erasure_code_version() { return CEPH_GIT_NICE_VER; }
 
 int __erasure_code_init(char *plugin_name, char *directory)
 {
-  auto& instance = ceph::ErasureCodePluginRegistry::instance();
+  ErasureCodePluginRegistry &instance = ErasureCodePluginRegistry::instance();
   return instance.add(plugin_name, new ErasureCodePluginLrc());
 }

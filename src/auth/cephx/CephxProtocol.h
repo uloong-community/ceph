@@ -34,7 +34,8 @@
 #include <errno.h>
 #include <sstream>
 
-#include "include/common_fwd.h"
+class CephContext;
+
 /*
  * Authentication
  */
@@ -423,7 +424,7 @@ bool cephx_decode_ticket(CephContext *cct, KeyStore *keys,
  */
 extern bool cephx_verify_authorizer(
   CephContext *cct,
-  const KeyStore& keys,
+  KeyStore *keys,
   bufferlist::const_iterator& indata,
   size_t connection_secret_required_len,
   CephXServiceTicketInfo& ticket_info,

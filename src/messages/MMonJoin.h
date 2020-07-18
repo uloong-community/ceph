@@ -20,8 +20,10 @@
 #include <vector>
 using std::vector;
 
-class MMonJoin : public PaxosServiceMessage {
+class MMonJoin : public MessageInstance<MMonJoin, PaxosServiceMessage> {
 public:
+  friend factory;
+
   static constexpr int HEAD_VERSION = 2;
   static constexpr int COMPAT_VERSION = 2;
 
@@ -29,9 +31,9 @@ public:
   string name;
   entity_addrvec_t addrs;
 
-  MMonJoin() : PaxosServiceMessage{MSG_MON_JOIN, 0, HEAD_VERSION, COMPAT_VERSION} {}
+  MMonJoin() : MessageInstance(MSG_MON_JOIN, 0, HEAD_VERSION, COMPAT_VERSION) {}
   MMonJoin(uuid_d &f, string n, const entity_addrvec_t& av)
-    : PaxosServiceMessage{MSG_MON_JOIN, 0, HEAD_VERSION, COMPAT_VERSION},
+    : MessageInstance(MSG_MON_JOIN, 0, HEAD_VERSION, COMPAT_VERSION),
       fsid(f), name(n), addrs(av)
   { }
   

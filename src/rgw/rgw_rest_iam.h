@@ -1,7 +1,8 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
-#pragma once
+#ifndef CEPH_RGW_REST_IAM_H
+#define CEPH_RGW_REST_IAM_H
 
 #include "rgw_auth.h"
 #include "rgw_auth_filters.h"
@@ -21,7 +22,7 @@ public:
       post_body(post_body) {}
   ~RGWHandler_REST_IAM() override = default;
 
-  int init(rgw::sal::RGWRadosStore *store,
+  int init(RGWRados *store,
            struct req_state *s,
            rgw::io::BasicClient *cio) override;
   int authorize(const DoutPrefixProvider* dpp) override;
@@ -43,3 +44,6 @@ public:
                                const rgw::auth::StrategyRegistry&,
                                const std::string&) override;
 };
+
+#endif /* CEPH_RGW_REST_STS_H */
+

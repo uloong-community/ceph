@@ -34,9 +34,9 @@
 #undef dout_prefix
 #define dout_prefix *_dout << "stack "
 
-std::function<void ()> NetworkStack::add_thread(unsigned worker_id)
+std::function<void ()> NetworkStack::add_thread(unsigned i)
 {
-  Worker *w = workers[worker_id];
+  Worker *w = workers[i];
   return [this, w]() {
       char tp_name[16];
       sprintf(tp_name, "msgr-worker-%u", w->id);
@@ -82,17 +82,17 @@ std::shared_ptr<NetworkStack> NetworkStack::create(CephContext *c, const string 
   return nullptr;
 }
 
-Worker* NetworkStack::create_worker(CephContext *c, const string &type, unsigned worker_id)
+Worker* NetworkStack::create_worker(CephContext *c, const string &type, unsigned i)
 {
   if (type == "posix")
-    return new PosixWorker(c, worker_id);
+    return new PosixWorker(c, i);
 #ifdef HAVE_RDMA
   else if (type == "rdma")
-    return new RDMAWorker(c, worker_id);
+    return new RDMAWorker(c, i);
 #endif
 #ifdef HAVE_DPDK
   else if (type == "dpdk")
-    return new DPDKWorker(c, worker_id);
+    return new DPDKWorker(c, i);
 #endif
 
   lderr(c) << __func__ << " ms_async_transport_type " << type <<
@@ -115,9 +115,9 @@ NetworkStack::NetworkStack(CephContext *c, const string &t): type(t), started(fa
     num_workers = EventCenter::MAX_EVENTCENTER;
   }
 
-  for (unsigned worker_id = 0; worker_id < num_workers; ++worker_id) {
-    Worker *w = create_worker(cct, type, worker_id);
-    w->center.init(InitEventNumber, worker_id, type);
+  for (unsigned i = 0; i < num_workers; ++i) {
+    Worker *w = create_worker(cct, type, i);
+    w->center.init(InitEventNumber, i, type);
     workers.push_back(w);
   }
 }
@@ -171,7 +171,7 @@ Worker* NetworkStack::get_worker()
 
 void NetworkStack::stop()
 {
-  std::lock_guard lk(pool_spin);
+  std::lock_guard<decltype(pool_spin)> lk(pool_spin);
   for (unsigned i = 0; i < num_workers; ++i) {
     workers[i]->done = true;
     workers[i]->center.wakeup();
@@ -181,21 +181,23 @@ void NetworkStack::stop()
 }
 
 class C_drain : public EventCallback {
-  ceph::mutex drain_lock = ceph::make_mutex("C_drain::drain_lock");
-  ceph::condition_variable drain_cond;
+  Mutex drain_lock;
+  Cond drain_cond;
   unsigned drain_count;
 
  public:
   explicit C_drain(size_t c)
-      : drain_count(c) {}
+      : drain_lock("C_drain::drain_lock"),
+        drain_count(c) {}
   void do_request(uint64_t id) override {
-    std::lock_guard l{drain_lock};
+    Mutex::Locker l(drain_lock);
     drain_count--;
-    if (drain_count == 0) drain_cond.notify_all();
+    if (drain_count == 0) drain_cond.Signal();
   }
   void wait() {
-    std::unique_lock l{drain_lock};
-    drain_cond.wait(l, [this] { return drain_count == 0; });
+    Mutex::Locker l(drain_lock);
+    while (drain_count)
+      drain_cond.Wait(drain_lock);
   }
 };
 

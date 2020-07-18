@@ -78,11 +78,11 @@ class IscsiGatewaysConfig(object):
 
     @staticmethod
     def _load_config_from_orchestrator():
-        config = {'gateways': {}}  # type: dict
+        config = {'gateways': {}}
         try:
-            instances = OrchClient.instance().services.list("iscsi")
+            instances = OrchClient().list_service_info("iscsi")
             for instance in instances:
-                config['gateways'][instance.hostname] = {
+                config['gateways'][instance.nodename] = {
                     'service_url': instance.service_url
                 }
         except (RuntimeError, OrchestratorError, ImportError):

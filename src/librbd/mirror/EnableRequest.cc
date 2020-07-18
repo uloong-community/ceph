@@ -7,14 +7,12 @@
 #include "cls/rbd/cls_rbd_client.h"
 #include "librbd/ImageState.h"
 #include "librbd/Journal.h"
+#include "librbd/MirroringWatcher.h"
 #include "librbd/Utils.h"
-#include "librbd/mirror/ImageStateUpdateRequest.h"
-#include "librbd/mirror/snapshot/CreatePrimaryRequest.h"
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
-#define dout_prefix *_dout << "librbd::mirror::EnableRequest: " \
-                           << this << " " << __func__ << ": "
+#define dout_prefix *_dout << "librbd::mirror::EnableRequest: "
 
 namespace librbd {
 namespace mirror {
@@ -25,24 +23,22 @@ using util::create_rados_callback;
 template <typename I>
 EnableRequest<I>::EnableRequest(librados::IoCtx &io_ctx,
                                 const std::string &image_id,
-                                I* image_ctx,
-                                cls::rbd::MirrorImageMode mode,
                                 const std::string &non_primary_global_image_id,
                                 ContextWQ *op_work_queue, Context *on_finish)
-  : m_io_ctx(io_ctx), m_image_id(image_id), m_image_ctx(image_ctx),
-    m_mode(mode), m_non_primary_global_image_id(non_primary_global_image_id),
+  : m_io_ctx(io_ctx), m_image_id(image_id),
+    m_non_primary_global_image_id(non_primary_global_image_id),
     m_op_work_queue(op_work_queue), m_on_finish(on_finish),
     m_cct(reinterpret_cast<CephContext*>(io_ctx.cct())) {
 }
 
 template <typename I>
 void EnableRequest<I>::send() {
-  get_mirror_image();
+  send_get_mirror_image();
 }
 
 template <typename I>
-void EnableRequest<I>::get_mirror_image() {
-  ldout(m_cct, 10) << dendl;
+void EnableRequest<I>::send_get_mirror_image() {
+  ldout(m_cct, 10) << this << " " << __func__ << dendl;
 
   librados::ObjectReadOperation op;
   cls_client::mirror_image_get_start(&op, m_image_id);
@@ -57,41 +53,33 @@ void EnableRequest<I>::get_mirror_image() {
 }
 
 template <typename I>
-void EnableRequest<I>::handle_get_mirror_image(int r) {
-  ldout(m_cct, 10) << "r=" << r << dendl;
+Context *EnableRequest<I>::handle_get_mirror_image(int *result) {
+  ldout(m_cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
 
-  if (r == 0) {
+  if (*result == 0) {
     auto iter = m_out_bl.cbegin();
-    r = cls_client::mirror_image_get_finish(&iter, &m_mirror_image);
+    *result = cls_client::mirror_image_get_finish(&iter, &m_mirror_image);
   }
 
-  if (r == 0 && m_mirror_image.state == cls::rbd::MIRROR_IMAGE_STATE_CREATING &&
-      !m_non_primary_global_image_id.empty()) {
-    // special case where rbd-mirror injects a disabled record to record the
-    // local image id prior to creating ther image
-    ldout(m_cct, 10) << "enabling mirroring on in-progress image replication"
-                     << dendl;
-  } else if (r == 0) {
-    if (m_mirror_image.mode != m_mode) {
-      lderr(m_cct) << "invalid current image mirror mode" << dendl;
-      r = -EINVAL;
-    } else if (m_mirror_image.state == cls::rbd::MIRROR_IMAGE_STATE_ENABLED) {
-      ldout(m_cct, 10) << "mirroring is already enabled" << dendl;
+  if (*result == 0) {
+    if (m_mirror_image.state == cls::rbd::MIRROR_IMAGE_STATE_ENABLED) {
+      ldout(m_cct, 10) << this << " " << __func__
+                       << ": mirroring is already enabled" << dendl;
     } else {
       lderr(m_cct) << "currently disabling" << dendl;
-      r = -EINVAL;
+      *result = -EINVAL;
     }
-    finish(r);
-    return;
-  } else if (r != -ENOENT) {
-    lderr(m_cct) << "failed to retrieve mirror image: " << cpp_strerror(r)
-                 << dendl;
-    finish(r);
-    return;
+    return m_on_finish;
   }
 
-  r = 0;
-  m_mirror_image.mode = m_mode;
+  if (*result != -ENOENT) {
+    lderr(m_cct) << "failed to retrieve mirror image: " << cpp_strerror(*result)
+                 << dendl;
+    return m_on_finish;
+  }
+
+  *result = 0;
+  m_mirror_image.state = cls::rbd::MIRROR_IMAGE_STATE_ENABLED;
   if (m_non_primary_global_image_id.empty()) {
     uuid_d uuid_gen;
     uuid_gen.generate_random();
@@ -100,20 +88,17 @@ void EnableRequest<I>::handle_get_mirror_image(int r) {
     m_mirror_image.global_image_id = m_non_primary_global_image_id;
   }
 
-  get_tag_owner();
+  send_get_tag_owner();
+  return nullptr;
 }
 
 template <typename I>
-void EnableRequest<I>::get_tag_owner() {
-  if (m_mirror_image.mode == cls::rbd::MIRROR_IMAGE_MODE_SNAPSHOT) {
-    create_primary_snapshot();
-    return;
-  } else if (!m_non_primary_global_image_id.empty()) {
-    image_state_update();
+void EnableRequest<I>::send_get_tag_owner() {
+  if (!m_non_primary_global_image_id.empty()) {
+    send_set_mirror_image();
     return;
   }
-
-  ldout(m_cct, 10)  << dendl;
+  ldout(m_cct, 10) << this << " " << __func__ << dendl;
 
   using klass = EnableRequest<I>;
   Context *ctx = create_context_callback<
@@ -123,126 +108,80 @@ void EnableRequest<I>::get_tag_owner() {
 }
 
 template <typename I>
-void EnableRequest<I>::handle_get_tag_owner(int r) {
-  ldout(m_cct, 10) << "r=" << r << dendl;
+Context *EnableRequest<I>::handle_get_tag_owner(int *result) {
+  ldout(m_cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
 
-  if (r < 0) {
-    lderr(m_cct) << "failed to check tag ownership: " << cpp_strerror(r)
+  if (*result < 0) {
+    lderr(m_cct) << "failed to check tag ownership: " << cpp_strerror(*result)
                  << dendl;
-    finish(r);
-    return;
+    return m_on_finish;
   }
 
   if (!m_is_primary) {
     lderr(m_cct) << "last journal tag not owned by local cluster" << dendl;
-    finish(-EINVAL);
-    return;
+    *result = -EINVAL;
+    return m_on_finish;
   }
 
-  image_state_update();
+  send_set_mirror_image();
+  return nullptr;
 }
 
 template <typename I>
-void EnableRequest<I>::create_primary_snapshot() {
-  if (!m_non_primary_global_image_id.empty()) {
-    // special case for rbd-mirror creating a non-primary image
-    enable_non_primary_feature();
-    return;
-  }
+void EnableRequest<I>::send_set_mirror_image() {
+  ldout(m_cct, 10) << this << " " << __func__ << dendl;
 
-  ldout(m_cct, 10) << dendl;
-
-  ceph_assert(m_image_ctx != nullptr);
-  auto ctx = create_context_callback<
-    EnableRequest<I>,
-    &EnableRequest<I>::handle_create_primary_snapshot>(this);
-  auto req = snapshot::CreatePrimaryRequest<I>::create(
-    m_image_ctx, m_mirror_image.global_image_id,
-    snapshot::CREATE_PRIMARY_FLAG_IGNORE_EMPTY_PEERS, &m_snap_id, ctx);
-  req->send();
-}
-
-template <typename I>
-void EnableRequest<I>::handle_create_primary_snapshot(int r) {
-  ldout(m_cct, 10) << "r=" << r << dendl;
-
-  if (r < 0) {
-    lderr(m_cct) << "failed to create initial primary snapshot: "
-                 << cpp_strerror(r) << dendl;
-    finish(r);
-    return;
-  }
-
-  image_state_update();
-}
-
-template <typename I>
-void EnableRequest<I>::enable_non_primary_feature() {
-  if (m_mirror_image.mode != cls::rbd::MIRROR_IMAGE_MODE_SNAPSHOT) {
-    image_state_update();
-    return;
-  }
-
-  ldout(m_cct, 10) << dendl;
-
-  // ensure image is flagged with non-primary feature so that
-  // standard RBD clients cannot write to it.
   librados::ObjectWriteOperation op;
-  cls_client::set_features(&op, RBD_FEATURE_NON_PRIMARY,
-                           RBD_FEATURE_NON_PRIMARY);
+  cls_client::mirror_image_set(&op, m_image_id, m_mirror_image);
 
-  auto aio_comp = create_rados_callback<
-    EnableRequest<I>,
-    &EnableRequest<I>::handle_enable_non_primary_feature>(this);
-  int r = m_io_ctx.aio_operate(util::header_name(m_image_id), aio_comp, &op);
+  using klass = EnableRequest<I>;
+  librados::AioCompletion *comp =
+    create_rados_callback<klass, &klass::handle_set_mirror_image>(this);
+  m_out_bl.clear();
+  int r = m_io_ctx.aio_operate(RBD_MIRRORING, comp, &op);
   ceph_assert(r == 0);
-  aio_comp->release();
+  comp->release();
 }
 
 template <typename I>
-void EnableRequest<I>::handle_enable_non_primary_feature(int r) {
-  ldout(m_cct, 10) << "r=" << r << dendl;
+Context *EnableRequest<I>::handle_set_mirror_image(int *result) {
+  ldout(m_cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
 
-  if (r < 0) {
-    lderr(m_cct) << "failed to enable non-primary feature: "
-                 << cpp_strerror(r) << dendl;
-    finish(r);
-    return;
-  }
-
-  image_state_update();
-}
-
-template <typename I>
-void EnableRequest<I>::image_state_update() {
-  ldout(m_cct, 10) << dendl;
-
-  auto ctx = create_context_callback<
-    EnableRequest<I>, &EnableRequest<I>::handle_image_state_update>(this);
-  auto req = ImageStateUpdateRequest<I>::create(
-    m_io_ctx, m_image_id, cls::rbd::MIRROR_IMAGE_STATE_ENABLED,
-    m_mirror_image, ctx);
-  req->send();
-}
-
-template <typename I>
-void EnableRequest<I>::handle_image_state_update(int r) {
-  ldout(m_cct, 10) << "r=" << r << dendl;
-
-  if (r < 0) {
-    lderr(m_cct) << "failed to enable mirroring: " << cpp_strerror(r)
+  if (*result < 0) {
+    lderr(m_cct) << "failed to enable mirroring: " << cpp_strerror(*result)
                  << dendl;
+    return m_on_finish;
   }
 
-  finish(r);
+  send_notify_mirroring_watcher();
+  return nullptr;
 }
 
 template <typename I>
-void EnableRequest<I>::finish(int r) {
-  ldout(m_cct, 10) << "r=" << r << dendl;
+void EnableRequest<I>::send_notify_mirroring_watcher() {
+  ldout(m_cct, 10) << this << " " << __func__ << dendl;
 
-  m_on_finish->complete(r);
-  delete this;
+  using klass = EnableRequest<I>;
+  Context *ctx = create_context_callback<
+    klass, &klass::handle_notify_mirroring_watcher>(this);
+
+  MirroringWatcher<>::notify_image_updated(m_io_ctx,
+                                           cls::rbd::MIRROR_IMAGE_STATE_ENABLED,
+                                           m_image_id,
+                                           m_mirror_image.global_image_id, ctx);
+}
+
+template <typename I>
+Context *EnableRequest<I>::handle_notify_mirroring_watcher(int *result) {
+  ldout(m_cct, 10) << this << " " << __func__ << ": r=" << *result << dendl;
+
+  if (*result < 0) {
+    lderr(m_cct) << "failed to send update notification: "
+                 << cpp_strerror(*result) << dendl;
+    *result = 0;
+  }
+
+  return m_on_finish;
 }
 
 } // namespace mirror

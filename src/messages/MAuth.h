@@ -15,35 +15,31 @@
 #ifndef CEPH_MAUTH_H
 #define CEPH_MAUTH_H
 
-#include <string_view>
-
-#include "include/encoding.h"
-
-#include "msg/Message.h"
-#include "msg/MessageRef.h"
 #include "messages/PaxosServiceMessage.h"
 
-class MAuth : public PaxosServiceMessage {
+class MAuth : public MessageInstance<MAuth, PaxosServiceMessage> {
 public:
+  friend factory;
+
   __u32 protocol;
-  ceph::buffer::list auth_payload;
+  bufferlist auth_payload;
   epoch_t monmap_epoch;
 
   /* if protocol == 0, then auth_payload is a set<__u32> listing protocols the client supports */
 
-  MAuth() : PaxosServiceMessage{CEPH_MSG_AUTH, 0}, protocol(0), monmap_epoch(0) { }
+  MAuth() : MessageInstance(CEPH_MSG_AUTH, 0), protocol(0), monmap_epoch(0) { }
 private:
   ~MAuth() override {}
 
 public:
   std::string_view get_type_name() const override { return "auth"; }
-  void print(std::ostream& out) const override {
+  void print(ostream& out) const override {
     out << "auth(proto " << protocol << " " << auth_payload.length() << " bytes"
 	<< " epoch " << monmap_epoch << ")";
   }
 
   void decode_payload() override {
-    using ceph::decode;
+    using ceph::encode;
     auto p = payload.cbegin();
     paxos_decode(p);
     decode(protocol, p);
@@ -60,7 +56,7 @@ public:
     encode(auth_payload, payload);
     encode(monmap_epoch, payload);
   }
-  ceph::buffer::list& get_auth_payload() { return auth_payload; }
+  bufferlist& get_auth_payload() { return auth_payload; }
 };
 
 #endif

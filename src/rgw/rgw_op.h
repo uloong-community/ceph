@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 /**
  * All operations via the rados gateway are carried out by
@@ -34,15 +34,13 @@
 
 #include "rgw_common.h"
 #include "rgw_dmclock.h"
-#include "rgw_sal.h"
+#include "rgw_rados.h"
 #include "rgw_user.h"
 #include "rgw_bucket.h"
 #include "rgw_acl.h"
 #include "rgw_cors.h"
 #include "rgw_quota.h"
 #include "rgw_putobj.h"
-#include "rgw_multi.h"
-#include "rgw_sal.h"
 
 #include "rgw_lc.h"
 #include "rgw_torrent.h"
@@ -50,10 +48,8 @@
 #include "rgw_object_lock.h"
 #include "cls/lock/cls_lock_client.h"
 #include "cls/rgw/cls_rgw_client.h"
-#include "rgw_public_access.h"
 
 #include "services/svc_sys_obj.h"
-#include "services/svc_tier_rados.h"
 
 #include "include/ceph_assert.h"
 
@@ -61,7 +57,6 @@ using ceph::crypto::SHA1;
 
 struct req_state;
 class RGWOp;
-class RGWRados;
 
 
 namespace rgw {
@@ -75,24 +70,27 @@ class StrategyRegistry;
 }
 
 int rgw_op_get_bucket_policy_from_attr(CephContext *cct,
-				       rgw::sal::RGWRadosStore *store,
+                                       RGWRados *store,
                                        RGWBucketInfo& bucket_info,
                                        map<string, bufferlist>& bucket_attrs,
                                        RGWAccessControlPolicy *policy);
 
 class RGWHandler {
 protected:
-  rgw::sal::RGWRadosStore* store{nullptr};
-  struct req_state *s{nullptr};
+  RGWRados* store;
+  struct req_state* s;
 
   int do_init_permissions();
   int do_read_permissions(RGWOp* op, bool only_bucket);
 
 public:
-  RGWHandler() {}
+  RGWHandler()
+    : store(nullptr),
+      s(nullptr) {
+  }
   virtual ~RGWHandler();
 
-  virtual int init(rgw::sal::RGWRadosStore* store,
+  virtual int init(RGWRados* store,
                    struct req_state* _s,
                    rgw::io::BasicClient* cio);
 
@@ -129,7 +127,7 @@ class RGWOp : public DoutPrefixProvider {
 protected:
   struct req_state *s;
   RGWHandler *dialect_handler;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   RGWCORSConfiguration bucket_cors;
   bool cors_exist;
   RGWQuotaInfo bucket_quota;
@@ -162,7 +160,7 @@ public:
     return 0;
   }
 
-  virtual void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *dialect_handler) {
+  virtual void init(RGWRados *store, struct req_state *s, RGWHandler *dialect_handler) {
     this->store = store;
     this->s = s;
     this->dialect_handler = dialect_handler;
@@ -426,89 +424,6 @@ class RGWDeleteObjTags: public RGWOp {
   RGWOpType get_type() override { return RGW_OP_DELETE_OBJ_TAGGING;}
 };
 
-class RGWGetBucketTags : public RGWOp {
-protected:
-  bufferlist tags_bl;
-  bool has_tags{false};
-public:
-  int verify_permission() override;
-  void execute() override;
-  void pre_exec() override;
-
-  virtual void send_response_data(bufferlist& bl) = 0;
-  const char* name() const override { return "get_bucket_tags"; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
-  RGWOpType get_type() override { return RGW_OP_GET_BUCKET_TAGGING; }
-};
-
-class RGWPutBucketTags : public RGWOp {
-protected:
-  bufferlist tags_bl;
-  bufferlist in_data;
-public:
-  int verify_permission() override;
-  void execute() override;
-
-  virtual void send_response() override = 0;
-  virtual int get_params() = 0;
-  const char* name() const override { return "put_bucket_tags"; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_WRITE; }
-  RGWOpType get_type() override { return RGW_OP_PUT_BUCKET_TAGGING; }
-};
-
-class RGWDeleteBucketTags : public RGWOp {
-public:
-  void pre_exec() override;
-  int verify_permission() override;
-  void execute() override;
-
-  const char* name() const override { return "delete_bucket_tags"; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_DELETE; }
-  RGWOpType get_type() override { return RGW_OP_DELETE_BUCKET_TAGGING;}
-};
-
-struct rgw_sync_policy_group;
-
-class RGWGetBucketReplication : public RGWOp {
-public:
-  int verify_permission() override;
-  void execute() override;
-  void pre_exec() override;
-
-  virtual void send_response_data() = 0;
-  const char* name() const override { return "get_bucket_replication"; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
-  RGWOpType get_type() override { return RGW_OP_GET_BUCKET_REPLICATION; }
-};
-
-class RGWPutBucketReplication : public RGWOp {
-protected:
-  bufferlist in_data;
-  std::vector<rgw_sync_policy_group> sync_policy_groups;
-public:
-  int verify_permission() override;
-  void execute() override;
-
-  virtual void send_response() override = 0;
-  virtual int get_params() = 0;
-  const char* name() const override { return "put_bucket_replication"; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_WRITE; }
-  RGWOpType get_type() override { return RGW_OP_PUT_BUCKET_REPLICATION; }
-};
-
-class RGWDeleteBucketReplication : public RGWOp {
-protected:
-  virtual void update_sync_policy(rgw_sync_policy_info *policy) = 0;
-public:
-  void pre_exec() override;
-  int verify_permission() override;
-  void execute() override;
-
-  const char* name() const override { return "delete_bucket_replication"; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_DELETE; }
-  RGWOpType get_type() override { return RGW_OP_DELETE_BUCKET_REPLICATION;}
-};
-
 class RGWBulkDelete : public RGWOp {
 public:
   struct acct_path_t {
@@ -528,11 +443,11 @@ public:
     unsigned int num_unfound;
     std::list<fail_desc_t> failures;
 
-    rgw::sal::RGWRadosStore * const store;
+    RGWRados * const store;
     req_state * const s;
 
   public:
-    Deleter(const DoutPrefixProvider* dpp, rgw::sal::RGWRadosStore * const str, req_state * const s)
+    Deleter(const DoutPrefixProvider* dpp, RGWRados * const str, req_state * const s)
       : dpp(dpp),
         num_deleted(0),
         num_unfound(0),
@@ -641,7 +556,7 @@ public:
     : num_created(0) {
   }
 
-  void init(rgw::sal::RGWRadosStore* const store,
+  void init(RGWRados* const store,
             struct req_state* const s,
             RGWHandler* const h) override;
 
@@ -757,15 +672,15 @@ public:
   void execute() override;
 
   virtual int get_params() = 0;
-  virtual void handle_listing_chunk(rgw::sal::RGWBucketList&& buckets) {
+  virtual void handle_listing_chunk(RGWUserBuckets&& buckets) {
     /* The default implementation, used by e.g. S3, just generates a new
      * part of listing and sends it client immediately. Swift can behave
      * differently: when the reverse option is requested, all incoming
-     * instances of RGWBucketList are buffered and finally reversed. */
+     * instances of RGWUserBuckets are buffered and finally reversed. */
     return send_response_data(buckets);
   }
   virtual void send_response_begin(bool has_buckets) = 0;
-  virtual void send_response_data(rgw::sal::RGWBucketList& buckets) = 0;
+  virtual void send_response_data(RGWUserBuckets& buckets) = 0;
   virtual void send_response_end() = 0;
   void send_response() override {}
 
@@ -789,7 +704,6 @@ protected:
   map<string, rgw_usage_log_entry> summary_map;
   map<string, cls_user_bucket_entry> buckets_usage;
   cls_user_header header;
-  RGWStorageStats stats;
 public:
   RGWGetUsage() : sent_data(false), show_log_entries(true), show_log_sum(true){
   }
@@ -802,7 +716,7 @@ public:
 
   virtual bool should_get_stats() { return false; }
 
-  const char* name() const override { return "get_self_usage"; }
+  const char* name() const override { return "get_usage"; }
   uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
 };
 
@@ -825,7 +739,7 @@ public:
 
 class RGWListBucket : public RGWOp {
 protected:
-  rgw::sal::RGWBucket* bucket;
+  RGWBucketEnt bucket;
   string prefix;
   rgw_obj_key marker; 
   rgw_obj_key next_marker; 
@@ -847,18 +761,13 @@ protected:
   int parse_max_keys();
 
 public:
-  RGWListBucket() : bucket(nullptr), list_versions(false), max(0),
+  RGWListBucket() : list_versions(false), max(0),
                     default_max(0), is_truncated(false),
 		    allow_unordered(false), shard_id(-1) {}
-  ~RGWListBucket() { delete bucket; }
   int verify_permission() override;
   void pre_exec() override;
   void execute() override;
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
-    RGWOp::init(store, s, h);
-    bucket = new rgw::sal::RGWRadosBucket(store, *s->user, s->bucket);
-  }
   virtual int get_params() = 0;
   void send_response() override = 0;
   const char* name() const override { return "list_bucket"; }
@@ -987,11 +896,11 @@ public:
 
 class RGWStatBucket : public RGWOp {
 protected:
-  rgw::sal::RGWBucket* bucket;
+  RGWBucketEnt bucket;
 
 public:
-  RGWStatBucket() : bucket(nullptr) {}
-  ~RGWStatBucket() override { delete bucket; }
+  RGWStatBucket() {}
+  ~RGWStatBucket() override {}
 
   int verify_permission() override;
   void pre_exec() override;
@@ -1032,7 +941,7 @@ public:
   int verify_permission() override;
   void pre_exec() override;
   void execute() override;
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
     relaxed_region_enforcement =
@@ -1185,7 +1094,7 @@ public:
     delete obj_legal_hold;
   }
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
@@ -1255,7 +1164,7 @@ public:
     attrs.emplace(std::move(key), std::move(bl)); /* key and bl are r-value refs */
   }
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
@@ -1296,7 +1205,7 @@ public:
       has_policy(false) {
   }
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
@@ -1335,7 +1244,7 @@ public:
     attrs.emplace(std::move(key), std::move(bl)); /* key and bl are r-value refs */
   }
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
@@ -1362,7 +1271,7 @@ public:
     : dlo_manifest(NULL)
   {}
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
@@ -1484,7 +1393,7 @@ public:
     attrs.emplace(std::move(key), std::move(bl));
   }
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     dest_policy.set_ctx(s->cct);
   }
@@ -1537,7 +1446,7 @@ public:
   void pre_exec() override;
   void execute() override;
 
-  virtual int get_policy_from_state(rgw::sal::RGWRadosStore *store, struct req_state *s, stringstream& ss) { return 0; }
+  virtual int get_policy_from_state(RGWRados *store, struct req_state *s, stringstream& ss) { return 0; }
   virtual int get_params() = 0;
   void send_response() override = 0;
   const char* name() const override { return "put_acls"; }
@@ -1574,7 +1483,7 @@ public:
   }
   ~RGWPutLC() override {}
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *dialect_handler) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *dialect_handler) override {
 #define COOKIE_LEN 16
     char buf[COOKIE_LEN + 1];
 
@@ -1596,8 +1505,19 @@ public:
 };
 
 class RGWDeleteLC : public RGWOp {
+protected:
+  size_t len;
+  char *data;
+
 public:
-  RGWDeleteLC() = default;
+  RGWDeleteLC() {
+    len = 0;
+    data = NULL;
+  }
+  ~RGWDeleteLC() override {
+    free(data);
+  }
+
   int verify_permission() override;
   void pre_exec() override;
   void execute() override;
@@ -1721,7 +1641,7 @@ protected:
 public:
   RGWInitMultipart() {}
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy.set_ctx(s->cct);
   }
@@ -1811,7 +1731,7 @@ public:
     truncated = false;
   }
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     policy = RGWAccessControlPolicy(s->cct);
   }
@@ -1842,7 +1762,6 @@ protected:
   map<string, bool> common_prefixes;
   bool is_truncated;
   int default_max;
-  bool encode_url {false};
 
 public:
   RGWListBucketMultiparts() {
@@ -1851,7 +1770,7 @@ public:
     default_max = 0;
   }
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
     max_uploads = default_max;
   }
@@ -1955,13 +1874,13 @@ public:
   uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
 };
 
-extern int rgw_build_bucket_policies(rgw::sal::RGWRadosStore* store, struct req_state* s);
-extern int rgw_build_object_policies(rgw::sal::RGWRadosStore *store, struct req_state *s,
+extern int rgw_build_bucket_policies(RGWRados* store, struct req_state* s);
+extern int rgw_build_object_policies(RGWRados *store, struct req_state *s,
 				     bool prefetch_data);
-extern void rgw_build_iam_environment(rgw::sal::RGWRadosStore* store,
+extern void rgw_build_iam_environment(RGWRados* store,
 						                          struct req_state* s);
 extern vector<rgw::IAM::Policy> get_iam_user_policy_from_attr(CephContext* cct,
-                        rgw::sal::RGWRadosStore* store,
+                        RGWRados* store,
                         map<string, bufferlist>& attrs,
                         const string& tenant);
 
@@ -2176,7 +2095,7 @@ public:
     return caps.check_cap("admin", RGW_CAP_READ);
   }
   int verify_permission() override {
-    return check_caps(s->user->get_info().caps);
+    return check_caps(s->user->caps);
   }
   void pre_exec() override;
   void execute() override;
@@ -2374,7 +2293,7 @@ protected:
 public:
   RGWGetClusterStat() {}
 
-  void init(rgw::sal::RGWRadosStore *store, struct req_state *s, RGWHandler *h) override {
+  void init(RGWRados *store, struct req_state *s, RGWHandler *h) override {
     RGWOp::init(store, s, h);
   }
   int verify_permission() override {return 0;}
@@ -2383,59 +2302,6 @@ public:
   void execute() override;
   const char* name() const override { return "get_cluster_stat"; }
   dmc::client_id dmclock_client() override { return dmc::client_id::admin; }
-};
-
-class RGWGetBucketPolicyStatus : public RGWOp {
-protected:
-  bool isPublic {false};
-public:
-  int verify_permission() override;
-  const char* name() const override { return "get_bucket_policy_status"; }
-  virtual RGWOpType get_type() override { return RGW_OP_GET_BUCKET_POLICY_STATUS; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
-  void execute() override;
-  dmc::client_id dmclock_client() override { return dmc::client_id::metadata; }
-};
-
-class RGWPutBucketPublicAccessBlock : public RGWOp {
-protected:
-  bufferlist data;
-  PublicAccessBlockConfiguration access_conf;
-public:
-  int verify_permission() override;
-  const char* name() const override { return "put_bucket_public_access_block";}
-  virtual RGWOpType get_type() override { return RGW_OP_PUT_BUCKET_PUBLIC_ACCESS_BLOCK; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_WRITE; }
-  int get_params();
-  void execute() override;
-  dmc::client_id dmclock_client() override { return dmc::client_id::metadata; }
-};
-
-class RGWGetBucketPublicAccessBlock : public RGWOp {
-protected:
-  PublicAccessBlockConfiguration access_conf;
-public:
-  int verify_permission() override;
-  const char* name() const override { return "get_bucket_public_access_block";}
-  virtual RGWOpType get_type() override { return RGW_OP_GET_BUCKET_PUBLIC_ACCESS_BLOCK; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
-  int get_params();
-  void execute() override;
-  dmc::client_id dmclock_client() override { return dmc::client_id::metadata; }
-};
-
-class RGWDeleteBucketPublicAccessBlock : public RGWOp {
-protected:
-  PublicAccessBlockConfiguration access_conf;
-public:
-  int verify_permission() override;
-  const char* name() const override { return "delete_bucket_public_access_block";}
-  virtual RGWOpType get_type() override { return RGW_OP_DELETE_BUCKET_PUBLIC_ACCESS_BLOCK; }
-  virtual uint32_t op_mask() override { return RGW_OP_TYPE_WRITE; }
-  int get_params();
-  void execute() override;
-  void send_response() override;
-  dmc::client_id dmclock_client() override { return dmc::client_id::metadata; }
 };
 
 static inline int parse_value_and_bound(
@@ -2469,7 +2335,5 @@ static inline int parse_value_and_bound(
   return 0;
 }
 
-int forward_request_to_master(struct req_state *s, obj_version *objv, rgw::sal::RGWRadosStore *store,
-                              bufferlist& in_data, JSONParser *jp, req_info *forward_info = nullptr);
 
 #endif /* CEPH_RGW_OP_H */

@@ -7,7 +7,7 @@
 
 class KeyRing;
 
-namespace crimson::auth {
+namespace ceph::auth {
   // see KeyRing::from_ceph_context
   seastar::future<KeyRing*> load_from_keyring(KeyRing* keyring);
   seastar::future<KeyRing*> load_from_keyfile(KeyRing* keyring);

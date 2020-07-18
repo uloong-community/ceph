@@ -16,16 +16,19 @@
 #define CEPH_OSD_SESSION_H
 
 #include "common/RefCountedObj.h"
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "global/global_context.h"
 #include "include/spinlock.h"
 #include "OSDCap.h"
 #include "Watch.h"
 #include "OSDMap.h"
-#include "PeeringState.h"
 
 //#define PG_DEBUG_REFS
 
+struct Session;
+typedef boost::intrusive_ptr<Session> SessionRef;
+struct Backoff;
+typedef boost::intrusive_ptr<Backoff> BackoffRef;
 class PG;
 #ifdef PG_DEBUG_REFS
 #include "common/tracked_int_ptr.hpp"
@@ -93,14 +96,26 @@ struct Backoff : public RefCountedObject {
     }
   }
 
-  ceph::mutex lock = ceph::make_mutex("Backoff::lock");
+  Mutex lock;
   // NOTE: the owning PG and session are either
   //   - *both* set, or
   //   - both null (teardown), or
   //   - only session is set (and state == DELETING)
   PGRef pg;             ///< owning pg
-  ceph::ref_t<class Session> session;   ///< owning session
+  SessionRef session;   ///< owning session
   hobject_t begin, end; ///< [) range to block, unless ==, then single obj
+
+  Backoff(spg_t pgid, PGRef pg, SessionRef s,
+	  uint64_t i,
+	  const hobject_t& b, const hobject_t& e)
+    : RefCountedObject(g_ceph_context, 0),
+      pgid(pgid),
+      id(i),
+      lock("Backoff::lock"),
+      pg(pg),
+      session(s),
+      begin(b),
+      end(e) {}
 
   friend ostream& operator<<(ostream& out, const Backoff& b) {
     return out << "Backoff(" << &b << " " << b.pgid << " " << b.id
@@ -109,19 +124,6 @@ struct Backoff : public RefCountedObject {
 	       << " session " << b.session
 	       << " pg " << b.pg << ")";
   }
-
-private:
-  FRIEND_MAKE_REF(Backoff);
-  Backoff(spg_t pgid, PGRef pg, ceph::ref_t<Session> s,
-	  uint64_t i,
-	  const hobject_t& b, const hobject_t& e)
-    : RefCountedObject(g_ceph_context),
-      pgid(pgid),
-      id(i),
-      pg(pg),
-      session(std::move(s)),
-      begin(b),
-      end(e) {}
 };
 
 
@@ -133,23 +135,28 @@ struct Session : public RefCountedObject {
   entity_addr_t socket_addr;
   WatchConState wstate;
 
-  ceph::mutex session_dispatch_lock =
-    ceph::make_mutex("Session::session_dispatch_lock");
+  Mutex session_dispatch_lock;
   boost::intrusive::list<OpRequest> waiting_on_map;
 
   ceph::spinlock sent_epoch_lock;
-  epoch_t last_sent_epoch = 0;
+  epoch_t last_sent_epoch;
 
   /// protects backoffs; orders inside Backoff::lock *and* PG::backoff_lock
-  ceph::mutex backoff_lock = ceph::make_mutex("Session::backoff_lock");
+  Mutex backoff_lock;
   std::atomic<int> backoff_count= {0};  ///< simple count of backoffs
-  map<spg_t,map<hobject_t,set<ceph::ref_t<Backoff>>>> backoffs;
+  map<spg_t,map<hobject_t,set<BackoffRef>>> backoffs;
 
   std::atomic<uint64_t> backoff_seq = {0};
 
-  // for heartbeat connections only
-  int peer = -1;
-  HeartbeatStampsRef stamps;
+  explicit Session(CephContext *cct, Connection *con_) :
+    RefCountedObject(cct),
+    con(con_),
+    socket_addr(con_->get_peer_socket_addr()),
+    wstate(cct),
+    session_dispatch_lock("Session::session_dispatch_lock"),
+    last_sent_epoch(0),
+    backoff_lock("Session::backoff_lock")
+    {}
 
   entity_addr_t& get_peer_socket_addr() {
     return socket_addr;
@@ -162,7 +169,7 @@ struct Session : public RefCountedObject {
     const hobject_t& start,
     const hobject_t& end);
 
-  ceph::ref_t<Backoff> have_backoff(spg_t pgid, const hobject_t& oid) {
+  BackoffRef have_backoff(spg_t pgid, const hobject_t& oid) {
     if (!backoff_count.load()) {
       return nullptr;
     }
@@ -193,17 +200,17 @@ struct Session : public RefCountedObject {
   bool check_backoff(
     CephContext *cct, spg_t pgid, const hobject_t& oid, const Message *m);
 
-  void add_backoff(ceph::ref_t<Backoff> b) {
+  void add_backoff(BackoffRef b) {
     std::lock_guard l(backoff_lock);
     ceph_assert(!backoff_count == backoffs.empty());
-    backoffs[b->pgid][b->begin].insert(std::move(b));
+    backoffs[b->pgid][b->begin].insert(b);
     ++backoff_count;
   }
 
   // called by PG::release_*_backoffs and PG::clear_backoffs()
-  void rm_backoff(const ceph::ref_t<Backoff>& b) {
+  void rm_backoff(BackoffRef b) {
     std::lock_guard l(backoff_lock);
-    ceph_assert(ceph_mutex_is_locked_by_me(b->lock));
+    ceph_assert(b->lock.is_locked_by_me());
     ceph_assert(b->session == this);
     auto i = backoffs.find(b->pgid);
     if (i != backoffs.end()) {
@@ -226,15 +233,6 @@ struct Session : public RefCountedObject {
     ceph_assert(!backoff_count == backoffs.empty());
   }
   void clear_backoffs();
-
-private:
-  FRIEND_MAKE_REF(Session);
-  explicit Session(CephContext *cct, Connection *con_) :
-    RefCountedObject(cct),
-    con(con_),
-    socket_addr(con_->get_peer_socket_addr()),
-    wstate(cct)
-    {}
 };
 
 #endif

@@ -24,8 +24,8 @@ public:
     bool aborted = false;
     Context *onfinish = nullptr;
 
-    ceph::mutex lock = ceph::make_mutex("ParallelPGMapper::Job::lock");
-    ceph::condition_variable cond;
+    Mutex lock = {"ParallelPGMapper::Job::lock"};
+    Cond cond;
 
     Job(const OSDMap *om) : start(ceph_clock_now()), osdmap(om) {}
     virtual ~Job() {
@@ -38,15 +38,15 @@ public:
     virtual void complete() = 0;
 
     void set_finish_event(Context *fin) {
-      lock.lock();
+      lock.Lock();
       if (shards == 0) {
 	// already done.
-	lock.unlock();
+	lock.Unlock();
 	fin->complete(0);
       } else {
 	// set finisher
 	onfinish = fin;
-	lock.unlock();
+	lock.Unlock();
       }
     }
     bool is_done() {
@@ -57,29 +57,33 @@ public:
       return finish - start;
     }
     void wait() {
-      std::unique_lock l(lock);
-      cond.wait(l, [this] { return shards == 0; });
+      std::lock_guard l(lock);
+      while (shards > 0) {
+	cond.Wait(lock);
+      }
     }
     bool wait_for(double duration) {
       utime_t until = start;
       until += duration;
-      std::unique_lock l(lock);
+      std::lock_guard l(lock);
       while (shards > 0) {
 	if (ceph_clock_now() >= until) {
 	  return false;
 	}
-	cond.wait(l);
+	cond.Wait(lock);
       }
       return true;
     }
     void abort() {
       Context *fin = nullptr;
       {
-	std::unique_lock l(lock);
+	std::lock_guard l(lock);
 	aborted = true;
 	fin = onfinish;
 	onfinish = nullptr;
-	cond.wait(l, [this] { return shards == 0; });
+	while (shards > 0) {
+	  cond.Wait(lock);
+	}
       }
       if (fin) {
 	fin->complete(-ECANCELED);
@@ -302,7 +306,7 @@ public:
     auto p = pools.find(pgid.pool());
     ceph_assert(p != pools.end());
     ceph_assert(pgid.ps() < p->second.pg_num);
-    std::vector<int> acting;
+    vector<int> acting;
     p->second.get(pgid.ps(), nullptr, nullptr, &acting, acting_primary);
     if (p->second.erasure) {
       for (uint8_t i = 0; i < acting.size(); ++i) {

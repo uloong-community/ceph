@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #ifndef CEPH_RGW_ACL_SWIFT_H
 #define CEPH_RGW_ACL_SWIFT_H
@@ -13,11 +13,9 @@
 
 #include "rgw_acl.h"
 
-class RGWUserCtl;
-
 class RGWAccessControlPolicy_SWIFT : public RGWAccessControlPolicy
 {
-  int add_grants(RGWUserCtl *user_ctl,
+  int add_grants(RGWRados *store,
                  const std::vector<std::string>& uids,
                  uint32_t perm);
 
@@ -27,7 +25,7 @@ public:
   }
   ~RGWAccessControlPolicy_SWIFT() override = default;
 
-  int create(RGWUserCtl *user_ctl,
+  int create(RGWRados *store,
              const rgw_user& id,
              const std::string& name,
              const char* read_list,
@@ -45,10 +43,10 @@ public:
   }
   ~RGWAccessControlPolicy_SWIFTAcct() override {}
 
-  void add_grants(RGWUserCtl *user_ctl,
+  void add_grants(RGWRados *store,
                   const std::vector<std::string>& uids,
                   uint32_t perm);
-  bool create(RGWUserCtl *user_ctl,
+  bool create(RGWRados *store,
               const rgw_user& id,
               const std::string& name,
               const std::string& acl_str);

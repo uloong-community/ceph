@@ -4,14 +4,18 @@
 #include "Messenger.h"
 #include "SocketMessenger.h"
 
-namespace crimson::net {
+namespace ceph::net {
 
-MessengerRef
+seastar::future<Messenger*>
 Messenger::create(const entity_name_t& name,
                   const std::string& lname,
-                  const uint64_t nonce)
+                  const uint64_t nonce,
+                  const int master_sid)
 {
-  return seastar::make_shared<SocketMessenger>(name, lname, nonce);
+  return create_sharded<SocketMessenger>(name, lname, nonce, master_sid)
+    .then([](Messenger *msgr) {
+      return msgr;
+    });
 }
 
-} // namespace crimson::net
+} // namespace ceph::net

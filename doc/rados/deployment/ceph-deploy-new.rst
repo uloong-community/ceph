@@ -10,7 +10,7 @@ cluster. A new Ceph cluster has:
 
 The Ceph configuration file consists of at least:
 
-- Its own file system ID (``fsid``)
+- Its own filesystem ID (``fsid``)
 - The initial monitor(s) hostname(s), and
 - The initial monitor(s) and IP address(es).
 

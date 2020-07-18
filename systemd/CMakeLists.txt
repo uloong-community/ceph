@@ -12,7 +12,6 @@ foreach(service
     ceph-osd@
     ceph-radosgw@
     ceph-rbd-mirror@
-    ceph-immutable-object-cache@
     rbdmap)
   configure_file(
     ${service}.service.in
@@ -32,6 +31,5 @@ install(FILES
   ceph-mds.target
   ceph-radosgw.target
   ceph-rbd-mirror.target
-  ceph-immutable-object-cache.target
   ceph-volume@.service
   DESTINATION ${CMAKE_INSTALL_SYSTEMD_SERVICEDIR})

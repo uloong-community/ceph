@@ -61,27 +61,21 @@ describe('NfsFormComponent', () => {
     fixture.detectChanges();
 
     httpTesting.expectOne('api/summary').flush([]);
-    httpTesting.expectOne('api/nfs-ganesha/daemon').flush([
-      { daemon_id: 'node1', cluster_id: 'cluster1' },
-      { daemon_id: 'node2', cluster_id: 'cluster1' },
-      { daemon_id: 'node5', cluster_id: 'cluster2' }
-    ]);
+    httpTesting
+      .expectOne('api/nfs-ganesha/daemon')
+      .flush([
+        { daemon_id: 'node1', cluster_id: 'cluster1' },
+        { daemon_id: 'node2', cluster_id: 'cluster1' },
+        { daemon_id: 'node5', cluster_id: 'cluster2' }
+      ]);
     httpTesting.expectOne('ui-api/nfs-ganesha/fsals').flush(['CEPH', 'RGW']);
     httpTesting.expectOne('ui-api/nfs-ganesha/cephx/clients').flush(['admin', 'fs', 'rgw']);
     httpTesting.expectOne('ui-api/nfs-ganesha/cephfs/filesystems').flush([{ id: 1, name: 'a' }]);
     httpTesting.expectOne('api/rgw/user').flush(['test', 'dev']);
-    const user_dev = {
-      suspended: 0,
-      user_id: 'dev',
-      keys: ['a']
-    };
-    httpTesting.expectOne('api/rgw/user/dev').flush(user_dev);
-    const user_test = {
-      suspended: 1,
-      user_id: 'test',
-      keys: ['a']
-    };
-    httpTesting.expectOne('api/rgw/user/test').flush(user_test);
+    httpTesting.expectOne('api/rgw/user/dev').flush({ suspended: 0, user_id: 'dev', keys: ['a'] });
+    httpTesting
+      .expectOne('api/rgw/user/test')
+      .flush({ suspended: 1, user_id: 'test', keys: ['a'] });
     httpTesting.verify();
   });
 

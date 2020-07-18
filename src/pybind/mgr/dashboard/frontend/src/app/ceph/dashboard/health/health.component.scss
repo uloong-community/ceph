@@ -1,10 +1,55 @@
-@import 'styles';
+@import '../../../../defaults';
 
 cd-info-card {
   padding: 0 0.5vw 0 0.5vw;
-  @extend .d-flex;
-  @extend .flex-column;
-  @extend .mb-4;
+}
+
+.cd-container-flex {
+  margin: 0;
+  padding: 0;
+  display: -webkit-box;
+  display: -webkit-flex;
+  display: -ms-flexbox;
+  display: flex;
+  flex-flow: row wrap;
+  justify-content: space-between;
+}
+
+.cd-col-5 {
+  width: 20%;
+}
+
+@media (max-width: 1599px) {
+  .cd-col-5 {
+    width: 25%;
+  }
+}
+
+@media (max-width: $screen-md-max) {
+  .cd-col-5 {
+    width: 33%;
+  }
+}
+
+@media (max-width: $screen-sm-max) {
+  .cd-col-5 {
+    width: 50%;
+  }
+}
+
+@media (max-width: $screen-xs-max) {
+  cd-info-card {
+    padding: 0;
+  }
+
+  .cd-col-5 {
+    width: 100%;
+  }
+}
+
+.info-group {
+  margin: 0;
+  padding: 0;
 }
 
 ::ng-deep .pg-status-popover-wrapper {
@@ -39,22 +84,6 @@ cd-info-card {
   white-space: pre;
 }
 
-.popover-info:hover {
+.mgr-active-name:hover {
   cursor: pointer;
-}
-
-::ng-deep cd-info-card {
-  @extend .col-12;
-  @extend .col-sm-12;
-  @extend .col-md-6;
-  @extend .col-lg-4;
-
-  &.cd-status-card {
-    @extend .col-xl-3;
-  }
-
-  &.cd-performance-card,
-  &.cd-capacity-card {
-    @extend .col-xl;
-  }
 }

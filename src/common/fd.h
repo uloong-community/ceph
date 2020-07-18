@@ -15,7 +15,7 @@
 #ifndef CEPH_COMMON_FD_H
 #define CEPH_COMMON_FD_H
 
-#include "include/common_fwd.h"
+class CephContext;
 
 void dump_open_fds(CephContext *cct);
 

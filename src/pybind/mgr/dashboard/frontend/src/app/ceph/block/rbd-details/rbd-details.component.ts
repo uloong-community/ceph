@@ -14,7 +14,7 @@ export class RbdDetailsComponent implements OnChanges {
   selectedItem: RbdFormModel;
   @Input()
   images: any;
-  @ViewChild('poolConfigurationSourceTpl', { static: true })
+  @ViewChild('poolConfigurationSourceTpl')
   poolConfigurationSourceTpl: TemplateRef<any>;
 
   constructor() {}

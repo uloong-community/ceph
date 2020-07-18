@@ -47,7 +47,7 @@ def run_tests(ctx, config):
     """
     assert isinstance(config, dict)
     testdir = teuthology.get_testdir(ctx)
-    for client, client_config in config.items():
+    for client, client_config in config.iteritems():
         client_config['extra_args'] = [
             's3tests.functional.test_s3:test_bucket_list_return_data',
         ]
@@ -70,7 +70,7 @@ def run_tests(ctx, config):
 
     netcat_out = StringIO()
 
-    for client, client_config in config.items():
+    for client, client_config in config.iteritems():
         ctx.cluster.only(client).run(
             args = [
                 'netcat',
@@ -126,7 +126,7 @@ def task(ctx, config):
 
     overrides = ctx.config.get('overrides', {})
     # merge each client section, not the top level.
-    for (client, cconf) in config.items():
+    for (client, cconf) in config.iteritems():
         teuthology.deep_merge(cconf, overrides.get('rgw-logsocket', {}))
 
     log.debug('config is %s', config)

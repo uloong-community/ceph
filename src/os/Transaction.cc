@@ -1,47 +1,10 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*- 
 // vim: ts=8 sw=2 smarttab
 
-#include "os/Transaction.h"
+#include "ObjectStore.h"
 #include "common/Formatter.h"
 
-void decode_str_str_map_to_bl(bufferlist::const_iterator& p,
-			      bufferlist *out)
-{
-  auto start = p;
-  __u32 n;
-  decode(n, p);
-  unsigned len = 4;
-  while (n--) {
-    __u32 l;
-    decode(l, p);
-    p += l;
-    len += 4 + l;
-    decode(l, p);
-    p += l;
-    len += 4 + l;
-  }
-  start.copy(len, *out);
-}
-
-void decode_str_set_to_bl(bufferlist::const_iterator& p,
-			  bufferlist *out)
-{
-  auto start = p;
-  __u32 n;
-  decode(n, p);
-  unsigned len = 4;
-  while (n--) {
-    __u32 l;
-    decode(l, p);
-    p += l;
-    len += 4 + l;
-  }
-  start.copy(len, *out);
-}
-
-namespace ceph::os {
-
-void Transaction::dump(ceph::Formatter *f)
+void ObjectStore::Transaction::dump(ceph::Formatter *f)
 {
   f->open_array_section("ops");
   iterator i = begin();
@@ -56,16 +19,6 @@ void Transaction::dump(ceph::Formatter *f)
     case Transaction::OP_NOP:
       f->dump_string("op_name", "nop");
       break;
-    case Transaction::OP_CREATE:
-      {
-	coll_t cid = i.get_cid(op->cid);
-	ghobject_t oid = i.get_oid(op->oid);
-	f->dump_string("op_name", "create");
-	f->dump_stream("collection") << cid;
-	f->dump_stream("oid") << oid;
-      }
-      break;
-
     case Transaction::OP_TOUCH:
       {
         coll_t cid = i.get_cid(op->cid);
@@ -493,13 +446,11 @@ void Transaction::dump(ceph::Formatter *f)
         ghobject_t oid = i.get_oid(op->oid);
         uint64_t expected_object_size = op->expected_object_size;
         uint64_t expected_write_size = op->expected_write_size;
-        uint32_t alloc_hint_flags = op->alloc_hint_flags;
         f->dump_string("op_name", "op_setallochint");
         f->dump_stream("collection") << cid;
         f->dump_stream("oid") << oid;
         f->dump_stream("expected_object_size") << expected_object_size;
         f->dump_stream("expected_write_size") << expected_write_size;
-        f->dump_string("alloc_hint_flags", ceph_osd_alloc_hint_flag_string(alloc_hint_flags));
       }
       break;
 
@@ -519,7 +470,7 @@ void Transaction::dump(ceph::Formatter *f)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 
-void Transaction::generate_test_instances(list<Transaction*>& o)
+void ObjectStore::Transaction::generate_test_instances(list<ObjectStore::Transaction*>& o)
 {
   o.push_back(new Transaction);
 
@@ -561,12 +512,5 @@ void Transaction::generate_test_instances(list<Transaction*>& o)
   o.push_back(t);  
 }
 
-ostream& operator<<(ostream& out, const Transaction& tx) {
-
-  return out << "Transaction(" << &tx << ")";
-}
-
 #pragma GCC diagnostic pop
 #pragma GCC diagnostic warning "-Wpragmas"
-
-}

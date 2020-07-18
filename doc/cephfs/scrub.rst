@@ -1,24 +1,24 @@
 .. _mds-scrub:
 
-======================
-Ceph File System Scrub
-======================
+=====================
+Ceph Filesystem Scrub
+=====================
 
-CephFS provides the cluster admin (operator) to check consistency of a file system
+CephFS provides the cluster admin (operator) to check consistency of a filesystem
 via a set of scrub commands. Scrub can be classified into two parts:
 
-#. Forward Scrub: In which the scrub operation starts at the root of the file system
+#. Forward Scrub: In which the scrub operation starts at the root of the filesystem
    (or a sub directory) and looks at everything that can be touched in the hierarchy
    to ensure consistency.
 
 #. Backward Scrub: In which the scrub operation looks at every RADOS object in the
-   file system pools and maps it back to the file system hierarchy.
+   filesystem pools and maps it back to the filesystem hierarchy.
 
 This document details commands to initiate and control forward scrub (referred as
 scrub thereafter).
 
-Initiate File System Scrub
-==========================
+Initiate Filesystem Scrub
+=========================
 
 To start a scrub operation for a directory tree use the following command
 
@@ -36,7 +36,7 @@ a random string that can used to monitor the progress of the scrub operation (ex
 further in this document).
 
 Custom tag can also be specified when initiating the scrub operation. Custom tags get
-persisted in the metadata object for every inode in the file system tree that is being
+persisted in the metadata object for every inode in the filesystem tree that is being
 scrubbed.
 
 ::
@@ -49,8 +49,8 @@ scrubbed.
    }
 
 
-Monitor (ongoing) File System Scrubs
-====================================
+Monitor (ongoing) Filesystem Scrubs
+===================================
 
 Status of ongoing scrubs can be monitored using in `scrub status` command. This commands
 lists out ongoing scrubs (identified by the tag) along with the path and options used to
@@ -70,23 +70,11 @@ initiate the scrub.
    }
 
 `status` shows the number of inodes that are scheduled to be scrubbed at any point in time,
-hence, can change on subsequent `scrub status` invocations. Also, a high level summary of
-scrub operation (which includes the operation state and paths on which scrub is triggered)
-gets displayed in `ceph status`.
+hence, can change on subsequent `scrub status` invocations.
 
-::
 
-   ceph status
-   [...]
-
-   task status:
-     scrub status:
-         mds.0: active [paths:/]
-
-   [...]
-
-Control (ongoing) File System Scrubs
-====================================
+Control (ongoing) Filesystem Scrubs
+===================================
 
 - Pause: Pausing ongoing scrub operations results in no new or pending inodes being
   scrubbed after in-flight RADOS ops (for the inodes that are currently being scrubbed)

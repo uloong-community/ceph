@@ -38,7 +38,18 @@
 
 #include "spdk/vhost.h"
 
+
+#define SPDK_VHOST_DEFAULT_MEM_SIZE 1024
+
 static const char *g_pid_path = NULL;
+
+static void
+vhost_app_opts_init(struct spdk_app_opts *opts)
+{
+	spdk_app_opts_init(opts);
+	opts->name = "vhost";
+	opts->mem_size = SPDK_VHOST_DEFAULT_MEM_SIZE;
+}
 
 static void
 vhost_usage(void)
@@ -62,7 +73,7 @@ save_pid(const char *pid_path)
 	fclose(pid_file);
 }
 
-static int
+static void
 vhost_parse_arg(int ch, char *arg)
 {
 	switch (ch) {
@@ -72,14 +83,11 @@ vhost_parse_arg(int ch, char *arg)
 	case 'S':
 		spdk_vhost_set_socket_path(arg);
 		break;
-	default:
-		return -EINVAL;
 	}
-	return 0;
 }
 
 static void
-vhost_started(void *arg1)
+vhost_started(void *arg1, void *arg2)
 {
 }
 
@@ -89,8 +97,7 @@ main(int argc, char *argv[])
 	struct spdk_app_opts opts = {};
 	int rc;
 
-	spdk_app_opts_init(&opts);
-	opts.name = "vhost";
+	vhost_app_opts_init(&opts);
 
 	if ((rc = spdk_app_parse_args(argc, argv, &opts, "f:S:", NULL,
 				      vhost_parse_arg, vhost_usage)) !=
@@ -103,7 +110,7 @@ main(int argc, char *argv[])
 	}
 
 	/* Blocks until the application is exiting */
-	rc = spdk_app_start(&opts, vhost_started, NULL);
+	rc = spdk_app_start(&opts, vhost_started, NULL, NULL);
 
 	spdk_app_fini();
 

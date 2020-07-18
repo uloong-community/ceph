@@ -58,7 +58,7 @@ public:
   void finish_op(int r) override;
 
 private:
-  ceph::mutex m_lock;
+  Mutex m_lock;
   const AsyncRequest<ImageCtxT> *m_async_request;
   ImageCtxT &m_image_ctx;
   ContextFactory m_context_factory;

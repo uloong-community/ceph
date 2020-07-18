@@ -1,14 +1,17 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
-#pragma once
+#ifndef CEPH_RGW_REST_STS_H
+#define CEPH_RGW_REST_STS_H
 
 #include "rgw_auth.h"
 #include "rgw_auth_filters.h"
 #include "rgw_sts.h"
 #include "rgw_web_idp.h"
 
-namespace rgw::auth::sts {
+namespace rgw {
+namespace auth {
+namespace sts   {
 
 class WebTokenEngine : public rgw::auth::Engine {
   CephContext* const cct;
@@ -49,8 +52,7 @@ public:
 class DefaultStrategy : public rgw::auth::Strategy,
                         public rgw::auth::TokenExtractor,
                         public rgw::auth::WebIdentityApplier::Factory {
-  RGWCtl* const ctl;
-  ImplicitTenants& implicit_tenant_context;
+  RGWRados* const store;
 
   /* The engine. */
   const WebTokenEngine web_token_engine;
@@ -65,17 +67,15 @@ class DefaultStrategy : public rgw::auth::Strategy,
   aplptr_t create_apl_web_identity( CephContext* cct,
                                     const req_state* s,
                                     const rgw::web_idp::WebTokenClaims& token) const override {
-    auto apl = rgw::auth::add_sysreq(cct, ctl, s,
-      rgw::auth::WebIdentityApplier(cct, ctl, token));
+    auto apl = rgw::auth::add_sysreq(cct, store, s,
+      rgw::auth::WebIdentityApplier(cct, store, token));
     return aplptr_t(new decltype(apl)(std::move(apl)));
   }
 
 public:
   DefaultStrategy(CephContext* const cct,
-                  ImplicitTenants& implicit_tenant_context,
-                  RGWCtl* const ctl)
-    : ctl(ctl),
-      implicit_tenant_context(implicit_tenant_context),
+                  RGWRados* const store)
+    : store(store),
       web_token_engine(cct,
                         static_cast<rgw::auth::TokenExtractor*>(this),
                         static_cast<rgw::auth::WebIdentityApplier::Factory*>(this)) {
@@ -90,7 +90,9 @@ public:
   }
 };
 
-} // namespace rgw::auth::sts
+}; /* namespace sts */
+}; /* namespace auth */
+};
 
 class RGWREST_STS : public RGWRESTOp {
 protected:
@@ -153,7 +155,7 @@ public:
 class RGW_Auth_STS {
 public:
   static int authorize(const DoutPrefixProvider *dpp,
-                       rgw::sal::RGWRadosStore *store,
+                       RGWRados *store,
                        const rgw::auth::StrategyRegistry& auth_registry,
                        struct req_state *s);
 };
@@ -173,7 +175,7 @@ public:
       post_body(post_body) {}
   ~RGWHandler_REST_STS() override = default;
 
-  int init(rgw::sal::RGWRadosStore *store,
+  int init(RGWRados *store,
            struct req_state *s,
            rgw::io::BasicClient *cio) override;
   int authorize(const DoutPrefixProvider* dpp) override;
@@ -195,3 +197,6 @@ public:
                                const rgw::auth::StrategyRegistry&,
                                const std::string&) override;
 };
+
+#endif /* CEPH_RGW_REST_STS_H */
+

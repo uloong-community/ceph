@@ -1,5 +1,7 @@
-import { PageHelper } from '../page-helper.po';
+import { browser } from 'protractor';
 
-export class NfsPageHelper extends PageHelper {
-  pages = { index: '/#/nfs' };
+export class NfsPage {
+  navigateTo() {
+    return browser.get('/#/nfs');
+  }
 }

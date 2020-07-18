@@ -81,8 +81,6 @@ export class ConfigurationFormComponent implements OnInit {
 
       return typeValidators.validators;
     }
-
-    return undefined;
   }
 
   getStep(type: string, value: number): number | undefined {
@@ -133,7 +131,7 @@ export class ConfigurationFormComponent implements OnInit {
   }
 
   createRequest(): ConfigFormCreateRequestModel | null {
-    const values: any[] = [];
+    const values = [];
 
     this.availSections.forEach((section) => {
       const sectionValue = this.configForm.getValue(section);

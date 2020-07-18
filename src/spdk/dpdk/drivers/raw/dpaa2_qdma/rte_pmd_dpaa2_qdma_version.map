@@ -1,4 +1,4 @@
-DPDK_19.05 {
+EXPERIMENTAL {
 	global:
 
 	rte_qdma_attr_get;

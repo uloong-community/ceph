@@ -17,8 +17,11 @@
 
 #include "msg/Message.h"
 
-class MMDSSnapUpdate : public SafeMessage {
+class MMDSSnapUpdate : public MessageInstance<MMDSSnapUpdate> {
+public:
+  friend factory;
 private:
+
   inodeno_t ino;
   __s16 snap_op;
 
@@ -29,9 +32,9 @@ public:
   bufferlist snap_blob;
 
 protected:
-  MMDSSnapUpdate() : SafeMessage{MSG_MDS_SNAPUPDATE} {}
+  MMDSSnapUpdate() : MessageInstance(MSG_MDS_SNAPUPDATE) {}
   MMDSSnapUpdate(inodeno_t i, version_t tid, int op) :
-    SafeMessage{MSG_MDS_SNAPUPDATE}, ino(i), snap_op(op) {
+    MessageInstance(MSG_MDS_SNAPUPDATE), ino(i), snap_op(op) {
       set_tid(tid);
     }
   ~MMDSSnapUpdate() override {}
@@ -55,9 +58,6 @@ public:
     decode(snap_op, p);
     decode(snap_blob, p);
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

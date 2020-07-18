@@ -149,12 +149,6 @@ public:
     uint32_t op_flags,
     bufferlist *bl) override;
 
-  int objects_readv_sync(
-    const hobject_t &hoid,
-    map<uint64_t, uint64_t>&& m,
-    uint32_t op_flags,
-    bufferlist *bl) override;
-
   void objects_read_async(
     const hobject_t &hoid,
     const list<pair<boost::tuple<uint64_t, uint64_t, uint32_t>,
@@ -274,9 +268,7 @@ private:
   void submit_push_data(const ObjectRecoveryInfo &recovery_info,
 			bool first,
 			bool complete,
-			bool clear_omap,
 			bool cache_dont_need,
-			interval_set<uint64_t> &data_zeros,
 			const interval_set<uint64_t> &intervals_included,
 			bufferlist data_included,
 			bufferlist omap_header,
@@ -339,17 +331,18 @@ private:
     Context *on_commit;
     OpRequestRef op;
     eversion_t v;
+    InProgressOp(
+      ceph_tid_t tid, Context *on_commit,
+      OpRequestRef op, eversion_t v)
+      : RefCountedObject(nullptr, 0),
+	tid(tid), on_commit(on_commit),
+	op(op), v(v) {}
     bool done() const {
       return waiting_for_commit.empty();
     }
-  private:
-    FRIEND_MAKE_REF(InProgressOp);
-    InProgressOp(ceph_tid_t tid, Context *on_commit, OpRequestRef op, eversion_t v)
-      :
-	tid(tid), on_commit(on_commit),
-	op(op), v(v) {}
   };
-  map<ceph_tid_t, ceph::ref_t<InProgressOp>> in_progress_ops;
+  typedef boost::intrusive_ptr<InProgressOp> InProgressOpRef;
+  map<ceph_tid_t, InProgressOpRef> in_progress_ops;
 public:
   friend class C_OSD_OnOpCommit;
 
@@ -365,9 +358,9 @@ public:
     const eversion_t &at_version,
     PGTransactionUPtr &&t,
     const eversion_t &trim_to,
-    const eversion_t &min_last_complete_ondisk,
+    const eversion_t &roll_forward_to,
     const vector<pg_log_entry_t> &log_entries,
-    std::optional<pg_hit_set_history_t> &hset_history,
+    boost::optional<pg_hit_set_history_t> &hset_history,
     Context *on_all_commit,
     ceph_tid_t tid,
     osd_reqid_t reqid,
@@ -381,11 +374,11 @@ private:
     ceph_tid_t tid,
     osd_reqid_t reqid,
     eversion_t pg_trim_to,
-    eversion_t min_last_complete_ondisk,
+    eversion_t pg_roll_forward_to,
     hobject_t new_temp_oid,
     hobject_t discard_temp_oid,
     const bufferlist &log_entries,
-    std::optional<pg_hit_set_history_t> &hset_history,
+    boost::optional<pg_hit_set_history_t> &hset_history,
     ObjectStore::Transaction &op_t,
     pg_shard_t peer,
     const pg_info_t &pinfo);
@@ -395,14 +388,14 @@ private:
     ceph_tid_t tid,
     osd_reqid_t reqid,
     eversion_t pg_trim_to,
-    eversion_t min_last_complete_ondisk,
+    eversion_t pg_roll_forward_to,
     hobject_t new_temp_oid,
     hobject_t discard_temp_oid,
     const vector<pg_log_entry_t> &log_entries,
-    std::optional<pg_hit_set_history_t> &hset_history,
+    boost::optional<pg_hit_set_history_t> &hset_history,
     InProgressOp *op,
     ObjectStore::Transaction &op_t);
-  void op_commit(const ceph::ref_t<InProgressOp>& op);
+  void op_commit(InProgressOpRef& op);
   void do_repop_reply(OpRequestRef op);
   void do_repop(OpRequestRef op);
 

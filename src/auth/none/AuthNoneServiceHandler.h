@@ -17,7 +17,8 @@
 
 #include "auth/AuthServiceHandler.h"
 #include "auth/Auth.h"
-#include "include/common_fwd.h"
+
+class CephContext;
 
 class AuthNoneServiceHandler  : public AuthServiceHandler {
 public:

@@ -10,13 +10,11 @@ import { CriticalConfirmationModalComponent } from '../../../shared/components/c
 import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
 import { TableComponent } from '../../../shared/datatable/table/table.component';
 import { CellTemplate } from '../../../shared/enum/cell-template.enum';
-import { Icons } from '../../../shared/enum/icons.enum';
 import { CdTableAction } from '../../../shared/models/cd-table-action';
 import { CdTableColumn } from '../../../shared/models/cd-table-column';
 import { CdTableSelection } from '../../../shared/models/cd-table-selection';
 import { FinishedTask } from '../../../shared/models/finished-task';
-import { Permission } from '../../../shared/models/permissions';
-import { Task } from '../../../shared/models/task';
+import { Permissions } from '../../../shared/models/permissions';
 import { CephReleaseNamePipe } from '../../../shared/pipes/ceph-release-name.pipe';
 import { NotAvailablePipe } from '../../../shared/pipes/not-available.pipe';
 import { AuthStorageService } from '../../../shared/services/auth-storage.service';
@@ -32,25 +30,24 @@ import { IscsiTargetDiscoveryModalComponent } from '../iscsi-target-discovery-mo
   providers: [TaskListService]
 })
 export class IscsiTargetListComponent implements OnInit, OnDestroy {
-  @ViewChild(TableComponent, { static: false })
+  @ViewChild(TableComponent)
   table: TableComponent;
 
   available: boolean = undefined;
   columns: CdTableColumn[];
   docsUrl: string;
   modalRef: BsModalRef;
-  permission: Permission;
+  permissions: Permissions;
   selection = new CdTableSelection();
   cephIscsiConfigVersion: number;
   settings: any;
   status: string;
   summaryDataSubscription: Subscription;
   tableActions: CdTableAction[];
-  targets: any[] = [];
-  icons = Icons;
+  targets = [];
 
   builders = {
-    'iscsi/target/create': (metadata: object) => {
+    'iscsi/target/create': (metadata) => {
       return {
         target_iqn: metadata['target_iqn']
       };
@@ -69,18 +66,18 @@ export class IscsiTargetListComponent implements OnInit, OnDestroy {
     private taskWrapper: TaskWrapperService,
     public actionLabels: ActionLabelsI18n
   ) {
-    this.permission = this.authStorageService.getPermissions().iscsi;
+    this.permissions = this.authStorageService.getPermissions();
 
     this.tableActions = [
       {
         permission: 'create',
-        icon: Icons.add,
+        icon: 'fa-plus',
         routerLink: () => '/block/iscsi/targets/create',
         name: this.actionLabels.CREATE
       },
       {
         permission: 'update',
-        icon: Icons.edit,
+        icon: 'fa-pencil',
         routerLink: () => `/block/iscsi/targets/edit/${this.selection.first().target_iqn}`,
         name: this.actionLabels.EDIT,
         disable: () => !this.selection.first() || !_.isUndefined(this.getDeleteDisableDesc()),
@@ -88,7 +85,7 @@ export class IscsiTargetListComponent implements OnInit, OnDestroy {
       },
       {
         permission: 'delete',
-        icon: Icons.destroy,
+        icon: 'fa-times',
         click: () => this.deleteIscsiTargetModal(),
         name: this.actionLabels.DELETE,
         disable: () => !this.selection.first() || !_.isUndefined(this.getDeleteDisableDesc()),
@@ -166,8 +163,6 @@ export class IscsiTargetListComponent implements OnInit, OnDestroy {
     if (first && _.isUndefined(first['info'])) {
       return this.i18n('Unavailable gateway(s)');
     }
-
-    return undefined;
   }
 
   getDeleteDisableDesc(): string | undefined {
@@ -181,18 +176,12 @@ export class IscsiTargetListComponent implements OnInit, OnDestroy {
     if (first && first['info'] && first['info']['num_sessions']) {
       return this.i18n('Target has active sessions');
     }
-
-    return undefined;
   }
 
   prepareResponse(resp: any): any[] {
-    resp.forEach((element: Record<string, any>) => {
-      element.cdPortals = element.portals.map(
-        (portal: Record<string, any>) => `${portal.host}:${portal.ip}`
-      );
-      element.cdImages = element.disks.map(
-        (disk: Record<string, any>) => `${disk.pool}/${disk.image}`
-      );
+    resp.forEach((element) => {
+      element.cdPortals = element.portals.map((portal) => `${portal.host}:${portal.ip}`);
+      element.cdImages = element.disks.map((disk) => `${disk.pool}/${disk.image}`);
     });
 
     return resp;
@@ -202,11 +191,11 @@ export class IscsiTargetListComponent implements OnInit, OnDestroy {
     this.table.reset(); // Disable loading indicator.
   }
 
-  itemFilter(entry: Record<string, any>, task: Task) {
+  itemFilter(entry, task) {
     return entry.target_iqn === task.metadata['target_iqn'];
   }
 
-  taskFilter(task: Task) {
+  taskFilter(task) {
     return ['iscsi/target/create', 'iscsi/target/edit', 'iscsi/target/delete'].includes(task.name);
   }
 

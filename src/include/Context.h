@@ -24,7 +24,7 @@
 #include <memory>
 
 #include "include/ceph_assert.h"
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 
 #define mydout(cct, v) lgeneric_subdout(cct, context, v)
 
@@ -122,16 +122,13 @@ struct RunOnDelete {
 typedef std::shared_ptr<RunOnDelete> RunOnDeleteRef;
 
 template <typename T>
-class LambdaContext : public Context {
-public:
-  LambdaContext(T &&t) : t(std::forward<T>(t)) {}
-  void finish(int r) override {
-    t(r);
-  }
-private:
+struct LambdaContext : public Context {
   T t;
+  LambdaContext(T &&t) : t(std::forward<T>(t)) {}
+  void finish(int) override {
+    t();
+  }
 };
-
 template <typename T>
 LambdaContext<T> *make_lambda_context(T &&t) {
   return new LambdaContext<T>(std::move(t));
@@ -178,17 +175,18 @@ public:
 
 
 struct C_Lock : public Context {
-  ceph::mutex *lock;
+  Mutex *lock;
   Context *fin;
-  C_Lock(ceph::mutex *l, Context *c) : lock(l), fin(c) {}
+  C_Lock(Mutex *l, Context *c) : lock(l), fin(c) {}
   ~C_Lock() override {
     delete fin;
   }
   void finish(int r) override {
     if (fin) {
-      std::lock_guard l{*lock};
+      lock->Lock();
       fin->complete(r);
       fin = NULL;
+      lock->Unlock();
     }
   }
 };
@@ -266,19 +264,18 @@ template <class ContextType, class ContextInstanceType>
 class C_GatherBase {
 private:
   CephContext *cct;
-  int result = 0;
+  int result;
   ContextType *onfinish;
 #ifdef DEBUG_GATHER
   std::set<ContextType*> waitfor;
 #endif
-  int sub_created_count = 0;
-  int sub_existing_count = 0;
-  mutable ceph::recursive_mutex lock =
-    ceph::make_recursive_mutex("C_GatherBase::lock"); // disable lockdep
-  bool activated = false;
+  int sub_created_count;
+  int sub_existing_count;
+  mutable Mutex lock;
+  bool activated;
 
   void sub_finish(ContextType* sub, int r) {
-    lock.lock();
+    lock.Lock();
 #ifdef DEBUG_GATHER
     ceph_assert(waitfor.count(sub));
     waitfor.erase(sub);
@@ -292,10 +289,10 @@ private:
     if (r < 0 && result == 0)
       result = r;
     if ((activated == false) || (sub_existing_count != 0)) {
-      lock.unlock();
+      lock.Unlock();
       return;
     }
-    lock.unlock();
+    lock.Unlock();
     delete_me();
   }
 
@@ -330,7 +327,10 @@ private:
 
 public:
   C_GatherBase(CephContext *cct_, ContextType *onfinish_)
-    : cct(cct_), onfinish(onfinish_)
+    : cct(cct_), result(0), onfinish(onfinish_),
+      sub_created_count(0), sub_existing_count(0),
+      lock("C_GatherBase::lock", true, false), //disable lockdep
+      activated(false)
   {
     mydout(cct,10) << "C_GatherBase " << this << ".new" << dendl;
   }
@@ -338,23 +338,23 @@ public:
     mydout(cct,10) << "C_GatherBase " << this << ".delete" << dendl;
   }
   void set_finisher(ContextType *onfinish_) {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     ceph_assert(!onfinish);
     onfinish = onfinish_;
   }
   void activate() {
-    lock.lock();
+    lock.Lock();
     ceph_assert(activated == false);
     activated = true;
     if (sub_existing_count != 0) {
-      lock.unlock();
+      lock.Unlock();
       return;
     }
-    lock.unlock();
+    lock.Unlock();
     delete_me();
   }
   ContextType *new_sub() {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     ceph_assert(activated == false);
     sub_created_count++;
     sub_existing_count++;
@@ -367,12 +367,12 @@ public:
   }
 
   inline int get_sub_existing_count() const {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     return sub_existing_count;
   }
 
   inline int get_sub_created_count() const {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     return sub_created_count;
   }
 };
@@ -475,6 +475,20 @@ private:
 
 typedef C_GatherBase<Context, Context> C_Gather;
 typedef C_GatherBuilderBase<Context, C_Gather > C_GatherBuilder;
+
+class FunctionContext : public Context {
+public:
+  FunctionContext(boost::function<void(int)> &&callback)
+    : m_callback(std::move(callback))
+  {
+  }
+
+  void finish(int r) override {
+    m_callback(r);
+  }
+private:
+  boost::function<void(int)> m_callback;
+};
 
 template <class ContextType>
 class ContextFactory {

@@ -71,7 +71,7 @@ spdk_iscsi_param_free(struct iscsi_param *params)
 }
 
 static int
-iscsi_find_key_in_array(const char *key, const char *array[])
+spdk_iscsi_find_key_in_array(const char *key, const char *array[])
 {
 	int i;
 
@@ -215,17 +215,15 @@ spdk_iscsi_param_set_int(struct iscsi_param *params, const char *key, uint32_t v
  * data = "KEY=VAL<NUL>"
  */
 static int
-iscsi_parse_param(struct iscsi_param **params, const uint8_t *data, uint32_t data_len)
+spdk_iscsi_parse_param(struct iscsi_param **params, const uint8_t *data)
 {
 	int rc;
-	uint8_t *key_copy, *val_copy;
-	const uint8_t *key_end;
+	uint8_t *key_copy;
+	const uint8_t *key_end, *val;
 	int key_len, val_len;
 	int max_len;
 
-	data_len = strnlen(data, data_len);
-	/* No such thing as strnchr so use memchr instead. */
-	key_end = memchr(data, '=', data_len);
+	key_end = strchr(data, '=');
 	if (!key_end) {
 		SPDK_ERRLOG("'=' not found\n");
 		return -1;
@@ -259,7 +257,8 @@ iscsi_parse_param(struct iscsi_param **params, const uint8_t *data, uint32_t dat
 		return -1;
 	}
 
-	val_len = strnlen(key_end + 1, data_len - key_len - 1);
+	val = key_end + 1; /* +1 to skip over the '=' */
+	val_len = strlen(val);
 	/*
 	 * RFC 3720 5.1
 	 * If not otherwise specified, the maximum length of a simple-value
@@ -270,7 +269,7 @@ iscsi_parse_param(struct iscsi_param **params, const uint8_t *data, uint32_t dat
 	 * comma or zero is counted in, otherwise we need to iterate each parameter
 	 * value
 	 */
-	max_len = iscsi_find_key_in_array(key_copy, non_simple_value_params) ?
+	max_len = spdk_iscsi_find_key_in_array(key_copy, non_simple_value_params) ?
 		  ISCSI_TEXT_MAX_VAL_LEN : ISCSI_TEXT_MAX_SIMPLE_VAL_LEN;
 	if (val_len > max_len) {
 		SPDK_ERRLOG("Overflow Val %d\n", val_len);
@@ -278,17 +277,7 @@ iscsi_parse_param(struct iscsi_param **params, const uint8_t *data, uint32_t dat
 		return -1;
 	}
 
-	val_copy = calloc(1, val_len + 1);
-	if (val_copy == NULL) {
-		SPDK_ERRLOG("Could not allocate value string\n");
-		free(key_copy);
-		return -1;
-	}
-
-	memcpy(val_copy, key_end + 1, val_len);
-
-	rc = spdk_iscsi_param_add(params, key_copy, val_copy, NULL, 0);
-	free(val_copy);
+	rc = spdk_iscsi_param_add(params, key_copy, val, NULL, 0);
 	free(key_copy);
 	if (rc < 0) {
 		SPDK_ERRLOG("iscsi_param_add() failed\n");
@@ -324,7 +313,7 @@ spdk_iscsi_parse_params(struct iscsi_param **params, const uint8_t *data,
 		if (!p) {
 			return -1;
 		}
-		rc = iscsi_parse_param(params, p, i + strlen(*partial_parameter));
+		rc = spdk_iscsi_parse_param(params, p);
 		free(p);
 		if (rc < 0) {
 			return -1;
@@ -345,33 +334,17 @@ spdk_iscsi_parse_params(struct iscsi_param **params, const uint8_t *data,
 
 		/*
 		 * reverse iterate the string from the tail not including '\0'
+		 * index of last '\0' is len -1.
 		 */
-		for (i = len - 1; data[i] != '\0' && i > 0; i--) {
+		for (i = len - 2; data[i] != '\0' && i > 0; i--) {
 			;
 		}
-		if (i != 0) {
-			/* We found a NULL character - don't copy it into the
-			 * partial parameter.
-			 */
-			i++;
-		}
-
-		*partial_parameter = calloc(1, len - i + 1);
-		if (*partial_parameter == NULL) {
-			SPDK_ERRLOG("could not allocate partial parameter\n");
-			return -1;
-		}
-		memcpy(*partial_parameter, &data[i], len - i);
-		if (i == 0) {
-			/* No full parameters to parse - so return now. */
-			return 0;
-		} else {
-			len = i - 1;
-		}
+		*partial_parameter = xstrdup(&data[i == 0 ? 0 : i + 1]);
+		len = (i == 0 ? 0 : i + 1);
 	}
 
 	while (offset < len && data[offset] != '\0') {
-		rc = iscsi_parse_param(params, data + offset, len - offset);
+		rc = spdk_iscsi_parse_param(params, data + offset);
 		if (rc < 0) {
 			return -1;
 		}
@@ -459,8 +432,8 @@ static const struct iscsi_param_table sess_param_table[] = {
 };
 
 static int
-iscsi_params_init_internal(struct iscsi_param **params,
-			   const struct iscsi_param_table *table)
+spdk_iscsi_params_init_internal(struct iscsi_param **params,
+				const struct iscsi_param_table *table)
 {
 	int rc;
 	int i;
@@ -488,13 +461,13 @@ iscsi_params_init_internal(struct iscsi_param **params,
 int
 spdk_iscsi_conn_params_init(struct iscsi_param **params)
 {
-	return iscsi_params_init_internal(params, &conn_param_table[0]);
+	return spdk_iscsi_params_init_internal(params, &conn_param_table[0]);
 }
 
 int
 spdk_iscsi_sess_params_init(struct iscsi_param **params)
 {
-	return iscsi_params_init_internal(params, &sess_param_table[0]);
+	return spdk_iscsi_params_init_internal(params, &sess_param_table[0]);
 }
 
 static const char *chap_type[] = {
@@ -537,10 +510,10 @@ static const char *target_declarative_params[] = {
  * error: -1
  */
 static int
-iscsi_special_param_construction(struct spdk_iscsi_conn *conn,
-				 struct iscsi_param *param,
-				 bool FirstBurstLength_flag, char *data,
-				 int alloc_len, int total)
+spdk_iscsi_special_param_construction(struct spdk_iscsi_conn *conn,
+				      struct iscsi_param *param,
+				      bool FirstBurstLength_flag, char *data,
+				      int alloc_len, int total)
 {
 	int len;
 	struct iscsi_param *param_first;
@@ -623,13 +596,13 @@ iscsi_special_param_construction(struct spdk_iscsi_conn *conn,
 }
 
 /**
- * iscsi_construct_data_from_param:
+ * spdk_iscsi_construct_data_from_param:
  * To construct the data which will be returned to the initiator
  * return: length of the negotiated data, -1 indicates error;
  */
 static int
-iscsi_construct_data_from_param(struct iscsi_param *param, char *new_val,
-				char *data, int alloc_len, int total)
+spdk_iscsi_construct_data_from_param(struct iscsi_param *param, char *new_val,
+				     char *data, int alloc_len, int total)
 {
 	int len;
 
@@ -654,11 +627,10 @@ iscsi_construct_data_from_param(struct iscsi_param *param, char *new_val,
  * type = ISPT_LIST
  * return: the negotiated value of the key
  */
-static char *
-iscsi_negotiate_param_list(int *add_param_value,
-			   struct iscsi_param *param,
-			   char *valid_list, char *in_val,
-			   char *cur_val)
+static char *spdk_iscsi_negotiate_param_list(int *add_param_value,
+		struct iscsi_param *param,
+		char *valid_list, char *in_val,
+		char *cur_val)
 {
 	char *val_start, *val_end;
 	char *in_start, *in_end;
@@ -706,11 +678,10 @@ iscsi_negotiate_param_list(int *add_param_value,
  * type = ISPT_NUMERICAL_MIN/MAX, ISPT_NUMERICAL_DECLARATIVE
  * return: the negotiated value of the key
  */
-static char *
-iscsi_negotiate_param_numerical(int *add_param_value,
-				struct iscsi_param *param,
-				char *valid_list, char *in_val,
-				char *cur_val)
+static char *spdk_iscsi_negotiate_param_numerical(int *add_param_value,
+		struct iscsi_param *param,
+		char *valid_list, char *in_val,
+		char *cur_val)
 {
 	char *valid_next;
 	char *new_val = NULL;
@@ -764,11 +735,10 @@ iscsi_negotiate_param_numerical(int *add_param_value,
  * type = ISPT_BOOLEAN_OR, ISPT_BOOLEAN_AND
  * return: the negotiated value of the key
  */
-static char *
-iscsi_negotiate_param_boolean(int *add_param_value,
-			      struct iscsi_param *param,
-			      char *in_val, char *cur_val,
-			      const char *value)
+static char *spdk_iscsi_negotiate_param_boolean(int *add_param_value,
+		struct iscsi_param *param,
+		char *in_val, char *cur_val,
+		const char *value)
 {
 	char *new_val = NULL;
 
@@ -801,23 +771,23 @@ iscsi_negotiate_param_boolean(int *add_param_value,
  * return value: the new negotiated value
  */
 static char *
-iscsi_negotiate_param_all(int *add_param_value, struct iscsi_param *param,
-			  char *valid_list, char *in_val, char *cur_val)
+spdk_iscsi_negotiate_param_all(int *add_param_value, struct iscsi_param *param,
+			       char *valid_list, char *in_val, char *cur_val)
 {
 	char *new_val;
 	switch (param->type) {
 	case ISPT_LIST:
-		new_val = iscsi_negotiate_param_list(add_param_value,
-						     param,
-						     valid_list,
-						     in_val,
-						     cur_val);
+		new_val = spdk_iscsi_negotiate_param_list(add_param_value,
+				param,
+				valid_list,
+				in_val,
+				cur_val);
 		break;
 
 	case ISPT_NUMERICAL_MIN:
 	case ISPT_NUMERICAL_MAX:
 	case ISPT_NUMERICAL_DECLARATIVE:
-		new_val = iscsi_negotiate_param_numerical(add_param_value,
+		new_val = spdk_iscsi_negotiate_param_numerical(add_param_value,
 				param,
 				valid_list,
 				in_val,
@@ -825,18 +795,18 @@ iscsi_negotiate_param_all(int *add_param_value, struct iscsi_param *param,
 		break;
 
 	case ISPT_BOOLEAN_OR:
-		new_val = iscsi_negotiate_param_boolean(add_param_value,
-							param,
-							in_val,
-							cur_val,
-							"Yes");
+		new_val = spdk_iscsi_negotiate_param_boolean(add_param_value,
+				param,
+				in_val,
+				cur_val,
+				"Yes");
 		break;
 	case ISPT_BOOLEAN_AND:
-		new_val = iscsi_negotiate_param_boolean(add_param_value,
-							param,
-							in_val,
-							cur_val,
-							"No");
+		new_val = spdk_iscsi_negotiate_param_boolean(add_param_value,
+				param,
+				in_val,
+				cur_val,
+				"No");
 		break;
 
 	default:
@@ -853,10 +823,10 @@ iscsi_negotiate_param_all(int *add_param_value, struct iscsi_param *param,
  * connection's params
  */
 static int
-iscsi_negotiate_param_init(struct spdk_iscsi_conn *conn,
-			   struct iscsi_param **cur_param_p,
-			   struct iscsi_param **params_dst_p,
-			   struct iscsi_param *param)
+spdk_iscsi_negotiate_param_init(struct spdk_iscsi_conn *conn,
+				struct iscsi_param **cur_param_p,
+				struct iscsi_param **params_dst_p,
+				struct iscsi_param *param)
 {
 	int index;
 
@@ -878,8 +848,8 @@ iscsi_negotiate_param_init(struct spdk_iscsi_conn *conn,
 		} else {
 			index = (*cur_param_p)->state_index;
 			if (conn->sess_param_state_negotiated[index] &&
-			    !iscsi_find_key_in_array(param->key,
-						     target_declarative_params)) {
+			    !spdk_iscsi_find_key_in_array(param->key,
+							  target_declarative_params)) {
 				return SPDK_ISCSI_PARAMETER_EXCHANGE_NOT_ONCE;
 			}
 			conn->sess_param_state_negotiated[index] = true;
@@ -887,8 +857,8 @@ iscsi_negotiate_param_init(struct spdk_iscsi_conn *conn,
 	} else {
 		index = (*cur_param_p)->state_index;
 		if (conn->conn_param_state_negotiated[index] &&
-		    !iscsi_find_key_in_array(param->key,
-					     multi_negot_conn_params)) {
+		    !spdk_iscsi_find_key_in_array(param->key,
+						  multi_negot_conn_params)) {
 			return SPDK_ISCSI_PARAMETER_EXCHANGE_NOT_ONCE;
 		}
 		conn->conn_param_state_negotiated[index] = true;
@@ -916,10 +886,6 @@ spdk_iscsi_negotiate_params(struct spdk_iscsi_conn *conn,
 	int type;
 
 	total = data_len;
-	if (data_len < 0) {
-		assert(false);
-		return -EINVAL;
-	}
 	if (alloc_len < 1) {
 		return 0;
 	}
@@ -1004,21 +970,22 @@ spdk_iscsi_negotiate_params(struct spdk_iscsi_conn *conn,
 			continue;
 		}
 		/* CHAP keys */
-		if (iscsi_find_key_in_array(param->key, chap_type)) {
+		if (spdk_iscsi_find_key_in_array(param->key, chap_type)) {
 			continue;
 		}
 
 		/* 12.2, 12.10, 12.11, 12.13, 12.14, 12.17, 12.18, 12.19 */
 		if (discovery &&
-		    iscsi_find_key_in_array(param->key, discovery_ignored_param)) {
+		    spdk_iscsi_find_key_in_array(param->key,
+						 discovery_ignored_param)) {
 			snprintf(in_val, ISCSI_TEXT_MAX_VAL_LEN + 1, "%s", "Irrelevant");
 			new_val = in_val;
 			add_param_value = 1;
 		} else {
-			rc = iscsi_negotiate_param_init(conn,
-							&cur_param,
-							&params_dst,
-							param);
+			rc = spdk_iscsi_negotiate_param_init(conn,
+							     &cur_param,
+							     &params_dst,
+							     param);
 			if (rc < 0) {
 				free(valid_list);
 				free(in_val);
@@ -1057,7 +1024,7 @@ spdk_iscsi_negotiate_params(struct spdk_iscsi_conn *conn,
 				} else {
 					MaxBurstLength = SPDK_ISCSI_MAX_BURST_LENGTH;
 				}
-				if (FirstBurstLength < SPDK_ISCSI_MAX_FIRST_BURST_LENGTH &&
+				if (FirstBurstLength < MAX_FIRSTBURSTLENGTH &&
 				    FirstBurstLength > MaxBurstLength) {
 					FirstBurstLength = MaxBurstLength;
 					snprintf(in_val, ISCSI_TEXT_MAX_VAL_LEN, "%d",
@@ -1066,15 +1033,15 @@ spdk_iscsi_negotiate_params(struct spdk_iscsi_conn *conn,
 			}
 
 			/* prevent target's declarative params from being changed by initiator */
-			if (iscsi_find_key_in_array(param->key, target_declarative_params)) {
+			if (spdk_iscsi_find_key_in_array(param->key, target_declarative_params)) {
 				add_param_value = 1;
 			}
 
-			new_val = iscsi_negotiate_param_all(&add_param_value,
-							    param,
-							    valid_list,
-							    in_val,
-							    cur_val);
+			new_val = spdk_iscsi_negotiate_param_all(&add_param_value,
+					param,
+					valid_list,
+					in_val,
+					cur_val);
 		}
 
 		/* check the negotiated value of the key */
@@ -1085,16 +1052,16 @@ spdk_iscsi_negotiate_params(struct spdk_iscsi_conn *conn,
 			if (add_param_value == 0) {
 				spdk_iscsi_param_set(params_dst, param->key, new_val);
 			}
-			total = iscsi_construct_data_from_param(param,
-								new_val,
-								data,
-								alloc_len,
-								total);
+			total = spdk_iscsi_construct_data_from_param(param,
+					new_val,
+					data,
+					alloc_len,
+					total);
 			if (total < 0) {
 				goto final_return;
 			}
 
-			total = iscsi_special_param_construction(conn,
+			total = spdk_iscsi_special_param_construction(conn,
 					param,
 					FirstBurstLength_flag,
 					data,
@@ -1130,8 +1097,8 @@ spdk_iscsi_copy_param2var(struct spdk_iscsi_conn *conn)
 	SPDK_DEBUGLOG(SPDK_LOG_ISCSI,
 		      "copy MaxRecvDataSegmentLength=%s\n", val);
 	conn->MaxRecvDataSegmentLength = (int)strtol(val, NULL, 10);
-	if (conn->MaxRecvDataSegmentLength > SPDK_BDEV_LARGE_BUF_MAX_SIZE) {
-		conn->MaxRecvDataSegmentLength = SPDK_BDEV_LARGE_BUF_MAX_SIZE;
+	if (conn->MaxRecvDataSegmentLength > SPDK_ISCSI_MAX_SEND_DATA_SEGMENT_LENGTH) {
+		conn->MaxRecvDataSegmentLength = SPDK_ISCSI_MAX_SEND_DATA_SEGMENT_LENGTH;
 	}
 
 	val = spdk_iscsi_param_get_val(conn->params, "HeaderDigest");

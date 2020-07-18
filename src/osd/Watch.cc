@@ -37,8 +37,7 @@ Notify::Notify(
   uint64_t notify_id,
   uint64_t version,
   OSDService *osd)
-  : client(client),
-    client_gid(client_gid),
+  : client(client), client_gid(client_gid),
     complete(false),
     discarded(false),
     timed_out(false),
@@ -48,7 +47,8 @@ Notify::Notify(
     notify_id(notify_id),
     version(version),
     osd(osd),
-    cb(nullptr) {}
+    cb(NULL),
+    lock("Notify::lock") {}
 
 NotifyRef Notify::makeNotifyRef(
   ConnectionRef client,
@@ -75,27 +75,27 @@ class NotifyTimeoutCB : public CancelableContext {
 public:
   explicit NotifyTimeoutCB(NotifyRef notif) : notif(notif), canceled(false) {}
   void finish(int) override {
-    notif->osd->watch_lock.unlock();
-    notif->lock.lock();
+    notif->osd->watch_lock.Unlock();
+    notif->lock.Lock();
     if (!canceled)
       notif->do_timeout(); // drops lock
     else
-      notif->lock.unlock();
-    notif->osd->watch_lock.lock();
+      notif->lock.Unlock();
+    notif->osd->watch_lock.Lock();
   }
   void cancel() override {
-    ceph_assert(ceph_mutex_is_locked(notif->lock));
+    ceph_assert(notif->lock.is_locked_by_me());
     canceled = true;
   }
 };
 
 void Notify::do_timeout()
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked_by_me());
   dout(10) << "timeout" << dendl;
   cb = nullptr;
   if (is_discarded()) {
-    lock.unlock();
+    lock.Unlock();
     return;
   }
 
@@ -104,7 +104,7 @@ void Notify::do_timeout()
   ceph_assert(complete);
   set<WatchRef> _watchers;
   _watchers.swap(watchers);
-  lock.unlock();
+  lock.Unlock();
 
   for (set<WatchRef>::iterator i = _watchers.begin();
        i != _watchers.end();
@@ -120,26 +120,28 @@ void Notify::do_timeout()
 
 void Notify::register_cb()
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked_by_me());
   {
-    std::lock_guard l{osd->watch_lock};
+    osd->watch_lock.Lock();
     cb = new NotifyTimeoutCB(self.lock());
     if (!osd->watch_timer.add_event_after(timeout, cb)) {
       cb = nullptr;
     }
+    osd->watch_lock.Unlock();
   }
 }
 
 void Notify::unregister_cb()
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked_by_me());
   if (!cb)
     return;
   cb->cancel();
   {
-    std::lock_guard l{osd->watch_lock};
+    osd->watch_lock.Lock();
     osd->watch_timer.cancel_event(cb);
     cb = nullptr;
+    osd->watch_lock.Unlock();
   }
 }
 
@@ -192,13 +194,9 @@ void Notify::maybe_complete_notify()
     encode(missed, bl);
 
     bufferlist empty;
-    auto* const reply = new MWatchNotify(
-      cookie,
-      version,
-      notify_id,
-      CEPH_WATCH_EVENT_NOTIFY_COMPLETE,
-      empty,
-      client_gid);
+    MWatchNotify *reply(new MWatchNotify(cookie, version, notify_id,
+					 CEPH_WATCH_EVENT_NOTIFY_COMPLETE, empty));
+    reply->notifier_gid = client_gid;
     reply->set_data(bl);
     if (timed_out)
       reply->return_code = -ETIMEDOUT;
@@ -247,14 +245,14 @@ public:
     OSDService *osd(watch->osd);
     ldout(osd->cct, 10) << "HandleWatchTimeout" << dendl;
     boost::intrusive_ptr<PrimaryLogPG> pg(watch->pg);
-    osd->watch_lock.unlock();
+    osd->watch_lock.Unlock();
     pg->lock();
     watch->cb = nullptr;
     if (!watch->is_discarded() && !canceled)
       watch->pg->handle_watch_timeout(watch);
     delete this; // ~Watch requires pg lock!
     pg->unlock();
-    osd->watch_lock.lock();
+    osd->watch_lock.Lock();
   }
 };
 
@@ -310,8 +308,10 @@ Watch::~Watch() {
   dout(10) << "~Watch" << dendl;
   // users must have called remove() or discard() prior to this point
   ceph_assert(!obc);
-  ceph_assert(!is_connected());
+  ceph_assert(!conn);
 }
+
+bool Watch::connected() { return !!conn; }
 
 Context *Watch::get_delayed_cb()
 {
@@ -353,14 +353,14 @@ void Watch::unregister_cb()
 void Watch::got_ping(utime_t t)
 {
   last_ping = t;
-  if (is_connected()) {
+  if (conn) {
     register_cb();
   }
 }
 
 void Watch::connect(ConnectionRef con, bool _will_ping)
 {
-  if (is_connected(con.get())) {
+  if (conn == con) {
     dout(10) << __func__ << " con " << con << " - already connected" << dendl;
     return;
   }
@@ -413,7 +413,7 @@ void Watch::discard_state()
   in_progress_notifies.clear();
   unregister_cb();
   discarded = true;
-  if (is_connected()) {
+  if (conn) {
     if (auto priv = conn->get_priv(); priv) {
       auto session = static_cast<Session*>(priv.get());
       session->wstate.removeWatch(self.lock());
@@ -431,7 +431,7 @@ bool Watch::is_discarded() const
 void Watch::remove(bool send_disconnect)
 {
   dout(10) << "remove" << dendl;
-  if (send_disconnect && is_connected()) {
+  if (send_disconnect && conn) {
     bufferlist empty;
     MWatchNotify *reply(new MWatchNotify(cookie, 0, 0,
 					 CEPH_WATCH_EVENT_DISCONNECT, empty));
@@ -463,7 +463,7 @@ void Watch::start_notify(NotifyRef notif)
   dout(10) << "start_notify " << notif->notify_id << dendl;
   in_progress_notifies[notif->notify_id] = notif;
   notif->start_watcher(self.lock());
-  if (is_connected())
+  if (connected())
     send_notify(notif);
 }
 
@@ -477,12 +477,9 @@ void Watch::send_notify(NotifyRef notif)
 {
   dout(10) << "send_notify" << dendl;
   MWatchNotify *notify_msg = new MWatchNotify(
-    cookie,
-    notif->version,
-    notif->notify_id,
-    CEPH_WATCH_EVENT_NOTIFY,
-    notif->payload,
-    notif->client_gid);
+    cookie, notif->version, notif->notify_id,
+    CEPH_WATCH_EVENT_NOTIFY, notif->payload);
+  notify_msg->notifier_gid = notif->client_gid;
   conn->send_message(notify_msg);
 }
 

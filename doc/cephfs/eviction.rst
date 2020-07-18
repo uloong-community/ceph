@@ -1,14 +1,14 @@
 
-================================
-Ceph file system client eviction
-================================
+===============================
+Ceph filesystem client eviction
+===============================
 
-When a file system client is unresponsive or otherwise misbehaving, it
-may be necessary to forcibly terminate its access to the file system.  This
+When a filesystem client is unresponsive or otherwise misbehaving, it
+may be necessary to forcibly terminate its access to the filesystem.  This
 process is called *eviction*.
 
 Evicting a CephFS client prevents it from communicating further with MDS
-daemons and OSD daemons.  If a client was doing buffered IO to the file system,
+daemons and OSD daemons.  If a client was doing buffered IO to the filesystem,
 any un-flushed data will be lost.
 
 Clients may either be evicted automatically (if they fail to communicate

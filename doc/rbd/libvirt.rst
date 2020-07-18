@@ -31,8 +31,6 @@ illustrates how ``libvirt`` and QEMU use Ceph block devices via ``librbd``.
             |                       QEMU                        |
             +---------------------------------------------------+
             |                      librbd                       |
-            +---------------------------------------------------+
-            |                     librados                      |
             +------------------------+-+------------------------+
             |          OSDs          | |        Monitors        |
             +------------------------+ +------------------------+
@@ -61,9 +59,9 @@ Configuring Ceph
 To configure Ceph for use with ``libvirt``, perform the following steps:
 
 #. `Create a pool`_. The following example uses the 
-   pool name ``libvirt-pool``.::
+   pool name ``libvirt-pool`` with 128 placement groups. ::
 
-	ceph osd pool create libvirt-pool
+	ceph osd pool create libvirt-pool 128 128
 
    Verify the pool exists. :: 
 
@@ -109,11 +107,10 @@ To configure Ceph for use with ``libvirt``, perform the following steps:
 	admin socket = /var/run/ceph/$cluster-$type.$id.$pid.$cctid.asok
 
    The ``client.libvirt`` section name should match the cephx user you created
-   above.
-   If SELinux or AppArmor is enabled, note that this could prevent the client
-   process (qemu via libvirt) from doing some operations, such as writing logs
-   or operate the images or admin socket to the destination locations (``/var/
-   log/ceph`` or ``/var/run/ceph``).
+   above. If SELinux or AppArmor is enabled, note that this could prevent the
+   client process (qemu via libvirt) from writing the logs or admin socket to
+   the destination locations (``/var/log/ceph`` or ``/var/run/ceph``).
+
 
 
 Preparing the VM Manager
@@ -210,7 +207,7 @@ commands, refer to `Virsh Command Reference`_.
 		<source protocol='rbd' name='libvirt-pool/new-libvirt-image'>
 			<host name='{monitor-host}' port='6789'/>
 		</source>
-		<target dev='vdb' bus='virtio'/>
+		<target dev='vda' bus='virtio'/>
 	</disk>
 
    Replace ``{monitor-host}`` with the name of your host, and replace the 
@@ -240,7 +237,7 @@ commands, refer to `Virsh Command Reference`_.
 #. Define the secret. ::
 
 	sudo virsh secret-define --file secret.xml
-	{uuid of secret}
+	<uuid of secret is output here>
 
 #. Get the ``client.libvirt`` key and save the key string to a file. ::
 
@@ -261,7 +258,7 @@ commands, refer to `Virsh Command Reference`_.
 	...
 	</source>
 	<auth username='libvirt'>
-		<secret type='ceph' uuid='{uuid of secret}'/>
+		<secret type='ceph' uuid='9ec59067-fdbc-a6c0-03ff-df165c0587b8'/>
 	</auth>
 	<target ... 
 
@@ -295,9 +292,11 @@ following procedures.
 
 	sudo virsh qemu-monitor-command --hmp {vm-domain-name} 'info block'
 
-#. Check to see if the device from ``<target dev='vdb' bus='virtio'/>`` exists::
+#. Check to see if the device from ``<target dev='hdb' bus='ide'/>`` appears
+   under ``/dev`` or under ``proc/partitions``. :: 
    
-       virsh domblklist {vm-domain-name} --details
+	ls dev
+	cat proc/partitions
 
 If everything looks okay, you may begin using the Ceph block device 
 within your VM.

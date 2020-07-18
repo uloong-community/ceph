@@ -33,7 +33,11 @@ public:
 };
 
 
-SafeTimer::SafeTimer(CephContext *cct_, ceph::mutex &l, bool safe_callbacks)
+
+typedef std::multimap < utime_t, Context *> scheduled_map_t;
+typedef std::map < Context*, scheduled_map_t::iterator > event_lookup_map_t;
+
+SafeTimer::SafeTimer(CephContext *cct_, Mutex &l, bool safe_callbacks)
   : cct(cct_), lock(l),
     safe_callbacks(safe_callbacks),
     thread(NULL),
@@ -57,10 +61,10 @@ void SafeTimer::shutdown()
 {
   ldout(cct,10) << "shutdown" << dendl;
   if (thread) {
-    ceph_assert(ceph_mutex_is_locked(lock));
+    ceph_assert(lock.is_locked());
     cancel_all_events();
     stopping = true;
-    cond.notify_all();
+    cond.Signal();
     lock.unlock();
     thread->join();
     lock.lock();
@@ -71,13 +75,13 @@ void SafeTimer::shutdown()
 
 void SafeTimer::timer_thread()
 {
-  std::unique_lock l{lock};
+  lock.lock();
   ldout(cct,10) << "timer_thread starting" << dendl;
   while (!stopping) {
-    auto now = clock_t::now();
+    utime_t now = ceph_clock_now();
 
     while (!schedule.empty()) {
-      auto p = schedule.begin();
+      scheduled_map_t::iterator p = schedule.begin();
 
       // is the future now?
       if (p->first > now)
@@ -88,13 +92,11 @@ void SafeTimer::timer_thread()
       schedule.erase(p);
       ldout(cct,10) << "timer_thread executing " << callback << dendl;
       
-      if (!safe_callbacks) {
-	l.unlock();
-	callback->complete(0);
-	l.lock();
-      } else {
-	callback->complete(0);
-      }
+      if (!safe_callbacks)
+	lock.unlock();
+      callback->complete(0);
+      if (!safe_callbacks)
+	lock.lock();
     }
 
     // recheck stopping if we dropped the lock
@@ -102,27 +104,28 @@ void SafeTimer::timer_thread()
       break;
 
     ldout(cct,20) << "timer_thread going to sleep" << dendl;
-    if (schedule.empty()) {
-      cond.wait(l);
-    } else {
-      cond.wait_until(l, schedule.begin()->first);
-    }
+    if (schedule.empty())
+      cond.Wait(lock);
+    else
+      cond.WaitUntil(lock, schedule.begin()->first);
     ldout(cct,20) << "timer_thread awake" << dendl;
   }
   ldout(cct,10) << "timer_thread exiting" << dendl;
+  lock.unlock();
 }
 
 Context* SafeTimer::add_event_after(double seconds, Context *callback)
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked());
 
-  auto when = clock_t::now() + ceph::make_timespan(seconds);
+  utime_t when = ceph_clock_now();
+  when += seconds;
   return add_event_at(when, callback);
 }
 
-Context* SafeTimer::add_event_at(SafeTimer::clock_t::time_point when, Context *callback)
+Context* SafeTimer::add_event_at(utime_t when, Context *callback)
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked());
   ldout(cct,10) << __func__ << " " << when << " -> " << callback << dendl;
   if (stopping) {
     ldout(cct,5) << __func__ << " already shutdown, event not added" << dendl;
@@ -141,13 +144,13 @@ Context* SafeTimer::add_event_at(SafeTimer::clock_t::time_point when, Context *c
   /* If the event we have just inserted comes before everything else, we need to
    * adjust our timeout. */
   if (i == schedule.begin())
-    cond.notify_all();
+    cond.Signal();
   return callback;
 }
 
 bool SafeTimer::cancel_event(Context *callback)
 {
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked());
   
   auto p = events.find(callback);
   if (p == events.end()) {
@@ -166,7 +169,7 @@ bool SafeTimer::cancel_event(Context *callback)
 void SafeTimer::cancel_all_events()
 {
   ldout(cct,10) << "cancel_all_events" << dendl;
-  ceph_assert(ceph_mutex_is_locked(lock));
+  ceph_assert(lock.is_locked());
 
   while (!events.empty()) {
     auto p = events.begin();

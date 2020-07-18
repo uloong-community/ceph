@@ -6,15 +6,15 @@ from __future__ import absolute_import
 
 import collections
 import errno
-import logging
 import os
 import socket
 import tempfile
 import threading
 import time
+from uuid import uuid4
+from OpenSSL import crypto
 from mgr_module import MgrModule, MgrStandbyModule, Option, CLIWriteCommand
-from mgr_util import get_default_addr, ServerConfigException, verify_tls_files, \
-    create_self_signed_cert
+from mgr_util import get_default_addr, ServerConfigException, verify_tls_files
 
 try:
     import cherrypy
@@ -39,7 +39,7 @@ if 'COVERAGE_ENABLED' in os.environ:
     cherrypy.engine.subscribe('stop', __cov.stop)
 
 # pylint: disable=wrong-import-position
-from . import mgr
+from . import logger, mgr
 from .controllers import generate_routes, json_error_page
 from .grafana import push_local_dashboards
 from .tools import NotificationQueue, RequestLoggingTool, TaskManager, \
@@ -66,9 +66,6 @@ def os_exit_noop(*args):
 
 # pylint: disable=W0212
 os._exit = os_exit_noop
-
-
-logger = logging.getLogger(__name__)
 
 
 class CherryPyConfig(object):
@@ -103,20 +100,20 @@ class CherryPyConfig(object):
 
         :returns our URI
         """
-        server_addr = self.get_localized_module_option(  # type: ignore
+        server_addr = self.get_localized_module_option(
             'server_addr', get_default_addr())
-        ssl = self.get_localized_module_option('ssl', True)  # type: ignore
+        ssl = self.get_localized_module_option('ssl', True)
         if not ssl:
-            server_port = self.get_localized_module_option('server_port', 8080)  # type: ignore
+            server_port = self.get_localized_module_option('server_port', 8080)
         else:
-            server_port = self.get_localized_module_option('ssl_server_port', 8443)  # type: ignore
+            server_port = self.get_localized_module_option('ssl_server_port', 8443)
 
         if server_addr is None:
             raise ServerConfigException(
                 'no server_addr configured; '
                 'try "ceph config set mgr mgr/{}/{}/server_addr <ip>"'
-                .format(self.module_name, self.get_mgr_id()))  # type: ignore
-        self.log.info('server: ssl=%s host=%s port=%d', 'yes' if ssl else 'no',  # type: ignore
+                .format(self.module_name, self.get_mgr_id()))
+        self.log.info('server: ssl=%s host=%s port=%d', 'yes' if ssl else 'no',
                       server_addr, server_port)
 
         # Initialize custom handlers.
@@ -128,9 +125,6 @@ class CherryPyConfig(object):
         cherrypy.tools.request_logging = RequestLoggingTool()
         cherrypy.tools.dashboard_exception_handler = HandlerWrapperTool(dashboard_exception_handler,
                                                                         priority=31)
-
-        cherrypy.log.access_log.propagate = False
-        cherrypy.log.error_log.propagate = False
 
         # Apply the 'global' CherryPy configuration.
         config = {
@@ -154,23 +148,23 @@ class CherryPyConfig(object):
 
         if ssl:
             # SSL initialization
-            cert = self.get_store("crt")  # type: ignore
+            cert = self.get_store("crt")
             if cert is not None:
                 self.cert_tmp = tempfile.NamedTemporaryFile()
                 self.cert_tmp.write(cert.encode('utf-8'))
                 self.cert_tmp.flush()  # cert_tmp must not be gc'ed
                 cert_fname = self.cert_tmp.name
             else:
-                cert_fname = self.get_localized_module_option('crt_file')  # type: ignore
+                cert_fname = self.get_localized_module_option('crt_file')
 
-            pkey = self.get_store("key")  # type: ignore
+            pkey = self.get_store("key")
             if pkey is not None:
                 self.pkey_tmp = tempfile.NamedTemporaryFile()
                 self.pkey_tmp.write(pkey.encode('utf-8'))
                 self.pkey_tmp.flush()  # pkey_tmp must not be gc'ed
                 pkey_fname = self.pkey_tmp.name
             else:
-                pkey_fname = self.get_localized_module_option('key_file')  # type: ignore
+                pkey_fname = self.get_localized_module_option('key_file')
 
             verify_tls_files(cert_fname, pkey_fname)
 
@@ -180,8 +174,8 @@ class CherryPyConfig(object):
 
         self.update_cherrypy_config(config)
 
-        self._url_prefix = prepare_url_prefix(self.get_module_option(  # type: ignore
-            'url_prefix', default=''))
+        self._url_prefix = prepare_url_prefix(self.get_module_option('url_prefix',
+                                                                     default=''))
 
         uri = "{0}://{1}:{2}{3}/".format(
             'https' if ssl else 'http',
@@ -203,13 +197,13 @@ class CherryPyConfig(object):
             try:
                 uri = self._configure()
             except ServerConfigException as e:
-                self.log.info(  # type: ignore
-                    "Config not ready to serve, waiting: {0}".format(e)
-                )
+                self.log.info("Config not ready to serve, waiting: {0}".format(
+                    e
+                ))
                 # Poll until a non-errored config is present
                 self._stopping.wait(5)
             else:
-                self.log.info("Configured CherryPy, starting engine...")  # type: ignore
+                self.log.info("Configured CherryPy, starting engine...")
                 return uri
 
 
@@ -266,7 +260,7 @@ class Module(MgrModule, CherryPyConfig):
         MODULE_OPTIONS.extend(options)
 
     __pool_stats = collections.defaultdict(lambda: collections.defaultdict(
-        lambda: collections.deque(maxlen=10)))  # type: dict
+        lambda: collections.deque(maxlen=10)))
 
     def __init__(self, *args, **kwargs):
         super(Module, self).__init__(*args, **kwargs)
@@ -396,9 +390,26 @@ class Module(MgrModule, CherryPyConfig):
                 .format(cmd['prefix']))
 
     def create_self_signed_cert(self):
-        cert, pkey = create_self_signed_cert('IT', 'ceph-dashboard')
-        self.set_store('crt', cert)
-        self.set_store('key', pkey)
+        # create a key pair
+        pkey = crypto.PKey()
+        pkey.generate_key(crypto.TYPE_RSA, 2048)
+
+        # create a self-signed cert
+        cert = crypto.X509()
+        cert.get_subject().O = "IT"
+        cert.get_subject().CN = "ceph-dashboard"
+        cert.set_serial_number(int(uuid4()))
+        cert.gmtime_adj_notBefore(0)
+        cert.gmtime_adj_notAfter(10*365*24*60*60)
+        cert.set_issuer(cert.get_subject())
+        cert.set_pubkey(pkey)
+        cert.sign(pkey, 'sha512')
+
+        cert = crypto.dump_certificate(crypto.FILETYPE_PEM, cert)
+        self.set_store('crt', cert.decode('utf-8'))
+
+        pkey = crypto.dump_privatekey(crypto.FILETYPE_PEM, pkey)
+        self.set_store('key', pkey.decode('utf-8'))
 
     def notify(self, notify_type, notify_id):
         NotificationQueue.new_notification(notify_type, notify_id)

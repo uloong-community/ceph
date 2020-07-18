@@ -59,7 +59,7 @@ Options
 
 .. option:: -l, --localhost
 
-    Use localhost instead of hostname.
+    Use localhost instead of hostanme.
 
 .. option:: -m ip[:port]
 

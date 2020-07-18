@@ -35,7 +35,6 @@
 
 #include "spdk/env.h"
 #include "spdk/nvme.h"
-#include "spdk/string.h"
 
 #define CMB_COPY_DELIM "-"
 #define CMB_COPY_READ 0
@@ -228,7 +227,6 @@ static void
 parse(char *in, struct nvme_io *io)
 {
 	char *tok = NULL;
-	long int val;
 
 	tok = strtok(in, CMB_COPY_DELIM);
 	if (tok == NULL) {
@@ -241,31 +239,19 @@ parse(char *in, struct nvme_io *io)
 	if (tok == NULL) {
 		goto err;
 	}
-	val = spdk_strtol(tok, 10);
-	if (val < 0) {
-		goto err;
-	}
-	io->nsid  = (unsigned)val;
+	io->nsid  = atoi(tok);
 
 	tok = strtok(NULL, CMB_COPY_DELIM);
 	if (tok == NULL) {
 		goto err;
 	}
-	val = spdk_strtol(tok, 10);
-	if (val < 0) {
-		goto err;
-	}
-	io->slba  = (unsigned)val;
+	io->slba  = atoi(tok);
 
 	tok = strtok(NULL, CMB_COPY_DELIM);
 	if (tok == NULL) {
 		goto err;
 	}
-	val = spdk_strtol(tok, 10);
-	if (val < 0) {
-		goto err;
-	}
-	io->nlbas = (unsigned)val;
+	io->nlbas = atoi(tok);
 
 	tok = strtok(NULL, CMB_COPY_DELIM);
 	if (tok != NULL) {

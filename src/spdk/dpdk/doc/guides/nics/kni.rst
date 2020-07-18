@@ -55,8 +55,7 @@ configuration:
 
         Interface name: kni#
         force bind kernel thread to a core : NO
-        mbuf size: (rte_pktmbuf_data_room_size(pktmbuf_pool) - RTE_PKTMBUF_HEADROOM)
-        mtu: (conf.mbuf_size - ETHER_HDR_LEN)
+        mbuf size: MAX_PACKET_SZ
 
 KNI control path is not supported with the PMD, since there is no physical
 backend device by default.
@@ -65,7 +64,7 @@ backend device by default.
 PMD arguments
 -------------
 
-``no_request_thread``, by default PMD creates a pthread for each KNI interface
+``no_request_thread``, by default PMD creates a phtread for each KNI interface
 to handle Linux network interface control commands, like ``ifconfig kni0 up``
 
 With ``no_request_thread`` option, pthread is not created and control commands
