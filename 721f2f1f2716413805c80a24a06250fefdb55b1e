@@ -1,0 +1,2 @@
+  * d/p/lp1813582.patch: Cherry pick fix for crash in rados py binding
+    under gnocchi (LP: #1813582).
