@@ -51,10 +51,11 @@ struct ObjectOperation {
 
   ObjectOperation() : flags(0), priority(0) {}
 
-  void add_op(int op) {
+  OSDOp& add_op(int op) {
     int s = ops.size();
     ops.resize(s+1);
     ops[s].op.op = op;
+    return ops[s];
   }
   void add_data(int op, uint64_t off, uint64_t len, bufferlist& bl) {
     int s = ops.size();
@@ -125,20 +126,32 @@ struct ObjectOperation {
     flags |= CEPH_OSD_FLAG_PGOP;
   }
 
+  void create(bool excl) {
+    OSDOp& o = add_op(CEPH_OSD_OP_CREATE);
+    o.op.flags = (excl ? CEPH_OSD_OP_FLAG_EXCL : 0);
+  }
+
   // object data
   void read(uint64_t off, uint64_t len) {
     bufferlist bl;
     add_data(CEPH_OSD_OP_READ, off, len, bl);
   }
-  void write(uint64_t off, uint64_t len, bufferlist& bl) {
-    add_data(CEPH_OSD_OP_WRITE, off, len, bl);
+  void write(uint64_t off, bufferlist& bl) {
+    add_data(CEPH_OSD_OP_WRITE, off, bl.length(), bl);
   }
   void write_full(bufferlist& bl) {
     add_data(CEPH_OSD_OP_WRITEFULL, 0, bl.length(), bl);
   }
+  void append(bufferlist& bl) {
+    add_data(CEPH_OSD_OP_APPEND, 0, bl.length(), bl);
+  }
   void zero(uint64_t off, uint64_t len) {
     bufferlist bl;
     add_data(CEPH_OSD_OP_ZERO, off, len, bl);
+  }
+  void truncate(uint64_t off) {
+    bufferlist bl;
+    add_data(CEPH_OSD_OP_TRUNCATE, off, 0, bl);
   }
   void remove() {
     bufferlist bl;
@@ -782,6 +795,24 @@ private:
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_WRITE;
     ops[i].op.extent.offset = off;
+    ops[i].op.extent.length = len;
+    ops[i].op.extent.truncate_size = 0;
+    ops[i].op.extent.truncate_seq = 0;
+    ops[i].data = bl;
+    Op *o = new Op(oid, oloc, ops, flags | CEPH_OSD_FLAG_WRITE, onack, oncommit, objver);
+    o->mtime = mtime;
+    o->snapc = snapc;
+    return op_submit(o);
+  }
+  tid_t append(const object_t& oid, const object_locator_t& oloc,
+	       uint64_t len, const SnapContext& snapc, const bufferlist &bl,
+	       utime_t mtime, int flags,
+	       Context *onack, Context *oncommit,
+	       eversion_t *objver = NULL, ObjectOperation *extra_ops = NULL) {
+    vector<OSDOp> ops;
+    int i = init_ops(ops, 1, extra_ops);
+    ops[i].op.op = CEPH_OSD_OP_APPEND;
+    ops[i].op.extent.offset = 0;
     ops[i].op.extent.length = len;
     ops[i].op.extent.truncate_size = 0;
     ops[i].op.extent.truncate_seq = 0;

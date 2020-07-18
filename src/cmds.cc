@@ -40,7 +40,7 @@ using namespace std;
 
 void usage()
 {
-  derr << "usage: cmds -i name [flags] [[--journal_check]|[--hot-standby][rank]]\n"
+  derr << "usage: cmds -i name [flags] [[--journal_check rank]|[--hot-standby][rank]]\n"
        << "  -m monitorip:port\n"
        << "        connect to monitor at given address\n"
        << "  --debug_mds n\n"
@@ -58,13 +58,6 @@ void usage()
   generic_server_usage();
 }
 
-#ifdef HAVE_LIBTCMALLOC
-/* Adjust the return type */
-static bool isHeapProfilerRunning(void) {
-  return IsHeapProfilerRunning();
-}
-#endif //HAVE_LIBTCMALLOC
-
 int main(int argc, const char **argv) 
 {
   DEFINE_CONF_VARS(usage);
@@ -72,14 +65,8 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-#ifdef HAVE_LIBTCMALLOC
-  g_conf.profiler_start = HeapProfilerStart;
-  g_conf.profiler_running = isHeapProfilerRunning;
-  g_conf.profiler_stop = HeapProfilerStop;
-  g_conf.profiler_dump = HeapProfilerDump;
-  g_conf.tcmalloc_have = true;
-#endif //HAVE_LIBTCMALLOC
-  common_init(args, "mds", STARTUP_FLAG_INIT_KEYS | STARTUP_FLAG_DAEMON);
+  common_init(args, CEPH_ENTITY_TYPE_MDS, CODE_ENVIRONMENT_DAEMON, 0);
+  keyring_init(&g_conf);
 
   // mds specific args
   int shadow = 0;
@@ -87,15 +74,15 @@ int main(int argc, const char **argv)
   const char *dump_file = NULL;
   int reset_journal = -1;
   FOR_EACH_ARG(args) {
-    if (CONF_ARG_EQ("dump-journal", '\0')) {
-      CONF_SAFE_SET_ARG_VAL(&dump_journal, OPT_INT);
-      CONF_SAFE_SET_ARG_VAL(&dump_file, OPT_STR);
+    if (CEPH_ARGPARSE_EQ("dump-journal", '\0')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&dump_journal, OPT_INT);
+      CEPH_ARGPARSE_SET_ARG_VAL(&dump_file, OPT_STR);
       dout(0) << "dumping journal for mds" << dump_journal << " to " << dump_file << dendl;
-    } else if (CONF_ARG_EQ("reset-journal", '\0')) {
-      CONF_SAFE_SET_ARG_VAL(&reset_journal, OPT_INT);
-    } else if (CONF_ARG_EQ("journal-check", '\0')) {
+    } else if (CEPH_ARGPARSE_EQ("reset-journal", '\0')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&reset_journal, OPT_INT);
+    } else if (CEPH_ARGPARSE_EQ("journal-check", '\0')) {
       int check_rank;
-      CONF_SAFE_SET_ARG_VAL(&check_rank, OPT_INT);
+      CEPH_ARGPARSE_SET_ARG_VAL(&check_rank, OPT_INT);
       
       if (shadow) {
         dout(0) << "Error: can only select one standby state" << dendl;
@@ -105,9 +92,9 @@ int main(int argc, const char **argv)
       shadow = MDSMap::STATE_ONESHOT_REPLAY;
       g_conf.mds_standby_for_rank = check_rank;
       ++i;
-    } else if (CONF_ARG_EQ("hot-standby", '\0')) {
+    } else if (CEPH_ARGPARSE_EQ("hot-standby", '\0')) {
       int check_rank;
-      CONF_SAFE_SET_ARG_VAL(&check_rank, OPT_INT);
+      CEPH_ARGPARSE_SET_ARG_VAL(&check_rank, OPT_INT);
       if (shadow) {
         dout(0) << "Error: can only select one standby state" << dendl;
         return -1;
@@ -117,10 +104,10 @@ int main(int argc, const char **argv)
       g_conf.mds_standby_for_rank = check_rank;
     } else {
       derr << "unrecognized arg " << args[i] << dendl;
-      ARGS_USAGE();
+      usage();
     }
   }
-  if (!g_conf.id && dump_journal < 0 && reset_journal < 0) {
+  if (g_conf.name.has_default_id() && dump_journal < 0 && reset_journal < 0) {
     derr << "must specify '-i name' with the cmds instance name" << dendl;
     usage();
   }
@@ -132,7 +119,7 @@ int main(int argc, const char **argv)
     return -1;
 
   SimpleMessenger *messenger = new SimpleMessenger();
-  messenger->bind();
+  messenger->bind(getpid());
   if (dump_journal >= 0) {
     Dumper *journal_dumper = new Dumper(messenger, &mc);
     journal_dumper->init(dump_journal);
@@ -144,8 +131,7 @@ int main(int argc, const char **argv)
     jr->reset();
     mc.shutdown();
   } else {
-    cout << "starting mds." << g_conf.id
-	 << " at " << messenger->get_ms_addr()
+    cout << "starting " << g_conf.name << " at " << messenger->get_ms_addr()
 	 << std::endl;
 
     messenger->register_entity(entity_name_t::MDS(-1));
@@ -167,10 +153,10 @@ int main(int argc, const char **argv)
     messenger->set_policy(entity_name_t::TYPE_CLIENT,
                           SimpleMessenger::Policy::stateful_server(supported, 0));
 
-    messenger->start();
+    messenger->start(g_conf.daemonize);
 
     // start mds
-    MDS *mds = new MDS(g_conf.id, messenger, &mc);
+    MDS *mds = new MDS(g_conf.name.get_id().c_str(), messenger, &mc);
 
     // in case we have to respawn...
     mds->orig_argc = argc;

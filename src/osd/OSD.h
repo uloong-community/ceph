@@ -124,7 +124,7 @@ protected:
   LogClient clog;
 
   int whoami;
-  const char *dev_path, *journal_path;
+  std::string dev_path, journal_path;
 
   class C_Tick : public Context {
     OSD *osd;
@@ -441,7 +441,6 @@ private:
 
   friend class PG;
   friend class ReplicatedPG;
-  //friend class RAID4PG;
 
 
  protected:
@@ -468,10 +467,19 @@ private:
 
   // osd map cache (past osd maps)
   map<epoch_t,OSDMap*> map_cache;
+  map<epoch_t,bufferlist> map_inc_bl;
+  map<epoch_t,bufferlist> map_bl;
   Mutex map_cache_lock;
+  epoch_t map_cache_keep_from;
 
   OSDMap* get_map(epoch_t e);
+  void add_map(OSDMap *o);
+  void add_map_bl(epoch_t e, bufferlist& bl);
+  void add_map_inc_bl(epoch_t e, bufferlist& bl);
+  void trim_map_cache(epoch_t oldest);
+  void trim_map_bl_cache(epoch_t oldest);
   void clear_map_cache();
+  void keep_map_from(epoch_t from);
 
   bool get_map_bl(epoch_t e, bufferlist& bl);
   bool get_inc_map_bl(epoch_t e, bufferlist& bl);
@@ -513,6 +521,10 @@ protected:
   PG *lookup_lock_pg(pg_t pgid);
   PG *lookup_lock_raw_pg(pg_t pgid);
 
+  PG *get_or_create_pg(const PG::Info& info, epoch_t epoch, int from, int& pcreated, bool primary,
+		       ObjectStore::Transaction **pt,
+		       C_Contexts **pfin);
+  
   void load_pgs();
   void calc_priors_during(pg_t pgid, epoch_t start, epoch_t end, set<int>& pset);
   void project_pg_history(pg_t pgid, PG::Info::History& h, epoch_t from,
@@ -894,6 +906,51 @@ protected:
     }
   } scrub_wq;
 
+  struct ScrubFinalizeWQ : public ThreadPool::WorkQueue<PG> {
+  private:
+    OSD *osd;
+    xlist<PG*> scrub_finalize_queue;
+
+  public:
+    ScrubFinalizeWQ(OSD *o, ThreadPool *tp) : 
+      ThreadPool::WorkQueue<PG>("OSD::ScrubFinalizeWQ", tp), osd(o) {}
+
+    bool _empty() {
+      return scrub_finalize_queue.empty();
+    }
+    bool _enqueue(PG *pg) {
+      if (pg->scrub_finalize_item.is_on_list()) {
+	return false;
+      }
+      pg->get();
+      scrub_finalize_queue.push_back(&pg->scrub_finalize_item);
+      return true;
+    }
+    void _dequeue(PG *pg) {
+      if (pg->scrub_finalize_item.remove_myself()) {
+	pg->put();
+      }
+    }
+    PG *_dequeue() {
+      if (scrub_finalize_queue.empty())
+	return NULL;
+      PG *pg = scrub_finalize_queue.front();
+      scrub_finalize_queue.pop_front();
+      return pg;
+    }
+    void _process(PG *pg) {
+      pg->scrub_finalize();
+      pg->put();
+    }
+    void _clear() {
+      while (scrub_finalize_queue.empty()) {
+	PG *pg = scrub_finalize_queue.front();
+	scrub_finalize_queue.pop_front();
+	pg->put();
+      }
+    }
+  } scrub_finalize_wq;
+
   struct RepScrubWQ : public ThreadPool::WorkQueue<MOSDRepScrub> {
   private: 
     OSD *osd;
@@ -996,15 +1053,17 @@ protected:
   /* internal and external can point to the same messenger, they will still
    * be cleaned up properly*/
   OSD(int id, Messenger *internal, Messenger *external, Messenger *hbm, MonClient *mc,
-      const char *dev = 0, const char *jdev = 0);
+      const std::string &dev, const std::string &jdev);
   ~OSD();
 
   // static bits
   static int find_osd_dev(char *result, int whoami);
-  static ObjectStore *create_object_store(const char *dev, const char *jdev);
-  static int mkfs(const char *dev, const char *jdev, ceph_fsid_t fsid, int whoami);
-  static int mkjournal(const char *dev, const char *jdev);
-  static int flushjournal(const char *dev, const char *jdev);
+  static ObjectStore *create_object_store(const std::string &dev, const std::string &jdev);
+  static void validate_max_object_name_length(ObjectStore *store);
+  static int mkfs(const std::string &dev, const std::string &jdev,
+		  ceph_fsid_t fsid, int whoami);
+  static int mkjournal(const std::string &dev, const std::string &jdev);
+  static int flushjournal(const std::string &dev, const std::string &jdev);
   /* remove any non-user xattrs from a map of them */
   void filter_xattrs(map<string, bufferptr>& attrs) {
     for (map<string, bufferptr>::iterator iter = attrs.begin();
@@ -1017,11 +1076,13 @@ protected:
   }
 
 private:
-  static int write_meta(const char *base, const char *file, const char *val, size_t vallen);
-  static int read_meta(const char *base, const char *file, char *val, size_t vallen);
-  static int write_meta(const char *base, ceph_fsid_t& fsid, int whoami);
+  static int write_meta(const std::string &base, const std::string &file,
+			const char *val, size_t vallen);
+  static int read_meta(const std::string &base, const std::string &file,
+		       char *val, size_t vallen);
+  static int write_meta(const std::string &base, ceph_fsid_t& fsid, int whoami);
 public:
-  static int peek_meta(const char *dev, string& magic, ceph_fsid_t& fsid, int& whoami);
+  static int peek_meta(const std::string &dev, string& magic, ceph_fsid_t& fsid, int& whoami);
   
 
   // startup/shutdown

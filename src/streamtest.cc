@@ -13,7 +13,6 @@
  */
 
 #include <iostream>
-//#include "ebofs/Ebofs.h"
 #include "os/FileStore.h"
 #include "common/common_init.h"
 #include "common/ceph_argparse.h"
@@ -97,8 +96,8 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, NULL,
-	      STARTUP_FLAG_FORCE_FG_LOGGING | STARTUP_FLAG_INIT_KEYS);
+  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  keyring_init(&g_conf);
 
   // args
   if (args.size() < 3) return -1;
@@ -123,7 +122,6 @@ int main(int argc, const char **argv)
   cout << "#dev " << filename
        << ", " << seconds << " seconds, " << bytes << " bytes per write" << std::endl;
 
-  //ObjectStore *fs = new Ebofs(filename, journal);
   ObjectStore *fs = new FileStore(filename, journal);
 
   if (fs->mount() < 0) {

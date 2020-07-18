@@ -56,6 +56,11 @@ void Objecter::init()
 
 void Objecter::shutdown() 
 {
+  map<int,OSDSession*>::iterator p;
+  while (!osd_sessions.empty()) {
+    p = osd_sessions.begin();
+    close_session(p->second);
+  }
 }
 
 void Objecter::send_linger(LingerOp *info)
@@ -181,13 +186,8 @@ void Objecter::handle_osd_map(MOSDMap *m)
   }
 
   bool was_pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
-  bool was_pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR);
-  bool was_full = osdmap->test_flag(CEPH_OSDMAP_FULL);
-  bool kick_paused =
-    (was_pauserd && !osdmap->test_flag(CEPH_OSDMAP_PAUSERD)) ||
-    (was_pausewr && !osdmap->test_flag(CEPH_OSDMAP_PAUSEWR)) ||
-    (was_full && !osdmap->test_flag(CEPH_OSDMAP_FULL));
-
+  bool was_pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || osdmap->test_flag(CEPH_OSDMAP_FULL);
+  
   set<LingerOp*> need_resend_linger;
   set<Op*> need_resend;
 
@@ -277,21 +277,26 @@ void Objecter::handle_osd_map(MOSDMap *m)
     }
   }
 
-  // was paused, or was/is full?
-  if (was_pauserd || was_pausewr || was_full ||
-      (osdmap->test_flag(CEPH_OSDMAP_FULL) & CEPH_OSDMAP_FULL))
+  bool pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
+  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || osdmap->test_flag(CEPH_OSDMAP_FULL);
+
+  // was/is paused?
+  if (was_pauserd || was_pausewr || pauserd || pausewr)
     maybe_request_map();
   
-  // unpause paused ops?
-  if (kick_paused)
+  // unpause requests?
+  if ((was_pauserd && !pauserd) ||
+      (was_pausewr && !pausewr))
     for (hash_map<tid_t,Op*>::iterator p = ops.begin();
 	 p != ops.end();
 	 p++) {
       Op *op = p->second;
-      if (op->paused)
+      if (op->paused &&
+	  !((op->flags & CEPH_OSD_FLAG_READ) && pauserd) &&   // not still paused as a read
+	  !((op->flags & CEPH_OSD_FLAG_WRITE) && pausewr))    // not still paused as a write
 	need_resend.insert(op);
     }
-  
+
   // resend requests
   for (set<Op*>::iterator p = need_resend.begin(); p != need_resend.end(); p++) {
     Op *op = *p;
@@ -522,7 +527,7 @@ tid_t Objecter::op_submit(Op *op, OSDSession *s)
     maybe_request_map();
  } else if ((op->flags & CEPH_OSD_FLAG_WRITE) &&
 	    osdmap->test_flag(CEPH_OSDMAP_FULL)) {
-    dout(10) << " FULL, paused modify " << op << " tid " << last_tid << dendl;
+    dout(0) << " FULL, paused modify " << op << " tid " << last_tid << dendl;
     op->paused = true;
     maybe_request_map();
   } else if (op->session) {
@@ -655,12 +660,8 @@ void Objecter::send_op(Op *op)
   op->incarnation = op->session->incarnation;
   op->stamp = g_clock.now();
 
-  ceph_object_layout ol;
-  ol.ol_pgid = op->pgid.v;
-  ol.ol_stripe_unit = 0;
-
-  MOSDOp *m = new MOSDOp(client_inc, op->tid,
-			 op->oid, ol, osdmap->get_epoch(),
+  MOSDOp *m = new MOSDOp(client_inc, op->tid, 
+			 op->oid, op->oloc, op->pgid, osdmap->get_epoch(),
 			 flags);
 
   m->set_snapid(op->snapid);
@@ -1092,10 +1093,8 @@ void Objecter::handle_pool_op_reply(MPoolOpReply *m)
   if (pool_ops.count(tid)) {
     PoolOp *op = pool_ops[tid];
     dout(10) << "have request " << tid << " at " << op << " Op: " << ceph_pool_op_name(op->pool_op) << dendl;
-    if (op->blp) {
-      op->blp->claim(*m->response_data);
-      m->response_data = NULL;
-    }
+    if (op->blp)
+      op->blp->claim(m->response_data);
     if (m->version > last_seen_osdmap_version)
       last_seen_osdmap_version = m->version;
     if (m->replyCode == 0 && osdmap->get_epoch() < m->epoch) {
