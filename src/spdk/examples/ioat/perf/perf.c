@@ -31,7 +31,15 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <assert.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+
+#include <rte_config.h>
+#include <rte_lcore.h>
 
 #include "spdk/ioat.h"
 #include "spdk/env.h"
@@ -70,9 +78,9 @@ struct ioat_chan_entry {
 };
 
 struct worker_thread {
-	struct ioat_chan_entry	*ctx;
+	struct ioat_chan_entry 	*ctx;
 	struct worker_thread	*next;
-	unsigned		core;
+	unsigned		lcore;
 };
 
 struct ioat_task {
@@ -122,7 +130,7 @@ ioat_exit(void)
 		if (dev->ioat) {
 			spdk_ioat_detach(dev->ioat);
 		}
-		spdk_dma_free(dev);
+		spdk_free(dev);
 	}
 }
 
@@ -165,7 +173,7 @@ register_workers(void)
 			return -1;
 		}
 
-		worker->core = i;
+		worker->lcore = i;
 		worker->next = g_workers;
 		g_workers = worker;
 		g_num_workers++;
@@ -218,7 +226,7 @@ attach_cb(void *cb_ctx, struct spdk_pci_device *pci_dev, struct spdk_ioat_chan *
 		return;
 	}
 
-	dev = spdk_dma_zmalloc(sizeof(*dev), 0, NULL);
+	dev = spdk_zmalloc(sizeof(*dev), 0, NULL);
 	if (dev == NULL) {
 		printf("Failed to allocate device struct\n");
 		return;
@@ -295,7 +303,7 @@ parse_args(int argc, char **argv)
 		usage(argv[0]);
 		return 1;
 	}
-
+	optind = 1;
 	return 0;
 }
 
@@ -343,7 +351,7 @@ work_fn(void *arg)
 	struct worker_thread *worker = (struct worker_thread *)arg;
 	struct ioat_chan_entry *t = NULL;
 
-	printf("Starting thread on core %u\n", worker->core);
+	printf("Starting thread on core %u\n", worker->lcore);
 
 	tsc_end = spdk_get_ticks() + g_user_config.time_in_sec * spdk_get_ticks_hz();
 
@@ -385,9 +393,7 @@ init(void)
 	spdk_env_opts_init(&opts);
 	opts.name = "perf";
 	opts.core_mask = g_user_config.core_mask;
-	if (spdk_env_init(&opts) < 0) {
-		return -1;
-	}
+	spdk_env_init(&opts);
 
 	return 0;
 }
@@ -400,7 +406,7 @@ dump_result(void)
 	uint64_t total_xfer_per_sec, total_bw_in_MiBps;
 	struct worker_thread *worker = g_workers;
 
-	printf("Channel_ID     Core     Transfers     Bandwidth     Failed\n");
+	printf("Channel_ID     Lcore     Transfers     Bandwidth     Failed\n");
 	printf("-----------------------------------------------------------\n");
 	while (worker != NULL) {
 		struct ioat_chan_entry *t = worker->ctx;
@@ -414,7 +420,7 @@ dump_result(void)
 
 			if (xfer_per_sec) {
 				printf("%10d%10d%12" PRIu64 "/s%8" PRIu64 " MiB/s%11" PRIu64 "\n",
-				       t->ioat_chan_id, worker->core, xfer_per_sec,
+				       t->ioat_chan_id, worker->lcore, xfer_per_sec,
 				       bw_in_MiBps, t->xfer_failed);
 			}
 			t = t->next;
@@ -455,7 +461,7 @@ associate_workers_with_chan(void)
 	struct spdk_ioat_chan *chan = get_next_chan();
 	struct worker_thread	*worker = g_workers;
 	struct ioat_chan_entry	*t;
-	char buf_pool_name[30], task_pool_name[30];
+	char buf_pool_name[20], task_pool_name[20];
 	int i = 0;
 
 	while (chan != NULL) {
@@ -467,11 +473,9 @@ associate_workers_with_chan(void)
 		t->ioat_chan_id = i;
 		snprintf(buf_pool_name, sizeof(buf_pool_name), "buf_pool_%d", i);
 		snprintf(task_pool_name, sizeof(task_pool_name), "task_pool_%d", i);
-		t->data_pool = spdk_mempool_create(buf_pool_name, 512, g_user_config.xfer_size_bytes,
-						   SPDK_MEMPOOL_DEFAULT_CACHE_SIZE,
+		t->data_pool = spdk_mempool_create(buf_pool_name, 512, g_user_config.xfer_size_bytes, -1,
 						   SPDK_ENV_SOCKET_ID_ANY);
-		t->task_pool = spdk_mempool_create(task_pool_name, 512, sizeof(struct ioat_task),
-						   SPDK_MEMPOOL_DEFAULT_CACHE_SIZE,
+		t->task_pool = spdk_mempool_create(task_pool_name, 512, sizeof(struct ioat_task), -1,
 						   SPDK_ENV_SOCKET_ID_ANY);
 		if (!t->data_pool || !t->task_pool) {
 			fprintf(stderr, "Could not allocate buffer pool.\n");
@@ -480,7 +484,7 @@ associate_workers_with_chan(void)
 			free(t);
 			return 1;
 		}
-		printf("Associating ioat_channel %d with core %d\n", i, worker->core);
+		printf("Associating ioat_channel %d with lcore %d\n", i, worker->lcore);
 		t->chan = chan;
 		t->next = worker->ctx;
 		worker->ctx = t;
@@ -544,12 +548,12 @@ main(int argc, char **argv)
 	}
 
 	/* Launch all of the slave workers */
-	master_core = spdk_env_get_current_core();
+	master_core = rte_get_master_lcore();
 	master_worker = NULL;
 	worker = g_workers;
 	while (worker != NULL) {
-		if (worker->core != master_core) {
-			spdk_env_thread_launch_pinned(worker->core, work_fn, worker);
+		if (worker->lcore != master_core) {
+			rte_eal_remote_launch(work_fn, worker, worker->lcore);
 		} else {
 			assert(master_worker == NULL);
 			master_worker = worker;
@@ -563,7 +567,7 @@ main(int argc, char **argv)
 		goto cleanup;
 	}
 
-	spdk_env_thread_wait_all();
+	rte_eal_mp_wait_lcore();
 
 	rc = dump_result();
 

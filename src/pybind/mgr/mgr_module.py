@@ -1,12 +1,14 @@
 
 import ceph_module  # noqa
+#import ceph_osdmap  #noqa
+#import ceph_osdmap_incremental  #noqa
+#import ceph_crushmap  #noqa
 
 import json
 import logging
 import six
 import threading
 from collections import defaultdict
-import rados
 
 
 class CPlusPlusHandler(logging.Handler):
@@ -126,7 +128,6 @@ class OSDMapIncremental(ceph_module.BasePyOSDMapIncremental):
 
 class CRUSHMap(ceph_module.BasePyCRUSH):
     ITEM_NONE = 0x7fffffff
-    DEFAULT_CHOOSE_ARGS = '-1'
 
     def dump(self):
         return self._dump()
@@ -143,15 +144,6 @@ class CRUSHMap(ceph_module.BasePyCRUSH):
     def get_take_weight_osd_map(self, root):
         uglymap = self._get_take_weight_osd_map(root)
         return { int(k): v for k, v in six.iteritems(uglymap.get('weights', {})) }
-
-    @staticmethod
-    def have_default_choose_args(dump):
-        return CRUSHMap.DEFAULT_CHOOSE_ARGS in dump.get('choose_args', {})
-
-    @staticmethod
-    def get_default_choose_args(dump):
-        return dump.get('choose_args').get(CRUSHMap.DEFAULT_CHOOSE_ARGS, [])
-
 
 class MgrStandbyModule(ceph_module.BaseMgrStandbyModule):
     """
@@ -199,14 +191,6 @@ class MgrStandbyModule(ceph_module.BaseMgrStandbyModule):
         else:
             return r
 
-    def get_store(self, key):
-        """
-        Retrieve the value of a persistent KV store entry
-
-        :param key: String
-        :return: Byte string or None
-        """
-        return self._ceph_get_store(key)
 
     def get_active_uri(self):
         return self._ceph_get_active_uri()
@@ -222,7 +206,6 @@ class MgrStandbyModule(ceph_module.BaseMgrStandbyModule):
 
 class MgrModule(ceph_module.BaseMgrModule):
     COMMANDS = []
-    OPTIONS = []
 
     # Priority definitions for perf counters
     PRIO_CRITICAL = 10
@@ -259,11 +242,19 @@ class MgrModule(ceph_module.BaseMgrModule):
 
         self._perf_schema_cache = None
 
-        # Keep a librados instance for those that need it.
-        self._rados = None
-
     def __del__(self):
         unconfigure_logger(self, self.module_name)
+
+    def update_perf_schema(self, daemon_type, daemon_name):
+        """
+        For plugins that use get_all_perf_counters, call this when
+        receiving a notification of type 'perf_schema_update', to
+        prompt MgrModule to update its cache of counter schemas.
+
+        :param daemon_type:
+        :param daemon_name:
+        :return:
+        """
 
     @property
     def log(self):
@@ -304,20 +295,11 @@ class MgrModule(ceph_module.BaseMgrModule):
 
         :return: None
         """
-        if self._rados:
-            self._rados.shutdown()
+        pass
 
     def get(self, data_name):
         """
-        Called by the plugin to fetch named cluster-wide objects from ceph-mgr.
-
-        :param str data_name: Valid things to fetch are osd_crush_map_text, 
-                osd_map, osd_map_tree, osd_map_crush, config, mon_map, fs_map,
-                osd_metadata, pg_summary, io_rate, pg_dump, df, osd_stats, health, mon_status.
-
-        Note:
-            All these structures have their own JSON representations: experiment
-            or look at the C++ ``dump()`` methods to learn about them.
+        Called by the plugin to load some cluster state from ceph-mgr
         """
         return self._ceph_get(data_name)
 
@@ -348,66 +330,11 @@ class MgrModule(ceph_module.BaseMgrModule):
             return "/s"
         elif unit == self.BYTES:
             return "B/s"  
-
-    def to_pretty_iec(self, n):
-        for bits, suffix in [(60, 'Ei'), (50, 'Pi'), (40, 'Ti'), (30, 'Gi'),
-                (20, 'Mi'), (10, 'Ki')]:
-            if n > 10 << bits:
-                return str(n >> bits) + ' ' + suffix
-        return str(n) + ' '
-
-    def get_pretty_row(self, elems, width):
-        """
-        Takes an array of elements and returns a string with those elements
-        formatted as a table row. Useful for polling modules.
-
-        :param elems: the elements to be printed
-        :param width: the width of the terminal
-        """
-        n = len(elems)
-        column_width = width / n
-
-        ret = '|'
-        for elem in elems:
-            ret += '{0:>{w}} |'.format(elem, w=column_width - 2)
-
-        return ret
-
-    def get_pretty_header(self, elems, width):
-        """
-        Like ``get_pretty_row`` but adds dashes, to be used as a table title.
-
-        :param elems: the elements to be printed
-        :param width: the width of the terminal
-        """
-        n = len(elems)
-        column_width = width / n
-
-        # dash line
-        ret = '+'
-        for i in range(0, n):
-            ret += '-' * (column_width - 1) + '+'
-        ret += '\n'
-
-        # title
-        ret += self.get_pretty_row(elems, width)
-        ret += '\n'
-
-        # dash line
-        ret += '+'
-        for i in range(0, n):
-            ret += '-' * (column_width - 1) + '+'
-        ret += '\n'
-
-        return ret
-
+    
     def get_server(self, hostname):
         """
-        Called by the plugin to fetch metadata about a particular hostname from
-        ceph-mgr.
-
-        This is information that ceph-mgr has gleaned from the daemon metadata
-        reported by daemons running on a particular server.
+        Called by the plugin to load information about a particular
+        node from ceph-mgr.
 
         :param hostname: a hostame
         """
@@ -419,58 +346,38 @@ class MgrModule(ceph_module.BaseMgrModule):
         svc_name can be nullptr, as can svc_type, in which case
         they are wildcards
 
-        :param str svc_type:
-        :param str svc_name:
+        :param svc_type:
+        :param svc_name:
         :return: list of dicts describing the counters requested
         """
         return self._ceph_get_perf_schema(svc_type, svc_name)
 
     def get_counter(self, svc_type, svc_name, path):
         """
-        Called by the plugin to fetch the latest performance counter data for a
-        particular counter on a particular service.
+        Called by the plugin to fetch data for a particular perf counter
+        on a particular service.
 
-        :param str svc_type:
-        :param str svc_name:
-        :param str path: a period-separated concatenation of the subsystem and the
-            counter name, for example "mds.inodes".
-        :return: A list of two-tuples of (timestamp, value) is returned.  This may be
-            empty if no data is available.
+        :param svc_type:
+        :param svc_name:
+        :param path:
+        :return: A list of two-element lists containing time and value
         """
         return self._ceph_get_counter(svc_type, svc_name, path)
 
-    def get_latest_counter(self, svc_type, svc_name, path):
-        """
-        Called by the plugin to fetch only the newest performance counter data
-        pointfor a particular counter on a particular service.
-
-        :param str svc_type:
-        :param str svc_name:
-        :param str path: a period-separated concatenation of the subsystem and the
-            counter name, for example "mds.inodes".
-        :return: A list of two-tuples of (timestamp, value) is returned.  This may be
-            empty if no data is available.
-        """
-        return self._ceph_get_latest_counter(svc_type, svc_name, path)
-
     def list_servers(self):
         """
-        Like ``get_server``, but gives information about all servers (i.e. all
-        unique hostnames that have been mentioned in daemon metadata)
-
-        :return: a list of infomration about all servers
-        :rtype: list
+        Like ``get_server``, but instead of returning information
+        about just one node, return all the nodes in an array.
         """
         return self._ceph_get_server(None)
 
     def get_metadata(self, svc_type, svc_id):
         """
-        Fetch the daemon metadata for a particular service.
+        Fetch the metadata for a particular service.
 
-        :param str svc_type: service type (e.g., 'mds', 'osd', 'mon')
-        :param str svc_id: service id. convert OSD integer IDs to strings when
-            calling this
-        :rtype: dict
+        :param svc_type: string (e.g., 'mds', 'osd', 'mon')
+        :param svc_id: string
+        :return: dict
         """
         return self._ceph_get_metadata(svc_type, svc_id)
 
@@ -488,22 +395,6 @@ class MgrModule(ceph_module.BaseMgrModule):
         """
         Called by the plugin to send a command to the mon
         cluster.
-
-        :param CommandResult result: an instance of the ``CommandResult``
-            class, defined in the same module as MgrModule.  This acts as a
-            completion and stores the output of the command.  Use
-            ``CommandResult.wait()`` if you want to block on completion.
-        :param str svc_type:
-        :param str svc_id:
-        :param str command: a JSON-serialized command.  This uses the same
-            format as the ceph command line, which is a dictionary of command
-            arguments, with the extra ``prefix`` key containing the command
-            name itself.  Consult MonCommands.h for available commands and
-            their expected arguments.
-        :param str tag: used for nonblocking operation: when a command
-            completes, the ``notify()`` callback on the MgrModule instance is
-            triggered, with notify_type set to "command", and notify_id set to
-            the tag of the command.
         """
         self._ceph_send_command(*args, **kwargs)
 
@@ -531,7 +422,7 @@ class MgrModule(ceph_module.BaseMgrModule):
         """
         self._ceph_set_health_checks(checks)
 
-    def handle_command(self, inbuf, cmd):
+    def handle_command(self, cmd):
         """
         Called by ceph-mgr to request the plugin to handle one
         of the commands that it declared in self.COMMANDS
@@ -540,8 +431,7 @@ class MgrModule(ceph_module.BaseMgrModule):
         output string.  The output buffer is for data results,
         the output string is for informative text.
 
-        :param string inbuf: content of any "-i <file>" supplied to ceph cli
-        :param dict cmd: from Ceph's cmdmap_t
+        :param cmd: dict, from Ceph's cmdmap_t
 
         :return: 3-tuple of (int, str, str)
         """
@@ -558,130 +448,82 @@ class MgrModule(ceph_module.BaseMgrModule):
         """
         return self._ceph_get_mgr_id()
 
-    def _validate_option(self, key):
+    def get_config(self, key, default=None):
         """
-        Helper: don't allow get/set config callers to 
-        access config options that they didn't declare
-        in their schema.
-        """
-        if key not in [o['name'] for o in self.OPTIONS]:
-            raise RuntimeError("Config option '{0}' is not in {1}.OPTIONS".\
-                    format(key, self.__class__.__name__))
+        Retrieve the value of a persistent configuration setting
 
-    def _get_config(self, key, default):
+        :param key: str
+        :return: str
+        """
         r = self._ceph_get_config(key)
         if r is None:
             return default
         else:
             return r
 
-    def get_config(self, key, default=None):
+    def get_config_prefix(self, key_prefix):
         """
-        Retrieve the value of a persistent configuration setting
+        Retrieve a dict of config values with the given prefix
 
-        :param str key:
+        :param key_prefix: str
         :return: str
         """
-        self._validate_option(key)
-        return self._get_config(key, default)
-
-    def get_store_prefix(self, key_prefix):
-        """
-        Retrieve a dict of KV store keys to values, where the keys
-        have the given prefix
-
-        :param str key_prefix:
-        :return: str
-        """
-        return self._ceph_get_store_prefix(key_prefix)
-
-    def _get_localized(self, key, default, getter):
-        r = getter(self.get_mgr_id() + '/' + key, None)
-        if r is None:
-            r = getter(key, default)
-
-        return r
-
-    def _set_localized(self, key, val, setter):
-        return setter(self.get_mgr_id() + '/' + key, val)
+        return self._ceph_get_config_prefix(key_prefix)
 
     def get_localized_config(self, key, default=None):
         """
         Retrieve localized configuration for this ceph-mgr instance
-        :param str key:
-        :param str default:
+        :param key: str
+        :param default: str
         :return: str
         """
-        self._validate_option(key)
-        return self._get_localized(key, default, self._get_config)
+        r = self.get_config(self.get_mgr_id() + '/' + key)
+        if r is None:
+            r = self.get_config(key)
 
-    def _set_config(self, key, val):
-        return self._ceph_set_config(key, val)
+        if r is None:
+            r = default
+        return r
 
     def set_config(self, key, val):
         """
         Set the value of a persistent configuration setting
 
-        :param str key:
-        :param str val:
+        :param key: str
+        :param val: str
         """
-        self._validate_option(key)
-        return self._set_config(key, val)
+        self._ceph_set_config(key, val)
 
     def set_localized_config(self, key, val):
         """
         Set localized configuration for this ceph-mgr instance
-        :param str key:
-        :param str default:
+        :param key: str
+        :param default: str
         :return: str
         """
-        self._validate_option(key)
-        return self._set_localized(key, val, self._set_config)
+        return self._ceph_set_config(self.get_mgr_id() + '/' + key, val)
 
-    def set_store_json(self, key, val):
+    def set_config_json(self, key, val):
         """
-        Helper for setting json-serialized stored data
+        Helper for setting json-serialized-config
 
-        :param str key:
+        :param key: str
         :param val: json-serializable object
         """
-        self.set_store(key, json.dumps(val))
+        self._ceph_set_config(key, json.dumps(val))
 
-    def get_store_json(self, key):
+    def get_config_json(self, key):
         """
-        Helper for getting json-serialized stored data
+        Helper for getting json-serialized config
 
-        :param str key:
+        :param key: str
         :return: object
         """
-        raw = self.get_store(key)
+        raw = self.get_config(key)
         if raw is None:
             return None
         else:
             return json.loads(raw)
-
-    def set_store(self, key, val):
-        """
-        Set a value in this module's persistent key value store
-        """
-        self._ceph_set_store(key, val)
-
-    def get_store(self, key, default=None):
-        """
-        Get a value from this module's persistent key value store
-        """
-        r = self._ceph_get_store(key)
-        if r is None:
-            return default
-        else:
-            return r
-
-    def get_localized_store(self, key, default=None):
-        return self._get_localized(key, default, self.get_store)
-
-    def set_localized_store(self, key, val):
-        return self._set_localized(key, val, self.set_store)
-
 
     def self_test(self):
         """
@@ -699,26 +541,12 @@ class MgrModule(ceph_module.BaseMgrModule):
         """
         return self._ceph_get_osdmap()
 
-    def get_latest(self, daemon_type, daemon_name, counter):
-        data = self.get_latest_counter(daemon_type, daemon_name, counter)[counter]
-        if data:
-            return data[1]
-        else:
-            return 0
-
-    def get_latest_avg(self, daemon_type, daemon_name, counter):
-        data = self.get_latest_counter(daemon_type, daemon_name, counter)[counter]
-        if data:
-            return (data[1], data[2])
-        else:
-            return (0, 0)
-
     def get_all_perf_counters(self, prio_limit=PRIO_USEFUL):
         """
         Return the perf counters currently known to this ceph-mgr
         instance, filtered by priority equal to or greater than `prio_limit`.
 
-        The result is a map of string to dict, associating services
+        The result us a map of string to dict, associating services
         (like "osd.123") with their counters.  The counter
         dict for each service maps counter paths to a counter
         info structure, which is the information from
@@ -728,6 +556,21 @@ class MgrModule(ceph_module.BaseMgrModule):
 
         result = defaultdict(dict)
 
+        # TODO: improve C++->Python interface to return just
+        # the latest if that's all we want.
+        def get_latest(daemon_type, daemon_name, counter):
+            data = self.get_counter(daemon_type, daemon_name, counter)[counter]
+            if data:
+                return data[-1][1]
+            else:
+                return 0
+
+        def get_latest_avg(daemon_type, daemon_name, counter):
+            data = self.get_counter(daemon_type, daemon_name, counter)[counter]
+            if data:
+                return (data[-1][1], data[-1][2])
+            else:
+                return (0, 0)
 
         for server in self.list_servers():
             for service in server['services']:
@@ -758,7 +601,7 @@ class MgrModule(ceph_module.BaseMgrModule):
 
                     # Also populate count for the long running avgs
                     if counter_schema['type'] & self.PERFCOUNTER_LONGRUNAVG:
-                        v, c = self.get_latest_avg(
+                        v, c = get_latest_avg(
                             service['type'],
                             service['id'],
                             counter_path
@@ -766,7 +609,7 @@ class MgrModule(ceph_module.BaseMgrModule):
                         counter_info['value'], counter_info['count'] = v, c
                         result[svc_full_name][counter_path] = counter_info
                     else:
-                        counter_info['value'] = self.get_latest(
+                        counter_info['value'] = get_latest(
                             service['type'],
                             service['id'],
                             counter_path
@@ -796,50 +639,3 @@ class MgrModule(ceph_module.BaseMgrModule):
         """
 
         return self._ceph_have_mon_connection()
-
-    @property
-    def rados(self):
-        """
-        A librados instance to be shared by any classes within
-        this mgr module that want one.
-        """
-        if self._rados:
-            return self._rados
-
-        ctx_capsule = self.get_context()
-        self._rados = rados.Rados(context=ctx_capsule)
-        self._rados.connect()
-
-        return self._rados
-
-    @staticmethod
-    def can_run():
-        """
-        Implement this function to report whether the module's dependencies
-        are met.  For example, if the module needs to import a particular
-        dependency to work, then use a try/except around the import at
-        file scope, and then report here if the import failed.
-
-        This will be called in a blocking way from the C++ code, so do not
-        do any I/O that could block in this function.
-
-        :return a 2-tuple consisting of a boolean and explanatory string
-        """
-
-        return True, ""
-
-    def remote(self, module_name, method_name, *args, **kwargs):
-        """
-        Invoke a method on another module.  All arguments, and the return
-        value from the other module must be serializable.
-
-        :param module_name: Name of other module.  If module isn't loaded,
-                            an ImportError exception is raised.
-        :param method_name: Method name.  If it does not exist, a NameError
-                            exception is raised.
-        :param args: Argument tuple
-        :param kwargs: Keyword argument dict
-        :return:
-        """
-        return self._ceph_dispatch_remote(module_name, method_name,
-                                          args, kwargs)

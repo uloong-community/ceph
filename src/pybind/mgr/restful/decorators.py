@@ -1,12 +1,10 @@
-from __future__ import absolute_import
-
 from pecan import request, response
 from base64 import b64decode
 from functools import wraps
 
 import traceback
 
-from . import context
+import module
 
 
 # Handle authorization
@@ -21,13 +19,13 @@ def auth(f):
         username, password = b64decode(request.authorization[1]).split(':')
 
         # Check that the username exists
-        if username not in context.instance.keys:
+        if username not in module.instance.keys:
             response.status = 401
             response.headers['WWW-Authenticate'] = 'Basic realm="Login Required"'
             return {'message': 'auth: No such user'}
 
         # Check the password
-        if context.instance.keys[username] != password:
+        if module.instance.keys[username] != password:
             response.status = 401
             response.headers['WWW-Authenticate'] = 'Basic realm="Login Required"'
             return {'message': 'auth: Incorrect password'}
@@ -40,7 +38,7 @@ def auth(f):
 def lock(f):
     @wraps(f)
     def decorated(*args, **kwargs):
-        with context.instance.requests_lock:
+        with module.instance.requests_lock:
             return f(*args, **kwargs)
     return decorated
 

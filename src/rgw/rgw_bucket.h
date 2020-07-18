@@ -20,7 +20,7 @@
 #include "common/ceph_time.h"
 #include "rgw_formats.h"
 
-// define as static when RGWBucket implementation completes
+// define as static when RGWBucket implementation compete
 extern void rgw_get_buckets_obj(const rgw_user& user_id, string& buckets_obj_id);
 
 extern int rgw_bucket_store_info(RGWRados *store, const string& bucket_name, bufferlist& bl, bool exclusive,
@@ -114,12 +114,10 @@ public:
   RGWUserBuckets& operator=(const RGWUserBuckets&) = default;
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(buckets, bl);
+    ::encode(buckets, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(buckets, bl);
+    ::decode(buckets, bl);
   }
   /**
    * Check if the user owns a bucket by the given name.
@@ -210,7 +208,7 @@ struct RGWBucketAdminOpState {
   bool fix_index;
   bool delete_child_objects;
   bool bucket_stored;
-  int max_aio = 0;
+  int max_aio;
 
   rgw_bucket bucket;
 
@@ -360,19 +358,19 @@ struct rgw_data_change {
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
     uint8_t t = (uint8_t)entity_type;
-    encode(t, bl);
-    encode(key, bl);
-    encode(timestamp, bl);
+    ::encode(t, bl);
+    ::encode(key, bl);
+    ::encode(timestamp, bl);
     ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
      DECODE_START(1, bl);
      uint8_t t;
-     decode(t, bl);
+     ::decode(t, bl);
      entity_type = (DataLogEntityType)t;
-     decode(key, bl);
-     decode(timestamp, bl);
+     ::decode(key, bl);
+     ::decode(timestamp, bl);
      DECODE_FINISH(bl);
   }
 
@@ -388,17 +386,17 @@ struct rgw_data_change_log_entry {
 
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
-    encode(log_id, bl);
-    encode(log_timestamp, bl);
-    encode(entry, bl);
+    ::encode(log_id, bl);
+    ::encode(log_timestamp, bl);
+    ::encode(entry, bl);
     ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
      DECODE_START(1, bl);
-     decode(log_id, bl);
-     decode(log_timestamp, bl);
-     decode(entry, bl);
+     ::decode(log_id, bl);
+     ::decode(log_timestamp, bl);
+     ::decode(entry, bl);
      DECODE_FINISH(bl);
   }
 

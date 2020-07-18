@@ -3,17 +3,15 @@
 
 
 #include <cstring>
-#include <iostream>
-#include <regex>
 #include <sstream>
 #include <stack>
 #include <utility>
 
-#include <experimental/iterator>
-
 #include <boost/regex.hpp>
+#include <iostream>
 #include "rapidjson/reader.h"
 
+#include "common/backport14.h"
 #include "rgw_auth.h"
 #include <arpa/inet.h>
 #include "rgw_iam_policy.h"
@@ -27,10 +25,7 @@ using std::find;
 using std::int64_t;
 using std::move;
 using std::pair;
-using std::regex;
-using std::regex_match;
 using std::size_t;
-using std::smatch;
 using std::string;
 using std::stringstream;
 using std::ostream;
@@ -39,11 +34,13 @@ using std::uint64_t;
 using std::unordered_map;
 
 using boost::container::flat_set;
-using std::regex;
-using std::regex_constants::ECMAScript;
-using std::regex_constants::optimize;
-using std::regex_match;
-using std::smatch;
+using boost::none;
+using boost::optional;
+using boost::regex;
+using boost::regex_constants::ECMAScript;
+using boost::regex_constants::optimize;
+using boost::regex_match;
+using boost::smatch;
 
 using rapidjson::BaseReaderHandler;
 using rapidjson::UTF8;
@@ -66,8 +63,8 @@ struct actpair {
 };
 
 namespace {
-boost::optional<Partition> to_partition(const smatch::value_type& p,
-					bool wildcards) {
+optional<Partition> to_partition(const smatch::value_type& p,
+				 bool wildcards) {
   if (p == "aws") {
     return Partition::aws;
   } else if (p == "aws-cn") {
@@ -77,14 +74,14 @@ boost::optional<Partition> to_partition(const smatch::value_type& p,
   } else if (p == "*" && wildcards) {
     return Partition::wildcard;
   } else {
-    return boost::none;
+    return none;
   }
 
   ceph_abort();
 }
 
-boost::optional<Service> to_service(const smatch::value_type& s,
-				    bool wildcards) {
+optional<Service> to_service(const smatch::value_type& s,
+			     bool wildcards) {
   static const unordered_map<string, Service> services = {
     { "acm", Service::acm },
     { "apigateway", Service::apigateway },
@@ -173,7 +170,7 @@ boost::optional<Service> to_service(const smatch::value_type& s,
 
   auto i = services.find(s);
   if (i == services.end()) {
-    return boost::none;
+    return none;
   } else {
     return i->second;
   }
@@ -208,14 +205,16 @@ ARN::ARN(const rgw_bucket& b, const string& o)
   resource.append(o);
 }
 
-boost::optional<ARN> ARN::parse(const string& s, bool wildcards) {
-  static const regex rx_wild("arn:([^:]*):([^:]*):([^:]*):([^:]*):([^:]*)",
-			     std::regex_constants::ECMAScript |
-			     std::regex_constants::optimize);
-  static const regex rx_no_wild(
-    "arn:([^:*]*):([^:*]*):([^:*]*):([^:*]*):([^:*]*)",
-    std::regex_constants::ECMAScript |
-    std::regex_constants::optimize);
+optional<ARN> ARN::parse(const string& s, bool wildcards) {
+  static const char str_wild[] = "arn:([^:]*):([^:]*):([^:]*):([^:]*):([^:]*)";
+  static const regex rx_wild(str_wild,
+				    sizeof(str_wild) - 1,
+				    ECMAScript | optimize);
+  static const char str_no_wild[]
+    = "arn:([^:*]*):([^:*]*):([^:*]*):([^:*]*):([^:*]*)";
+  static const regex rx_no_wild(str_no_wild,
+				sizeof(str_no_wild) - 1,
+				ECMAScript | optimize);
 
   smatch match;
 
@@ -229,7 +228,7 @@ boost::optional<ARN> ARN::parse(const string& s, bool wildcards) {
       }
     }
   }
-  return boost::none;
+  return none;
 }
 
 string ARN::to_string() const {
@@ -722,8 +721,8 @@ bool ParseState::key(const char* s, size_t l) {
 
 // I should just rewrite a few helper functions to use iterators,
 // which will make all of this ever so much nicer.
-static boost::optional<Principal> parse_principal(CephContext* cct, TokenID t,
-						  string&& s) {
+static optional<Principal> parse_principal(CephContext* cct, TokenID t,
+					   string&& s) {
   // Wildcard!
   if ((t == TokenID::AWS) && (s == "*")) {
     return Principal::wildcard();
@@ -740,8 +739,7 @@ static boost::optional<Principal> parse_principal(CephContext* cct, TokenID t,
 
       static const char rx_str[] = "([^/]*)/(.*)";
       static const regex rx(rx_str, sizeof(rx_str) - 1,
-			    std::regex_constants::ECMAScript |
-			    std::regex_constants::optimize);
+			    ECMAScript | optimize);
       smatch match;
       if (regex_match(a->resource, match, rx) && match.size() == 3) {
 	if (match[1] == "user") {
@@ -774,8 +772,6 @@ static boost::optional<Principal> parse_principal(CephContext* cct, TokenID t,
 bool ParseState::do_string(CephContext* cct, const char* s, size_t l) {
   auto k = pp->tokens.lookup(s, l);
   Policy& p = pp->policy;
-  bool is_action = false;
-  bool is_validaction = false;
   Statement* t = p.statements.empty() ? nullptr : &(p.statements.back());
 
   // Top level!
@@ -798,10 +794,8 @@ bool ParseState::do_string(CephContext* cct, const char* s, size_t l) {
     t->noprinc.emplace(Principal::wildcard());
   } else if ((w->id == TokenID::Action) ||
 	     (w->id == TokenID::NotAction)) {
-    is_action = true;
     for (auto& p : actpairs) {
       if (match_policy({s, l}, p.name, MATCH_POLICY_ACTION)) {
-        is_validaction = true;
 	(w->id == TokenID::Action ? t->action : t->notaction) |= p.bit;
       }
     }
@@ -846,10 +840,6 @@ bool ParseState::do_string(CephContext* cct, const char* s, size_t l) {
     pp->s.pop_back();
   }
 
-  if (is_action && !is_validaction){
-    return false;
-  }
-
   return true;
 }
 
@@ -880,7 +870,7 @@ bool ParseState::obj_start() {
   if (w->objectable && !objecting) {
     objecting = true;
     if (w->id == TokenID::Statement) {
-      pp->policy.statements.emplace_back();
+      pp->policy.statements.push_back({});
     }
 
     return true;
@@ -930,6 +920,12 @@ ostream& operator <<(ostream& m, const MaskedIP& ip) {
   return m;
 }
 
+string to_string(const MaskedIP& m) {
+  stringstream ss;
+  ss << m;
+  return ss.str();
+}
+
 bool Condition::eval(const Environment& env) const {
   auto i = env.find(key);
   if (op == TokenID::Null) {
@@ -947,27 +943,27 @@ bool Condition::eval(const Environment& env) const {
     return orrible(std::equal_to<std::string>(), s, vals);
 
   case TokenID::StringNotEquals:
-    return orrible(std::not_fn(std::equal_to<std::string>()),
+    return orrible(ceph::not_fn(std::equal_to<std::string>()),
 		   s, vals);
 
   case TokenID::StringEqualsIgnoreCase:
     return orrible(ci_equal_to(), s, vals);
 
   case TokenID::StringNotEqualsIgnoreCase:
-    return orrible(std::not_fn(ci_equal_to()), s, vals);
+    return orrible(ceph::not_fn(ci_equal_to()), s, vals);
 
   case TokenID::StringLike:
     return orrible(string_like(), s, vals);
 
   case TokenID::StringNotLike:
-    return orrible(std::not_fn(string_like()), s, vals);
+    return orrible(ceph::not_fn(string_like()), s, vals);
 
     // Numeric
   case TokenID::NumericEquals:
     return shortible(std::equal_to<double>(), as_number, s, vals);
 
   case TokenID::NumericNotEquals:
-    return shortible(std::not_fn(std::equal_to<double>()),
+    return shortible(ceph::not_fn(std::equal_to<double>()),
 		     as_number, s, vals);
 
 
@@ -989,7 +985,7 @@ bool Condition::eval(const Environment& env) const {
     return shortible(std::equal_to<ceph::real_time>(), as_date, s, vals);
 
   case TokenID::DateNotEquals:
-    return shortible(std::not_fn(std::equal_to<ceph::real_time>()),
+    return shortible(ceph::not_fn(std::equal_to<ceph::real_time>()),
 		     as_date, s, vals);
 
   case TokenID::DateLessThan:
@@ -1050,14 +1046,13 @@ bool Condition::eval(const Environment& env) const {
   }
 }
 
-boost::optional<MaskedIP> Condition::as_network(const string& s) {
+optional<MaskedIP> Condition::as_network(const string& s) {
   MaskedIP m;
   if (s.empty()) {
-    return boost::none;
+    return none;
   }
 
   m.v6 = (s.find(':') == string::npos) ? false : true;
-
   auto slash = s.find('/');
   if (slash == string::npos) {
     m.prefix = m.v6 ? 128 : 32;
@@ -1066,7 +1061,7 @@ boost::optional<MaskedIP> Condition::as_network(const string& s) {
     m.prefix = strtoul(s.data() + slash + 1, &end, 10);
     if (*end != 0 || (m.v6 && m.prefix > 128) ||
 	(!m.v6 && m.prefix > 32)) {
-      return boost::none;
+      return none;
     }
   }
 
@@ -1081,7 +1076,7 @@ boost::optional<MaskedIP> Condition::as_network(const string& s) {
   if (m.v6) {
     struct in6_addr a;
     if (inet_pton(AF_INET6, p->c_str(), static_cast<void*>(&a)) != 1) {
-      return boost::none;
+      return none;
     }
 
     m.addr |= Address(a.s6_addr[15]) << 0;
@@ -1103,7 +1098,7 @@ boost::optional<MaskedIP> Condition::as_network(const string& s) {
   } else {
     struct in_addr a;
     if (inet_pton(AF_INET, p->c_str(), static_cast<void*>(&a)) != 1) {
-      return boost::none;
+      return none;
     }
 
     m.addr = ntohl(a.s_addr);
@@ -1205,37 +1200,42 @@ const char* condop_string(const TokenID t) {
 template<typename Iterator>
 ostream& print_array(ostream& m, Iterator begin, Iterator end) {
   if (begin == end) {
-    m << "[]";
+    m << "[";
   } else {
+    auto beforelast = end - 1;
     m << "[ ";
-    std::copy(begin, end, std::experimental::make_ostream_joiner(m, ", "));
-    m << " ]";
+    for (auto i = begin; i != end; ++i) {
+      m << *i;
+      if (i != beforelast) {
+	m << ", ";
+      } else {
+	m << " ";
+      }
+    }
   }
+  m << "]";
   return m;
 }
-
-template<typename Iterator>
-ostream& print_dict(ostream& m, Iterator begin, Iterator end) {
-  m << "{ ";
-  std::copy(begin, end, std::experimental::make_ostream_joiner(m, ", "));
-  m << " }";
-  return m;
-}
-
 }
 
 ostream& operator <<(ostream& m, const Condition& c) {
-  m << condop_string(c.op);
+  m << "{ " << condop_string(c.op);
   if (c.ifexists) {
     m << "IfExists";
   }
   m << ": { " << c.key;
   print_array(m, c.vals.cbegin(), c.vals.cend());
-  return m << " }";
+  return m << "}";
+}
+
+string to_string(const Condition& c) {
+  stringstream ss;
+  ss << c;
+  return ss.str();
 }
 
 Effect Statement::eval(const Environment& e,
-		       boost::optional<const rgw::auth::Identity&> ida,
+		       optional<const rgw::auth::Identity&> ida,
 		       uint64_t act, const ARN& res) const {
   if (ida && (!ida->is_identity(princ) || ida->is_identity(noprinc))) {
     return Effect::Pass;
@@ -1437,13 +1437,13 @@ ostream& print_actions(ostream& m, const uint64_t a) {
   bool begun = false;
   m << "[ ";
   for (auto i = 0U; i < s3Count; ++i) {
-    if (a & (1ULL << i)) {
+    if (a & (1 << i)) {
       if (begun) {
-        m << ", ";
+	m << ", ";
       } else {
-        begun = true;
+	begun = true;
       }
-      m << action_bit_string(1ULL << i);
+      m << action_bit_string(1 << i);
     }
   }
   if (begun) {
@@ -1462,12 +1462,12 @@ ostream& operator <<(ostream& m, const Statement& s) {
   }
   if (!s.princ.empty()) {
     m << "Principal: ";
-    print_dict(m, s.princ.cbegin(), s.princ.cend());
+    print_array(m, s.princ.cbegin(), s.princ.cend());
     m << ", ";
   }
   if (!s.noprinc.empty()) {
     m << "NotPrincipal: ";
-    print_dict(m, s.noprinc.cbegin(), s.noprinc.cend());
+    print_array(m, s.noprinc.cbegin(), s.noprinc.cend());
     m << ", ";
   }
 
@@ -1521,10 +1521,16 @@ ostream& operator <<(ostream& m, const Statement& s) {
 
   if (!s.conditions.empty()) {
     m << "Condition: ";
-    print_dict(m, s.conditions.cbegin(), s.conditions.cend());
+    print_array(m, s.conditions.cbegin(), s.conditions.cend());
   }
 
   return m << " }";
+}
+
+string to_string(const Statement& s) {
+  stringstream m;
+  m << s;
+  return m.str();
 }
 
 Policy::Policy(CephContext* cct, const string& tenant,
@@ -1540,7 +1546,7 @@ Policy::Policy(CephContext* cct, const string& tenant,
 }
 
 Effect Policy::eval(const Environment& e,
-		    boost::optional<const rgw::auth::Identity&> ida,
+		    optional<const rgw::auth::Identity&> ida,
 		    std::uint64_t action, const ARN& resource) const {
   auto allowed = false;
   for (auto& s : statements) {
@@ -1575,6 +1581,12 @@ ostream& operator <<(ostream& m, const Policy& p) {
     m << ", ";
   }
   return m << " }";
+}
+
+string to_string(const Policy& p) {
+  stringstream s;
+  s << p;
+  return s.str();
 }
 
 }

@@ -60,15 +60,12 @@ Journaler::Threads::~Threads() {
     timer->shutdown();
   }
   delete timer;
-  timer = nullptr;
 
   work_queue->drain();
   delete work_queue;
-  work_queue = nullptr;
 
   thread_pool->stop();
   delete thread_pool;
-  thread_pool = nullptr;
 }
 
 Journaler::Journaler(librados::IoCtx &header_ioctx,
@@ -121,16 +118,15 @@ Journaler::~Journaler() {
   assert(m_recorder == nullptr);
 
   delete m_threads;
-  m_threads = nullptr;
 }
 
 void Journaler::exists(Context *on_finish) const {
   librados::ObjectReadOperation op;
-  op.stat(nullptr, nullptr, nullptr);
+  op.stat(NULL, NULL, NULL);
 
   librados::AioCompletion *comp =
     librados::Rados::aio_create_completion(on_finish, nullptr, rados_ctx_callback);
-  int r = m_header_ioctx.aio_operate(m_header_oid, comp, &op, nullptr);
+  int r = m_header_ioctx.aio_operate(m_header_oid, comp, &op, NULL);
   assert(r == 0);
   comp->release();
 }
@@ -175,7 +171,6 @@ void Journaler::shut_down(Context *on_finish) {
   assert(m_recorder == nullptr);
 
   JournalMetadata *metadata = nullptr;
-  assert(m_metadata != nullptr);
   std::swap(metadata, m_metadata);
   assert(metadata != nullptr);
 
@@ -186,7 +181,7 @@ void Journaler::shut_down(Context *on_finish) {
 
   JournalTrimmer *trimmer = nullptr;
   std::swap(trimmer, m_trimmer);
-  if (!trimmer) {
+  if (trimmer == nullptr) {
     metadata->shut_down(on_finish);
     return;
   }
@@ -348,7 +343,7 @@ void Journaler::start_live_replay(ReplayHandler *replay_handler,
 
 bool Journaler::try_pop_front(ReplayEntry *replay_entry,
 			      uint64_t *tag_tid) {
-  assert(m_player != nullptr);
+  assert(m_player != NULL);
 
   Entry entry;
   uint64_t commit_tid;
@@ -371,7 +366,6 @@ void Journaler::stop_replay() {
 
 void Journaler::stop_replay(Context *on_finish) {
   JournalPlayer *player = nullptr;
-  assert(m_player != nullptr);
   std::swap(player, m_player);
   assert(player != nullptr);
 
@@ -393,7 +387,7 @@ void Journaler::committed(const Future &future) {
 
 void Journaler::start_append(int flush_interval, uint64_t flush_bytes,
 			     double flush_age) {
-  assert(m_recorder == nullptr);
+  assert(m_recorder == NULL);
 
   // TODO verify active object set >= current replay object set
 
@@ -404,7 +398,6 @@ void Journaler::start_append(int flush_interval, uint64_t flush_bytes,
 
 void Journaler::stop_append(Context *on_safe) {
   JournalRecorder *recorder = nullptr;
-  assert(m_recorder != nullptr);
   std::swap(recorder, m_recorder);
   assert(recorder != nullptr);
 
@@ -419,8 +412,8 @@ uint64_t Journaler::get_max_append_size() const {
   uint64_t max_payload_size = m_metadata->get_object_size() -
                               Entry::get_fixed_size();
   if (m_metadata->get_settings().max_payload_bytes > 0) {
-    max_payload_size = std::min(max_payload_size,
-				m_metadata->get_settings().max_payload_bytes);
+    max_payload_size = MIN(max_payload_size,
+                           m_metadata->get_settings().max_payload_bytes);
   }
   return max_payload_size;
 }
@@ -434,14 +427,14 @@ void Journaler::flush_append(Context *on_safe) {
 }
 
 void Journaler::create_player(ReplayHandler *replay_handler) {
-  assert(m_player == nullptr);
+  assert(m_player == NULL);
   m_player = new JournalPlayer(m_data_ioctx, m_object_oid_prefix, m_metadata,
                                replay_handler);
 }
 
 void Journaler::get_metadata(uint8_t *order, uint8_t *splay_width,
 			     int64_t *pool_id) {
-  assert(m_metadata != nullptr);
+  assert(m_metadata != NULL);
 
   *order = m_metadata->get_order();
   *splay_width = m_metadata->get_splay_width();
@@ -451,7 +444,7 @@ void Journaler::get_metadata(uint8_t *order, uint8_t *splay_width,
 std::ostream &operator<<(std::ostream &os,
 			 const Journaler &journaler) {
   os << "[metadata=";
-  if (journaler.m_metadata) {
+  if (journaler.m_metadata != NULL) {
     os << *journaler.m_metadata;
   } else {
     os << "NULL";

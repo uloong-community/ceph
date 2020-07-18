@@ -59,7 +59,7 @@ private:
   bool m_blocked_requests = false;
 
   cls::rbd::MirrorImage m_mirror_image;
-  PromotionState m_promotion_state = PROMOTION_STATE_PRIMARY;
+  PromotionState m_promotion_state;
 
   void get_info();
   void handle_get_info(int r);

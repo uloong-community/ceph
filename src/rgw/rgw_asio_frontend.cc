@@ -165,9 +165,9 @@ void handle_connection(RGWProcessEnv& env, Stream& stream,
     RGWRequest req{env.store->get_new_req_id()};
 
     auto& socket = stream.lowest_layer();
-    StreamIO real_client{stream, parser, buffer, is_ssl,
-                         socket.local_endpoint(),
-                         socket.remote_endpoint()};
+    StreamIO<Stream> real_client{stream, parser, buffer, is_ssl,
+                                 socket.local_endpoint(),
+                                 socket.remote_endpoint()};
 
     auto real_client_io = rgw::io::add_reordering(
                             rgw::io::add_buffering(cct,
@@ -218,7 +218,6 @@ class AsioFrontend {
     tcp::acceptor acceptor;
     tcp::socket socket;
     bool use_ssl = false;
-    bool use_nodelay = false;
 
     Listener(boost::asio::io_service& service)
       : acceptor(service), socket(service) {}
@@ -256,8 +255,8 @@ unsigned short parse_port(const char *input, boost::system::error_code& ec)
   }
   return port;
 }
-	
-tcp::endpoint parse_endpoint(boost::asio::string_view input,
+
+tcp::endpoint parse_endpoint(BOOST_ASIO_STRING_VIEW_PARAM input,
                              unsigned short default_port,
                              boost::system::error_code& ec)
 {
@@ -284,8 +283,6 @@ tcp::endpoint parse_endpoint(boost::asio::string_view input,
         auto port_str = input.substr(addr_end + 2);
         endpoint.port(parse_port(port_str.data(), ec));
       }
-    } else {
-      endpoint.port(default_port);
     }
     auto addr = input.substr(addr_begin, addr_end - addr_begin);
     endpoint.address(boost::asio::ip::make_address_v6(addr, ec));
@@ -297,8 +294,6 @@ tcp::endpoint parse_endpoint(boost::asio::string_view input,
       if (ec) {
         return endpoint;
       }
-    } else {
-      endpoint.port(default_port);
     }
     auto addr = input.substr(0, colon);
     endpoint.address(boost::asio::ip::make_address_v4(addr, ec));
@@ -363,14 +358,7 @@ int AsioFrontend::init()
     listeners.emplace_back(service);
     listeners.back().endpoint = endpoint;
   }
-  // parse tcp nodelay
-  auto nodelay = config.find("tcp_nodelay");
-  if (nodelay != config.end()) {
-    for (auto& l : listeners) {
-      l.use_nodelay = (nodelay->second == "1");
-    }
-  }
-  
+
   // start listeners
   for (auto& l : listeners) {
     l.acceptor.open(l.endpoint.protocol(), ec);
@@ -488,8 +476,6 @@ void AsioFrontend::accept(Listener& l, boost::system::error_code ec)
     throw ec;
   }
   auto socket = std::move(l.socket);
-  tcp::no_delay options(l.use_nodelay);
-  socket.set_option(options,ec);
   l.acceptor.async_accept(l.socket,
                           [this, &l] (boost::system::error_code ec) {
                             accept(l, ec);
@@ -498,8 +484,8 @@ void AsioFrontend::accept(Listener& l, boost::system::error_code ec)
   // spawn a coroutine to handle the connection
 #ifdef WITH_RADOSGW_BEAST_OPENSSL
   if (l.use_ssl) {
-    boost::asio::spawn(service,
-      [this, s=std::move(socket)] (boost::asio::yield_context yield) mutable {
+    boost::asio::spawn(service, std::bind(
+      [this] (boost::asio::yield_context yield, tcp::socket& s) mutable {
         // wrap the socket in an ssl stream
         ssl::stream<tcp::socket&> stream{s, *ssl_context};
         beast::flat_buffer buffer;
@@ -518,18 +504,18 @@ void AsioFrontend::accept(Listener& l, boost::system::error_code ec)
           stream.async_shutdown(yield[ec]);
         }
         s.shutdown(tcp::socket::shutdown_both, ec);
-      });
+      }, std::placeholders::_1, std::move(socket)));
   } else {
 #else
   {
 #endif // WITH_RADOSGW_BEAST_OPENSSL
-    boost::asio::spawn(service,
-      [this, s=std::move(socket)] (boost::asio::yield_context yield) mutable {
+    boost::asio::spawn(service, std::bind(
+      [this] (boost::asio::yield_context yield, tcp::socket& s) mutable {
         beast::flat_buffer buffer;
         boost::system::error_code ec;
         handle_connection(env, s, buffer, false, ec, yield);
         s.shutdown(tcp::socket::shutdown_both, ec);
-      });
+      }, std::placeholders::_1, std::move(socket)));
   }
 }
 

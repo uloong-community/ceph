@@ -20,13 +20,11 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(ino, payload);
+    ::encode(ino, payload);
   }
   void decode_payload() override {
-    using ceph::decode;
     bufferlist::iterator p = payload.begin();
-    decode(ino, p);
+    ::decode(ino, p);
   }
 
 };

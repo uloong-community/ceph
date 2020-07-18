@@ -76,8 +76,7 @@ void NotifyLockOwner::handle_notify(int r) {
     bufferlist::iterator iter = response.begin();
 
     ResponseMessage response_message;
-    using ceph::decode;
-    decode(response_message, iter);
+    ::decode(response_message, iter);
 
     r = response_message.result;
   } catch (const buffer::error &err) {

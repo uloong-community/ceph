@@ -14,7 +14,7 @@ FreelistManager *FreelistManager::create(
   // put the freelistmanagers in different prefixes because the merge
   // op is per prefix, has to done pre-db-open, and we don't know the
   // freelist type until after we open the db.
-  ceph_assert(prefix == "B");
+  assert(prefix == "B");
   if (type == "bitmap")
     return new BitmapFreelistManager(cct, kvdb, "B", "b");
   return NULL;

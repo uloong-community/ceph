@@ -24,8 +24,7 @@ void TextTable::define_column(const string &heading,
 }
 
 void TextTable::clear() {
-  currow = 0;
-  curcol = 0;
+  currow = curcol = 0;
   indent = 0;
   row.clear();
   // reset widths to heading widths
@@ -46,8 +45,7 @@ static string
 pad(string s, int width, TextTable::Align align)
 {
   int lpad, rpad;
-  lpad = 0;
-  rpad = 0;
+  lpad = rpad = 0;
   switch (align) {
     case TextTable::LEFT:
       rpad = width - s.length();

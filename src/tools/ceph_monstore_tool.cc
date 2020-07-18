@@ -36,6 +36,7 @@
 #include "mon/CreatingPGs.h"
 
 namespace po = boost::program_options;
+using namespace std;
 
 class TraceIter {
   int fd;
@@ -72,10 +73,10 @@ public:
     }
     bufferlist::iterator bliter = bl.begin();
     uint8_t ver, ver2;
-    decode(ver, bliter);
-    decode(ver2, bliter);
+    ::decode(ver, bliter);
+    ::decode(ver2, bliter);
     uint32_t len;
-    decode(len, bliter);
+    ::decode(len, bliter);
     r = bl.read_fd(fd, len);
     if (r < 0) {
       std::cerr << "Got error: " << cpp_strerror(r) << " on read_fd"
@@ -463,7 +464,7 @@ static int update_auth(MonitorDBStore& st, const string& keyring_path)
 
   bufferlist bl;
   __u8 v = 1;
-  encode(v, bl);
+  ::encode(v, bl);
 
   for (const auto& k : keyring.get_keys()) {
     KeyServerData::Incremental auth_inc;
@@ -477,7 +478,7 @@ static int update_auth(MonitorDBStore& st, const string& keyring_path)
 
     AuthMonitor::Incremental inc;
     inc.inc_type = AuthMonitor::AUTH_DATA;
-    encode(auth_inc, inc.auth_data);
+    ::encode(auth_inc, inc.auth_data);
     inc.auth_type = CEPH_AUTH_CEPHX;
 
     inc.encode(bl, CEPH_FEATURES_ALL);
@@ -581,7 +582,7 @@ static int update_mgrmap(MonitorDBStore& st)
       c.set_flag(MonCommand::FLAG_MGR);
     }
     bufferlist bl;
-    encode(mgr_command_descs, bl);
+    ::encode(mgr_command_descs, bl);
     t->put("mgr_command_desc", "", bl);
   }
   return st.apply_transaction(t);
@@ -735,7 +736,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  vector<const char *> ceph_options;
+  vector<const char *> ceph_options, def_args;
   ceph_options.reserve(ceph_option_strings.size());
   for (vector<string>::iterator i = ceph_option_strings.begin();
        i != ceph_option_strings.end();
@@ -744,9 +745,8 @@ int main(int argc, char **argv) {
   }
 
   auto cct = global_init(
-    NULL, ceph_options, CEPH_ENTITY_TYPE_MON,
-    CODE_ENVIRONMENT_UTILITY,
-    CINIT_FLAG_NO_MON_CONFIG);
+    &def_args, ceph_options, CEPH_ENTITY_TYPE_MON,
+    CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
   g_ceph_context->_conf->apply_changes(NULL);
   g_conf = g_ceph_context->_conf;
@@ -786,7 +786,7 @@ int main(int argc, char **argv) {
       ("version,v", po::value<unsigned>(&v),
        "map version to obtain")
       ("readable,r", po::value<bool>(&readable)->default_value(false),
-       "print the map information in human readable format")
+       "print the map infomation in human readable format")
       ;
     // this is going to be a positional argument; we don't want to show
     // it as an option during --help, but we do want to have it captured

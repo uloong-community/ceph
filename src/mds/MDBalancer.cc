@@ -35,7 +35,6 @@
 #include <map>
 using std::map;
 using std::vector;
-using std::chrono::duration_cast;
 
 #include "common/config.h"
 #include "common/errno.h"
@@ -51,7 +50,7 @@ using std::chrono::duration_cast;
     if ((dout_context)->_conf->subsys.should_gather(ceph_subsys_mds_balancer, lvl)) {\
       subsys = ceph_subsys_mds_balancer;\
     }\
-    dout_impl(dout_context, ceph::dout::need_dynamic(subsys), lvl) dout_prefix
+    dout_impl(dout_context, subsys, lvl) dout_prefix
 #undef dendl
 #define dendl dendl_impl; } while (0)
 
@@ -81,7 +80,6 @@ int MDBalancer::proc_message(Message *m)
 MDBalancer::MDBalancer(MDSRank *m, Messenger *msgr, MonClient *monc) :
     mds(m), messenger(msgr), mon_client(monc)
 {
-  bal_fragment_dirs = g_conf->get_val<bool>("mds_bal_fragment_dirs");
   bal_fragment_interval = g_conf->get_val<int64_t>("mds_bal_fragment_interval");
 }
 
@@ -89,8 +87,6 @@ void MDBalancer::handle_conf_change(const struct md_config_t *conf,
 				    const std::set <std::string> &changed,
 				    const MDSMap &mds_map)
 {
-  if (changed.count("mds_bal_fragment_dirs"))
-    bal_fragment_dirs = g_conf->get_val<bool>("mds_bal_fragment_dirs");
   if (changed.count("mds_bal_fragment_interval"))
     bal_fragment_interval = g_conf->get_val<int64_t>("mds_bal_fragment_interval");
 }
@@ -166,8 +162,8 @@ void MDBalancer::handle_export_pins(void)
 void MDBalancer::tick()
 {
   static int num_bal_times = g_conf->mds_bal_max;
-  static mono_time first = mono_clock::now();
-  mono_time now = mono_clock::now();
+  static utime_t first = ceph_clock_now();
+  utime_t now = ceph_clock_now();
   auto bal_interval = g_conf->get_val<int64_t>("mds_bal_interval");
   auto bal_max_until = g_conf->get_val<int64_t>("mds_bal_max_until");
 
@@ -176,21 +172,18 @@ void MDBalancer::tick()
   }
 
   // sample?
-  if (chrono::duration<double> (now - last_sample).count() >
-    g_conf->mds_bal_sample_interval) {
+  if ((double)now - (double)last_sample > g_conf->mds_bal_sample_interval) {
     dout(15) << "tick last_sample now " << now << dendl;
     last_sample = now;
   }
 
-  // We can use duration_cast below, although the result is an int,
-  // because the values from g_conf are also integers.
   // balance?
   if (mds->get_nodeid() == 0 &&
       mds->is_active() &&
       bal_interval > 0 &&
-      duration_cast<chrono::seconds>(now - last_heartbeat).count() >= bal_interval &&
+      (now - last_heartbeat).sec() >= bal_interval &&
       (num_bal_times ||
-       (bal_max_until >= 0 && duration_cast<chrono::seconds>(now - first).count() > bal_max_until))) {
+       (bal_max_until >= 0 && (now - first).sec() > bal_max_until))) {
     last_heartbeat = now;
     send_heartbeat();
     num_bal_times--;
@@ -481,7 +474,7 @@ double MDBalancer::try_match(balance_state_t& state, mds_rank_t ex, double& maxe
 {
   if (maxex <= 0 || maxim <= 0) return 0.0;
 
-  double howmuch = std::min(maxex, maxim);
+  double howmuch = MIN(maxex, maxim);
   if (howmuch <= 0) return 0.0;
 
   dout(5) << "   - mds." << ex << " exports " << howmuch << " to mds." << im << dendl;
@@ -503,6 +496,7 @@ void MDBalancer::queue_split(const CDir *dir, bool fast)
   dout(10) << __func__ << " enqueuing " << *dir
                        << " (fast=" << fast << ")" << dendl;
 
+  assert(mds->mdsmap->allows_dirfrags());
   const dirfrag_t frag = dir->dirfrag();
 
   auto callback = [this, frag](int r) {
@@ -819,7 +813,7 @@ int MDBalancer::mantle_prep_rebalance()
   /* execute the balancer */
   Mantle mantle;
   int ret = mantle.balance(bal_code, mds->get_nodeid(), metrics, state.targets);
-  dout(2) << " mantle decided that new targets=" << state.targets << dendl;
+  dout(5) << " mantle decided that new targets=" << state.targets << dendl;
 
   /* mantle doesn't know about cluster size, so check target len here */
   if ((int) state.targets.size() != cluster_size)
@@ -1153,13 +1147,16 @@ void MDBalancer::hit_inode(const utime_t& now, CInode *in, int type, int who)
 void MDBalancer::maybe_fragment(CDir *dir, bool hot)
 {
   // split/merge
-  if (bal_fragment_dirs && bal_fragment_interval > 0 &&
+  if (bal_fragment_interval > 0 &&
       dir->is_auth() &&
-      !dir->inode->is_base() &&  // not root/mdsdir (for now at least)
+      !dir->inode->is_base() &&  // not root/base (for now at least)
       !dir->inode->is_stray()) { // not straydir
 
     // split
-    if (g_conf->mds_bal_split_size > 0 && (dir->should_split() || hot)) {
+    if (g_conf->mds_bal_split_size > 0 &&
+	mds->mdsmap->allows_dirfrags() &&
+	(dir->should_split() || hot))
+    {
       if (split_pending.count(dir->dirfrag()) == 0) {
         queue_split(dir, false);
       } else {
@@ -1374,9 +1371,11 @@ int MDBalancer::dump_loads(Formatter *f)
     CDir *dir = dfs.front();
     dfs.pop_front();
 
-    f->open_object_section("dir");
-    dir->dump_load(f, now, decayrate);
-    f->close_section();
+    if (f) {
+      f->open_object_section("dir");
+      dir->dump_load(f, now, decayrate);
+      f->close_section();
+    }
 
     for (auto it = dir->begin(); it != dir->end(); ++it) {
       CInode *in = it->second->get_linkage()->get_inode();

@@ -27,7 +27,7 @@ public:
     if (r >= 0) {
       try {
         bufferlist::iterator iter = outbl.begin();
-        decode((*data), iter);
+        ::decode((*data), iter);
       } catch (buffer::error& err) {
         r = -EIO;
       }
@@ -123,7 +123,7 @@ static bool issue_bucket_set_tag_timeout_op(librados::IoCtx& io_ctx,
   bufferlist in;
   struct rgw_cls_tag_timeout_op call;
   call.tag_timeout = timeout;
-  encode(call, in);
+  ::encode(call, in);
   ObjectWriteOperation op;
   op.exec(RGW_CLASS, RGW_BUCKET_SET_TAG_TIMEOUT, in);
   return manager->aio_operate(io_ctx, oid, &op);
@@ -159,7 +159,7 @@ void cls_rgw_bucket_update_stats(librados::ObjectWriteOperation& o, bool absolut
   call.absolute = absolute;
   call.stats = stats;
   bufferlist in;
-  encode(call, in);
+  ::encode(call, in);
   o.exec(RGW_CLASS, RGW_BUCKET_UPDATE_STATS, in);
 }
 
@@ -176,7 +176,7 @@ void cls_rgw_bucket_prepare_op(ObjectWriteOperation& o, RGWModifyOp op, string& 
   call.bilog_flags = bilog_flags;
   call.zones_trace = zones_trace;
   bufferlist in;
-  encode(call, in);
+  ::encode(call, in);
   o.exec(RGW_CLASS, RGW_BUCKET_PREPARE_OP, in);
 }
 
@@ -203,37 +203,24 @@ void cls_rgw_bucket_complete_op(ObjectWriteOperation& o, RGWModifyOp op, string&
   if (zones_trace) {
     call.zones_trace = *zones_trace;
   }
-  encode(call, in);
+  ::encode(call, in);
   o.exec(RGW_CLASS, RGW_BUCKET_COMPLETE_OP, in);
 }
 
-void cls_rgw_bucket_list_op(librados::ObjectReadOperation& op,
-                            const cls_rgw_obj_key& start_obj,
-                            const std::string& filter_prefix,
-                            uint32_t num_entries,
-                            bool list_versions,
-                            rgw_cls_list_ret* result)
-{
+static bool issue_bucket_list_op(librados::IoCtx& io_ctx,
+    const string& oid, const cls_rgw_obj_key& start_obj, const string& filter_prefix,
+    uint32_t num_entries, bool list_versions, BucketIndexAioManager *manager,
+    struct rgw_cls_list_ret *pdata) {
   bufferlist in;
-  rgw_cls_list_op call;
+  struct rgw_cls_list_op call;
   call.start_obj = start_obj;
   call.filter_prefix = filter_prefix;
   call.num_entries = num_entries;
   call.list_versions = list_versions;
-  encode(call, in);
+  ::encode(call, in);
 
-  op.exec(RGW_CLASS, RGW_BUCKET_LIST, in, new ClsBucketIndexOpCtx<rgw_cls_list_ret>(result, NULL));
-}
-
-static bool issue_bucket_list_op(librados::IoCtx& io_ctx, const string& oid,
-				 const cls_rgw_obj_key& start_obj,
-				 const string& filter_prefix,
-				 uint32_t num_entries, bool list_versions,
-				 BucketIndexAioManager *manager,
-				 rgw_cls_list_ret *pdata) {
   librados::ObjectReadOperation op;
-  cls_rgw_bucket_list_op(op, start_obj, filter_prefix,
-                         num_entries, list_versions, pdata);
+  op.exec(RGW_CLASS, RGW_BUCKET_LIST, in, new ClsBucketIndexOpCtx<struct rgw_cls_list_ret>(pdata, NULL));
   return manager->aio_operate(io_ctx, oid, &op);
 }
 
@@ -247,7 +234,7 @@ void cls_rgw_remove_obj(librados::ObjectWriteOperation& o, list<string>& keep_at
   bufferlist in;
   struct rgw_cls_obj_remove_op call;
   call.keep_attr_prefixes = keep_attr_prefixes;
-  encode(call, in);
+  ::encode(call, in);
   o.exec(RGW_CLASS, RGW_OBJ_REMOVE, in);
 }
 
@@ -256,7 +243,7 @@ void cls_rgw_obj_store_pg_ver(librados::ObjectWriteOperation& o, const string& a
   bufferlist in;
   struct rgw_cls_obj_store_pg_ver_op call;
   call.attr = attr;
-  encode(call, in);
+  ::encode(call, in);
   o.exec(RGW_CLASS, RGW_OBJ_STORE_PG_VER, in);
 }
 
@@ -266,7 +253,7 @@ void cls_rgw_obj_check_attrs_prefix(librados::ObjectOperation& o, const string& 
   struct rgw_cls_obj_check_attrs_prefix call;
   call.check_prefix = prefix;
   call.fail_if_exist = fail_if_exist;
-  encode(call, in);
+  ::encode(call, in);
   o.exec(RGW_CLASS, RGW_OBJ_CHECK_ATTRS_PREFIX, in);
 }
 
@@ -277,7 +264,7 @@ void cls_rgw_obj_check_mtime(librados::ObjectOperation& o, const real_time& mtim
   call.mtime = mtime;
   call.high_precision_time = high_precision_time;
   call.type = type;
-  encode(call, in);
+  ::encode(call, in);
   o.exec(RGW_CLASS, RGW_OBJ_CHECK_MTIME, in);
 }
 
@@ -289,7 +276,7 @@ int cls_rgw_bi_get(librados::IoCtx& io_ctx, const string oid,
   struct rgw_cls_bi_get_op call;
   call.key = key;
   call.type = index_type;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_BI_GET, in, out);
   if (r < 0)
     return r;
@@ -297,7 +284,7 @@ int cls_rgw_bi_get(librados::IoCtx& io_ctx, const string oid,
   struct rgw_cls_bi_get_ret op_ret;
   bufferlist::iterator iter = out.begin();
   try {
-    decode(op_ret, iter);
+    ::decode(op_ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -312,7 +299,7 @@ int cls_rgw_bi_put(librados::IoCtx& io_ctx, const string oid, rgw_cls_bi_entry& 
   bufferlist in, out;
   struct rgw_cls_bi_put_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_BI_PUT, in, out);
   if (r < 0)
     return r;
@@ -325,7 +312,7 @@ void cls_rgw_bi_put(ObjectWriteOperation& op, const string oid, rgw_cls_bi_entry
   bufferlist in, out;
   struct rgw_cls_bi_put_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_BI_PUT, in);
 }
 
@@ -338,7 +325,7 @@ int cls_rgw_bi_list(librados::IoCtx& io_ctx, const string oid,
   call.name = name;
   call.marker = marker;
   call.max = max;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_BI_LIST, in, out);
   if (r < 0)
     return r;
@@ -346,7 +333,7 @@ int cls_rgw_bi_list(librados::IoCtx& io_ctx, const string oid,
   struct rgw_cls_bi_list_ret op_ret;
   bufferlist::iterator iter = out.begin();
   try {
-    decode(op_ret, iter);
+    ::decode(op_ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -376,7 +363,7 @@ int cls_rgw_bucket_link_olh(librados::IoCtx& io_ctx, librados::ObjectWriteOperat
   call.unmod_since = unmod_since;
   call.high_precision_time = high_precision_time;
   call.zones_trace = zones_trace;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_BUCKET_LINK_OLH, in);
   int r = io_ctx.operate(oid, &op);
   if (r < 0)
@@ -398,7 +385,7 @@ int cls_rgw_bucket_unlink_instance(librados::IoCtx& io_ctx, librados::ObjectWrit
   call.olh_tag = olh_tag;
   call.log_op = log_op;
   call.zones_trace = zones_trace;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_BUCKET_UNLINK_INSTANCE, in);
   int r = io_ctx.operate(oid, &op);
   if (r < 0)
@@ -416,7 +403,7 @@ int cls_rgw_get_olh_log(IoCtx& io_ctx, string& oid, librados::ObjectReadOperatio
   call.olh = olh;
   call.ver_marker = ver_marker;
   call.olh_tag = olh_tag;
-  encode(call, in);
+  ::encode(call, in);
   int op_ret;
   op.exec(RGW_CLASS, RGW_BUCKET_READ_OLH_LOG, in, &out, &op_ret);
   int r = io_ctx.operate(oid, &op, NULL);
@@ -430,7 +417,7 @@ int cls_rgw_get_olh_log(IoCtx& io_ctx, string& oid, librados::ObjectReadOperatio
   struct rgw_cls_read_olh_log_ret ret;
   try {
     bufferlist::iterator iter = out.begin();
-    decode(ret, iter);
+    ::decode(ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -452,7 +439,7 @@ void cls_rgw_trim_olh_log(librados::ObjectWriteOperation& op, const cls_rgw_obj_
   call.olh = olh;
   call.ver = ver;
   call.olh_tag = olh_tag;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_BUCKET_TRIM_OLH_LOG, in);
 }
 
@@ -462,7 +449,7 @@ int cls_rgw_clear_olh(IoCtx& io_ctx, librados::ObjectWriteOperation& op, string&
   struct rgw_cls_bucket_clear_olh_op call;
   call.key = olh;
   call.olh_tag = olh_tag;
-  encode(call, in);
+  ::encode(call, in);
   int op_ret;
   op.exec(RGW_CLASS, RGW_BUCKET_CLEAR_OLH, in, &out, &op_ret);
   int r = io_ctx.operate(oid, &op);
@@ -479,7 +466,7 @@ static bool issue_bi_log_list_op(librados::IoCtx& io_ctx, const string& oid, int
   cls_rgw_bi_log_list_op call;
   call.marker = marker_mgr.get(shard_id, "");
   call.max = max;
-  encode(call, in);
+  ::encode(call, in);
 
   librados::ObjectReadOperation op;
   op.exec(RGW_CLASS, RGW_BI_LOG_LIST, in, new ClsBucketIndexOpCtx<struct cls_rgw_bi_log_list_ret>(pdata, NULL));
@@ -498,7 +485,7 @@ static bool issue_bi_log_trim(librados::IoCtx& io_ctx, const string& oid, int sh
   cls_rgw_bi_log_trim_op call;
   call.start_marker = start_marker_mgr.get(shard_id, "");
   call.end_marker = end_marker_mgr.get(shard_id, "");
-  encode(call, in);
+  ::encode(call, in);
   ObjectWriteOperation op;
   op.exec(RGW_CLASS, RGW_BI_LOG_TRIM, in);
   return manager->aio_operate(io_ctx, oid, &op);
@@ -539,7 +526,7 @@ int CLSRGWIssueBucketRebuild::issue_op(int shard_id, const string& oid)
 void cls_rgw_encode_suggestion(char op, rgw_bucket_dir_entry& dirent, bufferlist& updates)
 {
   updates.append(op);
-  encode(dirent, updates);
+  ::encode(dirent, updates);
 }
 
 void cls_rgw_suggest_changes(ObjectWriteOperation& o, bufferlist& updates)
@@ -590,7 +577,7 @@ public:
     struct rgw_cls_list_ret ret;
     try {
       bufferlist::iterator iter = outbl.begin();
-      decode(ret, iter);
+      ::decode(ret, iter);
     } catch (buffer::error& err) {
       r = -EIO;
     }
@@ -604,7 +591,7 @@ int cls_rgw_get_dir_header_async(IoCtx& io_ctx, string& oid, RGWGetDirHeader_CB 
   bufferlist in, out;
   struct rgw_cls_list_op call;
   call.num_entries = 0;
-  encode(call, in);
+  ::encode(call, in);
   ObjectReadOperation op;
   GetDirHeaderCompletion *cb = new GetDirHeaderCompletion(ctx);
   op.exec(RGW_CLASS, RGW_BUCKET_LIST, in, cb);
@@ -632,7 +619,7 @@ int cls_rgw_usage_log_read(IoCtx& io_ctx, string& oid, string& user,
   call.owner = user;
   call.max_entries = max_entries;
   call.iter = read_iter;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_USER_USAGE_LOG_READ, in, out);
   if (r < 0)
     return r;
@@ -640,7 +627,7 @@ int cls_rgw_usage_log_read(IoCtx& io_ctx, string& oid, string& user,
   try {
     rgw_cls_usage_log_read_ret result;
     bufferlist::iterator iter = out.begin();
-    decode(result, iter);
+    ::decode(result, iter);
     read_iter = result.next_iter;
     if (is_truncated)
       *is_truncated = result.truncated;
@@ -661,7 +648,7 @@ int cls_rgw_usage_log_trim(IoCtx& io_ctx, const string& oid, string& user,
   call.start_epoch = start_epoch;
   call.end_epoch = end_epoch;
   call.user = user;
-  encode(call, in);
+  ::encode(call, in);
 
   bool done = false;
   do {
@@ -677,18 +664,14 @@ int cls_rgw_usage_log_trim(IoCtx& io_ctx, const string& oid, string& user,
   return 0;
 }
 
-void cls_rgw_usage_log_clear(ObjectWriteOperation& op)
-{
-  bufferlist in;
-  op.exec(RGW_CLASS, RGW_USAGE_LOG_CLEAR, in);
-}
+
 
 void cls_rgw_usage_log_add(ObjectWriteOperation& op, rgw_usage_log_info& info)
 {
   bufferlist in;
   rgw_cls_usage_log_add_op call;
   call.info = info;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_USER_USAGE_LOG_ADD, in);
 }
 
@@ -700,7 +683,7 @@ void cls_rgw_gc_set_entry(ObjectWriteOperation& op, uint32_t expiration_secs, cl
   cls_rgw_gc_set_entry_op call;
   call.expiration_secs = expiration_secs;
   call.info = info;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_GC_SET_ENTRY, in);
 }
 
@@ -710,7 +693,7 @@ void cls_rgw_gc_defer_entry(ObjectWriteOperation& op, uint32_t expiration_secs, 
   cls_rgw_gc_defer_entry_op call;
   call.expiration_secs = expiration_secs;
   call.tag = tag;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_GC_DEFER_ENTRY, in);
 }
 
@@ -722,7 +705,7 @@ int cls_rgw_gc_list(IoCtx& io_ctx, string& oid, string& marker, uint32_t max, bo
   call.marker = marker;
   call.max = max;
   call.expired_only = expired_only;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_GC_LIST, in, out);
   if (r < 0)
     return r;
@@ -730,7 +713,7 @@ int cls_rgw_gc_list(IoCtx& io_ctx, string& oid, string& marker, uint32_t max, bo
   cls_rgw_gc_list_ret ret;
   try {
     bufferlist::iterator iter = out.begin();
-    decode(ret, iter);
+    ::decode(ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -743,12 +726,12 @@ int cls_rgw_gc_list(IoCtx& io_ctx, string& oid, string& marker, uint32_t max, bo
   return r;
 }
 
-void cls_rgw_gc_remove(librados::ObjectWriteOperation& op, const vector<string>& tags)
+void cls_rgw_gc_remove(librados::ObjectWriteOperation& op, const list<string>& tags)
 {
   bufferlist in;
   cls_rgw_gc_remove_op call;
   call.tags = tags;
-  encode(call, in);
+  ::encode(call, in);
   op.exec(RGW_CLASS, RGW_GC_REMOVE, in);
 }
 
@@ -762,7 +745,7 @@ int cls_rgw_lc_get_head(IoCtx& io_ctx, string& oid, cls_rgw_lc_obj_head& head)
   cls_rgw_lc_get_head_ret ret;
   try {
     bufferlist::iterator iter = out.begin();
-    decode(ret, iter);
+    ::decode(ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -776,7 +759,7 @@ int cls_rgw_lc_put_head(IoCtx& io_ctx, string& oid, cls_rgw_lc_obj_head& head)
   bufferlist in, out;
   cls_rgw_lc_put_head_op call;
   call.head = head;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_LC_PUT_HEAD, in, out);
   return r;
 }
@@ -786,7 +769,7 @@ int cls_rgw_lc_get_next_entry(IoCtx& io_ctx, string& oid, string& marker, pair<s
   bufferlist in, out;
   cls_rgw_lc_get_next_entry_op call;
   call.marker = marker;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_LC_GET_NEXT_ENTRY, in, out);
   if (r < 0)
     return r;
@@ -794,7 +777,7 @@ int cls_rgw_lc_get_next_entry(IoCtx& io_ctx, string& oid, string& marker, pair<s
   cls_rgw_lc_get_next_entry_ret ret;
   try {
     bufferlist::iterator iter = out.begin();
-    decode(ret, iter);
+    ::decode(ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -808,7 +791,7 @@ int cls_rgw_lc_rm_entry(IoCtx& io_ctx, string& oid, pair<string, int>& entry)
   bufferlist in, out;
   cls_rgw_lc_rm_entry_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_LC_RM_ENTRY, in, out);
  return r;
 }
@@ -818,7 +801,7 @@ int cls_rgw_lc_set_entry(IoCtx& io_ctx, string& oid, pair<string, int>& entry)
   bufferlist in, out;
   cls_rgw_lc_set_entry_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_LC_SET_ENTRY, in, out);
   return r;
 }
@@ -836,7 +819,7 @@ int cls_rgw_lc_list(IoCtx& io_ctx, string& oid,
   op.marker = marker;
   op.max_entries = max_entries;
 
-  encode(op, in);
+  ::encode(op, in);
 
   int r = io_ctx.exec(oid, RGW_CLASS, RGW_LC_LIST_ENTRIES, in, out);
   if (r < 0)
@@ -845,7 +828,7 @@ int cls_rgw_lc_list(IoCtx& io_ctx, string& oid,
   cls_rgw_lc_list_entries_ret ret;
   try {
     bufferlist::iterator iter = out.begin();
-    decode(ret, iter);
+    ::decode(ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -859,7 +842,7 @@ void cls_rgw_reshard_add(librados::ObjectWriteOperation& op, const cls_rgw_resha
   bufferlist in;
   struct cls_rgw_reshard_add_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   op.exec("rgw", "reshard_add", in);
 }
 
@@ -870,7 +853,7 @@ int cls_rgw_reshard_list(librados::IoCtx& io_ctx, const string& oid, string& mar
   struct cls_rgw_reshard_list_op call;
   call.marker = marker;
   call.max = max;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, "rgw", "reshard_list", in, out);
   if (r < 0)
     return r;
@@ -878,7 +861,7 @@ int cls_rgw_reshard_list(librados::IoCtx& io_ctx, const string& oid, string& mar
   struct cls_rgw_reshard_list_ret op_ret;
   bufferlist::iterator iter = out.begin();
   try {
-    decode(op_ret, iter);
+    ::decode(op_ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -894,7 +877,7 @@ int cls_rgw_reshard_get(librados::IoCtx& io_ctx, const string& oid, cls_rgw_resh
   bufferlist in, out;
   struct cls_rgw_reshard_get_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   int r = io_ctx.exec(oid, "rgw", "reshard_get", in, out);
   if (r < 0)
     return r;
@@ -902,7 +885,7 @@ int cls_rgw_reshard_get(librados::IoCtx& io_ctx, const string& oid, cls_rgw_resh
   struct cls_rgw_reshard_get_ret op_ret;
   bufferlist::iterator iter = out.begin();
   try {
-    decode(op_ret, iter);
+    ::decode(op_ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -919,7 +902,7 @@ void cls_rgw_reshard_remove(librados::ObjectWriteOperation& op, const cls_rgw_re
   call.tenant = entry.tenant;
   call.bucket_name = entry.bucket_name;
   call.bucket_id = entry.bucket_id;
-  encode(call, in);
+  ::encode(call, in);
   op.exec("rgw", "reshard_remove", in);
 }
 
@@ -929,7 +912,7 @@ int cls_rgw_set_bucket_resharding(librados::IoCtx& io_ctx, const string& oid,
   bufferlist in, out;
   struct cls_rgw_set_bucket_resharding_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   return io_ctx.exec(oid, "rgw", "set_bucket_resharding", in, out);
 }
 
@@ -937,7 +920,7 @@ int cls_rgw_clear_bucket_resharding(librados::IoCtx& io_ctx, const string& oid)
 {
   bufferlist in, out;
   struct cls_rgw_clear_bucket_resharding_op call;
-  encode(call, in);
+  ::encode(call, in);
   return io_ctx.exec(oid, "rgw", "clear_bucket_resharding", in, out);
 }
 
@@ -946,7 +929,7 @@ int cls_rgw_get_bucket_resharding(librados::IoCtx& io_ctx, const string& oid,
 {
   bufferlist in, out;
   struct cls_rgw_get_bucket_resharding_op call;
-  encode(call, in);
+  ::encode(call, in);
   int r= io_ctx.exec(oid, "rgw", "get_bucket_resharding", in, out);
   if (r < 0)
     return r;
@@ -954,7 +937,7 @@ int cls_rgw_get_bucket_resharding(librados::IoCtx& io_ctx, const string& oid,
   struct cls_rgw_get_bucket_resharding_ret op_ret;
   bufferlist::iterator iter = out.begin();
   try {
-    decode(op_ret, iter);
+    ::decode(op_ret, iter);
   } catch (buffer::error& err) {
     return -EIO;
   }
@@ -969,7 +952,7 @@ void cls_rgw_guard_bucket_resharding(librados::ObjectOperation& op, int ret_err)
   bufferlist in, out;
   struct cls_rgw_guard_bucket_resharding_op call;
   call.ret_err = ret_err;
-  encode(call, in);
+  ::encode(call, in);
   op.exec("rgw", "guard_bucket_resharding", in);
 }
 
@@ -979,7 +962,7 @@ static bool issue_set_bucket_resharding(librados::IoCtx& io_ctx, const string& o
   bufferlist in;
   struct cls_rgw_set_bucket_resharding_op call;
   call.entry = entry;
-  encode(call, in);
+  ::encode(call, in);
   librados::ObjectWriteOperation op;
   op.exec("rgw", "set_bucket_resharding", in);
   return manager->aio_operate(io_ctx, oid, &op);

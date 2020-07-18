@@ -1,7 +1,7 @@
 //  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+//  This source code is licensed under the BSD-style license found in the
+//  LICENSE file in the root directory of this source tree. An additional grant
+//  of patent rights can be found in the PATENTS file in the same directory.
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -20,14 +20,6 @@
 #include "util/sync_point.h"
 
 namespace rocksdb {
-
-#ifndef NDEBUG
-namespace {
-bool IsFileSectorAligned(const size_t off, size_t sector_size) {
-  return off % sector_size == 0;
-}
-}
-#endif
 
 Status SequentialFileReader::Read(size_t n, Slice* result, char* scratch) {
   Status s;
@@ -82,63 +74,22 @@ Status RandomAccessFileReader::Read(uint64_t offset, size_t n, Slice* result,
       size_t alignment = file_->GetRequiredBufferAlignment();
       size_t aligned_offset = TruncateToPageBoundary(alignment, offset);
       size_t offset_advance = offset - aligned_offset;
-      size_t read_size = Roundup(offset + n, alignment) - aligned_offset;
+      size_t size = Roundup(offset + n, alignment) - aligned_offset;
+      size_t r = 0;
       AlignedBuffer buf;
       buf.Alignment(alignment);
-      buf.AllocateNewBuffer(read_size);
-      while (buf.CurrentSize() < read_size) {
-        size_t allowed;
-        if (rate_limiter_ != nullptr) {
-          allowed = rate_limiter_->RequestToken(
-              buf.Capacity() - buf.CurrentSize(), buf.Alignment(),
-              Env::IOPriority::IO_LOW, stats_, RateLimiter::OpType::kRead);
-        } else {
-          assert(buf.CurrentSize() == 0);
-          allowed = read_size;
-        }
-        Slice tmp;
-        s = file_->Read(aligned_offset + buf.CurrentSize(), allowed, &tmp,
-                        buf.Destination());
-        buf.Size(buf.CurrentSize() + tmp.size());
-        if (!s.ok() || tmp.size() < allowed) {
-          break;
-        }
+      buf.AllocateNewBuffer(size);
+      Slice tmp;
+      s = file_->Read(aligned_offset, size, &tmp, buf.BufferStart());
+      if (s.ok() && offset_advance < tmp.size()) {
+        buf.Size(tmp.size());
+        r = buf.Read(scratch, offset_advance,
+                            std::min(tmp.size() - offset_advance, n));
       }
-      size_t res_len = 0;
-      if (s.ok() && offset_advance < buf.CurrentSize()) {
-        res_len = buf.Read(scratch, offset_advance,
-                           std::min(buf.CurrentSize() - offset_advance, n));
-      }
-      *result = Slice(scratch, res_len);
+      *result = Slice(scratch, r);
 #endif  // !ROCKSDB_LITE
     } else {
-      size_t pos = 0;
-      const char* res_scratch = nullptr;
-      while (pos < n) {
-        size_t allowed;
-        if (for_compaction_ && rate_limiter_ != nullptr) {
-          allowed = rate_limiter_->RequestToken(n - pos, 0 /* alignment */,
-                                                Env::IOPriority::IO_LOW, stats_,
-                                                RateLimiter::OpType::kRead);
-        } else {
-          allowed = n;
-        }
-        Slice tmp_result;
-        s = file_->Read(offset + pos, allowed, &tmp_result, scratch + pos);
-        if (res_scratch == nullptr) {
-          // we can't simply use `scratch` because reads of mmap'd files return
-          // data in a different buffer.
-          res_scratch = tmp_result.data();
-        } else {
-          // make sure chunks are inserted contiguously into `res_scratch`.
-          assert(tmp_result.data() == res_scratch + pos);
-        }
-        pos += tmp_result.size();
-        if (!s.ok() || tmp_result.size() < allowed) {
-          break;
-        }
-      }
-      *result = Slice(res_scratch, s.ok() ? pos : 0);
+      s = file_->Read(offset, n, result, scratch);
     }
     IOSTATS_ADD_IF_POSITIVE(bytes_read, result->size());
   }
@@ -163,22 +114,6 @@ Status WritableFileWriter::Append(const Slice& data) {
     writable_file_->PrepareWrite(static_cast<size_t>(GetFileSize()), left);
   }
 
-  // See whether we need to enlarge the buffer to avoid the flush
-  if (buf_.Capacity() - buf_.CurrentSize() < left) {
-    for (size_t cap = buf_.Capacity();
-         cap < max_buffer_size_;  // There is still room to increase
-         cap *= 2) {
-      // See whether the next available size is large enough.
-      // Buffer will never be increased to more than max_buffer_size_.
-      size_t desired_capacity = std::min(cap * 2, max_buffer_size_);
-      if (desired_capacity - buf_.CurrentSize() >= left ||
-          (use_direct_io() && desired_capacity == max_buffer_size_)) {
-        buf_.AllocateNewBuffer(desired_capacity, true);
-        break;
-      }
-    }
-  }
-
   // Flush only when buffered I/O
   if (!use_direct_io() && (buf_.Capacity() - buf_.CurrentSize()) < left) {
     if (buf_.CurrentSize() > 0) {
@@ -186,6 +121,12 @@ Status WritableFileWriter::Append(const Slice& data) {
       if (!s.ok()) {
         return s;
       }
+    }
+
+    if (buf_.Capacity() < max_buffer_size_) {
+      size_t desiredCapacity = buf_.Capacity() * 2;
+      desiredCapacity = std::min(desiredCapacity, max_buffer_size_);
+      buf_.AllocateNewBuffer(desiredCapacity);
     }
     assert(buf_.CurrentSize() == 0);
   }
@@ -204,6 +145,15 @@ Status WritableFileWriter::Append(const Slice& data) {
         if (!s.ok()) {
           break;
         }
+
+        // We double the buffer here because
+        // Flush calls do not keep up with the incoming bytes
+        // This is the only place when buffer is changed with direct I/O
+        if (buf_.Capacity() < max_buffer_size_) {
+          size_t desiredCapacity = buf_.Capacity() * 2;
+          desiredCapacity = std::min(desiredCapacity, max_buffer_size_);
+          buf_.AllocateNewBuffer(desiredCapacity);
+        }
       }
     }
   } else {
@@ -217,31 +167,6 @@ Status WritableFileWriter::Append(const Slice& data) {
     filesize_ += data.size();
   }
   return s;
-}
-
-Status WritableFileWriter::Pad(const size_t pad_bytes) {
-  assert(pad_bytes < kDefaultPageSize);
-  size_t left = pad_bytes;
-  size_t cap = buf_.Capacity() - buf_.CurrentSize();
-
-  // Assume pad_bytes is small compared to buf_ capacity. So we always
-  // use buf_ rather than write directly to file in certain cases like
-  // Append() does.
-  while (left) {
-    size_t append_bytes = std::min(cap, left);
-    buf_.PadWith(append_bytes, 0);
-    left -= append_bytes;
-    if (left > 0) {
-      Status s = Flush();
-      if (!s.ok()) {
-        return s;
-      }
-    }
-    cap = buf_.Capacity() - buf_.CurrentSize();
-  }
-  pending_sync_ = true;
-  filesize_ += pad_bytes;
-  return Status::OK();
 }
 
 Status WritableFileWriter::Close() {
@@ -264,9 +189,6 @@ Status WritableFileWriter::Close() {
   // we need to let the file know where data ends.
   if (use_direct_io()) {
     interim = writable_file_->Truncate(filesize_);
-    if (interim.ok()) {
-      interim = writable_file_->Fsync();
-    }
     if (!interim.ok() && s.ok()) {
       s = interim;
     }
@@ -386,6 +308,25 @@ Status WritableFileWriter::RangeSync(uint64_t offset, uint64_t nbytes) {
   return writable_file_->RangeSync(offset, nbytes);
 }
 
+size_t WritableFileWriter::RequestToken(size_t bytes, bool align) {
+  Env::IOPriority io_priority;
+  if (rate_limiter_ && (io_priority = writable_file_->GetIOPriority()) <
+      Env::IO_TOTAL) {
+    bytes = std::min(
+      bytes, static_cast<size_t>(rate_limiter_->GetSingleBurstBytes()));
+
+    if (align) {
+      // Here we may actually require more than burst and block
+      // but we can not write less than one page at a time on direct I/O
+      // thus we may want not to use ratelimiter
+      size_t alignment = buf_.Alignment();
+      bytes = std::max(alignment, TruncateToPageBoundary(alignment, bytes));
+    }
+    rate_limiter_->Request(bytes, io_priority, stats_);
+  }
+  return bytes;
+}
+
 // This method writes to disk the specified data and makes use of the rate
 // limiter if available
 Status WritableFileWriter::WriteBuffered(const char* data, size_t size) {
@@ -395,14 +336,7 @@ Status WritableFileWriter::WriteBuffered(const char* data, size_t size) {
   size_t left = size;
 
   while (left > 0) {
-    size_t allowed;
-    if (rate_limiter_ != nullptr) {
-      allowed = rate_limiter_->RequestToken(
-          left, 0 /* alignment */, writable_file_->GetIOPriority(), stats_,
-          RateLimiter::OpType::kWrite);
-    } else {
-      allowed = left;
-    }
+    size_t allowed = RequestToken(left, false);
 
     {
       IOSTATS_TIMER_GUARD(write_nanos);
@@ -458,14 +392,7 @@ Status WritableFileWriter::WriteDirect() {
 
   while (left > 0) {
     // Check how much is allowed
-    size_t size;
-    if (rate_limiter_ != nullptr) {
-      size = rate_limiter_->RequestToken(left, buf_.Alignment(),
-                                         writable_file_->GetIOPriority(),
-                                         stats_, RateLimiter::OpType::kWrite);
-    } else {
-      size = left;
-    }
+    size_t size = RequestToken(left, true);
 
     {
       IOSTATS_TIMER_GUARD(write_nanos);
@@ -508,12 +435,16 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
       : file_(std::move(file)),
         alignment_(file_->GetRequiredBufferAlignment()),
         readahead_size_(Roundup(readahead_size, alignment_)),
+        forward_calls_(file_->ShouldForwardRawRequest()),
         buffer_(),
         buffer_offset_(0),
         buffer_len_(0) {
-
-    buffer_.Alignment(alignment_);
-    buffer_.AllocateNewBuffer(readahead_size_);
+    if (!forward_calls_) {
+      buffer_.Alignment(alignment_);
+      buffer_.AllocateNewBuffer(readahead_size_);
+    } else if (readahead_size_ > 0) {
+      file_->EnableReadAhead();
+    }
   }
 
  ReadaheadRandomAccessFile(const ReadaheadRandomAccessFile&) = delete;
@@ -522,8 +453,15 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
 
   virtual Status Read(uint64_t offset, size_t n, Slice* result,
                       char* scratch) const override {
-
     if (n + alignment_ >= readahead_size_) {
+      return file_->Read(offset, n, result, scratch);
+    }
+
+    // On Windows in unbuffered mode this will lead to double buffering
+    // and double locking so we avoid that.
+    // In normal mode Windows caches so much data from disk that we do
+    // not need readahead.
+    if (forward_calls_) {
       return file_->Read(offset, n, result, scratch);
     }
 
@@ -531,7 +469,7 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
 
     size_t cached_len = 0;
     // Check if there is a cache hit, means that [offset, offset + n) is either
-    // completely or partially in the buffer
+    // complitely or partially in the buffer
     // If it's completely cached, including end of file case when offset + n is
     // greater than EOF, return
     if (TryReadFromCache(offset, n, &cached_len, scratch) &&
@@ -541,7 +479,7 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
       *result = Slice(scratch, cached_len);
       return Status::OK();
     }
-    size_t advanced_offset = static_cast<size_t>(offset + cached_len);
+    size_t advanced_offset = offset + cached_len;
     // In the case of cache hit advanced_offset is already aligned, means that
     // chunk_offset equals to advanced_offset
     size_t chunk_offset = TruncateToPageBoundary(alignment_, advanced_offset);
@@ -569,18 +507,11 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
   }
 
   virtual Status Prefetch(uint64_t offset, size_t n) override {
-    if (n < readahead_size_) {
-      // Don't allow smaller prefetches than the configured `readahead_size_`.
-      // `Read()` assumes a smaller prefetch buffer indicates EOF was reached.
-      return Status::OK();
-    }
-    size_t offset_ = static_cast<size_t>(offset);
-    size_t prefetch_offset = TruncateToPageBoundary(alignment_, offset_);
+    size_t prefetch_offset = TruncateToPageBoundary(alignment_, offset);
     if (prefetch_offset == buffer_offset_) {
       return Status::OK();
     }
-    return ReadIntoBuffer(prefetch_offset,
-                          Roundup(offset_ + n, alignment_) - prefetch_offset);
+    return ReadIntoBuffer(prefetch_offset, offset - prefetch_offset + n);
   }
 
   virtual size_t GetUniqueId(char* id, size_t max_size) const override {
@@ -615,8 +546,6 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
     if (n > buffer_.Capacity()) {
       n = buffer_.Capacity();
     }
-    assert(IsFileSectorAligned(offset, alignment_));
-    assert(IsFileSectorAligned(n, alignment_));
     Slice result;
     Status s = file_->Read(offset, n, &result, buffer_.BufferStart());
     if (s.ok()) {
@@ -629,6 +558,7 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
   std::unique_ptr<RandomAccessFile> file_;
   const size_t alignment_;
   size_t               readahead_size_;
+  const bool           forward_calls_;
 
   mutable std::mutex lock_;
   mutable AlignedBuffer buffer_;
@@ -636,38 +566,6 @@ class ReadaheadRandomAccessFile : public RandomAccessFile {
   mutable size_t buffer_len_;
 };
 }  // namespace
-
-Status FilePrefetchBuffer::Prefetch(RandomAccessFileReader* reader,
-                                    uint64_t offset, size_t n) {
-  size_t alignment = reader->file()->GetRequiredBufferAlignment();
-  size_t offset_ = static_cast<size_t>(offset);
-  uint64_t rounddown_offset = Rounddown(offset_, alignment);
-  uint64_t roundup_end = Roundup(offset_ + n, alignment);
-  uint64_t roundup_len = roundup_end - rounddown_offset;
-  assert(roundup_len >= alignment);
-  assert(roundup_len % alignment == 0);
-  buffer_.Alignment(alignment);
-  buffer_.AllocateNewBuffer(static_cast<size_t>(roundup_len));
-
-  Slice result;
-  Status s = reader->Read(rounddown_offset, static_cast<size_t>(roundup_len),
-                          &result, buffer_.BufferStart());
-  if (s.ok()) {
-    buffer_offset_ = rounddown_offset;
-    buffer_len_ = result.size();
-  }
-  return s;
-}
-
-bool FilePrefetchBuffer::TryReadFromCache(uint64_t offset, size_t n,
-                                          Slice* result) const {
-  if (offset < buffer_offset_ || offset + n > buffer_offset_ + buffer_len_) {
-    return false;
-  }
-  uint64_t offset_in_buffer = offset - buffer_offset_;
-  *result = Slice(buffer_.BufferStart() + offset_in_buffer, n);
-  return true;
-}
 
 std::unique_ptr<RandomAccessFile> NewReadaheadRandomAccessFile(
     std::unique_ptr<RandomAccessFile>&& file, size_t readahead_size) {

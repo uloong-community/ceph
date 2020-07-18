@@ -26,7 +26,7 @@ class MMDSMap : public Message {
 public:
 
   uuid_d fsid;
-  epoch_t epoch = 0;
+  epoch_t epoch;
   bufferlist encoded;
 
   version_t get_epoch() const { return epoch; }
@@ -52,14 +52,13 @@ public:
   // marshalling
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(fsid, p);
-    decode(epoch, p);
-    decode(encoded, p);
+    ::decode(fsid, p);
+    ::decode(epoch, p);
+    ::decode(encoded, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(fsid, payload);
-    encode(epoch, payload);
+    ::encode(fsid, payload);
+    ::encode(epoch, payload);
     if ((features & CEPH_FEATURE_PGID64) == 0 ||
 	(features & CEPH_FEATURE_MDSENC) == 0 ||
 	(features & CEPH_FEATURE_MSG_ADDR2) == 0) {
@@ -69,7 +68,7 @@ public:
       encoded.clear();
       m.encode(encoded, features);
     }
-    encode(encoded, payload);
+    ::encode(encoded, payload);
   }
 };
 

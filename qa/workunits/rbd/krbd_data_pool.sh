@@ -1,8 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/bash
 
 set -ex
-
-export RBD_FORCE_ALLOW_V1=1
 
 function fill_image() {
     local spec=$1
@@ -63,8 +61,7 @@ function mkfs_and_mount() {
 
     local dev
     dev=$(sudo rbd map $spec)
-    blkdiscard $dev
-    mkfs.ext4 -q -E nodiscard $dev
+    mkfs.ext4 -q -E discard $dev
     sudo mount $dev /mnt
     sudo umount /mnt
     sudo rbd unmap $dev
@@ -190,7 +187,7 @@ for pool in rbd rbdnonzero; do
     done
 done
 
-# mkfs_and_mount should discard some objects everywhere but in clonesonly
+# mkfs should discard some objects everywhere but in clonesonly
 [[ $(list_HEADs rbd | wc -l) -lt $((NUM_META_RBDS + 5 * NUM_OBJECTS)) ]]
 [[ $(list_HEADs repdata | wc -l) -lt $((1 + 14 * NUM_OBJECTS)) ]]
 [[ $(list_HEADs ecdata | wc -l) -lt $((1 + 14 * NUM_OBJECTS)) ]]

@@ -16,37 +16,39 @@
 #ifndef CEPH_CLIENT_H
 #define CEPH_CLIENT_H
 
-#include "common/CommandTable.h"
-#include "common/Finisher.h"
-#include "common/Mutex.h"
-#include "common/Timer.h"
-#include "common/cmdparse.h"
-#include "common/compiler_extensions.h"
-#include "include/cephfs/ceph_statx.h"
-#include "include/filepath.h"
-#include "include/interval_set.h"
-#include "include/lru.h"
 #include "include/types.h"
-#include "include/unordered_map.h"
-#include "include/unordered_set.h"
-#include "mds/mdstypes.h"
-#include "msg/Dispatcher.h"
-#include "msg/Messenger.h"
-#include "osdc/ObjectCacher.h"
 
-#include "InodeRef.h"
-#include "MetaSession.h"
-#include "UserPerm.h"
-
-#include <fstream>
-#include <map>
+// stl
+#include <string>
 #include <memory>
 #include <set>
-#include <string>
-
+#include <map>
+#include <fstream>
 using std::set;
 using std::map;
 using std::fstream;
+
+#include "include/unordered_set.h"
+#include "include/unordered_map.h"
+#include "include/filepath.h"
+#include "include/interval_set.h"
+#include "include/lru.h"
+#include "mds/mdstypes.h"
+#include "msg/Dispatcher.h"
+#include "msg/Messenger.h"
+
+#include "common/Mutex.h"
+#include "common/Timer.h"
+#include "common/Finisher.h"
+#include "common/compiler_extensions.h"
+#include "common/cmdparse.h"
+#include "common/CommandTable.h"
+
+#include "osdc/ObjectCacher.h"
+
+#include "InodeRef.h"
+#include "UserPerm.h"
+#include "include/cephfs/ceph_statx.h"
 
 class FSMap;
 class FSMapUser;
@@ -60,6 +62,7 @@ class MClientRequest;
 class MClientRequestForward;
 struct MClientLease;
 class MClientCaps;
+class MClientCapRelease;
 
 struct DirStat;
 struct LeaseStat;
@@ -122,6 +125,7 @@ struct SnapRealm;
 struct Fh;
 struct CapSnap;
 
+struct MetaSession;
 struct MetaRequest;
 class ceph_lock_state_t;
 
@@ -256,8 +260,8 @@ class Client : public Dispatcher, public md_config_obs_t {
     Client *m_client;
   public:
     explicit CommandHook(Client *client);
-    bool call(std::string_view command, const cmdmap_t& cmdmap,
-              std::string_view format, bufferlist& out) override;
+    bool call(std::string command, cmdmap_t &cmdmap, std::string format,
+	      bufferlist& out) override;
   };
   CommandHook m_command_hook;
 
@@ -313,7 +317,7 @@ protected:
   epoch_t cap_epoch_barrier;
 
   // mds sessions
-  map<mds_rank_t, MetaSession> mds_sessions;  // mds -> push seq
+  map<mds_rank_t, MetaSession*> mds_sessions;  // mds -> push seq
   list<Cond*> waiting_for_mdsmap;
 
   // FSMap, for when using mds_command
@@ -421,8 +425,6 @@ protected:
   void _reset_faked_inos();
   vinodeno_t _map_faked_ino(ino_t ino);
 
-  std::map<snapid_t, int> ll_snap_ref;
-
   Inode*                 root;
   map<Inode*, InodeRef>  root_parents;
   Inode*                 root_ancestor;
@@ -481,7 +483,7 @@ protected:
   Mutex                  client_lock;
 
   // helpers
-  void wake_inode_waiters(MetaSession *s);
+  void wake_up_session_caps(MetaSession *s, bool reconnect);
 
   void wait_on_context_list(list<Context*>& ls);
   void signal_context_list(list<Context*>& ls);
@@ -571,8 +573,9 @@ protected:
 			     std::function<bool (const Inode &)> test);
   bool is_quota_files_exceeded(Inode *in, const UserPerm& perms);
   bool is_quota_bytes_exceeded(Inode *in, int64_t new_bytes,
-			       const UserPerm& perms);
-  bool is_quota_bytes_approaching(Inode *in, const UserPerm& perms);
+			       const UserPerm& perms,
+			       std::list<InodeRef>* quota_roots=nullptr);
+  bool is_quota_bytes_approaching(Inode *in, std::list<InodeRef>& quota_roots);
 
   std::map<std::pair<int64_t,std::string>, int> pool_perms;
   list<Cond*> waiting_for_pool_perm;
@@ -627,8 +630,8 @@ protected:
   // file caps
   void check_cap_issue(Inode *in, Cap *cap, unsigned issued);
   void add_update_cap(Inode *in, MetaSession *session, uint64_t cap_id,
-		      unsigned issued, unsigned seq, unsigned mseq, inodeno_t realm,
-		      int flags, const UserPerm& perms);
+		      unsigned issued, unsigned wanted, unsigned seq, unsigned mseq,
+		      inodeno_t realm, int flags, const UserPerm& perms);
   void remove_cap(Cap *cap, bool queue_release);
   void remove_all_caps(Inode *in);
   void remove_session_caps(MetaSession *session);
@@ -638,7 +641,6 @@ protected:
   void flush_caps(Inode *in, MetaSession *session, bool sync=false);
   void kick_flushing_caps(MetaSession *session);
   void early_kick_flushing_caps(MetaSession *session);
-  void kick_maxsize_requests(MetaSession *session);
   int get_caps(Inode *in, int need, int want, int *have, loff_t endoff);
   int get_caps_used(Inode *in);
 
@@ -763,6 +765,7 @@ private:
   void _put_fh(Fh *fh);
 
   int _do_remount(bool retry_on_error);
+  friend class C_Client_Remount;
 
   struct C_Readahead : public Context {
     Client *client;
@@ -833,11 +836,9 @@ private:
 	      const char *data_pool, bool *created, const UserPerm &perms);
 
   loff_t _lseek(Fh *fh, loff_t offset, int whence);
-  int64_t _read(Fh *fh, int64_t offset, uint64_t size, bufferlist *bl);
-  int64_t _write(Fh *fh, int64_t offset, uint64_t size, const char *buf,
+  int _read(Fh *fh, int64_t offset, uint64_t size, bufferlist *bl);
+  int _write(Fh *fh, int64_t offset, uint64_t size, const char *buf,
           const struct iovec *iov, int iovcnt);
-  int64_t _preadv_pwritev_locked(Fh *f, const struct iovec *iov,
-	      unsigned iovcnt, int64_t offset, bool write, bool clamp_to_int);
   int _preadv_pwritev(int fd, const struct iovec *iov, unsigned iovcnt, int64_t offset, bool write);
   int _flush(Fh *fh);
   int _fsync(Fh *fh, bool syncdataonly);
@@ -875,6 +876,7 @@ private:
   int _getattr_for_perm(Inode *in, const UserPerm& perms);
 
   vinodeno_t _get_vino(Inode *in);
+  inodeno_t _get_inodeno(Inode *in);
 
   /*
    * These define virtual xattrs exposing the recursive directory
@@ -1151,8 +1153,6 @@ public:
 			const UserPerm& perms);
   bool ll_forget(Inode *in, int count);
   bool ll_put(Inode *in);
-  int ll_get_snap_ref(snapid_t snap);
-
   int ll_getattr(Inode *in, struct stat *st, const UserPerm& perms);
   int ll_getattrx(Inode *in, struct ceph_statx *stx, unsigned int want,
 		  unsigned int flags, const UserPerm& perms);
@@ -1221,8 +1221,6 @@ public:
 
   int ll_read(Fh *fh, loff_t off, loff_t len, bufferlist *bl);
   int ll_write(Fh *fh, loff_t off, loff_t len, const char *data);
-  int64_t ll_readv(struct Fh *fh, const struct iovec *iov, int iovcnt, int64_t off);
-  int64_t ll_writev(struct Fh *fh, const struct iovec *iov, int iovcnt, int64_t off);
   loff_t ll_lseek(Fh *fh, loff_t offset, int whence);
   int ll_flush(Fh *fh);
   int ll_fsync(Fh *fh, bool syncdataonly);

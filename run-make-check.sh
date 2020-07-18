@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 #
 # Ceph distributed storage system
 #
@@ -89,7 +89,7 @@ function run() {
     fi
 
     if test -f ./install-deps.sh ; then
-	$DRY_RUN source ./install-deps.sh || return 1
+	$DRY_RUN ./install-deps.sh || return 1
         trap clean_up_after_myself EXIT
     fi
 
@@ -106,7 +106,7 @@ function run() {
         CMAKE_PYTHON_OPTS="-DWITH_PYTHON2=OFF -DWITH_PYTHON3=ON -DMGR_PYTHON_VERSION=3 -DWITH_GTEST_PARALLEL=OFF"
     fi
 
-    CMAKE_BUILD_OPTS="-DWITH_FIO=ON"
+    CMAKE_BUILD_OPTS=""
 
     cat <<EOM
 Note that the binaries produced by this script do not contain correct time
@@ -142,9 +142,9 @@ EOM
         echo "***ulimit -n too small, better bigger than 1024 for test***"
         return 1
     fi
- 
+
     if ! $DRY_RUN ctest $CHECK_MAKEOPTS --output-on-failure; then
-        rm -fr ${TMPDIR:-/tmp}/ceph-asok.*
+        rm -f ${TMPDIR:-/tmp}/ceph-asok.*
         return 1
     fi
 }

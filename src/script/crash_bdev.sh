@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-set -ex
+#!/bin/bash -ex
 
 while true; do
     ./ceph daemon osd.0 config set bdev_inject_crash 2

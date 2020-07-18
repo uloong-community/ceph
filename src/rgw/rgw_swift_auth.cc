@@ -14,7 +14,7 @@
 #include "common/ceph_crypto.h"
 #include "common/Clock.h"
 
-#include "include/random.h"
+#include "auth/Crypto.h"
 
 #include "rgw_client_io.h"
 #include "rgw_http_client.h"
@@ -379,11 +379,11 @@ ExternalTokenEngine::authenticate(const std::string& token,
   char url_buf[auth_url.size() + 1 + token.length() + 1];
   sprintf(url_buf, "%s/%s", auth_url.c_str(), token.c_str());
 
-  RGWHTTPHeadersCollector validator(cct, "GET", url_buf, { "X-Auth-Groups", "X-Auth-Ttl" });
+  RGWHTTPHeadersCollector validator(cct, { "X-Auth-Groups", "X-Auth-Ttl" });
 
   ldout(cct, 10) << "rgw_swift_validate_token url=" << url_buf << dendl;
 
-  int ret = validator.process();
+  int ret = validator.process(url_buf);
   if (ret < 0) {
     throw ret;
   }
@@ -399,7 +399,7 @@ ExternalTokenEngine::authenticate(const std::string& token,
     } else {
       swift_user = std::move(swift_groups[0]);
     }
-  } catch (const std::out_of_range&) {
+  } catch (std::out_of_range) {
     /* The X-Auth-Groups header isn't present in the response. */
     return result_t::deny(-EPERM);
   }
@@ -428,10 +428,9 @@ static int build_token(const string& swift_user,
                        const utime_t& expiration,
                        bufferlist& bl)
 {
-  using ceph::encode;
-  encode(swift_user, bl);
-  encode(nonce, bl);
-  encode(expiration, bl);
+  ::encode(swift_user, bl);
+  ::encode(nonce, bl);
+  ::encode(expiration, bl);
 
   bufferptr p(CEPH_CRYPTO_HMACSHA1_DIGESTSIZE);
 
@@ -456,7 +455,11 @@ static int build_token(const string& swift_user,
 static int encode_token(CephContext *cct, string& swift_user, string& key,
 			bufferlist& bl)
 {
-  const auto nonce = ceph::util::generate_random_number<uint64_t>();
+  uint64_t nonce;
+
+  int ret = get_random_bytes((char *)&nonce, sizeof(nonce));
+  if (ret < 0)
+    return ret;
 
   utime_t expiration = ceph_clock_now();
   expiration += cct->_conf->rgw_swift_token_expiration;
@@ -509,10 +512,9 @@ SignedTokenEngine::authenticate(const std::string& token,
   try {
     /*const*/ auto iter = tok_bl.begin();
 
-    using ceph::decode;
-    decode(swift_user, iter);
-    decode(nonce, iter);
-    decode(expiration, iter);
+    ::decode(swift_user, iter);
+    ::decode(nonce, iter);
+    ::decode(expiration, iter);
   } catch (buffer::error& err) {
     ldout(cct, 0) << "NOTICE: failed to decode token" << dendl;
     throw -EINVAL;

@@ -14,8 +14,6 @@
 #include <boost/accumulators/statistics/rolling_sum.hpp>
 #include <boost/program_options.hpp>
 
-using namespace std::chrono;
-
 namespace rbd {
 namespace action {
 namespace bench {
@@ -28,7 +26,6 @@ namespace {
 enum io_type_t {
   IO_TYPE_READ = 0,
   IO_TYPE_WRITE,
-  IO_TYPE_RW,
 
   IO_TYPE_NUM,
 };
@@ -68,8 +65,6 @@ io_type_t get_io_type(string io_type_string) {
     return IO_TYPE_READ;
   else if (io_type_string == "write")
     return IO_TYPE_WRITE;
-  else if (io_type_string == "readwrite" || io_type_string == "rw")
-    return IO_TYPE_RW;
   else
     return IO_TYPE_NUM;
 }
@@ -122,31 +117,38 @@ struct rbd_bencher {
       io_type(io_type),
       io_size(io_size)
   {
-    if (io_type == IO_TYPE_WRITE || io_type == IO_TYPE_RW) {
+    if (io_type == IO_TYPE_WRITE) {
       bufferptr bp(io_size);
       memset(bp.c_str(), rand() & 0xff, io_size);
       write_bl.push_back(bp);
     }
   }
-    
-  void start_io(int max, uint64_t off, uint64_t len, int op_flags, bool read_flag)
+
+
+  bool start_io(int max, uint64_t off, uint64_t len, int op_flags)
   {
     {
       Mutex::Locker l(lock);
+      if (in_flight >= max)
+        return false;
       in_flight++;
     }
 
     librbd::RBD::AioCompletion *c;
-    if (read_flag) {
+    if (io_type == IO_TYPE_READ) {
       bufferlist *read_bl = new bufferlist();
       c = new librbd::RBD::AioCompletion((void *)(new bencher_completer(this, read_bl)),
 					 rbd_bencher_completion);
       image->aio_read2(off, len, *read_bl, c, op_flags);
-    } else {
+    } else if (io_type == IO_TYPE_WRITE) {
       c = new librbd::RBD::AioCompletion((void *)(new bencher_completer(this, NULL)),
 					 rbd_bencher_completion);
       image->aio_write2(off, len, write_bl, c, op_flags);
+    } else {
+      assert(0 == "Invalid io_type");
     }
+    //cout << "start " << c << " at " << off << "~" << len << std::endl;
+    return true;
   }
 
   void wait_for(int max) {
@@ -182,19 +184,9 @@ void rbd_bencher_completion(void *vc, void *pc)
   delete bc;
 }
 
-bool should_read(uint64_t read_proportion)
-{
-  uint64_t rand_num = rand() % 100;
-
-  if (rand_num < read_proportion)
-    return true;
-  else
-    return false;
-}
-
 int do_bench(librbd::Image& image, io_type_t io_type,
 		   uint64_t io_size, uint64_t io_threads,
-		   uint64_t io_bytes, bool random, uint64_t read_proportion)
+		   uint64_t io_bytes, bool random)
 {
   uint64_t size = 0;
   image.size(&size);
@@ -209,19 +201,10 @@ int do_bench(librbd::Image& image, io_type_t io_type,
     return -EINVAL;
   }
 
-  int r = image.flush();
-  if (r < 0 && (r != -EROFS || io_type != IO_TYPE_READ)) {
-    std::cerr << "rbd: failed to flush: " << cpp_strerror(r) << std::endl;
-    return r;
-  }
-
   rbd_bencher b(&image, io_type, io_size);
 
   std::cout << "bench "
-       << " type " << (io_type == IO_TYPE_READ ? "read" :
-                       io_type == IO_TYPE_WRITE ? "write" : "readwrite")
-       << (io_type == IO_TYPE_RW ? " read:write=" +
-           to_string(read_proportion) + ":" + to_string(100 - read_proportion) : "")
+       << " type " << (io_type == IO_TYPE_READ ? "read" : "write")
        << " io_size " << io_size
        << " io_threads " << io_threads
        << " bytes " << io_bytes
@@ -230,22 +213,17 @@ int do_bench(librbd::Image& image, io_type_t io_type,
 
   srand(time(NULL) % (unsigned long) -1);
 
-  coarse_mono_time start = coarse_mono_clock::now();
-  chrono::duration<double> last = chrono::duration<double>::zero();
+  utime_t start = ceph_clock_now();
+  utime_t last;
   unsigned ios = 0;
 
   vector<uint64_t> thread_offset;
   uint64_t i;
   uint64_t start_pos;
 
-  uint64_t unit_len = size/io_size/io_threads;
-  // disturb all thread's offset
+  // disturb all thread's offset, used by seq IO
   for (i = 0; i < io_threads; i++) {
-    if (random) {
-      start_pos = (rand() % (size / io_size)) * io_size;
-    } else {
-      start_pos = unit_len * i * io_size;
-    }
+    start_pos = (rand() % (size / io_size)) * io_size;
     thread_offset.push_back(start_pos);
   }
 
@@ -272,53 +250,34 @@ int do_bench(librbd::Image& image, io_type_t io_type,
 
   printf("  SEC       OPS   OPS/SEC   BYTES/SEC\n");
   uint64_t off;
-  int read_ops = 0;
-  int write_ops = 0;
-
   for (off = 0; off < io_bytes; ) {
-    // Issue I/O
+    b.wait_for(io_threads - 1);
     i = 0;
     while (i < io_threads && off < io_bytes) {
-      bool read_flag = should_read(read_proportion);
-
-      b.wait_for(io_threads - 1);
-      b.start_io(io_threads, thread_offset[i], io_size, op_flags, read_flag);
-
+      if (!b.start_io(io_threads, thread_offset[i], io_size, op_flags)) {
+        break;
+      }
+      if (random) {
+        thread_offset[i] = (rand() % (size / io_size)) * io_size;
+      } else {
+        thread_offset[i] += io_size;
+        if (thread_offset[i] + io_size > size)
+          thread_offset[i] = 0;
+      }
       ++i;
       ++ios;
       off += io_size;
 
       ++cur_ios;
       cur_off += io_size;
-
-      if (read_flag)
-        read_ops++;
-      else
-        write_ops++;
     }
 
-    // Set the thread_offsets of next I/O
-    for (i = 0; i < io_threads; ++i) {
-      if (random) {
-        thread_offset[i] = (rand() % (size / io_size)) * io_size;
-        continue;
-      }
-      if (off < (io_size * unit_len * io_threads) ) {
-        thread_offset[i] += io_size;
-      } else {
-        // thread_offset is adjusted to the chunks unassigned to threads.
-        thread_offset[i] = off + (i * io_size);
-      }
-      if (thread_offset[i] + io_size > size)
-        thread_offset[i] = unit_len * i * io_size;
-    }
-
-    coarse_mono_time now = coarse_mono_clock::now();
-    chrono::duration<double> elapsed = now - start;
-    if (last == chrono::duration<double>::zero()) {
+    utime_t now = ceph_clock_now();
+    utime_t elapsed = now - start;
+    if (last.is_zero()) {
       last = elapsed;
-    } else if ((int)elapsed.count() != (int)last.count()) {
-      time_acc((elapsed - last).count());
+    } else if (elapsed.sec() != last.sec()) {
+      time_acc(elapsed - last);
       ios_acc(static_cast<double>(cur_ios));
       off_acc(static_cast<double>(cur_off));
       cur_ios = 0;
@@ -326,7 +285,7 @@ int do_bench(librbd::Image& image, io_type_t io_type,
 
       double time_sum = boost::accumulators::rolling_sum(time_acc);
       printf("%5d  %8d  %8.2lf  %8.2lf\n",
-             (int)elapsed.count(),
+             (int)elapsed,
              (int)(ios - io_threads),
              boost::accumulators::rolling_sum(ios_acc) / time_sum,
              boost::accumulators::rolling_sum(off_acc) / time_sum);
@@ -334,31 +293,17 @@ int do_bench(librbd::Image& image, io_type_t io_type,
     }
   }
   b.wait_for(0);
-
-  if (io_type != IO_TYPE_READ) {
-    r = image.flush();
-    if (r < 0) {
-      std::cerr << "rbd: failed to flush at the end: " << cpp_strerror(r)
-                << std::endl;
-    }
+  int r = image.flush();
+  if (r < 0) {
+    std::cerr << "Error flushing data at the end: " << cpp_strerror(r)
+              << std::endl;
   }
 
-  coarse_mono_time now = coarse_mono_clock::now();
-  chrono::duration<double> elapsed = now - start;
+  utime_t now = ceph_clock_now();
+  double elapsed = now - start;
 
   printf("elapsed: %5d  ops: %8d  ops/sec: %8.2lf  bytes/sec: %8.2lf\n",
-         (int)elapsed.count(), ios, (double)ios / elapsed.count(),
-         (double)off / elapsed.count());
-
-  if (io_type == IO_TYPE_RW) {
-    printf("read_ops: %5d   read_ops/sec: %8.2lf   read_bytes/sec: %8.2lf\n",
-           read_ops, (double)read_ops / elapsed.count(),
-           (double)read_ops * io_size / elapsed.count());
-
-    printf("write_ops: %5d   write_ops/sec: %8.2lf   write_bytes/sec: %8.2lf\n",
-           write_ops, (double)write_ops / elapsed.count(),
-           (double)write_ops * io_size / elapsed.count());
-  }
+         (int)elapsed, ios, (double)ios / elapsed, (double)off / elapsed);
 
   return 0;
 }
@@ -371,8 +316,7 @@ void add_bench_common_options(po::options_description *positional,
     ("io-size", po::value<Size>(), "IO size (in B/K/M/G/T) [default: 4K]")
     ("io-threads", po::value<uint32_t>(), "ios in flight [default: 16]")
     ("io-total", po::value<Size>(), "total size for IO (in B/K/M/G/T) [default: 1G]")
-    ("io-pattern", po::value<IOPattern>(), "IO pattern (rand or seq) [default: seq]")
-    ("rw-mix-read", po::value<uint64_t>(), "read proportion in readwrite (<= 100) [default: 50]");
+    ("io-pattern", po::value<IOPattern>(), "IO pattern (rand or seq) [default: seq]");
 }
 
 void get_arguments_for_write(po::options_description *positional,
@@ -385,7 +329,7 @@ void get_arguments_for_bench(po::options_description *positional,
   add_bench_common_options(positional, options);
 
   options->add_options()
-    ("io-type", po::value<IOType>()->required(), "IO type (read , write, or readwrite(rw))");
+    ("io-type", po::value<IOType>()->required(), "IO type (read or write)");
 }
 
 int bench_execute(const po::variables_map &vm, io_type_t bench_io_type) {
@@ -440,24 +384,6 @@ int bench_execute(const po::variables_map &vm, io_type_t bench_io_type) {
     bench_random = false;
   }
 
-  uint64_t bench_read_proportion;
-  if (bench_io_type == IO_TYPE_READ) {
-    bench_read_proportion = 100;
-  } else if (bench_io_type == IO_TYPE_WRITE) {
-    bench_read_proportion = 0;
-  } else {
-    if (vm.count("rw-mix-read")) {
-      bench_read_proportion = vm["rw-mix-read"].as<uint64_t>();
-    } else {
-      bench_read_proportion = 50;
-    }
-
-    if (bench_read_proportion > 100) {
-      std::cerr << "rbd: --rw-mix-read should not be larger than 100." << std::endl;
-      return -EINVAL;
-    }
-  }
-
   librados::Rados rados;
   librados::IoCtx io_ctx;
   librbd::Image image;
@@ -468,7 +394,7 @@ int bench_execute(const po::variables_map &vm, io_type_t bench_io_type) {
   }
 
   r = do_bench(image, bench_io_type, bench_io_size, bench_io_threads,
-		     bench_bytes, bench_random, bench_read_proportion);
+		     bench_bytes, bench_random);
   if (r < 0) {
     std::cerr << "bench failed: " << cpp_strerror(r) << std::endl;
     return r;
@@ -476,14 +402,12 @@ int bench_execute(const po::variables_map &vm, io_type_t bench_io_type) {
   return 0;
 }
 
-int execute_for_write(const po::variables_map &vm,
-                      const std::vector<std::string> &ceph_global_init_args) {
+int execute_for_write(const po::variables_map &vm) {
   std::cerr << "rbd: bench-write is deprecated, use rbd bench --io-type write ..." << std::endl;
   return bench_execute(vm, IO_TYPE_WRITE);
 }
 
-int execute_for_bench(const po::variables_map &vm,
-                      const std::vector<std::string> &ceph_global_init_args) {
+int execute_for_bench(const po::variables_map &vm) {
   io_type_t bench_io_type;
   if (vm.count("io-type")) {
     bench_io_type = vm["io-type"].as<io_type_t>();

@@ -2,6 +2,9 @@
 // vim: ts=8 sw=2 smarttab
 
 #pragma once
+
+#include "acconfig.h"
+#ifdef HAVE_LIBAIO
 # include <libaio.h>
 
 #include <boost/intrusive/list.hpp>
@@ -11,7 +14,7 @@
 #include "include/types.h"
 
 struct aio_t {
-  struct iocb iocb{};  // must be first element; see shenanigans in aio_queue_t
+  struct iocb iocb;  // must be first element; see shenanigans in aio_queue_t
   void *priv;
   int fd;
   boost::container::small_vector<iovec,4> iov;
@@ -42,8 +45,6 @@ struct aio_t {
   }
 };
 
-std::ostream& operator<<(std::ostream& os, const aio_t& aio);
-
 typedef boost::intrusive::list<
   aio_t,
   boost::intrusive::member_hook<
@@ -62,11 +63,11 @@ struct aio_queue_t {
       ctx(0) {
   }
   ~aio_queue_t() {
-    ceph_assert(ctx == 0);
+    assert(ctx == 0);
   }
 
   int init() {
-    ceph_assert(ctx == 0);
+    assert(ctx == 0);
     int r = io_setup(max_iodepth, &ctx);
     if (r < 0) {
       if (ctx) {
@@ -79,12 +80,15 @@ struct aio_queue_t {
   void shutdown() {
     if (ctx) {
       int r = io_destroy(ctx);
-      ceph_assert(r == 0);
+      assert(r == 0);
       ctx = 0;
     }
   }
 
+  int submit(aio_t &aio, int *retries);
   int submit_batch(aio_iter begin, aio_iter end, uint16_t aios_size, 
 		   void *priv, int *retries);
   int get_next_completed(int timeout_ms, aio_t **paio, int max);
 };
+
+#endif

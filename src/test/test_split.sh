@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-set -x
+#!/bin/bash -x
 
 #
 # Add some objects to the data PGs, and then test splitting those PGs

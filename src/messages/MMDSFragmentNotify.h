@@ -25,7 +25,14 @@ class MMDSFragmentNotify : public Message {
   int8_t bits = 0;
   bool ack_wanted = false;
 
-public:
+ public:
+  inodeno_t get_ino() { return base_dirfrag.ino; }
+  frag_t get_basefrag() { return base_dirfrag.frag; }
+  dirfrag_t get_base_dirfrag() const { return base_dirfrag; }
+  int get_bits() { return bits; }
+  bool is_ack_wanted() const { return ack_wanted; }
+  void mark_ack_wanted() { ack_wanted = true; }
+
   bufferlist basebl;
 
   MMDSFragmentNotify() :
@@ -35,14 +42,6 @@ public:
     base_dirfrag(df), bits(b) {
     set_tid(tid);
   }
-
-  inodeno_t get_ino() const { return base_dirfrag.ino; }
-  frag_t get_basefrag() const { return base_dirfrag.frag; }
-  dirfrag_t get_base_dirfrag() const { return base_dirfrag; }
-  int get_bits() const { return bits; }
-  bool is_ack_wanted() const { return ack_wanted; }
-  void mark_ack_wanted() { ack_wanted = true; }
-
 private:
   ~MMDSFragmentNotify() override {}
 
@@ -53,20 +52,20 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(base_dirfrag, payload);
-    encode(bits, payload);
-    encode(basebl, payload);
-    encode(ack_wanted, payload);
+    ::encode(base_dirfrag, payload);
+    ::encode(bits, payload);
+    ::encode(basebl, payload);
+    ::encode(ack_wanted, payload);
   }
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(base_dirfrag, p);
-    decode(bits, p);
-    decode(basebl, p);
+    ::decode(base_dirfrag, p);
+    ::decode(bits, p);
+    ::decode(basebl, p);
     if (header.version >= 2)
-      decode(ack_wanted, p);
+      ::decode(ack_wanted, p);
   }
+  
 };
 
 #endif

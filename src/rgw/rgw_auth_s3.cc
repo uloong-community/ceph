@@ -245,7 +245,8 @@ bool is_time_skew_ok(time_t t)
   auto req_tp = ceph::coarse_real_clock::from_time_t(t);
   auto cur_tp = ceph::coarse_real_clock::now();
 
-  if (std::chrono::abs(cur_tp - req_tp) > RGW_AUTH_GRACE) {
+  if (req_tp < cur_tp - RGW_AUTH_GRACE ||
+      req_tp > cur_tp + RGW_AUTH_GRACE) {
     dout(10) << "NOTICE: request time skew too big." << dendl;
     using ceph::operator<<;
     dout(10) << "req_tp=" << req_tp << ", cur_tp=" << cur_tp << dendl;
@@ -308,6 +309,7 @@ static inline int parse_v4_query_string(const req_info& info,              /* in
   return 0;
 }
 
+namespace {
 static bool get_next_token(const boost::string_view& s,
                            size_t& pos,
                            const char* const delims,
@@ -356,6 +358,7 @@ get_str_vec(const boost::string_view& str)
   const char delims[] = ";,= \t";
   return get_str_vec<ExpectedStrNum>(str, delims);
 }
+};
 
 static inline int parse_v4_auth_header(const req_info& info,               /* in */
                                        boost::string_view& credential,     /* out */
@@ -431,10 +434,13 @@ int parse_v4_credentials(const req_info& info,                     /* in */
 			 boost::string_view& signedheaders,        /* out */
 			 boost::string_view& signature,            /* out */
 			 boost::string_view& date,                 /* out */
-			 const bool using_qs)                      /* in */
+                         bool& using_qs)                           /* out */
 {
-  boost::string_view credential;
+  const char* const http_auth = info.env->get("HTTP_AUTHORIZATION");
+  using_qs = http_auth == nullptr || http_auth[0] == '\0';
+
   int ret;
+  boost::string_view credential;
   if (using_qs) {
     ret = parse_v4_query_string(info, credential, signedheaders,
                                 signature, date);
@@ -447,7 +453,7 @@ int parse_v4_credentials(const req_info& info,                     /* in */
     return ret;
   }
 
-  /* access_key/YYYYMMDD/region/service/aws4_request */
+  /* AKIAIVKTAZLOCF43WNQD/AAAAMMDD/region/host/aws4_request */
   dout(10) << "v4 credential format = " << credential << dendl;
 
   if (std::count(credential.begin(), credential.end(), '/') != 4) {
@@ -469,6 +475,45 @@ int parse_v4_credentials(const req_info& info,                     /* in */
   dout(10) << "credential scope = " << credential_scope << dendl;
 
   return 0;
+}
+
+static inline bool char_needs_aws4_escaping(const char c)
+{
+  if ((c >= 'a' && c <= 'z') ||
+      (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9')) {
+    return false;
+  }
+
+  switch (c) {
+    case '-':
+    case '_':
+    case '.':
+    case '~':
+      return false;
+  }
+  return true;
+}
+
+static inline std::string aws4_uri_encode(const std::string& src)
+{
+  std::string result;
+
+  for (const std::string::value_type c : src) {
+    if (char_needs_aws4_escaping(c)) {
+      rgw_uri_escape_char(c, result);
+    } else {
+      result.push_back(c);
+    }
+  }
+
+  return result;
+}
+
+static inline std::string aws4_uri_recode(const boost::string_view& src)
+{
+  std::string decoded = url_decode(src);
+  return aws4_uri_encode(decoded);
 }
 
 std::string get_v4_canonical_qs(const req_info& info, const bool using_qs)
@@ -505,10 +550,14 @@ std::string get_v4_canonical_qs(const req_info& info, const bool using_qs)
       continue;
     }
 
-    // while awsv4 specs ask for all slashes to be encoded, s3 itself is relaxed
-    // in its implementation allowing non-url-encoded slashes to be present in
-    // presigned urls for instance
-    canonical_qs_map[aws4_uri_recode(key, true)] = aws4_uri_recode(val, true);
+    if (key == "X-Amz-Credential") {
+      /* FIXME(rzarzynski): I can't find any comment in the previously linked
+       * Amazon's docs saying that X-Amz-Credential should be handled in this
+       * way. */
+      canonical_qs_map[key.to_string()] = val.to_string();
+    } else {
+      canonical_qs_map[aws4_uri_recode(key)] = aws4_uri_recode(val);
+    }
   }
 
   /* Thanks to the early exist we have the guarantee that canonical_qs_map has

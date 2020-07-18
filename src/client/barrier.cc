@@ -184,7 +184,7 @@ void BarrierContext::complete(C_Block_Sync &cbs)
     }
     break;
     default:
-      ceph_abort();
+      assert(false);
       break;
     }
 

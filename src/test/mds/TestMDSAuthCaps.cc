@@ -235,7 +235,7 @@ TEST(MDSAuthCaps, OutputParsed) {
   };
   CapsTest test_values[] = {
     {"allow",
-     "MDSAuthCaps[allow rwps]"},
+     "MDSAuthCaps[allow rw]"},
     {"allow *",
      "MDSAuthCaps[allow *]"},
     {"allow r",

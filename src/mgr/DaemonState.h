@@ -66,17 +66,9 @@ class PerfCounterInstance
   {
     return buffer;
   }
-  const DataPoint& get_latest_data() const
-  {
-    return buffer.back();
-  }
   const boost::circular_buffer<AvgDataPoint> & get_data_avg() const
   {
     return avg_buffer;
-  }
-  const AvgDataPoint& get_latest_data_avg() const
-  {
-    return avg_buffer.back();
   }
   void push(utime_t t, uint64_t const &v);
   void push_avg(utime_t t, uint64_t const &s, uint64_t const &c);
@@ -130,7 +122,7 @@ class DaemonState
   std::map<std::string, std::string> metadata;
 
   // TODO: this can be generalized to other daemons
-  std::vector<DaemonHealthMetric> daemon_health_metrics;
+  std::vector<OSDHealthMetric> osd_health_metrics;
 
   // Ephemeral state
   bool service_daemon = false;
@@ -138,34 +130,12 @@ class DaemonState
   std::map<std::string, std::string> service_status;
   utime_t last_service_beacon;
 
-  // running config
-  std::map<std::string,std::map<int32_t,std::string>> config;
-
-  // mon config values we failed to set
-  std::map<std::string,std::string> ignored_mon_config;
-
-  // compiled-in config defaults (rarely used, so we leave them encoded!)
-  bufferlist config_defaults_bl;
-  std::map<std::string,std::string> config_defaults;
-
   // The perf counters received in MMgrReport messages
   DaemonPerfCounters perf_counters;
 
   DaemonState(PerfCounterTypes &types_)
     : perf_counters(types_)
   {
-  }
-
-  const std::map<std::string,std::string>& get_config_defaults() {
-    if (config_defaults.empty() &&
-	config_defaults_bl.length()) {
-      auto p = config_defaults_bl.begin();
-      try {
-	decode(config_defaults, p);
-      } catch (buffer::error& e) {
-      }
-    }
-    return config_defaults;
   }
 };
 
@@ -201,7 +171,6 @@ class DaemonStateIndex
   void insert(DaemonStatePtr dm);
   bool exists(const DaemonKey &key) const;
   DaemonStatePtr get(const DaemonKey &key);
-  void rm(const DaemonKey &key);
 
   // Note that these return by value rather than reference to avoid
   // callers needing to stay in lock while using result.  Callers must

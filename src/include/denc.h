@@ -27,9 +27,6 @@
 #include <array>
 #include <cstring>
 #include <map>
-#if __has_include(<optional>)
-#include <optional>
-#endif
 #include <set>
 #include <string>
 #include <type_traits>
@@ -48,8 +45,6 @@
 #include "buffer.h"
 #include "byteorder.h"
 
-#include "common/convenience.h"
-
 template<typename T, typename=void>
 struct denc_traits {
   static constexpr bool supported = false;
@@ -57,9 +52,6 @@ struct denc_traits {
   static constexpr bool bounded = false;
   static constexpr bool need_contiguous = true;
 };
-
-template<typename T>
-inline constexpr bool denc_supported = denc_traits<T>::supported;
 
 
 // hack for debug only; FIXME
@@ -76,7 +68,7 @@ inline constexpr bool denc_supported = denc_traits<T>::supported;
 //#define ENCODE_DUMP_PATH /tmp/something
 
 #ifdef ENCODE_DUMP_PATH
-# include <cstdio>
+# include <stdio.h>
 # include <sys/types.h>
 # include <sys/stat.h>
 # include <fcntl.h>
@@ -231,31 +223,26 @@ inline constexpr bool denc_supported = denc_traits<T>::supported;
 // ---------------------------------------------------------------------
 // raw types
 namespace _denc {
-template<typename T, typename... Us>
-inline constexpr bool is_any_of = (... || std::is_same_v<T, Us>);
-
-template<typename T, typename=void> struct underlying_type {
-  using type = T;
-};
-template<typename T>
-struct underlying_type<T, std::enable_if_t<std::is_enum_v<T>>> {
-  using type = std::underlying_type_t<T>;
-};
-template<typename T>
-using underlying_type_t = typename underlying_type<T>::type;
+  template<class T, class...> struct is_any_of : std::false_type
+  {};
+  template<class T, class Head, class... Tail>
+  struct is_any_of<T, Head, Tail...> : std::conditional<
+    std::is_same<T, Head>::value,
+    std::true_type,
+    is_any_of<T, Tail...>>::type
+  {};
 }
 
 
 template<typename T>
 struct denc_traits<
   T,
-  std::enable_if_t<
-    _denc::is_any_of<_denc::underlying_type_t<T>,
-		     ceph_le64, ceph_le32, ceph_le16, uint8_t
+  typename std::enable_if<
+    _denc::is_any_of<T, ceph_le64, ceph_le32, ceph_le16, uint8_t
 #ifndef _CHAR_IS_SIGNED
-		       , int8_t
+		     , int8_t
 #endif
-		     >>> {
+		     >::value>::type> {
   static constexpr bool supported = true;
   static constexpr bool featured = false;
   static constexpr bool bounded = true;
@@ -295,40 +282,42 @@ template<typename T, typename=void> struct ExtType {
   using type = void;
 };
 
-template<typename T>
-struct ExtType<T, std::enable_if_t<std::is_same_v<T, int16_t> ||
-				   std::is_same_v<T, uint16_t>>> {
+template<typename T> struct ExtType<
+  T,
+  typename std::enable_if<std::is_same<T, int16_t>::value ||
+			  std::is_same<T, uint16_t>::value>::type> {
   using type = __le16;
 };
 
-template<typename T>
-struct ExtType<T, std::enable_if_t<std::is_same_v<T, int32_t> ||
-				   std::is_same_v<T, uint32_t>>> {
+template<typename T> struct ExtType<
+  T,
+  typename std::enable_if<std::is_same<T, int32_t>::value ||
+			  std::is_same<T, uint32_t>::value>::type> {
   using type = __le32;
 };
 
-template<typename T>
-struct ExtType<T, std::enable_if_t<std::is_same_v<T, int64_t> ||
-				   std::is_same_v<T, uint64_t>>> {
+template<typename T> struct ExtType<
+  T,
+  typename std::enable_if<std::is_same<T, int64_t>::value ||
+			  std::is_same<T, uint64_t>::value>::type> {
   using type = __le64;
 };
 
-template<>
-struct ExtType<bool> {
+template<> struct ExtType<bool> {
   using type = uint8_t;
 };
-template<typename T>
-using ExtType_t = typename ExtType<T>::type;
 } // namespace _denc
 
 template<typename T>
-struct denc_traits<T, std::enable_if_t<!std::is_void_v<_denc::ExtType_t<T>>>>
+struct denc_traits<
+  T,
+  typename std::enable_if<!std::is_void<typename _denc::ExtType<T>::type>::value>::type>
 {
   static constexpr bool supported = true;
   static constexpr bool featured = false;
   static constexpr bool bounded = true;
   static constexpr bool need_contiguous = false;
-  using etype = _denc::ExtType_t<T>;
+  using etype = typename _denc::ExtType<T>::type;
   static void bound_encode(const T &o, size_t& p, uint64_t f=0) {
     p += sizeof(etype);
   }
@@ -569,8 +558,8 @@ inline void denc_lba(uint64_t& v, bufferptr::iterator& p) {
 // denc top-level methods that call into denc_traits<T> methods
 
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported &&
-			!traits::featured> denc(
+inline typename std::enable_if<traits::supported &&
+			       !traits::featured>::type denc(
   const T& o,
   size_t& p,
   uint64_t f=0)
@@ -578,8 +567,8 @@ inline std::enable_if_t<traits::supported &&
   traits::bound_encode(o, p);
 }
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported &&
-			traits::featured> denc(
+inline typename std::enable_if<traits::supported &&
+			       traits::featured>::type denc(
   const T& o,
   size_t& p,
   uint64_t f)
@@ -588,8 +577,8 @@ inline std::enable_if_t<traits::supported &&
 }
 
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported &&
-			!traits::featured> denc(
+inline typename std::enable_if<traits::supported &&
+			       !traits::featured>::type denc(
   const T& o,
   buffer::list::contiguous_appender& p,
   uint64_t features=0)
@@ -597,8 +586,8 @@ inline std::enable_if_t<traits::supported &&
   traits::encode(o, p);
 }
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported &&
-			traits::featured> denc(
+inline typename std::enable_if<traits::supported &&
+			       traits::featured>::type denc(
   const T& o,
   buffer::list::contiguous_appender& p,
   uint64_t features)
@@ -607,8 +596,8 @@ inline std::enable_if_t<traits::supported &&
 }
 
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported &&
-			!traits::featured> denc(
+inline typename std::enable_if<traits::supported &&
+			       !traits::featured>::type denc(
   T& o,
   buffer::ptr::iterator& p,
   uint64_t features=0)
@@ -616,8 +605,8 @@ inline std::enable_if_t<traits::supported &&
   traits::decode(o, p);
 }
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported &&
-			traits::featured> denc(
+inline typename std::enable_if<traits::supported &&
+			       traits::featured>::type denc(
   T& o,
   buffer::ptr::iterator& p,
   uint64_t features=0)
@@ -626,32 +615,34 @@ inline std::enable_if_t<traits::supported &&
 }
 
 namespace _denc {
-template<typename T, typename = void>
-struct has_legacy_denc : std::false_type {};
-template<typename T>
-struct has_legacy_denc<T, decltype(std::declval<T&>()
-				   .decode(std::declval<
-					   bufferlist::iterator&>()))>
-  : std::true_type {
-  static void decode(T& v, bufferlist::iterator& p) {
-    v.decode(p);
-  }
-};
-template<typename T>
-struct has_legacy_denc<T,
-		       std::enable_if_t<
-			 !denc_traits<T>::need_contiguous>> : std::true_type {
-  static void decode(T& v, bufferlist::iterator& p) {
-    denc_traits<T>::decode(v, p);
-  }
-};
+  template<typename T, typename=void>
+  struct has_legacy_denc : std::false_type
+  {};
+  template<typename T>
+  struct has_legacy_denc<T,
+    decltype(std::declval<T&>()
+	     .decode(std::declval<bufferlist::iterator&>()))> : std::true_type
+  {
+    static void decode(T& v, bufferlist::iterator& p) {
+      v.decode(p);
+    }
+  };
+  template<typename T>
+  struct has_legacy_denc<T,
+    typename std::enable_if<
+      !denc_traits<T>::need_contiguous>::type> : std::true_type
+  {
+    static void decode(T& v, bufferlist::iterator& p) {
+      denc_traits<T>::decode(v, p);
+    }
+  };
 }
 
 template<typename T,
 	 typename traits=denc_traits<T>,
 	 typename has_legacy_denc=_denc::has_legacy_denc<T>>
-inline std::enable_if_t<traits::supported &&
-			has_legacy_denc::value> denc(
+inline typename std::enable_if<traits::supported &&
+			       has_legacy_denc::value>::type denc(
   T& o,
   buffer::list::iterator& p)
 {
@@ -681,20 +672,20 @@ public:
   static void encode(const value_type& s,
 		     buffer::list::contiguous_appender& p,
 	      uint64_t f=0) {
-    denc((uint32_t)s.size(), p);
+    ::denc((uint32_t)s.size(), p);
     memcpy(p.get_pos_add(s.size()), s.data(), s.size());
   }
   static void decode(value_type& s,
 		     buffer::ptr::iterator& p,
 		     uint64_t f=0) {
     uint32_t len;
-    denc(len, p);
+    ::denc(len, p);
     decode_nohead(len, s, p);
   }
   static void decode(value_type& s, buffer::list::iterator& p)
   {
     uint32_t len;
-    denc(len, p);
+    ::denc(len, p);
     s.clear();
     p.copy(len, s);
   }
@@ -725,17 +716,17 @@ struct denc_traits<bufferptr> {
   }
   static void encode(const bufferptr& v, buffer::list::contiguous_appender& p,
 	      uint64_t f=0) {
-    denc((uint32_t)v.length(), p);
+    ::denc((uint32_t)v.length(), p);
     p.append(v);
   }
   static void decode(bufferptr& v, buffer::ptr::iterator& p, uint64_t f=0) {
     uint32_t len;
-    denc(len, p);
+    ::denc(len, p);
     v = p.get_ptr(len);
   }
   static void decode(bufferptr& v, buffer::list::iterator& p) {
     uint32_t len;
-    denc(len, p);
+    ::denc(len, p);
     bufferlist s;
     p.copy(len, s);
     if (len) {
@@ -761,18 +752,18 @@ struct denc_traits<bufferlist> {
   }
   static void encode(const bufferlist& v, buffer::list::contiguous_appender& p,
 	      uint64_t f=0) {
-    denc((uint32_t)v.length(), p);
+    ::denc((uint32_t)v.length(), p);
     p.append(v);
   }
   static void decode(bufferlist& v, buffer::ptr::iterator& p, uint64_t f=0) {
     uint32_t len;
-    denc(len, p);
+    ::denc(len, p);
     v.clear();
     v.push_back(p.get_ptr(len));
   }
   static void decode(bufferlist& v, buffer::list::iterator& p) {
     uint32_t len;
-    denc(len, p);
+    ::denc(len, p);
     v.clear();
     p.copy(len, v);
   }
@@ -795,7 +786,8 @@ struct denc_traits<bufferlist> {
 template<typename A, typename B>
 struct denc_traits<
   std::pair<A, B>,
-  std::enable_if_t<denc_supported<A> && denc_supported<B>>> {
+  typename std::enable_if<denc_traits<A>::supported &&
+			  denc_traits<B>::supported>::type> {
   typedef denc_traits<A> a_traits;
   typedef denc_traits<B> b_traits;
 
@@ -805,25 +797,35 @@ struct denc_traits<
   static constexpr bool need_contiguous = (a_traits::need_contiguous ||
 					   b_traits::need_contiguous);
 
-  static void bound_encode(const std::pair<A,B>& v, size_t& p, uint64_t f = 0) {
-    if constexpr (featured) {
-      denc(v.first, p, f);
-      denc(v.second, p, f);
-    } else {
-      denc(v.first, p);
-      denc(v.second, p);
-    }
+  template<typename AA=A>
+  static typename std::enable_if<sizeof(AA) &&
+				 !featured>::type
+  bound_encode(const std::pair<A,B>& v, size_t& p) {
+    denc(v.first, p);
+    denc(v.second, p);
+  }
+  template<typename AA=A>
+  static typename std::enable_if<sizeof(AA) &&
+				 featured, void>::type
+  bound_encode(const std::pair<A,B>& v, size_t& p, uint64_t f) {
+    denc(v.first, p, f);
+    denc(v.second, p, f);
   }
 
-  static void encode(const std::pair<A,B>& v, bufferlist::contiguous_appender& p,
-		     uint64_t f = 0) {
-    if constexpr (featured) {
-      denc(v.first, p, f);
-      denc(v.second, p, f);
-    } else {
-      denc(v.first, p);
-      denc(v.second, p);
-    }
+  template<typename AA=A>
+  static typename std::enable_if<sizeof(AA) &&
+				 !featured>::type
+  encode(const std::pair<A,B>& v, bufferlist::contiguous_appender& p) {
+    denc(v.first, p);
+    denc(v.second, p);
+  }
+  template<typename AA=A>
+  static typename std::enable_if<sizeof(AA) &&
+				 featured, void>::type
+  encode(const std::pair<A,B>& v, bufferlist::contiguous_appender& p,
+	 uint64_t f) {
+    denc(v.first, p, f);
+    denc(v.second, p, f);
   }
 
   static void decode(std::pair<A,B>& v, buffer::ptr::iterator& p, uint64_t f=0) {
@@ -831,7 +833,7 @@ struct denc_traits<
     denc(v.second, p, f);
   }
   template<typename AA=A>
-  static std::enable_if_t<!!sizeof(AA) && !need_contiguous>
+  static typename std::enable_if<sizeof(AA) && !need_contiguous>::type
     decode(std::pair<A,B>& v, buffer::list::iterator& p,
 	    uint64_t f = 0) {
     denc(v.first, p);
@@ -855,40 +857,68 @@ namespace _denc {
     static constexpr bool need_contiguous = traits::need_contiguous;
 
     template<typename U=T>
-    static void bound_encode(const container& s, size_t& p, uint64_t f = 0) {
+    static typename std::enable_if<sizeof(U) &&
+				   !traits::bounded &&
+				   !traits::featured>::type
+    bound_encode(const container& s, size_t& p) {
       p += sizeof(uint32_t);
-      if constexpr (traits::bounded) {
-        if (!s.empty()) {
-          // STL containers use weird element types like std::pair<const K, V>;
-          // cast to something we have denc_traits for.
-          size_t elem_size = 0;
-          if constexpr (traits::featured) {
-            denc(static_cast<const T&>(*s.begin()), elem_size, f);
-          } else {
-            denc(static_cast<const T&>(*s.begin()), elem_size);
-          }
-          p += sizeof(uint32_t) + elem_size * s.size();
-        }
-      } else {
-        for (const T& e : s) {
-          if constexpr (traits::featured) {
-            denc(e, p, f);
-          } else {
-            denc(e, p);
-          }
-        }
+      for (const T& e : s) {
+	denc(e, p);
+      }
+    }
+    template<typename U=T>
+    static typename std::enable_if<sizeof(U) &&
+				   traits::bounded &&
+				   !traits::featured, void>::type
+    bound_encode(const container& s, size_t& p) {
+      size_t elem_size = 0;
+      p += sizeof(uint32_t);
+      if (!s.empty()) {
+	// STL containers use weird element types like std::pair<const K, V>;
+	// cast to something we have denc_traits for.
+	denc(static_cast<const T&>(*s.begin()), elem_size);
+	p += sizeof(uint32_t) + elem_size * s.size();
+      }
+    }
+    template<typename U=T>
+    static typename std::enable_if<sizeof(U) &&
+				   !traits::bounded &&
+				   traits::featured, void>::type
+    bound_encode(const container& s, size_t& p, uint64_t f) {
+      p += sizeof(uint32_t);
+      for (const T& e : s) {
+	denc(e, p, f);
+      }
+    }
+    template<typename U=T>
+    static typename std::enable_if<sizeof(U) &&
+				   traits::bounded &&
+				   traits::featured>::type
+    bound_encode(const container& s, size_t& p, uint64_t f) {
+      size_t elem_size = 0;
+      p += sizeof(uint32_t);
+      if (!s.empty()) {
+	// STL containers use weird element types like std::pair<const K, V>;
+	// cast to something we have denc_traits for.
+	denc(static_cast<const T&>(*s.begin()), elem_size, f);
+	p += elem_size * s.size();
       }
     }
 
     template<typename U=T>
-    static void encode(const container& s, buffer::list::contiguous_appender& p,
-	   uint64_t f = 0) {
+    static typename std::enable_if<sizeof(U) &&
+				   !traits::featured>::type
+    encode(const container& s, buffer::list::contiguous_appender& p) {
       denc((uint32_t)s.size(), p);
-      if constexpr (traits::featured) {
-        encode_nohead(s, p, f);
-      } else {
-        encode_nohead(s, p);
-      }
+      encode_nohead(s, p);
+    }
+    template<typename U=T>
+    static typename std::enable_if<sizeof(U) &&
+				   traits::featured>::type
+    encode(const container& s, buffer::list::contiguous_appender& p,
+	   uint64_t f) {
+      denc((uint32_t)s.size(), p);
+      encode_nohead(s, p, f);
     }
     static void decode(container& s, buffer::ptr::iterator& p, uint64_t f = 0) {
       uint32_t num;
@@ -896,7 +926,7 @@ namespace _denc {
       decode_nohead(num, s, p, f);
     }
     template<typename U=T>
-    static std::enable_if_t<!!sizeof(U) && !need_contiguous>
+    static typename std::enable_if<sizeof(U) && !need_contiguous>::type
     decode(container& s, buffer::list::iterator& p) {
       uint32_t num;
       denc(num, p);
@@ -904,14 +934,21 @@ namespace _denc {
     }
 
     // nohead
-    static void encode_nohead(const container& s, buffer::list::contiguous_appender& p,
-			      uint64_t f = 0) {
+    template<typename U=T>
+    static typename std::enable_if<sizeof(U) &&
+				   !traits::featured>::type
+    encode_nohead(const container& s, buffer::list::contiguous_appender& p) {
       for (const T& e : s) {
-        if constexpr (traits::featured) {
-          denc(e, p, f);
-        } else {
-          denc(e, p);
-        }
+	denc(e, p);
+      }
+    }
+    template<typename U=T>
+    static typename std::enable_if<sizeof(U) &&
+				   traits::featured>::type
+    encode_nohead(const container& s, buffer::list::contiguous_appender& p,
+		  uint64_t f) {
+      for (const T& e : s) {
+	denc(e, p, f);
       }
     }
     static void decode_nohead(size_t num, container& s,
@@ -925,7 +962,7 @@ namespace _denc {
       }
     }
     template<typename U=T>
-    static std::enable_if_t<!!sizeof(U) && !need_contiguous>
+    static typename std::enable_if<sizeof(U) && !need_contiguous>::type
     decode_nohead(size_t num, container& s,
 		  buffer::list::iterator& p) {
       s.clear();
@@ -952,19 +989,27 @@ namespace _denc {
     static constexpr bool value = decltype(
       test<denc_traits<T>>(0))::value;
   };
-  template<typename T>
-  inline constexpr bool container_has_reserve_v =
-    container_has_reserve<T>::value;
 
+
+  template<typename Container,
+	   bool Reserve = container_has_reserve<Container>::value>
+  struct reserve_switch;
 
   template<typename Container>
-  struct container_details_base {
-    using T = typename Container::value_type;
+  struct reserve_switch<Container, true> {
     static void reserve(Container& c, size_t s) {
-      if constexpr (container_has_reserve_v<Container>) {
-        c.reserve(s);
-      }
+      c.reserve(s);
     }
+  };
+
+  template<typename Container>
+  struct reserve_switch<Container, false> {
+    static void reserve(Container& c, size_t s) {}
+  };
+
+  template<typename Container>
+  struct container_details_base : public reserve_switch<Container> {
+    using T = typename Container::value_type;
   };
 
   template<typename Container>
@@ -979,7 +1024,7 @@ namespace _denc {
 template<typename T, typename ...Ts>
 struct denc_traits<
   std::list<T, Ts...>,
-  typename std::enable_if_t<denc_traits<T>::supported>>
+  typename std::enable_if<denc_traits<T>::supported>::type>
   : public _denc::container_base<std::list,
 				 _denc::pushback_details<std::list<T, Ts...>>,
 				 T, Ts...> {};
@@ -987,7 +1032,7 @@ struct denc_traits<
 template<typename T, typename ...Ts>
 struct denc_traits<
   std::vector<T, Ts...>,
-  typename std::enable_if_t<denc_traits<T>::supported>>
+  typename std::enable_if<denc_traits<T>::supported>::type>
   : public _denc::container_base<std::vector,
 				 _denc::pushback_details<std::vector<T, Ts...>>,
 				 T, Ts...> {};
@@ -1006,7 +1051,7 @@ namespace _denc {
 template<typename T, typename ...Ts>
 struct denc_traits<
   std::set<T, Ts...>,
-  std::enable_if_t<denc_traits<T>::supported>>
+  typename std::enable_if<denc_traits<T>::supported>::type>
   : public _denc::container_base<std::set,
 				 _denc::setlike_details<std::set<T, Ts...>>,
 				 T, Ts...> {};
@@ -1014,7 +1059,7 @@ struct denc_traits<
 template<typename T, typename ...Ts>
 struct denc_traits<
   boost::container::flat_set<T, Ts...>,
-  std::enable_if_t<denc_traits<T>::supported>>
+  typename std::enable_if<denc_traits<T>::supported>::type>
   : public _denc::container_base<
   boost::container::flat_set,
   _denc::setlike_details<boost::container::flat_set<T, Ts...>>,
@@ -1035,8 +1080,8 @@ namespace _denc {
 template<typename A, typename B, typename ...Ts>
 struct denc_traits<
   std::map<A, B, Ts...>,
-  std::enable_if_t<denc_traits<A>::supported &&
-		   denc_traits<B>::supported>>
+  typename std::enable_if<denc_traits<A>::supported &&
+			  denc_traits<B>::supported>::type>
   : public _denc::container_base<std::map,
 				 _denc::maplike_details<std::map<A, B, Ts...>>,
 				 A, B, Ts...> {};
@@ -1044,8 +1089,8 @@ struct denc_traits<
 template<typename A, typename B, typename ...Ts>
 struct denc_traits<
   boost::container::flat_map<A, B, Ts...>,
-  std::enable_if_t<denc_traits<A>::supported &&
-		   denc_traits<B>::supported>>
+  typename std::enable_if<denc_traits<A>::supported &&
+			  denc_traits<B>::supported>::type>
   : public _denc::container_base<
   boost::container::flat_map,
   _denc::maplike_details<boost::container::flat_map<
@@ -1055,7 +1100,7 @@ struct denc_traits<
 template<typename T, size_t N>
 struct denc_traits<
   std::array<T, N>,
-  std::enable_if_t<denc_traits<T>::supported>> {
+  typename std::enable_if<denc_traits<T>::supported>::type> {
 private:
   using container = std::array<T, N>;
 public:
@@ -1066,47 +1111,66 @@ public:
   static constexpr bool bounded = traits::bounded;
   static constexpr bool need_contiguous = traits::need_contiguous;
 
-  static void bound_encode(const container& s, size_t& p, uint64_t f = 0) {
-    if constexpr (traits::bounded) {
-      if constexpr (traits::featured) {
-        size_t elem_size = 0;
-        if (!s.empty()) {
-          denc(*s.begin(), elem_size, f);
-          p += elem_size * s.size();
-        }
-      } else {
-        size_t elem_size = 0;
-        denc(*s.begin(), elem_size);
-        p += elem_size * N;
-      }
-    } else {
-      for (const auto& e : s) {
-        if constexpr (traits::featured) {
-          denc(e, p, f);
-        } else {
-          denc(e, p);
-        }
-      }
+  template<typename U=T>
+  static typename std::enable_if<sizeof(U) &&
+				 !traits::bounded &&
+				 !traits::featured>::type
+  bound_encode(const container& s, size_t& p) {
+    for (const auto& e : s)
+      denc(e, p);
+  }
+  template<typename U=T>
+  static typename std::enable_if<sizeof(U) &&
+				 traits::bounded &&
+				 !traits::featured, void>::type
+  bound_encode(const container& s, size_t& p) {
+    size_t elem_size = 0;
+    denc(*s.begin(), elem_size);
+    p += elem_size * N;
+  }
+  template<typename U=T>
+  static typename std::enable_if<sizeof(U) &&
+				 !traits::bounded &&
+				 traits::featured, void>::type
+  bound_encode(const container& s, size_t& p, uint64_t f) {
+    for (const auto& e : s)
+      denc(e, p, f);
+  }
+  template<typename U=T>
+  static typename std::enable_if<sizeof(U) &&
+				 traits::bounded &&
+				 traits::featured>::type
+  bound_encode(const container& s, size_t& p, uint64_t f) {
+    size_t elem_size = 0;
+    p += sizeof(uint32_t);
+    if (!s.empty()) {
+      denc(*s.begin(), elem_size, f);
+      p += elem_size * s.size();
     }
   }
 
-  static void encode(const container& s, buffer::list::contiguous_appender& p,
-	 uint64_t f = 0) {
-    for (const auto& e : s) {
-      if constexpr (traits::featured) {
-        denc(e, p, f);
-      } else {
-        denc(e, p);
-      }
-    }
+  template<typename U=T>
+  static typename std::enable_if<sizeof(U) &&
+				 !traits::featured>::type
+  encode(const container& s, buffer::list::contiguous_appender& p) {
+    for (const auto& e : s)
+      denc(e, p);
+  }
+  template<typename U=T>
+  static typename std::enable_if<sizeof(U) &&
+				 traits::featured>::type
+    encode(const container& s, buffer::list::contiguous_appender& p,
+	   uint64_t f) {
+    for (const auto& e : s)
+      denc(e, p, f);
   }
   static void decode(container& s, buffer::ptr::iterator& p, uint64_t f = 0) {
     for (auto& e : s)
       denc(e, p, f);
   }
   template<typename U=T>
-  static std::enable_if_t<!!sizeof(U) &&
-			  !need_contiguous>
+  static typename std::enable_if<sizeof(U) &&
+                                 !need_contiguous>::type
   decode(container& s, buffer::list::iterator& p) {
     for (auto& e : s) {
       denc(e, p);
@@ -1114,74 +1178,224 @@ public:
   }
 };
 
-template<typename... Ts>
+namespace _denc {
+  template<size_t... I>
+  struct indices {};
+
+  template<size_t ...S>
+  struct build_indices_helper;
+  template<size_t N, size_t ...Is>
+  struct build_indices_helper<N, N, Is...> {
+    using type = indices<Is...>;
+  };
+  template<size_t N, size_t I, size_t ...Is>
+  struct build_indices_helper<N, I, Is...> {
+    using type = typename build_indices_helper<N, I + 1, Is..., I>::type;
+  };
+
+  template<size_t I>
+  struct build_indices {
+    using type = typename build_indices_helper<I, 1, 0>::type;
+  };
+  template<>
+  struct build_indices<0> {
+    using type = indices<>;
+  };
+  template<>
+  struct build_indices<1> {
+    using type = indices<0>;
+  };
+
+  template<size_t I>
+  using build_indices_t = typename  build_indices<I>::type;
+
+  template<typename ...Ts>
+  struct tuple_traits;
+  template<typename T, typename ...Ts>
+  struct tuple_traits<T, Ts...> {
+    static constexpr bool supported = (denc_traits<T>::supported &&
+				       tuple_traits<Ts...>::supported);
+    static constexpr bool bounded = (denc_traits<T>::bounded &&
+				     tuple_traits<Ts...>::bounded);
+    static constexpr bool featured = (denc_traits<T>::featured ||
+				    tuple_traits<Ts...>::featured);
+    static constexpr bool need_contiguous =
+      (denc_traits<T>::need_contiguous ||
+       tuple_traits<Ts...>::need_contiguous);
+  };
+  template<>
+  struct tuple_traits<> {
+    static constexpr bool supported = true;
+    static constexpr bool bounded = true;
+    static constexpr bool featured = false;
+    static constexpr bool need_contiguous = false;
+  };
+}
+
+template<typename ...Ts>
 struct denc_traits<
   std::tuple<Ts...>,
-  std::enable_if_t<(denc_traits<Ts>::supported && ...)>> {
-
+  typename std::enable_if<_denc::tuple_traits<Ts...>::supported>::type> {
 private:
   static_assert(sizeof...(Ts) > 0,
 		"Zero-length tuples are not supported.");
   using container = std::tuple<Ts...>;
 
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void bound_encode_helper_nfnb(const T& s, size_t& p,
+				       _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p);
+    bound_encode_helper_nfnb(s, p, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void bound_encode_helper_nfnb(const T& s, size_t& p,
+				       _denc::indices<I>) {
+    denc(std::get<I>(s), p);
+  }
+
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void bound_encode_helper_nfb(const T& s, size_t& p,
+				      _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p);
+    bound_encode_helper_nfb(s, p, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void bound_encode_helper_nfb(const T& s, size_t& p,
+				      _denc::indices<I>) {
+    denc(std::get<I>(s), p);
+  }
+
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void bound_encode_helper_fnb(const T& s, size_t& p, uint64_t f,
+				      _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p, f);
+    bound_encode_helper_fnb(s, p, f, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void bound_encode_helper_fnb(const T& s, size_t& p, uint64_t f,
+				      _denc::indices<I>) {
+    denc(std::get<I>(s), p, f);
+  }
+
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void bound_encode_helper_fb(const T& s, size_t& p, uint64_t f,
+				     _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p);
+    bound_encode_helper_fb(s, p, f, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void bound_encode_helper_fb(const T& s, size_t& p, uint64_t f,
+				     _denc::indices<I>) {
+    denc(std::get<I>(s), p);
+  }
+
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void encode_helper_nf(const T& s, buffer::list::contiguous_appender& p,
+			       _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p);
+    encode_helper_nf(s, p, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void encode_helper_nf(const T& s, buffer::list::contiguous_appender& p,
+			_denc::indices<I>) {
+    denc(std::get<I>(s), p);
+  }
+
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void encode_helper_f(const T& s, buffer::list::contiguous_appender& p,
+			      uint64_t f, _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p, f);
+    encode_helper_nf(s, p, f, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void encode_helper_f(const T& s, buffer::list::contiguous_appender& p,
+		       uint64_t f, _denc::indices<I>) {
+    denc(std::get<I>(s), p, f);
+  }
+
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void decode_helper(T& s, buffer::ptr::iterator& p,
+			    _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p);
+    decode_helper(s, p, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void decode_helper(T& s, buffer::ptr::iterator& p,
+		     _denc::indices<I>) {
+    denc(std::get<I>(s), p);
+  }
+  template<typename T, size_t I, size_t J, size_t ...Is>
+  static void decode_helper(T& s, buffer::list::iterator& p,
+			    _denc::indices<I, J, Is...>) {
+    denc(std::get<I>(s), p);
+    decode_helper(s, p, _denc::indices<J, Is...>{});
+  }
+  template<typename T, size_t I>
+  static void decode_helper(T& s, buffer::list::iterator& p,
+			    _denc::indices<I>) {
+    denc(std::get<I>(s), p);
+  }
+
 public:
+  using traits = _denc::tuple_traits<Ts...>;
 
   static constexpr bool supported = true;
-  static constexpr bool featured = (denc_traits<Ts>::featured || ...);
-  static constexpr bool bounded = (denc_traits<Ts>::bounded && ...);
-  static constexpr bool need_contiguous =
-      (denc_traits<Ts>::need_contiguous || ...);
+  static constexpr bool featured = traits::featured;
+  static constexpr bool bounded = traits::bounded;
+  static constexpr bool need_contiguous = traits::need_contiguous;
 
-  template<typename U = container>
-  static std::enable_if_t<denc_traits<U>::featured>
-  bound_encode(const container& s, size_t& p, uint64_t f) {
-    ceph::for_each(s, [&p, f] (const auto& e) {
-	if constexpr (denc_traits<std::decay_t<decltype(e)>>::featured) {
-	  denc(e, p, f);
-	} else {
-	  denc(e, p);
-	}
-      });
-  }
-  template<typename U = container>
-  static std::enable_if_t<!denc_traits<U>::featured>
+
+  template<typename U = traits>
+  static typename std::enable_if<U::supported &&
+				 !traits::bounded &&
+				 !traits::featured>::type
   bound_encode(const container& s, size_t& p) {
-    ceph::for_each(s, [&p] (const auto& e) {
-	denc(e, p);
-      });
+    bound_encode_helper_nfnb(s, p, _denc::build_indices_t<sizeof...(Ts)>{});
+  }
+  template<typename U = traits>
+  static typename std::enable_if<U::supported &&
+				 traits::bounded &&
+				 !traits::featured, void>::type
+  bound_encode(const container& s, size_t& p) {
+    bound_encode_helper_nfb(s, p, _denc::build_indices_t<sizeof...(Ts)>{});
+  }
+  template<typename U = traits>
+  static typename std::enable_if<U::traits &&
+				 !traits::bounded &&
+				 traits::featured, void>::type
+  bound_encode(const container& s, size_t& p, uint64_t f) {
+    bound_encode_helper_fnb(s, p, _denc::build_indices_t<sizeof...(Ts)>{});
+  }
+  template<typename U = traits>
+  static typename std::enable_if<U::traits &&
+				 traits::bounded &&
+				 traits::featured>::type
+  bound_encode(const container& s, size_t& p, uint64_t f) {
+    bound_encode_helper_fb(s, p, _denc::build_indices_t<sizeof...(Ts)>{});
   }
 
-  template<typename U = container>
-  static std::enable_if_t<denc_traits<U>::featured>
-  encode(const container& s, buffer::list::contiguous_appender& p, uint64_t f) {
-    ceph::for_each(s, [&p, f] (const auto& e) {
-	if constexpr (denc_traits<std::decay_t<decltype(e)>>::featured) {
-	  denc(e, p, f);
-	} else {
-	  denc(e, p);
-	}
-      });
-  }
-  template<typename U = container>
-  static std::enable_if_t<!denc_traits<U>::featured>
+  template<typename U = traits>
+  static typename std::enable_if<U::supported &&
+				 !traits::featured>::type
   encode(const container& s, buffer::list::contiguous_appender& p) {
-    ceph::for_each(s, [&p] (const auto& e) {
-	denc(e, p);
-      });
+    encode_helper_nf(s, p, _denc::build_indices_t<sizeof...(Ts)>{});
+  }
+  template<typename U = traits>
+  static typename std::enable_if<U::supported &&
+				 traits::featured>::type
+  encode(const container& s, buffer::list::contiguous_appender& p,
+	 uint64_t f) {
+    encode_helper_f(s, p, f, _denc::build_indices_t<sizeof...(Ts)>{});
   }
 
   static void decode(container& s, buffer::ptr::iterator& p, uint64_t f = 0) {
-    ceph::for_each(s, [&p] (auto& e) {
-	denc(e, p);
-      });
+    decode_helper(s, p, _denc::build_indices_t<sizeof...(Ts)>{});
   }
-
-  template<typename U = container>
-  static std::enable_if_t<!denc_traits<U>::need_contiguous>
+  template<typename U = traits>
+  static typename std::enable_if<U::supported &&
+                                 !need_contiguous>::type
   decode(container& s, buffer::list::iterator& p, uint64_t f = 0) {
-    ceph::for_each(s, [&p] (auto& e) {
-	denc(e, p);
-      });
+    decode_helper(s, p, _denc::build_indices_t<sizeof...(Ts)>{});
   }
 };
 
@@ -1191,7 +1405,7 @@ public:
 template<typename T>
 struct denc_traits<
   boost::optional<T>,
-  std::enable_if_t<denc_traits<T>::supported>> {
+  typename std::enable_if<denc_traits<T>::supported>::type> {
   using traits = denc_traits<T>;
 
   static constexpr bool supported = true;
@@ -1199,29 +1413,35 @@ struct denc_traits<
   static constexpr bool bounded = false;
   static constexpr bool need_contiguous = traits::need_contiguous;
 
-  static void bound_encode(const boost::optional<T>& v, size_t& p,
-			   uint64_t f = 0) {
+  template<typename U = T>
+  static typename std::enable_if<sizeof(U) && !featured>::type
+  bound_encode(const boost::optional<T>& v, size_t& p) {
     p += sizeof(bool);
-    if (v) {
-      if constexpr (featured) {
-        denc(*v, p, f);
-      } else {
-        denc(*v, p);
-      }
-    }
+    if (v)
+      denc(*v, p);
+  }
+  template<typename U = T>
+  static typename std::enable_if<sizeof(U) && featured>::type
+  bound_encode(const boost::optional<T>& v, size_t& p, uint64_t f) {
+    p += sizeof(bool);
+    if (v)
+      denc(*v, p);
   }
 
-  static void encode(const boost::optional<T>& v,
-		     bufferlist::contiguous_appender& p,
-		     uint64_t f = 0) {
+  template<typename U = T>
+  static typename std::enable_if<sizeof(U) && !featured>::type
+  encode(const boost::optional<T>& v, bufferlist::contiguous_appender& p) {
     denc((bool)v, p);
-    if (v) {
-      if constexpr (featured) {
-        denc(*v, p, f);
-      } else {
-        denc(*v, p);
-      }
-    }
+    if (v)
+      denc(*v, p);
+  }
+  template<typename U = T>
+  static typename std::enable_if<sizeof(U) && featured>::type
+  encode(const boost::optional<T>& v, bufferlist::contiguous_appender& p,
+	 uint64_t f) {
+    denc((bool)v, p, f);
+    if (v)
+      denc(*v, p, f);
   }
 
   static void decode(boost::optional<T>& v, buffer::ptr::iterator& p,
@@ -1237,7 +1457,7 @@ struct denc_traits<
   }
 
   template<typename U = T>
-  static std::enable_if_t<!!sizeof(U) && !need_contiguous>
+  static typename std::enable_if<sizeof(U) && !need_contiguous>::type
   decode(boost::optional<T>& v, buffer::list::iterator& p) {
     bool x;
     denc(x, p);
@@ -1250,16 +1470,19 @@ struct denc_traits<
   }
 
   template<typename U = T>
-  static void encode_nohead(const boost::optional<T>& v,
-			    bufferlist::contiguous_appender& p,
-			    uint64_t f = 0) {
-    if (v) {
-      if constexpr (featured) {
-        denc(*v, p, f);
-      } else {
-        denc(*v, p);
-      }
-    }
+  static typename std::enable_if<sizeof(U) && !featured>::type
+  encode_nohead(const boost::optional<T>& v,
+		bufferlist::contiguous_appender& p) {
+    if (v)
+      denc(*v, p);
+  }
+  template<typename U = T>
+  static typename std::enable_if<sizeof(U) && featured>::type
+  encode_nohead(const boost::optional<T>& v,
+		bufferlist::contiguous_appender& p,
+		uint64_t f) {
+    if (v)
+      denc(*v, p, f);
   }
 
   static void decode_nohead(bool num, boost::optional<T>& v,
@@ -1289,113 +1512,6 @@ struct denc_traits<boost::none_t> {
     denc(false, p);
   }
 };
-
-#if __has_include(<optional>)
-//
-// std::optional<T>
-//
-template<typename T>
-struct denc_traits<
-  std::optional<T>,
-  std::enable_if_t<denc_traits<T>::supported>> {
-  using traits = denc_traits<T>;
-
-  static constexpr bool supported = true;
-  static constexpr bool featured = traits::featured;
-  static constexpr bool bounded = false;
-  static constexpr bool need_contiguous = traits::need_contiguous;
-
-  static void bound_encode(const std::optional<T>& v, size_t& p,
-			   uint64_t f = 0) {
-    p += sizeof(bool);
-    if (v) {
-      if constexpr (featured) {
-        denc(*v, p, f);
-      } else {
-        denc(*v, p);
-      }
-    }
-  }
-
-  static void encode(const std::optional<T>& v,
-		     bufferlist::contiguous_appender& p,
-		     uint64_t f = 0) {
-    denc((bool)v, p);
-    if (v) {
-      if constexpr (featured) {
-        denc(*v, p, f);
-      } else {
-        denc(*v, p);
-      }
-    }
-  }
-
-  static void decode(std::optional<T>& v, buffer::ptr::iterator& p,
-		     uint64_t f = 0) {
-    bool x;
-    denc(x, p, f);
-    if (x) {
-      v = T{};
-      denc(*v, p, f);
-    } else {
-      v = std::nullopt;
-    }
-  }
-
-  template<typename U = T>
-  static std::enable_if_t<!!sizeof(U) && !need_contiguous>
-  decode(std::optional<T>& v, buffer::list::iterator& p) {
-    bool x;
-    denc(x, p);
-    if (x) {
-      v = T{};
-      denc(*v, p);
-    } else {
-      v = std::nullopt;
-    }
-  }
-
-  static void encode_nohead(const std::optional<T>& v,
-			    bufferlist::contiguous_appender& p,
-			    uint64_t f = 0) {
-    if (v) {
-      if constexpr (featured) {
-        denc(*v, p, f);
-      } else {
-        denc(*v, p);
-      }
-    }
-  }
-
-  static void decode_nohead(bool num, std::optional<T>& v,
-			    buffer::ptr::iterator& p, uint64_t f = 0) {
-    if (num) {
-      v = T();
-      denc(*v, p, f);
-    } else {
-      v = std::nullopt;
-    }
-  }
-};
-
-template<>
-struct denc_traits<std::nullopt_t> {
-  static constexpr bool supported = true;
-  static constexpr bool featured = false;
-  static constexpr bool bounded = true;
-  static constexpr bool need_contiguous = false;
-
-  static void bound_encode(const std::nullopt_t& v, size_t& p) {
-    p += sizeof(bool);
-  }
-
-  static void encode(const std::nullopt_t& v,
-		     bufferlist::contiguous_appender& p) {
-    denc(false, p);
-  }
-};
-
-#endif // __has_include(<optional>)
 
 // ----------------------------------------------------------------------
 // class helpers
@@ -1450,9 +1566,9 @@ struct denc_traits<std::nullopt_t> {
 // These glue the new-style denc world into old-style calls to encode
 // and decode by calling into denc_traits<> methods (when present).
 
-namespace ceph {
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported && !traits::featured> encode(
+inline typename std::enable_if<traits::supported &&
+			       !traits::featured>::type encode(
   const T& o,
   bufferlist& bl,
   uint64_t features_unused=0)
@@ -1464,7 +1580,8 @@ inline std::enable_if_t<traits::supported && !traits::featured> encode(
 }
 
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported && traits::featured> encode(
+inline typename std::enable_if<traits::supported &&
+			       traits::featured>::type encode(
   const T& o, bufferlist& bl,
   uint64_t features)
 {
@@ -1476,7 +1593,8 @@ inline std::enable_if_t<traits::supported && traits::featured> encode(
 
 template<typename T,
 	 typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported && !traits::need_contiguous> decode(
+inline typename std::enable_if<traits::supported &&
+			       !traits::need_contiguous>::type decode(
   T& o,
   bufferlist::iterator& p)
 {
@@ -1504,7 +1622,8 @@ inline std::enable_if_t<traits::supported && !traits::need_contiguous> decode(
 
 template<typename T,
 	 typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported && traits::need_contiguous> decode(
+inline typename std::enable_if<traits::supported &&
+			       traits::need_contiguous>::type decode(
   T& o,
   bufferlist::iterator& p)
 {
@@ -1524,8 +1643,8 @@ inline std::enable_if_t<traits::supported && traits::need_contiguous> decode(
 
 // nohead variants
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported &&
-			!traits::featured> encode_nohead(
+inline typename std::enable_if<traits::supported &&
+			       !traits::featured>::type encode_nohead(
   const T& o,
   bufferlist& bl)
 {
@@ -1536,7 +1655,8 @@ inline std::enable_if_t<traits::supported &&
 }
 
 template<typename T, typename traits=denc_traits<T>>
-inline std::enable_if_t<traits::supported && !traits::featured> decode_nohead(
+inline typename std::enable_if<traits::supported &&
+			       !traits::featured>::type decode_nohead(
   size_t num,
   T& o,
   bufferlist::iterator& p)
@@ -1552,7 +1672,7 @@ inline std::enable_if_t<traits::supported && !traits::featured> decode_nohead(
   traits::decode_nohead(num, o, cp);
   p.advance((ssize_t)cp.get_offset());
 }
-}
+
 
 
 // ----------------------------------------------------------------
@@ -1651,8 +1771,8 @@ inline std::enable_if_t<traits::supported && !traits::featured> decode_nohead(
     _denc_friend(*this, p);						\
   }									\
   template<typename T, typename P>					\
-  friend std::enable_if_t<std::is_same_v<T, Type> ||			\
-			  std::is_same_v<T, const Type>>		\
+  friend typename std::enable_if<boost::is_same<T,Type>::value ||	\
+  boost::is_same<T,const Type>::value>::type				\
   _denc_friend(T& v, P& p)
 
 #define DENC_FEATURED(Type, v, p, f)					\
@@ -1669,8 +1789,8 @@ inline std::enable_if_t<traits::supported && !traits::featured> decode_nohead(
     _denc_friend(*this, p, f);						\
   }									\
   template<typename T, typename P>					\
-  friend std::enable_if_t<std::is_same_v<T, Type> ||			\
-			  std::is_same_v<T, const Type>>			\
+  friend typename std::enable_if<boost::is_same<T,Type>::value ||	\
+  boost::is_same<T,const Type>::value>::type				\
   _denc_friend(T& v, P& p, uint64_t f)
 
 #endif

@@ -36,11 +36,18 @@ On Fedora:
 
 Enabling
 --------
-You can enable the *zabbix* module with:
+
+Add this to your ceph.conf on nodes where you run ceph-mgr:
 
 ::
 
-    ceph mgr module enable zabbix
+    [mgr]
+        mgr modules = zabbix
+
+If you use any other ceph-mgr modules, make sure they're in the list too.
+
+Restart the ceph-mgr daemon after modifying the setting to load the module.
+
 
 Configuration
 -------------
@@ -65,9 +72,9 @@ This would for example be *ceph-c4d32a99-9e80-490f-bd3a-1d22d8a7d354*
 
 Additional configuration keys which can be configured and their default values:
 
-- zabbix_port: 10051
-- zabbix_sender: /usr/bin/zabbix_sender
-- interval: 60
+- mgr/zabbix/zabbix_port: 10051
+- mgr/zabbix/zabbix_sender: /usr/bin/zabbix_sender
+- mgr/zabbix/interval: 60
 
 Configuration keys
 ^^^^^^^^^^^^^^^^^^^
@@ -77,32 +84,14 @@ these are usually Monitors where the *client.admin* key is present.
 
 ::
 
-    ceph zabbix config-set <key> <value>
+    ceph config-key set <key> <value>
 
 For example:
 
 ::
 
-    ceph zabbix config-set zabbix_host zabbix.localdomain
-    ceph zabbix config-set identifier ceph.eu-ams02.local
-
-The current configuration of the module can also be shown:
-
-::
-
-   ceph zabbix config-show
-
-Manually sending data
----------------------
-If needed the module can be asked to send data immediately instead of waiting for
-the interval.
-
-This can be done with this command:
-
-::
-    ceph zabbix send
-
-The module will now send its latest data to the Zabbix server.
+    ceph config-key set mgr/zabbix/zabbix_host zabbix.localdomain
+    ceph config-key set mgr/zabbix/identifier ceph.eu-ams02.local
 
 Debugging
 ---------

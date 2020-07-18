@@ -1,5 +1,4 @@
-#!/usr/bin/env bash
-set -x
+#!/bin/bash -x
 
 #
 # Test the lost object logic
@@ -223,7 +222,8 @@ all_osds_die_impl() {
 }
 
 all_osds_die() {
-	setup 3 'osd mon report interval = 3
+	setup 3 'osd mon report interval max = 60
+	osd mon report interval min = 3
 	mon osd report timeout = 60'
 
 	all_osds_die_impl

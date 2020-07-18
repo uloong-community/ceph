@@ -17,12 +17,32 @@ namespace status {
 namespace at = argument_types;
 namespace po = boost::program_options;
 
-static int do_show_status(librbd::Image &image, Formatter *f)
+static int do_show_status(librados::IoCtx &io_ctx, librbd::Image &image,
+                          const char *imgname, Formatter *f)
 {
+  uint8_t old_format;
   int r;
-  std::list<librbd::image_watcher_t> watchers;
+  std::string header_oid;
+  std::list<obj_watch_t> watchers;
 
-  r = image.list_watchers(watchers);
+  r = image.old_format(&old_format);
+  if (r < 0)
+    return r;
+
+  if (old_format) {
+    header_oid = imgname;
+    header_oid += RBD_SUFFIX;
+  } else {
+    std::string id;
+    r = image.get_id(&id);
+    if (r < 0) {
+      return r;
+    }
+
+    header_oid = RBD_HEADER_PREFIX + id;
+  }
+
+  r = io_ctx.list_watchers(header_oid, &watchers);
   if (r < 0)
     return r;
 
@@ -31,20 +51,21 @@ static int do_show_status(librbd::Image &image, Formatter *f)
 
   if (f) {
     f->open_array_section("watchers");
-    for (auto &watcher : watchers) {
+    for (std::list<obj_watch_t>::iterator i = watchers.begin(); i != watchers.end(); ++i) {
       f->open_object_section("watcher");
-      f->dump_string("address", watcher.addr);
-      f->dump_unsigned("client", watcher.id);
-      f->dump_unsigned("cookie", watcher.cookie);
+      f->dump_string("address", i->addr);
+      f->dump_unsigned("client", i->watcher_id);
+      f->dump_unsigned("cookie", i->cookie);
       f->close_section();
     }
     f->close_section();
   } else {
     if (watchers.size()) {
       std::cout << "Watchers:" << std::endl;
-      for (auto &watcher : watchers) {
-        std::cout << "\twatcher=" << watcher.addr << " client." << watcher.id
-                  << " cookie=" << watcher.cookie << std::endl;
+      for (std::list<obj_watch_t>::iterator i = watchers.begin();
+           i != watchers.end(); ++i) {
+        std::cout << "\twatcher=" << i->addr << " client." << i->watcher_id
+                  << " cookie=" << i->cookie << std::endl;
       }
     } else {
       std::cout << "Watchers: none" << std::endl;
@@ -64,8 +85,7 @@ void get_arguments(po::options_description *positional,
   at::add_format_options(options);
 }
 
-int execute(const po::variables_map &vm,
-            const std::vector<std::string> &ceph_global_init_args) {
+int execute(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -92,7 +112,7 @@ int execute(const po::variables_map &vm,
     return r;
   }
 
-  r = do_show_status(image, formatter.get());
+  r = do_show_status(io_ctx, image, image_name.c_str(), formatter.get());
   if (r < 0) {
     std::cerr << "rbd: show status failed: " << cpp_strerror(r) << std::endl;
     return r;

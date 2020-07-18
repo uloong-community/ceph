@@ -22,6 +22,7 @@
 #include "global/global_context.h"
 #include <iostream>
 #include <boost/program_options.hpp>
+#include <boost/regex.hpp>
 
 namespace rbd {
 namespace action {
@@ -95,13 +96,11 @@ int execute_enable_disable(const po::variables_map &vm, bool enable,
   return 0;
 }
 
-int execute_disable(const po::variables_map &vm,
-                    const std::vector<std::string> &ceph_global_init_args) {
+int execute_disable(const po::variables_map &vm) {
   return execute_enable_disable(vm, false, vm["force"].as<bool>());
 }
 
-int execute_enable(const po::variables_map &vm,
-                   const std::vector<std::string> &ceph_global_init_args) {
+int execute_enable(const po::variables_map &vm) {
   return execute_enable_disable(vm, true, false);
 }
 
@@ -112,8 +111,7 @@ void get_arguments_promote(po::options_description *positional,
   at::add_image_spec_options(positional, options, at::ARGUMENT_MODIFIER_NONE);
 }
 
-int execute_promote(const po::variables_map &vm,
-                    const std::vector<std::string> &ceph_global_init_args) {
+int execute_promote(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -151,8 +149,7 @@ int execute_promote(const po::variables_map &vm,
   return 0;
 }
 
-int execute_demote(const po::variables_map &vm,
-                   const std::vector<std::string> &ceph_global_init_args) {
+int execute_demote(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -188,8 +185,7 @@ int execute_demote(const po::variables_map &vm,
   return 0;
 }
 
-int execute_resync(const po::variables_map &vm,
-                   const std::vector<std::string> &ceph_global_init_args) {
+int execute_resync(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -231,8 +227,7 @@ void get_status_arguments(po::options_description *positional,
   at::add_format_options(options);
 }
 
-int execute_status(const po::variables_map &vm,
-                   const std::vector<std::string> &ceph_global_init_args) {
+int execute_status(const po::variables_map &vm) {
   at::Format::Formatter formatter;
   int r = utils::get_formatter(vm, &formatter);
   if (r < 0) {
@@ -318,7 +313,7 @@ Shell::Action action_resync(
   &get_arguments, &execute_resync);
 Shell::Action action_status(
   {"mirror", "image", "status"}, {},
-  "Show RBD mirroring status for an image.", "",
+  "Show RDB mirroring status for an image.", "",
   &get_status_arguments, &execute_status);
 
 } // namespace mirror_image

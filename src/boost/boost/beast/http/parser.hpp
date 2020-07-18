@@ -63,7 +63,7 @@ class parser
         parser<isRequest, Body, Allocator>>;
 
     message<isRequest, Body, basic_fields<Allocator>> m_;
-    typename Body::reader rd_;
+    typename Body::reader wr_;
     bool rd_inited_ = false;
 
     std::function<void(
@@ -84,17 +84,21 @@ public:
     /// Destructor
     ~parser() = default;
 
-    /// Constructor (disallowed)
-    parser(parser const&) = delete;
-
-    /// Assignment (disallowed)
-    parser& operator=(parser const&) = delete;
-
-    /// Constructor (disallowed)
-    parser(parser&& other) = delete;
-
     /// Constructor
     parser();
+
+    /// Constructor
+    parser(parser const&) = delete;
+
+    /// Assignment
+    parser& operator=(parser const&) = delete;
+
+    /** Constructor
+
+        After the move, the only valid operation
+        on the moved-from object is destruction.
+    */
+    parser(parser&& other) = default;
 
     /** Constructor
 
@@ -299,39 +303,6 @@ public:
 private:
     friend class basic_parser<isRequest, parser>;
 
-    parser(std::true_type);
-    parser(std::false_type);
-
-    template<class OtherBody, class... Args,
-        class = typename std::enable_if<
-            ! std::is_same<Body, OtherBody>::value>::type>
-    parser(
-        std::true_type,
-        parser<isRequest, OtherBody, Allocator>&& parser,
-        Args&&... args);
-
-    template<class OtherBody, class... Args,
-        class = typename std::enable_if<
-            ! std::is_same<Body, OtherBody>::value>::type>
-    parser(
-        std::false_type,
-        parser<isRequest, OtherBody, Allocator>&& parser,
-        Args&&... args);
-
-    template<class Arg1, class... ArgN,
-        class = typename std::enable_if<
-            ! detail::is_parser<typename
-                std::decay<Arg1>::type>::value>::type>
-    explicit
-    parser(Arg1&& arg1, std::true_type, ArgN&&... argn);
-
-    template<class Arg1, class... ArgN,
-        class = typename std::enable_if<
-            ! detail::is_parser<typename
-                std::decay<Arg1>::type>::value>::type>
-    explicit
-    parser(Arg1&& arg1, std::false_type, ArgN&&... argn);
-
     void
     on_request_impl(
         verb method,
@@ -405,7 +376,7 @@ private:
         boost::optional<std::uint64_t> const& content_length,
         error_code& ec)
     {
-        rd_.init(content_length, ec);
+        wr_.init(content_length, ec);
         rd_inited_ = true;
     }
 
@@ -414,7 +385,7 @@ private:
         string_view body,
         error_code& ec)
     {
-        return rd_.put(boost::asio::buffer(
+        return wr_.put(boost::asio::buffer(
             body.data(), body.size()), ec);
     }
 
@@ -437,14 +408,14 @@ private:
     {
         if(cb_b_)
             return cb_b_(remain, body, ec);
-        return rd_.put(boost::asio::buffer(
+        return wr_.put(boost::asio::buffer(
             body.data(), body.size()), ec);
     }
 
     void
     on_finish_impl(error_code& ec)
     {
-        rd_.finish(ec);
+        wr_.finish(ec);
     }
 };
 

@@ -7,6 +7,7 @@
 #endif
 
 #include <iostream>
+using namespace std;
 
 #include "include/types.h"
 
@@ -34,8 +35,6 @@
 #include "messages/MMonCommand.h"
 #include "messages/MMonCommandAck.h"
 #include "messages/MMonPaxos.h"
-#include "messages/MConfig.h"
-#include "messages/MGetConfig.h"
 
 #include "messages/MMonProbe.h"
 #include "messages/MMonJoin.h"
@@ -66,6 +65,8 @@
 #include "messages/MOSDPing.h"
 #include "messages/MOSDOp.h"
 #include "messages/MOSDOpReply.h"
+#include "messages/MOSDSubOp.h"
+#include "messages/MOSDSubOpReply.h"
 #include "messages/MOSDRepOp.h"
 #include "messages/MOSDRepOpReply.h"
 #include "messages/MOSDMap.h"
@@ -78,10 +79,8 @@
 #include "messages/MOSDPGRemove.h"
 #include "messages/MOSDPGInfo.h"
 #include "messages/MOSDPGCreate.h"
-#include "messages/MOSDPGCreate2.h"
 #include "messages/MOSDPGTrim.h"
 #include "messages/MOSDScrub.h"
-#include "messages/MOSDScrub2.h"
 #include "messages/MOSDScrubReserve.h"
 #include "messages/MOSDRepScrub.h"
 #include "messages/MOSDRepScrubMap.h"
@@ -133,7 +132,6 @@
 #include "messages/MMDSFindInoReply.h"
 #include "messages/MMDSOpenIno.h"
 #include "messages/MMDSOpenInoReply.h"
-#include "messages/MMDSSnapUpdate.h"
 
 #include "messages/MDirUpdate.h"
 #include "messages/MDiscover.h"
@@ -174,7 +172,6 @@
 #include "messages/MMgrDigest.h"
 #include "messages/MMgrReport.h"
 #include "messages/MMgrOpen.h"
-#include "messages/MMgrClose.h"
 #include "messages/MMgrConfigure.h"
 #include "messages/MMonMgrReport.h"
 #include "messages/MServiceMap.h"
@@ -235,7 +232,7 @@ void Message::encode(uint64_t features, int crcflags)
 
 #ifdef ENCODE_DUMP
     bufferlist bl;
-    encode(get_header(), bl);
+    ::encode(get_header(), bl);
 
     // dump the old footer format
     ceph_msg_footer_old old_footer;
@@ -243,11 +240,11 @@ void Message::encode(uint64_t features, int crcflags)
     old_footer.middle_crc = footer.middle_crc;
     old_footer.data_crc = footer.data_crc;
     old_footer.flags = footer.flags;
-    encode(old_footer, bl);
+    ::encode(old_footer, bl);
 
-    encode(get_payload(), bl);
-    encode(get_middle(), bl);
-    encode(get_data(), bl);
+    ::encode(get_payload(), bl);
+    ::encode(get_middle(), bl);
+    ::encode(get_data(), bl);
 
     // this is almost an exponential backoff, except because we count
     // bits we tend to sample things we encode later, which should be
@@ -295,8 +292,7 @@ Message *decode_message(CephContext *cct, int crcflags,
 
     if (front_crc != footer.front_crc) {
       if (cct) {
-	ldout(cct, 0) << "bad crc in front " << front_crc << " != exp " << footer.front_crc
-		      << " from " << conn->get_peer_addr() << dendl;
+	ldout(cct, 0) << "bad crc in front " << front_crc << " != exp " << footer.front_crc << dendl;
 	ldout(cct, 20) << " ";
 	front.hexdump(*_dout);
 	*_dout << dendl;
@@ -305,8 +301,7 @@ Message *decode_message(CephContext *cct, int crcflags,
     }
     if (middle_crc != footer.middle_crc) {
       if (cct) {
-	ldout(cct, 0) << "bad crc in middle " << middle_crc << " != exp " << footer.middle_crc
-		      << " from " << conn->get_peer_addr() << dendl;
+	ldout(cct, 0) << "bad crc in middle " << middle_crc << " != exp " << footer.middle_crc << dendl;
 	ldout(cct, 20) << " ";
 	middle.hexdump(*_dout);
 	*_dout << dendl;
@@ -319,8 +314,7 @@ Message *decode_message(CephContext *cct, int crcflags,
       __u32 data_crc = data.crc32c(0);
       if (data_crc != footer.data_crc) {
 	if (cct) {
-	  ldout(cct, 0) << "bad crc in data " << data_crc << " != exp " << footer.data_crc
-			<< " from " << conn->get_peer_addr() << dendl;
+	  ldout(cct, 0) << "bad crc in data " << data_crc << " != exp " << footer.data_crc << dendl;
 	  ldout(cct, 20) << " ";
 	  data.hexdump(*_dout);
 	  *_dout << dendl;
@@ -370,12 +364,6 @@ Message *decode_message(CephContext *cct, int crcflags,
     break;
   case MSG_MON_PAXOS:
     m = new MMonPaxos;
-    break;
-  case MSG_CONFIG:
-    m = new MConfig;
-    break;
-  case MSG_GET_CONFIG:
-    m = new MGetConfig;
     break;
 
   case MSG_MON_PROBE:
@@ -476,6 +464,12 @@ Message *decode_message(CephContext *cct, int crcflags,
   case CEPH_MSG_OSD_OPREPLY:
     m = new MOSDOpReply();
     break;
+  case MSG_OSD_SUBOP:
+    m = new MOSDSubOp();
+    break;
+  case MSG_OSD_SUBOPREPLY:
+    m = new MOSDSubOpReply();
+    break;
   case MSG_OSD_REPOP:
     m = new MOSDRepOp();
     break;
@@ -521,18 +515,12 @@ Message *decode_message(CephContext *cct, int crcflags,
   case MSG_OSD_PG_CREATE:
     m = new MOSDPGCreate;
     break;
-  case MSG_OSD_PG_CREATE2:
-    m = new MOSDPGCreate2;
-    break;
   case MSG_OSD_PG_TRIM:
     m = new MOSDPGTrim;
     break;
 
   case MSG_OSD_SCRUB:
     m = new MOSDScrub;
-    break;
-  case MSG_OSD_SCRUB2:
-    m = new MOSDScrub2;
     break;
   case MSG_OSD_SCRUB_RESERVE:
     m = new MOSDScrubReserve;
@@ -687,10 +675,6 @@ Message *decode_message(CephContext *cct, int crcflags,
     m = new MMDSOpenInoReply;
     break;
 
-  case MSG_MDS_SNAPUPDATE:
-    m = new MMDSSnapUpdate();
-    break;
-
   case MSG_MDS_FRAGMENTNOTIFY:
     m = new MMDSFragmentNotify;
     break;
@@ -802,10 +786,6 @@ Message *decode_message(CephContext *cct, int crcflags,
     m = new MMgrOpen();
     break;
 
-  case MSG_MGR_CLOSE:
-    m = new MMgrClose();
-    break;
-
   case MSG_MGR_REPORT:
     m = new MMgrReport();
     break;
@@ -880,8 +860,7 @@ Message *decode_message(CephContext *cct, int crcflags,
       lderr(cct) << "failed to decode message of type " << type
 		 << " v" << header.version
 		 << ": " << e.what() << dendl;
-      ldout(cct, ceph::dout::need_dynamic(
-	cct->_conf->ms_dump_corrupt_message_level)) << "dump: \n";
+      ldout(cct, cct->_conf->ms_dump_corrupt_message_level) << "dump: \n";
       m->get_payload().hexdump(*_dout);
       *_dout << dendl;
       if (cct->_conf->ms_die_on_bad_msg)
@@ -897,19 +876,18 @@ Message *decode_message(CephContext *cct, int crcflags,
 
 void Message::encode_trace(bufferlist &bl, uint64_t features) const
 {
-  using ceph::encode;
   auto p = trace.get_info();
   static const blkin_trace_info empty = { 0, 0, 0 };
   if (!p) {
     p = &empty;
   }
-  encode(*p, bl);
+  ::encode(*p, bl);
 }
 
 void Message::decode_trace(bufferlist::iterator &p, bool create)
 {
   blkin_trace_info info = {};
-  decode(info, p);
+  ::decode(info, p);
 
 #ifdef WITH_BLKIN
   if (!connection)
@@ -945,7 +923,7 @@ void encode_message(Message *msg, uint64_t features, bufferlist& payload)
   ceph_msg_footer_old old_footer;
   ceph_msg_footer footer;
   msg->encode(features, MSG_CRC_ALL);
-  encode(msg->get_header(), payload);
+  ::encode(msg->get_header(), payload);
 
   // Here's where we switch to the old footer format.  PLR
 
@@ -954,11 +932,11 @@ void encode_message(Message *msg, uint64_t features, bufferlist& payload)
   old_footer.middle_crc = footer.middle_crc;   
   old_footer.data_crc = footer.data_crc;   
   old_footer.flags = footer.flags;   
-  encode(old_footer, payload);
+  ::encode(old_footer, payload);
 
-  encode(msg->get_payload(), payload);
-  encode(msg->get_middle(), payload);
-  encode(msg->get_data(), payload);
+  ::encode(msg->get_payload(), payload);
+  ::encode(msg->get_middle(), payload);
+  ::encode(msg->get_data(), payload);
 }
 
 // See above for somewhat bogus use of the old message footer.  We switch to the current footer
@@ -972,15 +950,16 @@ Message *decode_message(CephContext *cct, int crcflags, bufferlist::iterator& p)
   ceph_msg_footer_old fo;
   ceph_msg_footer f;
   bufferlist fr, mi, da;
-  decode(h, p);
-  decode(fo, p);
+  ::decode(h, p);
+  ::decode(fo, p);
   f.front_crc = fo.front_crc;
   f.middle_crc = fo.middle_crc;
   f.data_crc = fo.data_crc;
   f.flags = fo.flags;
   f.sig = 0;
-  decode(fr, p);
-  decode(mi, p);
-  decode(da, p);
+  ::decode(fr, p);
+  ::decode(mi, p);
+  ::decode(da, p);
   return decode_message(cct, crcflags, h, f, fr, mi, da, nullptr);
 }
+

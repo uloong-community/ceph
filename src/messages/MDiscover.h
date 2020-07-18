@@ -29,8 +29,8 @@ class MDiscover : public Message {
   snapid_t        snapid;
   filepath        want;   // ... [/]need/this/stuff
 
-  bool want_base_dir = true;
-  bool want_xlocked = false;
+  bool want_base_dir;
+  bool want_xlocked;
 
  public:
   inodeno_t get_base_ino() { return base_ino; }
@@ -71,21 +71,20 @@ public:
 
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(base_ino, p);
-    decode(base_dir_frag, p);
-    decode(snapid, p);
-    decode(want, p);
-    decode(want_base_dir, p);
-    decode(want_xlocked, p);
+    ::decode(base_ino, p);
+    ::decode(base_dir_frag, p);
+    ::decode(snapid, p);
+    ::decode(want, p);
+    ::decode(want_base_dir, p);
+    ::decode(want_xlocked, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(base_ino, payload);
-    encode(base_dir_frag, payload);
-    encode(snapid, payload);
-    encode(want, payload);
-    encode(want_base_dir, payload);
-    encode(want_xlocked, payload);
+    ::encode(base_ino, payload);
+    ::encode(base_dir_frag, payload);
+    ::encode(snapid, payload);
+    ::encode(want, payload);
+    ::encode(want_base_dir, payload);
+    ::encode(want_xlocked, payload);
   }
 
 };

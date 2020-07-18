@@ -768,7 +768,7 @@ int librados::IoCtxImpl::aio_operate_read(const object_t &oid,
 					  bufferlist *pbl,
                                           const blkin_trace_info *trace_info)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   Context *oncomplete = new C_aio_Complete(c);
 
 #if defined(WITH_LTTNG) && defined(WITH_EVENTTRACE)
@@ -798,7 +798,7 @@ int librados::IoCtxImpl::aio_operate(const object_t& oid,
 				     const SnapContext& snap_context, int flags,
                                      const blkin_trace_info *trace_info)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   OID_EVENT_TRACE(oid.name.c_str(), "RADOS_WRITE_OP_BEGIN");
   auto ut = ceph::real_clock::now();
   /* can't write to a snapshot */
@@ -833,7 +833,7 @@ int librados::IoCtxImpl::aio_read(const object_t oid, AioCompletionImpl *c,
 				  bufferlist *pbl, size_t len, uint64_t off,
 				  uint64_t snapid, const blkin_trace_info *info)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   if (len > (size_t) INT_MAX)
     return -EDOM;
 
@@ -863,7 +863,7 @@ int librados::IoCtxImpl::aio_read(const object_t oid, AioCompletionImpl *c,
 				  char *buf, size_t len, uint64_t off,
 				  uint64_t snapid, const blkin_trace_info *info)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   if (len > (size_t) INT_MAX)
     return -EDOM;
 
@@ -909,7 +909,7 @@ int librados::IoCtxImpl::aio_sparse_read(const object_t oid,
 					 bufferlist *data_bl, size_t len,
 					 uint64_t off, uint64_t snapid)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   if (len > (size_t) INT_MAX)
     return -EDOM;
 
@@ -984,7 +984,7 @@ int librados::IoCtxImpl::aio_write(const object_t &oid, AioCompletionImpl *c,
 				   const bufferlist& bl, size_t len,
 				   uint64_t off, const blkin_trace_info *info)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   auto ut = ceph::real_clock::now();
   ldout(client->cct, 20) << "aio_write " << oid << " " << off << "~" << len << " snapc=" << snapc << " snap_seq=" << snap_seq << dendl;
   OID_EVENT_TRACE(oid.name.c_str(), "RADOS_WRITE_OP_BEGIN");
@@ -1019,7 +1019,7 @@ int librados::IoCtxImpl::aio_write(const object_t &oid, AioCompletionImpl *c,
 int librados::IoCtxImpl::aio_append(const object_t &oid, AioCompletionImpl *c,
 				    const bufferlist& bl, size_t len)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   auto ut = ceph::real_clock::now();
 
   if (len > UINT_MAX/2)
@@ -1049,7 +1049,7 @@ int librados::IoCtxImpl::aio_write_full(const object_t &oid,
 					AioCompletionImpl *c,
 					const bufferlist& bl)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   auto ut = ceph::real_clock::now();
 
   if (bl.length() > UINT_MAX/2)
@@ -1081,7 +1081,7 @@ int librados::IoCtxImpl::aio_writesame(const object_t &oid,
 				       size_t write_len,
 				       uint64_t off)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   auto ut = ceph::real_clock::now();
 
   if ((bl.length() > UINT_MAX/2) || (write_len > UINT_MAX/2))
@@ -1112,7 +1112,7 @@ int librados::IoCtxImpl::aio_writesame(const object_t &oid,
 
 int librados::IoCtxImpl::aio_remove(const object_t &oid, AioCompletionImpl *c, int flags)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   auto ut = ceph::real_clock::now();
 
   /* can't write to a snapshot */
@@ -1309,7 +1309,7 @@ int librados::IoCtxImpl::get_inconsistent_objects(const pg_t& pg,
   c->io = this;
 
   ::ObjectOperation op;
-  op.scrub_ls(start_after, max_to_get, objects, interval, &c->rval);
+  op.scrub_ls(start_after, max_to_get, objects, interval, nullptr);
   object_locator_t oloc{poolid, pg.ps()};
   Objecter::Op *o = objecter->prepare_pg_read_op(
     oloc.hash, oloc, op, nullptr, CEPH_OSD_FLAG_PGOP, oncomplete,
@@ -1330,7 +1330,7 @@ int librados::IoCtxImpl::get_inconsistent_snapsets(const pg_t& pg,
   c->io = this;
 
   ::ObjectOperation op;
-  op.scrub_ls(start_after, max_to_get, snapsets, interval, &c->rval);
+  op.scrub_ls(start_after, max_to_get, snapsets, interval, nullptr);
   object_locator_t oloc{poolid, pg.ps()};
   Objecter::Op *o = objecter->prepare_pg_read_op(
     oloc.hash, oloc, op, nullptr, CEPH_OSD_FLAG_PGOP, oncomplete,
@@ -1385,7 +1385,7 @@ int librados::IoCtxImpl::aio_exec(const object_t& oid, AioCompletionImpl *c,
 				  const char *cls, const char *method,
 				  bufferlist& inbl, bufferlist *outbl)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   Context *oncomplete = new C_aio_Complete(c);
 
 #if defined(WITH_LTTNG) && defined(WITH_EVENTTRACE)
@@ -1407,7 +1407,7 @@ int librados::IoCtxImpl::aio_exec(const object_t& oid, AioCompletionImpl *c,
 				  const char *cls, const char *method,
 				  bufferlist& inbl, char *buf, size_t out_len)
 {
-  FUNCTRACE(client->cct);
+  FUNCTRACE();
   Context *oncomplete = new C_aio_Complete(c);
 
 #if defined(WITH_LTTNG) && defined(WITH_EVENTTRACE)
@@ -1489,7 +1489,7 @@ int librados::IoCtxImpl::mapext(const object_t& oid,
     return r;
 
   bufferlist::iterator iter = bl.begin();
-  decode(m, iter);
+  ::decode(m, iter);
 
   return m.size();
 }
@@ -2012,9 +2012,7 @@ librados::IoCtxImpl::C_aio_Complete::C_aio_Complete(AioCompletionImpl *_c)
 void librados::IoCtxImpl::C_aio_Complete::finish(int r)
 {
   c->lock.Lock();
-  // Leave an existing rval unless r != 0
-  if (r)
-    c->rval = r; // This clears the error set in C_ObjectOperation_scrub_ls::finish()
+  c->rval = r;
   c->complete = true;
   c->cond.Signal();
 

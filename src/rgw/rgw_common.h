@@ -23,6 +23,7 @@
 
 #include "common/ceph_crypto.h"
 #include "common/perf_counters.h"
+#include "acconfig.h"
 #include "rgw_acl.h"
 #include "rgw_cors.h"
 #include "rgw_iam_policy.h"
@@ -201,8 +202,7 @@ using ceph::crypto::MD5;
 #define ERR_NO_SUCH_LC           2041
 #define ERR_NO_SUCH_USER         2042
 #define ERR_NO_SUCH_SUBUSER      2043
-#define ERR_MFA_REQUIRED         2044
-#define ERR_NO_SUCH_CORS_CONFIGURATION 2045
+#define ERR_NO_SUCH_CORS_CONFIGURATION 2044
 #define ERR_USER_SUSPENDED       2100
 #define ERR_INTERNAL_ERROR       2200
 #define ERR_NOT_IMPLEMENTED      2201
@@ -219,8 +219,6 @@ using ceph::crypto::MD5;
 #define ERR_MALFORMED_ACL_ERROR  2212
 #define ERR_ZONEGROUP_DEFAULT_PLACEMENT_MISCONFIGURATION 2213
 #define ERR_INVALID_ENCRYPTION_ALGORITHM                 2214
-#define ERR_INVALID_CORS_RULES_ERROR                     2215
-#define ERR_NO_CORS_FOUND        2216
 
 #define ERR_BUSY_RESHARDING      2300
 
@@ -267,13 +265,14 @@ enum {
 
 
  /* size should be the required string size + 1 */
-int gen_rand_base64(CephContext *cct, char *dest, int size);
-void gen_rand_alphanumeric(CephContext *cct, char *dest, int size);
-void gen_rand_alphanumeric_lower(CephContext *cct, char *dest, int size);
-void gen_rand_alphanumeric_upper(CephContext *cct, char *dest, int size);
-void gen_rand_alphanumeric_no_underscore(CephContext *cct, char *dest, int size);
-void gen_rand_alphanumeric_plain(CephContext *cct, char *dest, int size);
-void gen_rand_alphanumeric_lower(CephContext *cct, string *str, int length);
+extern int gen_rand_base64(CephContext *cct, char *dest, int size);
+extern int gen_rand_alphanumeric(CephContext *cct, char *dest, int size);
+extern int gen_rand_alphanumeric_lower(CephContext *cct, char *dest, int size);
+extern int gen_rand_alphanumeric_upper(CephContext *cct, char *dest, int size);
+extern int gen_rand_alphanumeric_no_underscore(CephContext *cct, char *dest, int size);
+extern int gen_rand_alphanumeric_plain(CephContext *cct, char *dest, int size);
+
+extern int gen_rand_alphanumeric_lower(CephContext *cct, string *str, int length);
 
 enum RGWIntentEvent {
   DEL_OBJ = 0,
@@ -285,11 +284,6 @@ enum RGWObjCategory {
   RGW_OBJ_CATEGORY_MAIN      = 1,
   RGW_OBJ_CATEGORY_SHADOW    = 2,
   RGW_OBJ_CATEGORY_MULTIMETA = 3,
-};
-
-enum HostStyle {
-  PathStyle = 0,
-  VirtualStyle = 1,
 };
 
 /** Store error returns for output at a different point in the program */
@@ -393,22 +387,25 @@ class RGWEnv;
 
 class RGWConf {
   friend class RGWEnv;
-  int enable_ops_log;
-  int enable_usage_log;
-  uint8_t defer_to_bucket_acls;
-  void init(CephContext *cct);
+protected:
+  void init(CephContext *cct, RGWEnv* env);
 public:
   RGWConf()
     : enable_ops_log(1),
       enable_usage_log(1),
       defer_to_bucket_acls(0) {
   }
+
+  int enable_ops_log;
+  int enable_usage_log;
+  uint8_t defer_to_bucket_acls;
 };
 
 class RGWEnv {
   std::map<string, string, ltstr_nocase> env_map;
-  RGWConf conf;
 public:
+  RGWConf conf;
+
   void init(CephContext *cct);
   void init(CephContext *cct, char **envp);
   void set(std::string name, std::string val);
@@ -418,19 +415,10 @@ public:
   size_t get_size(const char *name, size_t def_val = 0) const;
   bool exists(const char *name) const;
   bool exists_prefix(const char *prefix) const;
+
   void remove(const char *name);
+
   const std::map<string, string, ltstr_nocase>& get_map() const { return env_map; }
-  int get_enable_ops_log() const {
-    return conf.enable_ops_log;
-  }
-
-  int get_enable_usage_log() const {
-    return conf.enable_usage_log;
-  }
-
-  int get_defer_to_bucket_acls() const {
-    return conf.defer_to_bucket_acls;
-  }
 };
 
 // return true if the connection is secure. this either means that the
@@ -533,17 +521,17 @@ struct RGWAccessKey {
 
   void encode(bufferlist& bl) const {
     ENCODE_START(2, 2, bl);
-    encode(id, bl);
-    encode(key, bl);
-    encode(subuser, bl);
+    ::encode(id, bl);
+    ::encode(key, bl);
+    ::encode(subuser, bl);
     ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
      DECODE_START_LEGACY_COMPAT_LEN_32(2, 2, 2, bl);
-     decode(id, bl);
-     decode(key, bl);
-     decode(subuser, bl);
+     ::decode(id, bl);
+     ::decode(key, bl);
+     ::decode(subuser, bl);
      DECODE_FINISH(bl);
   }
   void dump(Formatter *f) const;
@@ -563,15 +551,15 @@ struct RGWSubUser {
   RGWSubUser() : perm_mask(0) {}
   void encode(bufferlist& bl) const {
     ENCODE_START(2, 2, bl);
-    encode(name, bl);
-    encode(perm_mask, bl);
+    ::encode(name, bl);
+    ::encode(perm_mask, bl);
     ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
      DECODE_START_LEGACY_COMPAT_LEN_32(2, 2, 2, bl);
-     decode(name, bl);
-     decode(perm_mask, bl);
+     ::decode(name, bl);
+     ::decode(perm_mask, bl);
      DECODE_FINISH(bl);
   }
   void dump(Formatter *f) const;
@@ -596,12 +584,12 @@ public:
 
   void encode(bufferlist& bl) const {
      ENCODE_START(1, 1, bl);
-     encode(caps, bl);
+     ::encode(caps, bl);
      ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
      DECODE_START(1, bl);
-     decode(caps, bl);
+     ::decode(caps, bl);
      DECODE_FINISH(bl);
   }
   int check_cap(const string& cap, uint32_t perm);
@@ -647,7 +635,6 @@ struct RGWUserInfo
   map<int, string> temp_url_keys;
   RGWQuotaInfo user_quota;
   uint32_t type;
-  set<string> mfa_ids;
 
   RGWUserInfo()
     : auid(0),
@@ -671,8 +658,8 @@ struct RGWUserInfo
   }
 
   void encode(bufferlist& bl) const {
-     ENCODE_START(20, 9, bl);
-     encode(auid, bl);
+     ENCODE_START(19, 9, bl);
+     ::encode(auid, bl);
      string access_key;
      string secret_key;
      if (!access_keys.empty()) {
@@ -681,10 +668,10 @@ struct RGWUserInfo
        access_key = k.id;
        secret_key = k.key;
      }
-     encode(access_key, bl);
-     encode(secret_key, bl);
-     encode(display_name, bl);
-     encode(user_email, bl);
+     ::encode(access_key, bl);
+     ::encode(secret_key, bl);
+     ::encode(display_name, bl);
+     ::encode(user_email, bl);
      string swift_name;
      string swift_key;
      if (!swift_keys.empty()) {
@@ -693,104 +680,100 @@ struct RGWUserInfo
        swift_name = k.id;
        swift_key = k.key;
      }
-     encode(swift_name, bl);
-     encode(swift_key, bl);
-     encode(user_id.id, bl);
-     encode(access_keys, bl);
-     encode(subusers, bl);
-     encode(suspended, bl);
-     encode(swift_keys, bl);
-     encode(max_buckets, bl);
-     encode(caps, bl);
-     encode(op_mask, bl);
-     encode(system, bl);
-     encode(default_placement, bl);
-     encode(placement_tags, bl);
-     encode(bucket_quota, bl);
-     encode(temp_url_keys, bl);
-     encode(user_quota, bl);
-     encode(user_id.tenant, bl);
-     encode(admin, bl);
-     encode(type, bl);
-     encode(mfa_ids, bl);
+     ::encode(swift_name, bl);
+     ::encode(swift_key, bl);
+     ::encode(user_id.id, bl);
+     ::encode(access_keys, bl);
+     ::encode(subusers, bl);
+     ::encode(suspended, bl);
+     ::encode(swift_keys, bl);
+     ::encode(max_buckets, bl);
+     ::encode(caps, bl);
+     ::encode(op_mask, bl);
+     ::encode(system, bl);
+     ::encode(default_placement, bl);
+     ::encode(placement_tags, bl);
+     ::encode(bucket_quota, bl);
+     ::encode(temp_url_keys, bl);
+     ::encode(user_quota, bl);
+     ::encode(user_id.tenant, bl);
+     ::encode(admin, bl);
+     ::encode(type, bl);
      ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
-     DECODE_START_LEGACY_COMPAT_LEN_32(20, 9, 9, bl);
-     if (struct_v >= 2) decode(auid, bl);
+     DECODE_START_LEGACY_COMPAT_LEN_32(19, 9, 9, bl);
+     if (struct_v >= 2) ::decode(auid, bl);
      else auid = CEPH_AUTH_UID_DEFAULT;
      string access_key;
      string secret_key;
-    decode(access_key, bl);
-    decode(secret_key, bl);
+    ::decode(access_key, bl);
+    ::decode(secret_key, bl);
     if (struct_v < 6) {
       RGWAccessKey k;
       k.id = access_key;
       k.key = secret_key;
       access_keys[access_key] = k;
     }
-    decode(display_name, bl);
-    decode(user_email, bl);
+    ::decode(display_name, bl);
+    ::decode(user_email, bl);
     /* We populate swift_keys map later nowadays, but we have to decode. */
     string swift_name;
     string swift_key;
-    if (struct_v >= 3) decode(swift_name, bl);
-    if (struct_v >= 4) decode(swift_key, bl);
+    if (struct_v >= 3) ::decode(swift_name, bl);
+    if (struct_v >= 4) ::decode(swift_key, bl);
     if (struct_v >= 5)
-      decode(user_id.id, bl);
+      ::decode(user_id.id, bl);
     else
       user_id.id = access_key;
     if (struct_v >= 6) {
-      decode(access_keys, bl);
-      decode(subusers, bl);
+      ::decode(access_keys, bl);
+      ::decode(subusers, bl);
     }
     suspended = 0;
     if (struct_v >= 7) {
-      decode(suspended, bl);
+      ::decode(suspended, bl);
     }
     if (struct_v >= 8) {
-      decode(swift_keys, bl);
+      ::decode(swift_keys, bl);
     }
     if (struct_v >= 10) {
-      decode(max_buckets, bl);
+      ::decode(max_buckets, bl);
     } else {
       max_buckets = RGW_DEFAULT_MAX_BUCKETS;
     }
     if (struct_v >= 11) {
-      decode(caps, bl);
+      ::decode(caps, bl);
     }
     if (struct_v >= 12) {
-      decode(op_mask, bl);
+      ::decode(op_mask, bl);
     } else {
       op_mask = RGW_OP_TYPE_ALL;
     }
     if (struct_v >= 13) {
-      decode(system, bl);
-      decode(default_placement, bl);
-      decode(placement_tags, bl); /* tags of allowed placement rules */
+      ::decode(system, bl);
+      ::decode(default_placement, bl);
+      ::decode(placement_tags, bl); /* tags of allowed placement rules */
     }
     if (struct_v >= 14) {
-      decode(bucket_quota, bl);
+      ::decode(bucket_quota, bl);
     }
     if (struct_v >= 15) {
-     decode(temp_url_keys, bl);
+     ::decode(temp_url_keys, bl);
     }
     if (struct_v >= 16) {
-      decode(user_quota, bl);
+      ::decode(user_quota, bl);
     }
     if (struct_v >= 17) {
-      decode(user_id.tenant, bl);
+      ::decode(user_id.tenant, bl);
     } else {
       user_id.tenant.clear();
     }
     if (struct_v >= 18) {
-      decode(admin, bl);
+      ::decode(admin, bl);
     }
     if (struct_v >= 19) {
-      decode(type, bl);
-    }
-    if (struct_v >= 20) {
-      decode(mfa_ids, bl);
+      ::decode(type, bl);
     }
     DECODE_FINISH(bl);
   }
@@ -834,8 +817,8 @@ struct rgw_pool {
 
   void encode(bufferlist& bl) const {
      ENCODE_START(10, 10, bl);
-    encode(name, bl);
-    encode(ns, bl);
+    ::encode(name, bl);
+    ::encode(ns, bl);
     ENCODE_FINISH(bl);
   }
 
@@ -844,7 +827,7 @@ struct rgw_pool {
   void decode(bufferlist::iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN(10, 3, 3, bl);
 
-    decode(name, bl);
+    ::decode(name, bl);
 
     if (struct_v < 10) {
 
@@ -857,7 +840,7 @@ struct rgw_pool {
      */
 
     } else {
-      decode(ns, bl);
+      ::decode(ns, bl);
     }
 
     DECODE_FINISH(bl);
@@ -953,9 +936,9 @@ struct rgw_raw_obj {
 
   void encode(bufferlist& bl) const {
      ENCODE_START(6, 6, bl);
-    encode(pool, bl);
-    encode(oid, bl);
-    encode(loc, bl);
+    ::encode(pool, bl);
+    ::encode(oid, bl);
+    ::encode(loc, bl);
     ENCODE_FINISH(bl);
   }
 
@@ -973,9 +956,9 @@ struct rgw_raw_obj {
       decode_from_rgw_obj(bl);
       return;
     }
-    decode(pool, bl);
-    decode(oid, bl);
-    decode(loc, bl);
+    ::decode(pool, bl);
+    ::decode(oid, bl);
+    ::decode(loc, bl);
     DECODE_FINISH(bl);
   }
 
@@ -1039,57 +1022,57 @@ struct rgw_bucket {
 
   void encode(bufferlist& bl) const {
      ENCODE_START(10, 10, bl);
-    encode(name, bl);
-    encode(marker, bl);
-    encode(bucket_id, bl);
-    encode(tenant, bl);
+    ::encode(name, bl);
+    ::encode(marker, bl);
+    ::encode(bucket_id, bl);
+    ::encode(tenant, bl);
     bool encode_explicit = !explicit_placement.data_pool.empty();
-    encode(encode_explicit, bl);
+    ::encode(encode_explicit, bl);
     if (encode_explicit) {
-      encode(explicit_placement.data_pool, bl);
-      encode(explicit_placement.data_extra_pool, bl);
-      encode(explicit_placement.index_pool, bl);
+      ::encode(explicit_placement.data_pool, bl);
+      ::encode(explicit_placement.data_extra_pool, bl);
+      ::encode(explicit_placement.index_pool, bl);
     }
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN(10, 3, 3, bl);
-    decode(name, bl);
+    ::decode(name, bl);
     if (struct_v < 10) {
-      decode(explicit_placement.data_pool.name, bl);
+      ::decode(explicit_placement.data_pool.name, bl);
     }
     if (struct_v >= 2) {
-      decode(marker, bl);
+      ::decode(marker, bl);
       if (struct_v <= 3) {
         uint64_t id;
-        decode(id, bl);
+        ::decode(id, bl);
         char buf[16];
-        snprintf(buf, sizeof(buf), "%" PRIu64, id);
+        snprintf(buf, sizeof(buf), "%llu", (long long)id);
         bucket_id = buf;
       } else {
-        decode(bucket_id, bl);
+        ::decode(bucket_id, bl);
       }
     }
     if (struct_v < 10) {
       if (struct_v >= 5) {
-        decode(explicit_placement.index_pool.name, bl);
+        ::decode(explicit_placement.index_pool.name, bl);
       } else {
         explicit_placement.index_pool = explicit_placement.data_pool;
       }
       if (struct_v >= 7) {
-        decode(explicit_placement.data_extra_pool.name, bl);
+        ::decode(explicit_placement.data_extra_pool.name, bl);
       }
     }
     if (struct_v >= 8) {
-      decode(tenant, bl);
+      ::decode(tenant, bl);
     }
     if (struct_v >= 10) {
       bool decode_explicit = !explicit_placement.data_pool.empty();
-      decode(decode_explicit, bl);
+      ::decode(decode_explicit, bl);
       if (decode_explicit) {
-        decode(explicit_placement.data_pool, bl);
-        decode(explicit_placement.data_extra_pool, bl);
-        decode(explicit_placement.index_pool, bl);
+        ::decode(explicit_placement.data_pool, bl);
+        ::decode(explicit_placement.data_extra_pool, bl);
+        ::decode(explicit_placement.index_pool, bl);
       }
     }
     DECODE_FINISH(bl);
@@ -1102,8 +1085,7 @@ struct rgw_bucket {
 
   // format a key for the bucket/instance. pass delim=0 to skip a field
   std::string get_key(char tenant_delim = '/',
-                      char id_delim = ':',
-                      size_t reserve = 0) const;
+                      char id_delim = ':') const;
 
   const rgw_pool& get_data_extra_pool() const {
     return explicit_placement.get_data_extra_pool();
@@ -1116,16 +1098,10 @@ struct rgw_bucket {
   rgw_bucket& operator=(const rgw_bucket&) = default;
 
   bool operator<(const rgw_bucket& b) const {
-    if (tenant == b.tenant) {
-      return name < b.name;
-    } else {
-      return tenant < b.tenant;
-    }
+    return name.compare(b.name) < 0;
   }
-
   bool operator==(const rgw_bucket& b) const {
-    return (tenant == b.tenant) && (name == b.name) && \
-           (bucket_id == b.bucket_id);
+    return (name == b.name) && (bucket_id == b.bucket_id);
   }
 };
 WRITE_CLASS_ENCODER(rgw_bucket)
@@ -1200,7 +1176,6 @@ enum RGWBucketFlags {
   BUCKET_VERSIONED = 0x2,
   BUCKET_VERSIONS_SUSPENDED = 0x4,
   BUCKET_DATASYNC_DISABLED = 0X8,
-  BUCKET_MFA_ENABLED = 0X10,
 };
 
 enum RGWBucketIndexType {
@@ -1253,7 +1228,7 @@ struct RGWBucketInfo {
   bool has_website;
   RGWBucketWebsiteConf website_conf;
 
-  RGWBucketIndexType index_type = RGWBIType_Normal;
+  RGWBucketIndexType index_type;
 
   bool swift_versioning;
   string swift_ver_location;
@@ -1266,77 +1241,77 @@ struct RGWBucketInfo {
 
   void encode(bufferlist& bl) const {
      ENCODE_START(19, 4, bl);
-     encode(bucket, bl);
-     encode(owner.id, bl);
-     encode(flags, bl);
-     encode(zonegroup, bl);
+     ::encode(bucket, bl);
+     ::encode(owner.id, bl);
+     ::encode(flags, bl);
+     ::encode(zonegroup, bl);
      uint64_t ct = real_clock::to_time_t(creation_time);
-     encode(ct, bl);
-     encode(placement_rule, bl);
-     encode(has_instance_obj, bl);
-     encode(quota, bl);
-     encode(num_shards, bl);
-     encode(bucket_index_shard_hash_type, bl);
-     encode(requester_pays, bl);
-     encode(owner.tenant, bl);
-     encode(has_website, bl);
+     ::encode(ct, bl);
+     ::encode(placement_rule, bl);
+     ::encode(has_instance_obj, bl);
+     ::encode(quota, bl);
+     ::encode(num_shards, bl);
+     ::encode(bucket_index_shard_hash_type, bl);
+     ::encode(requester_pays, bl);
+     ::encode(owner.tenant, bl);
+     ::encode(has_website, bl);
      if (has_website) {
-       encode(website_conf, bl);
+       ::encode(website_conf, bl);
      }
-     encode((uint32_t)index_type, bl);
-     encode(swift_versioning, bl);
+     ::encode((uint32_t)index_type, bl);
+     ::encode(swift_versioning, bl);
      if (swift_versioning) {
-       encode(swift_ver_location, bl);
+       ::encode(swift_ver_location, bl);
      }
-     encode(creation_time, bl);
-     encode(mdsearch_config, bl);
-     encode(reshard_status, bl);
-     encode(new_bucket_instance_id, bl);
+     ::encode(creation_time, bl);
+     ::encode(mdsearch_config, bl);
+     ::encode(reshard_status, bl);
+     ::encode(new_bucket_instance_id, bl);
      ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN_32(19, 4, 4, bl);
-     decode(bucket, bl);
+     ::decode(bucket, bl);
      if (struct_v >= 2) {
        string s;
-       decode(s, bl);
+       ::decode(s, bl);
        owner.from_str(s);
      }
      if (struct_v >= 3)
-       decode(flags, bl);
+       ::decode(flags, bl);
      if (struct_v >= 5)
-       decode(zonegroup, bl);
+       ::decode(zonegroup, bl);
      if (struct_v >= 6) {
        uint64_t ct;
-       decode(ct, bl);
+       ::decode(ct, bl);
        if (struct_v < 17)
 	 creation_time = ceph::real_clock::from_time_t((time_t)ct);
      }
      if (struct_v >= 7)
-       decode(placement_rule, bl);
+       ::decode(placement_rule, bl);
      if (struct_v >= 8)
-       decode(has_instance_obj, bl);
+       ::decode(has_instance_obj, bl);
      if (struct_v >= 9)
-       decode(quota, bl);
+       ::decode(quota, bl);
      if (struct_v >= 10)
-       decode(num_shards, bl);
+       ::decode(num_shards, bl);
      if (struct_v >= 11)
-       decode(bucket_index_shard_hash_type, bl);
+       ::decode(bucket_index_shard_hash_type, bl);
      if (struct_v >= 12)
-       decode(requester_pays, bl);
+       ::decode(requester_pays, bl);
      if (struct_v >= 13)
-       decode(owner.tenant, bl);
+       ::decode(owner.tenant, bl);
      if (struct_v >= 14) {
-       decode(has_website, bl);
+       ::decode(has_website, bl);
        if (has_website) {
-         decode(website_conf, bl);
+         ::decode(website_conf, bl);
        } else {
          website_conf = RGWBucketWebsiteConf();
        }
      }
      if (struct_v >= 15) {
        uint32_t it;
-       decode(it, bl);
+       ::decode(it, bl);
        index_type = (RGWBucketIndexType)it;
      } else {
        index_type = RGWBIType_Normal;
@@ -1344,20 +1319,20 @@ struct RGWBucketInfo {
      swift_versioning = false;
      swift_ver_location.clear();
      if (struct_v >= 16) {
-       decode(swift_versioning, bl);
+       ::decode(swift_versioning, bl);
        if (swift_versioning) {
-         decode(swift_ver_location, bl);
+         ::decode(swift_ver_location, bl);
        }
      }
      if (struct_v >= 17) {
-       decode(creation_time, bl);
+       ::decode(creation_time, bl);
      }
      if (struct_v >= 18) {
-       decode(mdsearch_config, bl);
+       ::decode(mdsearch_config, bl);
      }
      if (struct_v >= 19) {
-       decode(reshard_status, bl);
-       decode(new_bucket_instance_id, bl);
+       ::decode(reshard_status, bl);
+       ::decode(new_bucket_instance_id, bl);
      }
      DECODE_FINISH(bl);
   }
@@ -1367,9 +1342,8 @@ struct RGWBucketInfo {
   void decode_json(JSONObj *obj);
 
   bool versioned() const { return (flags & BUCKET_VERSIONED) != 0; }
-  int versioning_status() { return flags & (BUCKET_VERSIONED | BUCKET_VERSIONS_SUSPENDED | BUCKET_MFA_ENABLED); }
-  bool versioning_enabled() { return (versioning_status() & (BUCKET_VERSIONED | BUCKET_VERSIONS_SUSPENDED)) == BUCKET_VERSIONED; }
-  bool mfa_enabled() { return (versioning_status() & BUCKET_MFA_ENABLED) != 0; }
+  int versioning_status() { return flags & (BUCKET_VERSIONED | BUCKET_VERSIONS_SUSPENDED); }
+  bool versioning_enabled() { return versioning_status() == BUCKET_VERSIONED; }
   bool datasync_flag_enabled() const { return (flags & BUCKET_DATASYNC_DISABLED) == 0; }
 
   bool has_swift_versioning() const {
@@ -1396,13 +1370,13 @@ struct RGWBucketEntryPoint
 
   void encode(bufferlist& bl) const {
     ENCODE_START(10, 8, bl);
-    encode(bucket, bl);
-    encode(owner.id, bl);
-    encode(linked, bl);
+    ::encode(bucket, bl);
+    ::encode(owner.id, bl);
+    ::encode(linked, bl);
     uint64_t ctime = (uint64_t)real_clock::to_time_t(creation_time);
-    encode(ctime, bl);
-    encode(owner, bl);
-    encode(creation_time, bl);
+    ::encode(ctime, bl);
+    ::encode(owner, bl);
+    ::encode(creation_time, bl);
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
@@ -1415,19 +1389,19 @@ struct RGWBucketEntryPoint
       return;
     }
     has_bucket_info = false;
-    decode(bucket, bl);
-    decode(owner.id, bl);
-    decode(linked, bl);
+    ::decode(bucket, bl);
+    ::decode(owner.id, bl);
+    ::decode(linked, bl);
     uint64_t ctime;
-    decode(ctime, bl);
+    ::decode(ctime, bl);
     if (struct_v < 10) {
       creation_time = real_clock::from_time_t((time_t)ctime);
     }
     if (struct_v >= 9) {
-      decode(owner, bl);
+      ::decode(owner, bl);
     }
     if (struct_v >= 10) {
-      decode(creation_time, bl);
+      ::decode(creation_time, bl);
     }
     DECODE_FINISH(bl);
   }
@@ -1560,10 +1534,6 @@ struct rgw_obj_key {
     instance = i;
   }
 
-  const string& get_instance() const {
-    return instance;
-  }
-
   string get_index_key_name() const {
     if (ns.empty()) {
       if (name.size() < 1 || name[0] != '_') {
@@ -1670,11 +1640,11 @@ struct rgw_obj_key {
       return true;
     }
 
-    if (oid.size() < 3) // for namespace, min size would be 3: _x_
+    if (oid[0] != '_' || oid.size() < 3) // for namespace, min size would be 3: _x_
       return false;
 
-    size_t pos = oid.find('_', 2); // oid must match ^_[^_].+$
-    if (pos == string::npos)
+    int pos = oid.find('_', 1);
+    if (pos <= 1) // if it starts with __, it's not in our namespace
       return false;
 
     key->ns = oid.substr(1, pos - 1);
@@ -1740,17 +1710,17 @@ struct rgw_obj_key {
 
   void encode(bufferlist& bl) const {
     ENCODE_START(2, 1, bl);
-    encode(name, bl);
-    encode(instance, bl);
-    encode(ns, bl);
+    ::encode(name, bl);
+    ::encode(instance, bl);
+    ::encode(ns, bl);
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
     DECODE_START(2, bl);
-    decode(name, bl);
-    decode(instance, bl);
+    ::decode(name, bl);
+    ::decode(instance, bl);
     if (struct_v >= 2) {
-      decode(ns, bl);
+      ::decode(ns, bl);
     }
     DECODE_FINISH(bl);
   }
@@ -1789,25 +1759,25 @@ class RGWRequest;
 /** Store all the state necessary to complete and respond to an HTTP request*/
 struct req_state {
   CephContext *cct;
-  rgw::io::BasicClient *cio{nullptr};
+  rgw::io::BasicClient *cio;
   RGWRequest *req{nullptr}; /// XXX: re-remove??
-  http_op op{OP_UNKNOWN};
+  http_op op;
   RGWOpType op_type{};
-  bool content_started{false};
-  int format{0};
-  ceph::Formatter *formatter{nullptr};
+  bool content_started;
+  int format;
+  ceph::Formatter *formatter;
   string decoded_uri;
   string relative_uri;
-  const char *length{nullptr};
-  int64_t content_length{0};
+  const char *length;
+  int64_t content_length;
   map<string, string> generic_attrs;
   rgw_err err;
-  bool expect_cont{false};
-  uint64_t obj_size{0};
+  bool expect_cont;
+  uint64_t obj_size;
   bool enable_ops_log;
   bool enable_usage_log;
   uint8_t defer_to_bucket_acls;
-  uint32_t perm_mask{0};
+  uint32_t perm_mask;
 
   /* Set once when url_bucket is parsed and not violated thereafter. */
   string account_name;
@@ -1826,17 +1796,15 @@ struct req_state {
   string zonegroup_name;
   string zonegroup_endpoint;
   string bucket_instance_id;
-  int bucket_instance_shard_id{-1};
-  string redirect_zone_endpoint;
+  int bucket_instance_shard_id;
 
   string redirect;
 
   RGWBucketInfo bucket_info;
-  real_time bucket_mtime;
-  std::map<std::string, ceph::bufferlist> bucket_attrs;
-  bool bucket_exists{false};
+  map<string, bufferlist> bucket_attrs;
+  bool bucket_exists;
 
-  bool has_bad_meta{false};
+  bool has_bad_meta;
 
   RGWUserInfo *user;
 
@@ -1879,13 +1847,13 @@ struct req_state {
 
   /* Is the request made by an user marked as a system one?
    * Being system user means we also have the admin status. */
-  bool system_request{false};
+  bool system_request;
 
   string canned_acl;
-  bool has_acl_header{false};
-  bool local_source{false}; /* source is local */
+  bool has_acl_header;
+  bool local_source; /* source is local */
 
-  int prot_flags{0};
+  int prot_flags;
 
   /* Content-Disposition override for TempURL of Swift API. */
   struct {
@@ -1898,17 +1866,11 @@ struct req_state {
   req_info info;
   req_init_state init_state;
 
-  using Clock = ceph::coarse_real_clock;
-  Clock::time_point time;
-
-  Clock::duration time_elapsed() const { return Clock::now() - time; }
-
-  void *obj_ctx{nullptr};
+  utime_t time;
+  void *obj_ctx;
   string dialect;
   string req_id;
   string trans_id;
-
-  bool mfa_verified{false};
 
   req_state(CephContext* _cct, RGWEnv* e, RGWUserInfo* u);
   ~req_state();
@@ -1964,15 +1926,15 @@ struct RGWBucketEnt {
     uint64_t s = size;
     __u32 mt = ceph::real_clock::to_time_t(creation_time);
     string empty_str;  // originally had the bucket name here, but we encode bucket later
-    encode(empty_str, bl);
-    encode(s, bl);
-    encode(mt, bl);
-    encode(count, bl);
-    encode(bucket, bl);
+    ::encode(empty_str, bl);
+    ::encode(s, bl);
+    ::encode(mt, bl);
+    ::encode(count, bl);
+    ::encode(bucket, bl);
     s = size_rounded;
-    encode(s, bl);
-    encode(creation_time, bl);
-    encode(placement_rule, bl);
+    ::encode(s, bl);
+    ::encode(creation_time, bl);
+    ::encode(placement_rule, bl);
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
@@ -1980,24 +1942,24 @@ struct RGWBucketEnt {
     __u32 mt;
     uint64_t s;
     string empty_str;  // backward compatibility
-    decode(empty_str, bl);
-    decode(s, bl);
-    decode(mt, bl);
+    ::decode(empty_str, bl);
+    ::decode(s, bl);
+    ::decode(mt, bl);
     size = s;
     if (struct_v < 6) {
       creation_time = ceph::real_clock::from_time_t(mt);
     }
     if (struct_v >= 2)
-      decode(count, bl);
+      ::decode(count, bl);
     if (struct_v >= 3)
-      decode(bucket, bl);
+      ::decode(bucket, bl);
     if (struct_v >= 4)
-      decode(s, bl);
+      ::decode(s, bl);
     size_rounded = s;
     if (struct_v >= 6)
-      decode(creation_time, bl);
+      ::decode(creation_time, bl);
     if (struct_v >= 7)
-      decode(placement_rule, bl);
+      ::decode(placement_rule, bl);
     DECODE_FINISH(bl);
   }
   void dump(Formatter *f) const;
@@ -2060,32 +2022,32 @@ struct rgw_obj {
 
   void encode(bufferlist& bl) const {
     ENCODE_START(6, 6, bl);
-    encode(bucket, bl);
-    encode(key.ns, bl);
-    encode(key.name, bl);
-    encode(key.instance, bl);
-//    encode(placement_id, bl);
+    ::encode(bucket, bl);
+    ::encode(key.ns, bl);
+    ::encode(key.name, bl);
+    ::encode(key.instance, bl);
+//    ::encode(placement_id, bl);
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN(6, 3, 3, bl);
     if (struct_v < 6) {
       string s;
-      decode(bucket.name, bl); /* bucket.name */
-      decode(s, bl); /* loc */
-      decode(key.ns, bl);
-      decode(key.name, bl);
+      ::decode(bucket.name, bl); /* bucket.name */
+      ::decode(s, bl); /* loc */
+      ::decode(key.ns, bl);
+      ::decode(key.name, bl);
       if (struct_v >= 2)
-        decode(bucket, bl);
+        ::decode(bucket, bl);
       if (struct_v >= 4)
-        decode(key.instance, bl);
+        ::decode(key.instance, bl);
       if (key.ns.empty() && key.instance.empty()) {
         if (key.name[0] == '_') {
           key.name = key.name.substr(1);
         }
       } else {
         if (struct_v >= 5) {
-          decode(key.name, bl);
+          ::decode(key.name, bl);
         } else {
           ssize_t pos = key.name.find('_', 1);
           if (pos < 0) {
@@ -2095,11 +2057,11 @@ struct rgw_obj {
         }
       }
     } else {
-      decode(bucket, bl);
-      decode(key.ns, bl);
-      decode(key.name, bl);
-      decode(key.instance, bl);
-//      decode(placement_id, bl);
+      ::decode(bucket, bl);
+      ::decode(key.ns, bl);
+      ::decode(key.name, bl);
+      ::decode(key.instance, bl);
+//      ::decode(placement_id, bl);
     }
     DECODE_FINISH(bl);
   }
@@ -2205,8 +2167,7 @@ static inline int rgw_str_to_bool(const char *s, int def_val)
   if (!s)
     return def_val;
 
-  return (strcasecmp(s, "true") == 0 ||
-          strcasecmp(s, "on") == 0 ||
+  return (strcasecmp(s, "on") == 0 ||
           strcasecmp(s, "yes") == 0 ||
           strcasecmp(s, "1") == 0);
 }
@@ -2340,9 +2301,9 @@ extern bool verify_object_permission_no_policy(struct req_state *s,
 extern void rgw_uri_escape_char(char c, string& dst);
 extern std::string url_decode(const boost::string_view& src_str,
                               bool in_query = false);
-extern void url_encode(const std::string& src, string& dst,
-                       bool encode_slash = true);
-extern std::string url_encode(const std::string& src, bool encode_slash = true);
+extern void url_encode(const std::string& src,
+                       string& dst);
+extern std::string url_encode(const std::string& src);
 /* destination should be CEPH_CRYPTO_HMACSHA1_DIGESTSIZE bytes long */
 extern void calc_hmac_sha1(const char *key, int key_len,
                           const char *msg, int msg_len, char *dest);
@@ -2422,9 +2383,6 @@ static constexpr uint32_t MATCH_POLICY_STRING = 0x08;
 
 extern bool match_policy(boost::string_view pattern, boost::string_view input,
                          uint32_t flag);
-
-extern string camelcase_dash_http_attr(const string& orig);
-extern string lowercase_dash_http_attr(const string& orig);
 
 void rgw_setup_saved_curl_handles();
 void rgw_release_all_curl_handles();

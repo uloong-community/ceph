@@ -34,48 +34,14 @@
 #ifndef SPDK_RPC_CONFIG_H_
 #define SPDK_RPC_CONFIG_H_
 
-#include "spdk/stdinc.h"
+#include <stdint.h>
 
 #include "spdk/jsonrpc.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+typedef void (*spdk_rpc_method_handler)(struct spdk_jsonrpc_server_conn *conn,
+					const struct spdk_json_val *params,
+					const struct spdk_json_val *id);
 
-/**
- * Start listening for RPC connections.
- *
- * \param listen_addr Listening address.
- *
- * \return 0 on success, -1 on failure.
- */
-int spdk_rpc_listen(const char *listen_addr);
-
-/**
- * Poll the RPC server.
- */
-void spdk_rpc_accept(void);
-
-/**
- * Stop listening for RPC connections.
- */
-void spdk_rpc_close(void);
-
-/**
- * Function signature for RPC request handlers.
- *
- * \param request RPC request to handle.
- * \param params Parameters associated with the RPC request.
- */
-typedef void (*spdk_rpc_method_handler)(struct spdk_jsonrpc_request *request,
-					const struct spdk_json_val *params);
-
-/**
- * Register an RPC method.
- *
- * \param method Name for the registered method.
- * \param func Function registered for this method to handle the RPC request.
- */
 void spdk_rpc_register_method(const char *method, spdk_rpc_method_handler func);
 
 #define SPDK_RPC_REGISTER(method, func) \
@@ -83,9 +49,5 @@ static void __attribute__((constructor)) rpc_register_##func(void) \
 { \
 	spdk_rpc_register_method(method, func); \
 }
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif

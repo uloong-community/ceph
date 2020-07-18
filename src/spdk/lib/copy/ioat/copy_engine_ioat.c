@@ -31,27 +31,21 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <assert.h>
+#include <stdio.h>
+#include <errno.h>
+#include <pthread.h>
 
 #include "spdk_internal/copy_engine.h"
-#include "spdk_internal/log.h"
 
 #include "spdk/env.h"
 #include "spdk/conf.h"
+#include "spdk/log.h"
 #include "spdk/event.h"
 #include "spdk/io_channel.h"
 #include "spdk/ioat.h"
 
 #define IOAT_MAX_CHANNELS		64
-
-static bool g_ioat_disable = false;
-
-struct ioat_probe_ctx {
-	int num_whitelist_devices;
-	struct spdk_pci_addr whitelist[IOAT_MAX_CHANNELS];
-};
-
-static struct ioat_probe_ctx g_probe_ctx;
 
 struct ioat_device {
 	struct spdk_ioat_chan *ioat;
@@ -115,8 +109,7 @@ struct ioat_task {
 };
 
 static int copy_engine_ioat_init(void);
-static void copy_engine_ioat_exit(void *ctx);
-static void copy_engine_ioat_config_text(FILE *fp);
+static void copy_engine_ioat_exit(void);
 
 static size_t
 copy_engine_ioat_get_ctx_size(void)
@@ -124,12 +117,11 @@ copy_engine_ioat_get_ctx_size(void)
 	return sizeof(struct ioat_task) + sizeof(struct spdk_copy_task);
 }
 
-SPDK_COPY_MODULE_REGISTER(copy_engine_ioat_init, copy_engine_ioat_exit,
-			  copy_engine_ioat_config_text,
+SPDK_COPY_MODULE_REGISTER(copy_engine_ioat_init, copy_engine_ioat_exit, NULL,
 			  copy_engine_ioat_get_ctx_size)
 
 static void
-copy_engine_ioat_exit(void *ctx)
+copy_engine_ioat_exit(void)
 {
 	struct ioat_device *dev;
 
@@ -138,9 +130,9 @@ copy_engine_ioat_exit(void *ctx)
 		TAILQ_REMOVE(&g_devices, dev, tailq);
 		spdk_ioat_detach(dev->ioat);
 		ioat_free_device(dev);
-		spdk_dma_free(dev);
+		spdk_free(dev);
 	}
-	spdk_copy_engine_module_finish();
+	return;
 }
 
 static void
@@ -156,7 +148,7 @@ ioat_done(void *cb_arg)
 	ioat_task->cb(copy_req, 0);
 }
 
-static int
+static int64_t
 ioat_copy_submit(void *cb_arg, struct spdk_io_channel *ch, void *dst, void *src, uint64_t nbytes,
 		 spdk_copy_completion_cb cb)
 {
@@ -170,7 +162,7 @@ ioat_copy_submit(void *cb_arg, struct spdk_io_channel *ch, void *dst, void *src,
 	return spdk_ioat_submit_copy(ioat_ch->ioat_ch, ioat_task, ioat_done, dst, src, nbytes);
 }
 
-static int
+static int64_t
 ioat_copy_submit_fill(void *cb_arg, struct spdk_io_channel *ch, void *dst, uint8_t fill,
 		      uint64_t nbytes, spdk_copy_completion_cb cb)
 {
@@ -185,17 +177,15 @@ ioat_copy_submit_fill(void *cb_arg, struct spdk_io_channel *ch, void *dst, uint8
 	return spdk_ioat_submit_fill(ioat_ch->ioat_ch, ioat_task, ioat_done, dst, fill64, nbytes);
 }
 
-static int
+static void
 ioat_poll(void *arg)
 {
 	struct spdk_ioat_chan *chan = arg;
 
 	spdk_ioat_process_events(chan);
-
-	return -1;
 }
 
-static struct spdk_io_channel *ioat_get_io_channel(void);
+static struct spdk_io_channel *ioat_get_io_channel(uint32_t priority);
 
 static struct spdk_copy_engine ioat_copy_engine = {
 	.copy		= ioat_copy_submit,
@@ -204,7 +194,7 @@ static struct spdk_copy_engine ioat_copy_engine = {
 };
 
 static int
-ioat_create_cb(void *io_device, void *ctx_buf)
+ioat_create_cb(void *io_device, uint32_t priority, void *ctx_buf, void *unique_ctx)
 {
 	struct ioat_io_channel *ch = ctx_buf;
 	struct ioat_device *ioat_dev;
@@ -216,7 +206,8 @@ ioat_create_cb(void *io_device, void *ctx_buf)
 
 	ch->ioat_dev = ioat_dev;
 	ch->ioat_ch = ioat_dev->ioat;
-	ch->poller = spdk_poller_register(ioat_poll, ch->ioat_ch, 0);
+	spdk_poller_register(&ch->poller, ioat_poll, ch->ioat_ch,
+			     spdk_env_get_current_core(), 0);
 	return 0;
 }
 
@@ -226,14 +217,19 @@ ioat_destroy_cb(void *io_device, void *ctx_buf)
 	struct ioat_io_channel *ch = ctx_buf;
 
 	ioat_free_device(ch->ioat_dev);
-	spdk_poller_unregister(&ch->poller);
+	spdk_poller_unregister(&ch->poller, NULL);
 }
 
 static struct spdk_io_channel *
-ioat_get_io_channel(void)
+ioat_get_io_channel(uint32_t priority)
 {
-	return spdk_get_io_channel(&ioat_copy_engine);
+	return spdk_get_io_channel(&ioat_copy_engine, priority, false, NULL);
 }
+
+struct ioat_probe_ctx {
+	int num_whitelist_devices;
+	struct spdk_pci_addr whitelist[IOAT_MAX_CHANNELS];
+};
 
 static bool
 probe_cb(void *cb_ctx, struct spdk_pci_device *pci_dev)
@@ -241,14 +237,13 @@ probe_cb(void *cb_ctx, struct spdk_pci_device *pci_dev)
 	struct ioat_probe_ctx *ctx = cb_ctx;
 	struct spdk_pci_addr pci_addr = spdk_pci_device_get_addr(pci_dev);
 
-	SPDK_INFOLOG(SPDK_LOG_COPY_IOAT,
-		     " Found matching device at %04x:%02x:%02x.%x vendor:0x%04x device:0x%04x\n",
-		     pci_addr.domain,
-		     pci_addr.bus,
-		     pci_addr.dev,
-		     pci_addr.func,
-		     spdk_pci_device_get_vendor_id(pci_dev),
-		     spdk_pci_device_get_device_id(pci_dev));
+	SPDK_NOTICELOG(" Found matching device at %04x:%02x:%02x.%x vendor:0x%04x device:0x%04x\n",
+		       pci_addr.domain,
+		       pci_addr.bus,
+		       pci_addr.dev,
+		       pci_addr.func,
+		       spdk_pci_device_get_vendor_id(pci_dev),
+		       spdk_pci_device_get_device_id(pci_dev));
 
 	if (ctx->num_whitelist_devices > 0 &&
 	    !ioat_find_dev_by_whitelist_bdf(&pci_addr, ctx->whitelist, ctx->num_whitelist_devices)) {
@@ -256,7 +251,7 @@ probe_cb(void *cb_ctx, struct spdk_pci_device *pci_dev)
 	}
 
 	/* Claim the device in case conflict with other process */
-	if (spdk_pci_device_claim(&pci_addr) < 0) {
+	if (spdk_pci_device_claim(&pci_addr) != 0) {
 		return false;
 	}
 
@@ -268,7 +263,7 @@ attach_cb(void *cb_ctx, struct spdk_pci_device *pci_dev, struct spdk_ioat_chan *
 {
 	struct ioat_device *dev;
 
-	dev = spdk_dma_zmalloc(sizeof(*dev), 0, NULL);
+	dev = spdk_zmalloc(sizeof(*dev), 0, NULL);
 	if (dev == NULL) {
 		SPDK_ERRLOG("Failed to allocate device struct\n");
 		return;
@@ -284,71 +279,37 @@ copy_engine_ioat_init(void)
 	struct spdk_conf_section *sp = spdk_conf_find_section(NULL, "Ioat");
 	const char *pci_bdf;
 	int i;
+	struct ioat_probe_ctx probe_ctx = {};
 
 	if (sp != NULL) {
 		if (spdk_conf_section_get_boolval(sp, "Disable", false)) {
-			g_ioat_disable = true;
 			/* Disable Ioat */
+			return 0;
 		}
 
-		/* Init the whitelist */
+		/*Init the whitelist*/
 		for (i = 0; i < IOAT_MAX_CHANNELS; i++) {
 			pci_bdf = spdk_conf_section_get_nmval(sp, "Whitelist", i, 0);
-			if (!pci_bdf) {
+			if (!pci_bdf)
 				break;
-			}
 
-			if (spdk_pci_addr_parse(&g_probe_ctx.whitelist[g_probe_ctx.num_whitelist_devices],
-						pci_bdf) < 0) {
+			if (spdk_pci_addr_parse(&probe_ctx.whitelist[probe_ctx.num_whitelist_devices], pci_bdf) < 0) {
 				SPDK_ERRLOG("Invalid Ioat Whitelist address %s\n", pci_bdf);
 				return -1;
 			}
-			g_probe_ctx.num_whitelist_devices++;
+			probe_ctx.num_whitelist_devices++;
 		}
 	}
 
-	if (g_ioat_disable) {
-		return 0;
-	}
-
-	if (spdk_ioat_probe(&g_probe_ctx, probe_cb, attach_cb) != 0) {
+	if (spdk_ioat_probe(&probe_ctx, probe_cb, attach_cb) != 0) {
 		SPDK_ERRLOG("spdk_ioat_probe() failed\n");
 		return -1;
 	}
 
-	SPDK_INFOLOG(SPDK_LOG_COPY_IOAT, "Ioat Copy Engine Offload Enabled\n");
+	SPDK_NOTICELOG("Ioat Copy Engine Offload Enabled\n");
 	spdk_copy_engine_register(&ioat_copy_engine);
 	spdk_io_device_register(&ioat_copy_engine, ioat_create_cb, ioat_destroy_cb,
 				sizeof(struct ioat_io_channel));
+
 	return 0;
 }
-
-#define COPY_ENGINE_IOAT_HEADER_TMPL \
-"[Ioat]\n" \
-"  # Users may not want to use offload even it is available.\n" \
-"  # Users may use the whitelist to initialize specified devices, IDS\n" \
-"  #  uses BUS:DEVICE.FUNCTION to identify each Ioat channel.\n"
-
-#define COPY_ENGINE_IOAT_DISABLE_TMPL \
-"  Disable %s\n"
-
-#define COPY_ENGINE_IOAT_WHITELIST_TMPL \
-"  Whitelist %.4" PRIx16 ":%.2" PRIx8 ":%.2" PRIx8 ".%" PRIx8 "\n"
-
-static void
-copy_engine_ioat_config_text(FILE *fp)
-{
-	int i;
-	struct spdk_pci_addr *dev;
-
-	fprintf(fp, COPY_ENGINE_IOAT_HEADER_TMPL);
-	fprintf(fp, COPY_ENGINE_IOAT_DISABLE_TMPL, g_ioat_disable ? "Yes" : "No");
-
-	for (i = 0; i < g_probe_ctx.num_whitelist_devices; i++) {
-		dev = &g_probe_ctx.whitelist[i];
-		fprintf(fp, COPY_ENGINE_IOAT_WHITELIST_TMPL,
-			dev->domain, dev->bus, dev->dev, dev->func);
-	}
-}
-
-SPDK_LOG_REGISTER_COMPONENT("copy_ioat", SPDK_LOG_COPY_IOAT)

@@ -19,11 +19,11 @@ inline interval_t _align2units(uint64_t offset, uint64_t len, uint64_t min_lengt
 {
   interval_t res;
   if (len >= min_length) {
-    res.offset = p2roundup(offset, min_length);
+    res.offset = P2ROUNDUP(offset, min_length);
     auto delta_off = res.offset - offset;
     if (len > delta_off) {
       res.length = len - delta_off;
-      res.length = p2align<uint64_t>(res.length, min_length);
+      res.length = P2ALIGN(res.length, min_length);
       if (res.length) {
 	return res;
       }
@@ -189,7 +189,7 @@ void AllocatorLevel01Loose::_analyze_partials(uint64_t pos_start,
 	    (ctx->min_affordable_len == 0 ||
 	      (longest.length < ctx->min_affordable_len))) {
 
-          ctx->min_affordable_len = p2align<uint64_t>(longest.length, min_length);
+          ctx->min_affordable_len = P2ALIGN(longest.length, min_length);
 	  ctx->min_affordable_offs = longest.offset;
         }
         if (mode == STOP_ON_PARTIAL) {
@@ -229,7 +229,7 @@ void AllocatorLevel01Loose::_mark_l1_on_l0(int64_t l0_pos, int64_t l0_pos_end)
       if (mask_to_apply == L1_ENTRY_NOT_USED) {
 	mask_to_apply = L1_ENTRY_FULL;
       } else if (mask_to_apply != L1_ENTRY_FULL) {
-	idx = p2roundup(idx, int64_t(slotset_width));
+	idx = P2ROUNDUP(idx, int64_t(slotset_width));
         mask_to_apply = L1_ENTRY_PARTIAL;
       }
     } else if (l0[idx] == all_slot_set) {
@@ -239,14 +239,14 @@ void AllocatorLevel01Loose::_mark_l1_on_l0(int64_t l0_pos, int64_t l0_pos_end)
       if (mask_to_apply == L1_ENTRY_NOT_USED) {
 	mask_to_apply = L1_ENTRY_FREE;
       } else if (mask_to_apply != L1_ENTRY_FREE) {
-	idx = p2roundup(idx, int64_t(slotset_width));
+	idx = P2ROUNDUP(idx, int64_t(slotset_width));
         mask_to_apply = L1_ENTRY_PARTIAL;
       }
     } else {
       // no need to check the current slot set, it's partial
       mask_to_apply = L1_ENTRY_PARTIAL;
       ++idx;
-      idx = p2roundup(idx, int64_t(slotset_width));
+      idx = P2ROUNDUP(idx, int64_t(slotset_width));
     }
     if ((idx % slotset_width) == 0) {
       assert(mask_to_apply != L1_ENTRY_NOT_USED);
@@ -286,22 +286,20 @@ void AllocatorLevel01Loose::_mark_alloc_l0(int64_t l0_pos_start,
 
   int64_t pos = l0_pos_start;
   slot_t bits = (slot_t)1 << (l0_pos_start % d0);
-  slot_t* val_s = &l0[pos / d0];
-  int64_t pos_e = std::min(l0_pos_end, p2roundup<int64_t>(l0_pos_start + 1, d0));
-  while (pos < pos_e) {
-    (*val_s) &= ~bits;
+
+  while (pos < std::min(l0_pos_end, (int64_t)P2ROUNDUP(l0_pos_start, d0))) {
+    l0[pos / d0] &= ~bits;
     bits <<= 1;
     pos++;
   }
-  pos_e = std::min(l0_pos_end, p2align<int64_t>(l0_pos_end, d0));
-  while (pos < pos_e) {
-    *(++val_s) = all_slot_clear;
+
+  while (pos < std::min(l0_pos_end, (int64_t)P2ALIGN(l0_pos_end, d0))) {
+    l0[pos / d0] = all_slot_clear;
     pos += d0;
   }
   bits = 1;
-  ++val_s;
   while (pos < l0_pos_end) {
-    (*val_s) &= ~bits;
+    l0[pos / d0] &= ~bits;
     bits <<= 1;
     pos++;
   }

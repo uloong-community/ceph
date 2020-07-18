@@ -45,7 +45,7 @@ private:
     Align col_align;
 
     TextTableColumn() {}
-    TextTableColumn(const std::string &h, int w, Align ha, Align ca) :
+    TextTableColumn(std::string h, int w, Align ha, Align ca) :
 		    heading(h), width(w), hd_align(ha), col_align(ca) { }
     ~TextTableColumn() {}
   };

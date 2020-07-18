@@ -47,12 +47,6 @@ void RGWOp_Period_Base::send_response()
 class RGWOp_Period_Get : public RGWOp_Period_Base {
  public:
   void execute() override;
-  int check_caps(RGWUserCaps& caps) override {
-    return caps.check_cap("zone", RGW_CAP_READ);
-  }
-  int verify_permission() override {
-    return check_caps(s->user->caps);
-  }
   const string name() override { return "get_period"; }
 };
 
@@ -77,12 +71,6 @@ void RGWOp_Period_Get::execute()
 class RGWOp_Period_Post : public RGWOp_Period_Base {
  public:
   void execute() override;
-  int check_caps(RGWUserCaps& caps) override {
-    return caps.check_cap("zone", RGW_CAP_WRITE);
-  }
-  int verify_permission() override {
-    return check_caps(s->user->caps);
-  }
   const string name() override { return "post_period"; }
 };
 
@@ -252,12 +240,7 @@ class RGWRESTMgr_Period : public RGWRESTMgr {
 class RGWOp_Realm_Get : public RGWRESTOp {
   std::unique_ptr<RGWRealm> realm;
 public:
-  int check_caps(RGWUserCaps& caps) override {
-    return caps.check_cap("zone", RGW_CAP_READ);
-  }
-  int verify_permission() override {
-    return check_caps(s->user->caps);
-  }
+  int verify_permission() override { return 0; }
   void execute() override;
   void send_response() override;
   const string name() override { return "get_realm"; }

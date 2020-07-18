@@ -1,4 +1,4 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*- 
 // vim: ts=8 sw=2 smarttab
 /*
  * Ceph - scalable distributed file system
@@ -7,20 +7,20 @@
  *
  * This is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License version 2.1, as published by the Free Software
+ * License version 2.1, as published by the Free Software 
  * Foundation.  See file COPYING.
- *
+ * 
  */
-#include <poll.h>
-#include <sys/un.h>
 
 #include "common/admin_socket.h"
 #include "common/admin_socket_client.h"
-#include "common/dout.h"
 #include "common/errno.h"
-#include "common/Thread.h"
+#include "common/safe_io.h"
 #include "common/version.h"
+#include "include/compat.h"
 
+#include <poll.h>
+#include <sys/un.h>
 
 // re-include our assert to clobber the system one; fix dout:
 #include "include/assert.h"
@@ -42,51 +42,64 @@ using std::ostringstream;
  * This code makes things a little nicer by unlinking those dead sockets when
  * the application exits normally.
  */
-
-template<typename F, typename... Args>
-inline int retry_sys_call(F f, Args... args) {
-  int r;
-  do {
-    r = f(args...);
-  } while (r < 0 && errno == EINTR);
-  return r;
-};
-
-
-static std::mutex cleanup_lock;
-static std::vector<std::string> cleanup_files;
+static pthread_mutex_t cleanup_lock = PTHREAD_MUTEX_INITIALIZER;
+static std::vector <const char*> cleanup_files;
 static bool cleanup_atexit = false;
 
-static void remove_cleanup_file(std::string_view file) {
-  std::unique_lock l(cleanup_lock);
-
-  if (auto i = std::find(cleanup_files.cbegin(), cleanup_files.cend(), file);
-      i != cleanup_files.cend()) {
-    retry_sys_call(::unlink, i->c_str());
-    cleanup_files.erase(i);
+static void remove_cleanup_file(const char *file)
+{
+  pthread_mutex_lock(&cleanup_lock);
+  VOID_TEMP_FAILURE_RETRY(unlink(file));
+  for (std::vector <const char*>::iterator i = cleanup_files.begin();
+       i != cleanup_files.end(); ++i) {
+    if (strcmp(file, *i) == 0) {
+      free((void*)*i);
+      cleanup_files.erase(i);
+      break;
+    }
   }
+  pthread_mutex_unlock(&cleanup_lock);
 }
 
-void remove_all_cleanup_files() {
-  std::unique_lock l(cleanup_lock);
-  for (const auto& s : cleanup_files) {
-    retry_sys_call(::unlink, s.c_str());
+static void remove_all_cleanup_files()
+{
+  pthread_mutex_lock(&cleanup_lock);
+  for (std::vector <const char*>::iterator i = cleanup_files.begin();
+       i != cleanup_files.end(); ++i) {
+    VOID_TEMP_FAILURE_RETRY(unlink(*i));
+    free((void*)*i);
   }
   cleanup_files.clear();
+  pthread_mutex_unlock(&cleanup_lock);
 }
 
-static void add_cleanup_file(std::string file) {
-  std::unique_lock l(cleanup_lock);
-  cleanup_files.push_back(std::move(file));
+static void add_cleanup_file(const char *file)
+{
+  char *fname = strdup(file);
+  if (!fname)
+    return;
+  pthread_mutex_lock(&cleanup_lock);
+  cleanup_files.push_back(fname);
   if (!cleanup_atexit) {
     atexit(remove_all_cleanup_files);
     cleanup_atexit = true;
   }
+  pthread_mutex_unlock(&cleanup_lock);
 }
 
+
 AdminSocket::AdminSocket(CephContext *cct)
-  : m_cct(cct)
-{}
+  : m_cct(cct),
+    m_sock_fd(-1),
+    m_shutdown_rd_fd(-1),
+    m_shutdown_wr_fd(-1),
+    in_hook(false),
+    m_lock("AdminSocket::m_lock"),
+    m_version_hook(NULL),
+    m_help_hook(NULL),
+    m_getdescs_hook(NULL)
+{
+}
 
 AdminSocket::~AdminSocket()
 {
@@ -102,6 +115,9 @@ AdminSocket::~AdminSocket()
  * pipe, the thread terminates itself gracefully, allowing the
  * AdminSocketConfigObs class to join() it.
  */
+
+#define PFL_SUCCESS ((void*)(intptr_t)0)
+#define PFL_FAIL ((void*)(intptr_t)1)
 
 std::string AdminSocket::create_shutdown_pipe(int *pipe_rd, int *pipe_wr)
 {
@@ -125,7 +141,7 @@ std::string AdminSocket::destroy_shutdown_pipe()
   int ret = safe_write(m_shutdown_wr_fd, buf, sizeof(buf));
 
   // Close write end
-  retry_sys_call(::close, m_shutdown_wr_fd);
+  VOID_TEMP_FAILURE_RETRY(close(m_shutdown_wr_fd));
   m_shutdown_wr_fd = -1;
 
   if (ret != 0) {
@@ -135,11 +151,11 @@ std::string AdminSocket::destroy_shutdown_pipe()
     return oss.str();
   }
 
-  th.join();
+  join();
 
   // Close read end. Doing this before join() blocks the listenter and prevents
   // joining.
-  retry_sys_call(::close, m_shutdown_rd_fd);
+  VOID_TEMP_FAILURE_RETRY(close(m_shutdown_rd_fd));
   m_shutdown_rd_fd = -1;
 
   return "";
@@ -182,7 +198,7 @@ std::string AdminSocket::bind_and_listen(const std::string &sock_path, int *fd)
 	err = EEXIST;
       } else {
 	ldout(m_cct, 20) << "unlink stale file " << sock_path << dendl;
-	retry_sys_call(::unlink, sock_path.c_str());
+	VOID_TEMP_FAILURE_RETRY(unlink(sock_path.c_str()));
 	if (::bind(sock_fd, (struct sockaddr*)&address,
 		 sizeof(struct sockaddr_un)) == 0) {
 	  err = 0;
@@ -206,14 +222,14 @@ std::string AdminSocket::bind_and_listen(const std::string &sock_path, int *fd)
     oss << "AdminSocket::bind_and_listen: "
 	  << "failed to listen to socket: " << cpp_strerror(err);
     close(sock_fd);
-    retry_sys_call(::unlink, sock_path.c_str());
+    VOID_TEMP_FAILURE_RETRY(unlink(sock_path.c_str()));
     return oss.str();
   }
   *fd = sock_fd;
   return "";
 }
 
-void AdminSocket::entry() noexcept
+void* AdminSocket::entry()
 {
   ldout(m_cct, 5) << "entry start" << dendl;
   while (true) {
@@ -232,7 +248,7 @@ void AdminSocket::entry() noexcept
       }
       lderr(m_cct) << "AdminSocket: poll(2) error: '"
 		   << cpp_strerror(err) << dendl;
-      return;
+      return PFL_FAIL;
     }
 
     if (fds[0].revents & POLLIN) {
@@ -241,7 +257,7 @@ void AdminSocket::entry() noexcept
     }
     if (fds[1].revents & POLLIN) {
       // Parent wants us to shut down
-      return;
+      return PFL_SUCCESS;
     }
   }
   ldout(m_cct, 5) << "entry exit" << dendl;
@@ -296,9 +312,10 @@ bool AdminSocket::do_accept()
         lderr(m_cct) << "AdminSocket: error reading request code: "
 		     << cpp_strerror(ret) << dendl;
       }
-      retry_sys_call(::close, connection_fd);
+      VOID_TEMP_FAILURE_RETRY(close(connection_fd));
       return false;
     }
+    //ldout(m_cct, 0) << "AdminSocket read byte " << (int)cmd[pos] << " pos " << pos << dendl;
     if (cmd[0] == '\0') {
       // old protocol: __be32
       if (pos == 3 && cmd[0] == '\0') {
@@ -328,21 +345,21 @@ bool AdminSocket::do_accept()
     }
     if (++pos >= sizeof(cmd)) {
       lderr(m_cct) << "AdminSocket: error reading request too long" << dendl;
-      retry_sys_call(::close, connection_fd);
+      VOID_TEMP_FAILURE_RETRY(close(connection_fd));
       return false;
     }
   }
 
   bool rval = false;
 
-  cmdmap_t cmdmap;
+  map<string, cmd_vartype> cmdmap;
   string format;
   vector<string> cmdvec;
   stringstream errss;
   cmdvec.push_back(cmd);
   if (!cmdmap_from_json(cmdvec, &cmdmap, errss)) {
     ldout(m_cct, 0) << "AdminSocket: " << errss.str() << dendl;
-    retry_sys_call(::close, connection_fd);
+    VOID_TEMP_FAILURE_RETRY(close(connection_fd));
     return false;
   }
   cmd_getval(m_cct, cmdmap, "format", format);
@@ -351,14 +368,14 @@ bool AdminSocket::do_accept()
     format = "json-pretty";
   cmd_getval(m_cct, cmdmap, "prefix", c);
 
-  std::unique_lock l(lock);
-  decltype(hooks)::iterator p;
+  m_lock.Lock();
+  map<string,AdminSocketHook*>::iterator p;
   string match = c;
   while (match.size()) {
-    p = hooks.find(match);
-    if (p != hooks.cend())
+    p = m_hooks.find(match);
+    if (p != m_hooks.end())
       break;
-
+    
     // drop right-most word
     size_t pos = match.rfind(' ');
     if (pos == std::string::npos) {
@@ -370,7 +387,7 @@ bool AdminSocket::do_accept()
   }
 
   bufferlist out;
-  if (p == hooks.cend()) {
+  if (p == m_hooks.end()) {
     lderr(m_cct) << "AdminSocket: request '" << c << "' not defined" << dendl;
   } else {
     string args;
@@ -383,21 +400,20 @@ bool AdminSocket::do_accept()
     // and set in_hook to allow unregister to wait for us before
     // removing this hook.
     in_hook = true;
-    auto match_hook = p->second.hook;
-    l.unlock();
-    bool success = (validate(match, cmdmap, out) &&
-                    match_hook->call(match, cmdmap, format, out));
-    l.lock();
+    auto match_hook = p->second;
+    m_lock.Unlock();
+    bool success = match_hook->call(match, cmdmap, format, out);
+    m_lock.Lock();
     in_hook = false;
-    in_hook_cond.notify_all();
+    in_hook_cond.Signal();
 
     if (!success) {
       ldout(m_cct, 0) << "AdminSocket: request '" << match << "' args '" << args
-		      << "' to " << match_hook << " failed" << dendl;
+		      << "' to " << p->second << " failed" << dendl;
       out.append("failed");
     } else {
       ldout(m_cct, 5) << "AdminSocket: request '" << match << "' '" << args
-		       << "' to " << match_hook
+		       << "' to " << p->second
 		       << " returned " << out.length() << " bytes" << dendl;
     }
     uint32_t len = htonl(out.length());
@@ -410,78 +426,61 @@ bool AdminSocket::do_accept()
 	rval = true;
     }
   }
-  l.unlock();
+  m_lock.Unlock();
 
-  retry_sys_call(::close, connection_fd);
+  VOID_TEMP_FAILURE_RETRY(close(connection_fd));
   return rval;
 }
 
-bool AdminSocket::validate(const std::string& command,
-			   const cmdmap_t& cmdmap,
-			   bufferlist& out) const
-{
-  stringstream os;
-  if (validate_cmd(m_cct, hooks.at(command).desc, cmdmap, os)) {
-    return true;
-  } else {
-    out.append(os);
-    return false;
-  }
-}
-
-int AdminSocket::register_command(std::string_view command,
-				  std::string_view cmddesc,
-				  AdminSocketHook *hook,
-				  std::string_view help)
+int AdminSocket::register_command(std::string command, std::string cmddesc, AdminSocketHook *hook, std::string help)
 {
   int ret;
-  std::unique_lock l(lock);
-  auto i = hooks.find(command);
-  if (i != hooks.cend()) {
-    ldout(m_cct, 5) << "register_command " << command << " hook " << hook
-		    << " EEXIST" << dendl;
+  m_lock.Lock();
+  if (m_hooks.count(command)) {
+    ldout(m_cct, 5) << "register_command " << command << " hook " << hook << " EEXIST" << dendl;
     ret = -EEXIST;
   } else {
-    ldout(m_cct, 5) << "register_command " << command << " hook " << hook
-		    << dendl;
-    hooks.emplace_hint(i,
-		       std::piecewise_construct,
-		       std::forward_as_tuple(command),
-		       std::forward_as_tuple(hook, cmddesc, help));
+    ldout(m_cct, 5) << "register_command " << command << " hook " << hook << dendl;
+    m_hooks[command] = hook;
+    m_descs[command] = cmddesc;
+    m_help[command] = help;
     ret = 0;
-  }
+  }  
+  m_lock.Unlock();
   return ret;
 }
 
-int AdminSocket::unregister_command(std::string_view command)
+int AdminSocket::unregister_command(std::string command)
 {
   int ret;
-  std::unique_lock l(lock);
-  auto i = hooks.find(command);
-  if (i != hooks.cend()) {
+  m_lock.Lock();
+  if (m_hooks.count(command)) {
     ldout(m_cct, 5) << "unregister_command " << command << dendl;
+    m_hooks.erase(command);
+    m_descs.erase(command);
+    m_help.erase(command);
 
     // If we are currently processing a command, wait for it to
     // complete in case it referenced the hook that we are
     // unregistering.
-    in_hook_cond.wait(l, [this]() { return !in_hook; });
-
-    hooks.erase(i);
-
+    if (in_hook) {
+      in_hook_cond.Wait(m_lock);
+    }
 
     ret = 0;
   } else {
     ldout(m_cct, 5) << "unregister_command " << command << " ENOENT" << dendl;
     ret = -ENOENT;
-  }
+  }  
+  m_lock.Unlock();
   return ret;
 }
 
 class VersionHook : public AdminSocketHook {
 public:
-  bool call(std::string_view command, const cmdmap_t& cmdmap,
-	    std::string_view format, bufferlist& out) override {
-    if (command == "0"sv) {
+  bool call(std::string command, cmdmap_t &cmdmap, std::string format,
+		    bufferlist& out) override {
+    if (command == "0") {
       out.append(CEPH_ADMIN_SOCK_VERSION);
     } else {
       JSONFormatter jf;
@@ -495,7 +494,6 @@ public:
       }
       ostringstream ss;
       jf.close_section();
-      jf.enable_line_break();
       jf.flush(ss);
       out.append(ss.str());
     }
@@ -507,20 +505,20 @@ class HelpHook : public AdminSocketHook {
   AdminSocket *m_as;
 public:
   explicit HelpHook(AdminSocket *as) : m_as(as) {}
-  bool call(std::string_view command, const cmdmap_t& cmdmap,
-	    std::string_view format,
-	    bufferlist& out) override {
-    std::unique_ptr<Formatter> f(Formatter::create(format, "json-pretty"sv,
-						   "json-pretty"sv));
+  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) override {
+    Formatter *f = Formatter::create(format, "json-pretty", "json-pretty");
     f->open_object_section("help");
-    for (const auto& [command, info] : m_as->hooks) {
-      if (info.help.length())
-	f->dump_string(command.c_str(), info.help);
+    for (map<string,string>::iterator p = m_as->m_help.begin();
+	 p != m_as->m_help.end();
+	 ++p) {
+      if (p->second.length())
+	f->dump_string(p->first.c_str(), p->second);
     }
     f->close_section();
     ostringstream ss;
     f->flush(ss);
     out.append(ss.str());
+    delete f;
     return true;
   }
 };
@@ -529,21 +527,19 @@ class GetdescsHook : public AdminSocketHook {
   AdminSocket *m_as;
 public:
   explicit GetdescsHook(AdminSocket *as) : m_as(as) {}
-  bool call(std::string_view command, const cmdmap_t& cmdmap,
-	    std::string_view format, bufferlist& out) override {
+  bool call(string command, cmdmap_t &cmdmap, string format, bufferlist& out) override {
     int cmdnum = 0;
     JSONFormatter jf;
     jf.open_object_section("command_descriptions");
-    for (const auto& [command, info] : m_as->hooks) {
-      // GCC 8 actually has [[maybe_unused]] on a structured binding
-      // do what you'd expect. GCC 7 does not.
-      (void)command;
+    for (map<string,string>::iterator p = m_as->m_descs.begin();
+	 p != m_as->m_descs.end();
+	 ++p) {
       ostringstream secname;
       secname << "cmd" << setfill('0') << std::setw(3) << cmdnum;
       dump_cmd_and_help_to_json(&jf,
 				secname.str().c_str(),
-				info.desc,
-				info.help);
+				p->second.c_str(),
+				m_as->m_help[p->first]);
       cmdnum++;
     }
     jf.close_section(); // command_descriptions
@@ -555,7 +551,7 @@ public:
   }
 };
 
-bool AdminSocket::init(const std::string& path)
+bool AdminSocket::init(const std::string &path)
 {
   ldout(m_cct, 5) << "init " << path << dendl;
 
@@ -582,25 +578,25 @@ bool AdminSocket::init(const std::string& path)
   m_shutdown_wr_fd = pipe_wr;
   m_path = path;
 
-  version_hook = std::make_unique<VersionHook>();
-  register_command("0", "0", version_hook.get(), "");
-  register_command("version", "version", version_hook.get(), "get ceph version");
-  register_command("git_version", "git_version", version_hook.get(),
-		   "get git sha1");
-  help_hook = std::make_unique<HelpHook>(this);
-  register_command("help", "help", help_hook.get(),
-		   "list available commands");
-  getdescs_hook = std::make_unique<GetdescsHook>(this);
+  m_version_hook = new VersionHook;
+  register_command("0", "0", m_version_hook, "");
+  register_command("version", "version", m_version_hook, "get ceph version");
+  register_command("git_version", "git_version", m_version_hook, "get git sha1");
+  m_help_hook = new HelpHook(this);
+  register_command("help", "help", m_help_hook, "list available commands");
+  m_getdescs_hook = new GetdescsHook(this);
   register_command("get_command_descriptions", "get_command_descriptions",
-		   getdescs_hook.get(), "list available commands");
+		   m_getdescs_hook, "list available commands");
 
-  th = make_named_thread("admin_socket", &AdminSocket::entry, this);
+  create("admin_socket");
   add_cleanup_file(m_path.c_str());
   return true;
 }
 
 void AdminSocket::shutdown()
 {
+  std::string err;
+
   // Under normal operation this is unlikely to occur.  However for some unit
   // tests, some object members are not initialized and so cannot be deleted
   // without fault.
@@ -609,24 +605,24 @@ void AdminSocket::shutdown()
 
   ldout(m_cct, 5) << "shutdown" << dendl;
 
-  auto err = destroy_shutdown_pipe();
+  err = destroy_shutdown_pipe();
   if (!err.empty()) {
     lderr(m_cct) << "AdminSocket::shutdown: error: " << err << dendl;
   }
 
-  retry_sys_call(::close, m_sock_fd);
+  VOID_TEMP_FAILURE_RETRY(close(m_sock_fd));
 
   unregister_command("version");
   unregister_command("git_version");
   unregister_command("0");
-  version_hook.reset();
+  delete m_version_hook;
 
   unregister_command("help");
-  help_hook.reset();
+  delete m_help_hook;
 
   unregister_command("get_command_descriptions");
-  getdescs_hook.reset();
+  delete m_getdescs_hook;
 
-  remove_cleanup_file(m_path);
+  remove_cleanup_file(m_path.c_str());
   m_path.clear();
 }

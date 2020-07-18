@@ -7,14 +7,10 @@
 #include "librbd/ObjectMap.h"
 #include "librbd/Utils.h"
 #include "librbd/internal.h"
-#include "librbd/io/AioCompletion.h"
-#include "librbd/io/ImageDispatchSpec.h"
-#include "librbd/io/ImageRequestWQ.h"
 #include "include/rados/librados.hpp"
 #include "include/interval_set.h"
 #include "common/errno.h"
 #include "common/Throttle.h"
-#include "osdc/Striper.h"
 #include "librados/snap_set_diff.h"
 #include <boost/tuple/tuple.hpp>
 #include <list>
@@ -239,22 +235,12 @@ int DiffIterate<I>::diff_iterate(I *ictx,
       		 << " len = " << len << dendl;
 
   // ensure previous writes are visible to listsnaps
-  C_SaferCond flush_ctx;
   {
     RWLock::RLocker owner_locker(ictx->owner_lock);
-    auto aio_comp = io::AioCompletion::create(&flush_ctx, ictx,
-                                              io::AIO_TYPE_FLUSH);
-    auto req = io::ImageDispatchSpec<I>::create_flush_request(
-      *ictx, aio_comp, io::FLUSH_SOURCE_INTERNAL, {});
-    req->send();
-    delete req;
-  }
-  int r = flush_ctx.wait();
-  if (r < 0) {
-    return r;
+    ictx->flush();
   }
 
-  r = ictx->state->refresh_if_required();
+  int r = ictx->state->refresh_if_required();
   if (r < 0) {
     return r;
   }
@@ -475,40 +461,35 @@ int DiffIterate<I>::diff_object_map(uint64_t from_snap_id, uint64_t to_snap_id,
       return -EINVAL;
     }
     object_map.resize(num_objs);
-    object_diff_state->resize(object_map.size());
 
-    uint64_t overlap = std::min(object_map.size(), prev_object_map.size());
-    auto it = object_map.begin();
-    auto overlap_end_it = it + overlap;
-    auto pre_it = prev_object_map.begin();
-    auto diff_it = object_diff_state->begin();
-    uint64_t i = 0;
-    for (; it != overlap_end_it; ++it, ++pre_it, ++diff_it, ++i) {
+    uint64_t overlap = MIN(object_map.size(), prev_object_map.size());
+    for (uint64_t i = 0; i < overlap; ++i) {
       ldout(cct, 20) << __func__ << ": object state: " << i << " "
-                     << static_cast<uint32_t>(*pre_it)
-                     << "->" << static_cast<uint32_t>(*it) << dendl;
-      if (*it == OBJECT_NONEXISTENT) {
-        if (*pre_it != OBJECT_NONEXISTENT) {
-          *diff_it = OBJECT_DIFF_STATE_HOLE;
+                     << static_cast<uint32_t>(prev_object_map[i])
+                     << "->" << static_cast<uint32_t>(object_map[i]) << dendl;
+      if (object_map[i] == OBJECT_NONEXISTENT) {
+        if (prev_object_map[i] != OBJECT_NONEXISTENT) {
+          (*object_diff_state)[i] = OBJECT_DIFF_STATE_HOLE;
         }
-      } else if (*it == OBJECT_EXISTS ||
-                 (*pre_it != *it &&
-                  !(*pre_it == OBJECT_EXISTS &&
-                    *it == OBJECT_EXISTS_CLEAN))) {
-        *diff_it = OBJECT_DIFF_STATE_UPDATED;
+      } else if (object_map[i] == OBJECT_EXISTS ||
+                 (prev_object_map[i] != object_map[i] &&
+                  !(prev_object_map[i] == OBJECT_EXISTS &&
+                    object_map[i] == OBJECT_EXISTS_CLEAN))) {
+        (*object_diff_state)[i] = OBJECT_DIFF_STATE_UPDATED;
       }
     }
     ldout(cct, 20) << "diff_object_map: computed overlap diffs" << dendl;
-    auto end_it = object_map.end();
+
+    object_diff_state->resize(object_map.size());
     if (object_map.size() > prev_object_map.size() &&
         (diff_from_start || prev_object_map_valid)) {
-      for (; it != end_it; ++it,++diff_it, ++i) {
+      for (uint64_t i = overlap; i < object_diff_state->size(); ++i) {
         ldout(cct, 20) << __func__ << ": object state: " << i << " "
-                       << "->" << static_cast<uint32_t>(*it) << dendl;
-        if (*it == OBJECT_NONEXISTENT) {
-          *diff_it = OBJECT_DIFF_STATE_NONE;
+                       << "->" << static_cast<uint32_t>(object_map[i]) << dendl;
+        if (object_map[i] == OBJECT_NONEXISTENT) {
+          (*object_diff_state)[i] = OBJECT_DIFF_STATE_NONE;
         } else {
-          *diff_it = OBJECT_DIFF_STATE_UPDATED;
+          (*object_diff_state)[i] = OBJECT_DIFF_STATE_UPDATED;
         }
       }
     }

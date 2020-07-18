@@ -36,6 +36,7 @@ class ExternalAuthStrategy : public rgw::auth::Strategy,
                              public rgw::auth::RemoteApplier::Factory {
   typedef rgw::auth::IdentityApplier::aplptr_t aplptr_t;
   RGWRados* const store;
+  rgw::auth::ImplicitTenants& implicit_tenant_context;
 
   using keystone_config_t = rgw::keystone::CephCtxConfig;
   using keystone_cache_t = rgw::keystone::TokenCache;
@@ -47,11 +48,12 @@ class ExternalAuthStrategy : public rgw::auth::Strategy,
   aplptr_t create_apl_remote(CephContext* const cct,
                              const req_state* const s,
                              rgw::auth::RemoteApplier::acl_strategy_t&& acl_alg,
-                             const rgw::auth::RemoteApplier::AuthInfo &info
+                             const rgw::auth::RemoteApplier::AuthInfo info
                             ) const override {
     auto apl = rgw::auth::add_sysreq(cct, store, s,
       rgw::auth::RemoteApplier(cct, store, std::move(acl_alg), info,
-                               cct->_conf->rgw_keystone_implicit_tenants));
+                               implicit_tenant_context,
+                               rgw::auth::ImplicitTenants::IMPLICIT_TENANTS_S3));
     /* TODO(rzarzynski): replace with static_ptr. */
     return aplptr_t(new decltype(apl)(std::move(apl)));
   }
@@ -59,8 +61,10 @@ class ExternalAuthStrategy : public rgw::auth::Strategy,
 public:
   ExternalAuthStrategy(CephContext* const cct,
                        RGWRados* const store,
+                       rgw::auth::ImplicitTenants& implicit_tenant_context,
                        AWSEngine::VersionAbstractor* const ver_abstractor)
     : store(store),
+      implicit_tenant_context(implicit_tenant_context),
       ldap_engine(cct, store, *ver_abstractor,
                   static_cast<rgw::auth::RemoteApplier::Factory*>(this)) {
 
@@ -125,25 +129,25 @@ public:
       if (&eng == &auth_order.back() && eng_map.size() > 1) {
         ctrl_flag = Control::FALLBACK;
       }
-      if (const auto kv = eng_map.find(eng);
-          kv != eng_map.end()) {
+      const auto kv = eng_map.find(eng);
+      if (kv != eng_map.end()) {
         add_engine(ctrl_flag, kv->second);
       }
     }
   }
 
-  auto parse_auth_order(CephContext* const cct)
+  std::vector<std::string> parse_auth_order(CephContext* const cct)
   {
     std::vector <std::string> result;
 
-    const std::set <std::string_view> allowed_auth = { "external", "local" };
+    const std::set <boost::string_view> allowed_auth = { "external", "local" };
     std::vector <std::string> default_order = { "external", "local"};
     // supplied strings may contain a space, so let's bypass that
     boost::split(result, cct->_conf->rgw_s3_auth_order,
 		 boost::is_any_of(", "), boost::token_compress_on);
 
     if (std::any_of(result.begin(), result.end(),
-		    [allowed_auth](std::string_view s)
+		    [allowed_auth](boost::string_view s)
 		    { return allowed_auth.find(s) == allowed_auth.end();})){
       return default_order;
     }
@@ -151,15 +155,16 @@ public:
   }
 
   AWSAuthStrategy(CephContext* const cct,
+                  rgw::auth::ImplicitTenants& implicit_tenant_context,
                   RGWRados* const store)
     : store(store),
       ver_abstractor(cct),
       anonymous_engine(cct,
                        static_cast<rgw::auth::LocalApplier::Factory*>(this)),
-      external_engines(cct, store, &ver_abstractor),
+      external_engines(cct, store, implicit_tenant_context, &ver_abstractor),
       local_engine(cct, store, ver_abstractor,
                    static_cast<rgw::auth::LocalApplier::Factory*>(this)) {
-    /* The anonymous auth. */
+    /* The anynoymous auth. */
     if (AllowAnonAccessT) {
       add_engine(Control::SUFFICIENT, anonymous_engine);
     }
@@ -382,57 +387,14 @@ int parse_v4_credentials(const req_info& info,                     /* in */
 			 boost::string_view& signedheaders,        /* out */
 			 boost::string_view& signature,            /* out */
 			 boost::string_view& date,                 /* out */
-			 const bool using_qs);                     /* in */
-
-static inline bool char_needs_aws4_escaping(const char c, bool encode_slash)
-{
-  if ((c >= 'a' && c <= 'z') ||
-      (c >= 'A' && c <= 'Z') ||
-      (c >= '0' && c <= '9')) {
-    return false;
-  }
-
-  switch (c) {
-    case '-':
-    case '_':
-    case '.':
-    case '~':
-      return false;
-  }
-
-  if (c == '/' && !encode_slash)
-    return false;
-
-  return true;
-}
-
-static inline std::string aws4_uri_encode(const std::string& src, bool encode_slash)
-{
-  std::string result;
-
-  for (const std::string::value_type c : src) {
-    if (char_needs_aws4_escaping(c, encode_slash)) {
-      rgw_uri_escape_char(c, result);
-    } else {
-      result.push_back(c);
-    }
-  }
-
-  return result;
-}
-
-static inline std::string aws4_uri_recode(const boost::string_view& src, bool encode_slash)
-{
-  std::string decoded = url_decode(src);
-  return aws4_uri_encode(decoded, encode_slash);
-}
+                         bool& using_qs);                          /* out */
 
 static inline std::string get_v4_canonical_uri(const req_info& info) {
   /* The code should normalize according to RFC 3986 but S3 does NOT do path
    * normalization that SigV4 typically does. This code follows the same
    * approach that boto library. See auth.py:canonical_uri(...). */
 
-  std::string canonical_uri = aws4_uri_recode(info.request_uri_aws4, false);
+  std::string canonical_uri = info.request_uri_aws4;
 
   if (canonical_uri.empty()) {
     canonical_uri = "/";
@@ -523,6 +485,7 @@ extern AWSEngine::VersionAbstractor::server_signature_t
 get_v2_signature(CephContext*,
                  const std::string& secret_key,
                  const AWSEngine::VersionAbstractor::string_to_sign_t& string_to_sign);
+
 } /* namespace s3 */
 } /* namespace auth */
 } /* namespace rgw */

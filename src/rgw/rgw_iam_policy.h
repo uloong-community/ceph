@@ -203,7 +203,7 @@ struct ARN {
   Partition partition;
   Service service;
   std::string region;
-  // Once we refit tenant, we should probably use that instead of a
+  // Once we refity tenant, we should probably use that instead of a
   // string.
   std::string account;
   std::string resource;
@@ -249,6 +249,7 @@ struct MaskedIP {
 };
 
 std::ostream& operator <<(std::ostream& m, const MaskedIP& ip);
+string to_string(const MaskedIP& m);
 
 inline bool operator ==(const MaskedIP& l, const MaskedIP& r) {
   auto shift = std::max((l.v6 ? 128 : 32) - ((int) l.prefix),
@@ -365,13 +366,6 @@ struct Condition {
     }
   };
 
-  struct ci_starts_with {
-    bool operator()(const std::string& s1,
-		    const std::string& s2) const {
-      return boost::istarts_with(s1, s2);
-    }
-  };
-
   template<typename F>
   static bool orrible(F&& f, const std::string& c,
 		      const std::vector<std::string>& v) {
@@ -403,14 +397,11 @@ struct Condition {
     }
     return false;
   }
-
-  template <typename F>
-  bool has_key_p(const std::string& _key, F p) const {
-    return p(key, _key);
-  }
 };
 
 std::ostream& operator <<(std::ostream& m, const Condition& c);
+
+std::string to_string(const Condition& c);
 
 struct Statement {
   boost::optional<std::string> sid = boost::none;
@@ -436,6 +427,7 @@ struct Statement {
 };
 
 std::ostream& operator <<(ostream& m, const Statement& s);
+std::string to_string(const Statement& s);
 
 struct PolicyParseException : public std::exception {
   rapidjson::ParseResult pr;
@@ -460,27 +452,10 @@ struct Policy {
   Effect eval(const Environment& e,
 	      boost::optional<const rgw::auth::Identity&> ida,
 	      std::uint64_t action, const ARN& resource) const;
-
-  template <typename F>
-  bool has_conditional(const string& conditional, F p) const {
-    for (const auto&s: statements){
-      if (std::any_of(s.conditions.begin(), s.conditions.end(),
-		      [&](const Condition& c) { return c.has_key_p(conditional, p);}))
-	return true;
-    }
-    return false;
-  }
-
-  bool has_conditional(const string& c) const {
-    return has_conditional(c, Condition::ci_equal_to());
-  }
-
-  bool has_partial_conditional(const string& c) const {
-    return has_conditional(c, Condition::ci_starts_with());
-  }
 };
 
 std::ostream& operator <<(ostream& m, const Policy& p);
+std::string to_string(const Policy& p);
 }
 }
 

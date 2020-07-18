@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 
 rgw_flags="--debug-rgw=20 --debug-ms=1"
 

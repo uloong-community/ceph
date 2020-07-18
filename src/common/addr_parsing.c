@@ -31,13 +31,12 @@ int safe_cat(char **pstr, int *plen, int pos, const char *str2)
   while (*plen < pos + len2 + 1) {
     *plen += BUF_SIZE;
 
-    void *_realloc = realloc(*pstr, (size_t)*plen);
-
-    if (!_realloc) {
+    void *_realloc = NULL;
+    if ((_realloc = realloc(*pstr, (size_t)*plen)) == NULL) {
       printf("Out of memory\n");
       exit(1);
     } else {
-      *pstr = _realloc;
+      *pstr = (char *)_realloc;
     }
     //printf("safe_cat '%s' max %d pos %d '%s' len %d\n", *pstr, *plen, pos, str2, len2);
   }
@@ -50,20 +49,22 @@ int safe_cat(char **pstr, int *plen, int pos, const char *str2)
 
 char *resolve_addrs(const char *orig_str)
 {
-  int len = BUF_SIZE;
-  char *new_str = (char *)malloc(len);
-
-  if (!new_str) {
-    return NULL;
-  }
-
-  char *saveptr = NULL;
+  char *new_str;
+  char *tok, *saveptr = NULL;
+  int len, pos;
   char *buf = strdup(orig_str);
   const char *delim = ",; ";
 
-  char *tok = strtok_r(buf, delim, &saveptr);
+  len = BUF_SIZE;
+  new_str = (char *)malloc(len);
+  if (!new_str) {
+    free(buf);
+    return NULL;
+  }
 
-  int pos = 0;
+  pos = 0;
+
+  tok = strtok_r(buf, delim, &saveptr);
 
   while (tok) {
     struct addrinfo hint;

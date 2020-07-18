@@ -28,7 +28,7 @@ struct uuid_d {
 
   void generate_random() {
     std::random_device rng;
-    boost::uuids::basic_random_generator gen(rng);
+    boost::uuids::basic_random_generator<decltype(rng)> gen(rng);
     uuid = gen();
   }
   

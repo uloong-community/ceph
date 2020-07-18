@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # file: database_h
 #
 # Copyright (C) 2015 Ubuntu Kylin

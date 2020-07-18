@@ -30,6 +30,14 @@
  * flat_map and btree_map).
  */
 
+#ifndef MIN
+# define MIN(a,b)  ((a)<=(b) ? (a):(b))
+#endif
+#ifndef MAX
+# define MAX(a,b)  ((a)>=(b) ? (a):(b))
+#endif
+
+
 template<typename T, typename Map = std::map<T,T>>
 class interval_set {
  public:
@@ -67,9 +75,6 @@ class interval_set {
         // Return the interval length.
         T get_len() const {
                 return _iter->second;
-        }
-        T get_end() const {
-                return _iter->first + _iter->second;
         }
 
         // Set the interval length.
@@ -129,9 +134,6 @@ class interval_set {
         // Return the interval start.
         T get_start() const {
                 return _iter->first;
-        }
-        T get_end() const {
-                return _iter->first + _iter->second;
         }
 
         // Return the interval length.
@@ -245,14 +247,17 @@ class interval_set {
   void intersection_size_asym(const interval_set &s, const interval_set &l) {
     typename decltype(m)::const_iterator ps = s.m.begin(), pl;
     assert(ps != s.m.end());
-    T offset = ps->first;
+    T offset = ps->first, prev_offset;
     bool first = true;
     typename decltype(m)::iterator mi = m.begin();
 
     while (1) {
       if (first)
         first = false;
+      else
+        assert(offset > prev_offset);
       pl = l.find_inc(offset);
+      prev_offset = offset;
       if (pl == l.m.end())
         break;
       while (ps != s.m.end() && ps->first + ps->second <= pl->first)
@@ -608,8 +613,8 @@ class interval_set {
         continue;
       }
 
-      T start = std::max(pa->first, pb->first);
-      T en = std::min(pa->first+pa->second, pb->first+pb->second);
+      T start = MAX(pa->first, pb->first);
+      T en = MIN(pa->first+pa->second, pb->first+pb->second);
       assert(en > start);
       typename decltype(m)::value_type i{start, en - start};
       mi = m.insert(mi, i);
@@ -679,6 +684,48 @@ class interval_set {
       if (!big.contains(i->first, i->second)) return false;
     return true;
   }  
+
+ /*
+   * build a subset of @other for given rage [@start, @end)
+   * E.g.:
+   * subset_of([5~10,20~5], 0, 100) -> [5~10,20~5]
+   * subset_of([5~10,20~5], 5, 25)  -> [5~10,20~5]
+   * subset_of([5~10,20~5], 1, 10)  -> [5~5]
+   * subset_of([5~10,20~5], 8, 24)  -> [8~7, 20~4]
+   */
+  void subset_of(const interval_set &other, T start, T end) {
+    assert(end >= start);
+    clear();
+    if (end == start) {
+      return;
+    }
+    typename Map::const_iterator p = other.find_inc(start);
+    if (p == other.m.end())
+      return;
+    if (p->first < start) {
+      if (p->first + p->second >= end) {
+        insert(start, end - start);
+        return;
+      } else {
+        insert(start, p->first + p->second - start);
+        ++p;
+      }
+    }
+    while (p != other.m.end()) {
+      assert(p->first >= start);
+      if (p->first >= end) {
+        return;
+      }
+      if (p->first + p->second >= end) {
+        insert(p->first, end - p->first);
+        return;
+      } else {
+        // whole
+        insert(p->first, p->second);
+        ++p;
+      }
+    }
+  }
 
   /*
    * build a subset of @other, starting at or after @start, and including

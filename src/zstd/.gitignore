@@ -15,7 +15,6 @@
 
 # Executables
 zstd
-zstdmt
 *.exe
 *.out
 *.app
@@ -23,12 +22,6 @@ zstdmt
 # Test artefacts
 tmp*
 dictionary*
-
-# Build artefacts
-projects/
-bin/
-.buckd/
-buck-out/
 
 # Other files
 .directory
@@ -40,3 +33,6 @@ _zstdbench/
 .DS_Store
 googletest/
 *.d
+
+# Directories
+bin/

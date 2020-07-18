@@ -24,33 +24,14 @@ MEMPOOL_DEFINE_OBJECT_FACTORY(BlueFS::FileReaderBuffer,
 MEMPOOL_DEFINE_OBJECT_FACTORY(BlueFS::FileReader, bluefs_file_reader, bluefs);
 MEMPOOL_DEFINE_OBJECT_FACTORY(BlueFS::FileLock, bluefs_file_lock, bluefs);
 
-static void wal_discard_cb(void *priv, void* priv2) {
-  BlueFS *bluefs = static_cast<BlueFS*>(priv);
-  interval_set<uint64_t> *tmp = static_cast<interval_set<uint64_t>*>(priv2);
-  bluefs->handle_discard(BlueFS::BDEV_WAL, *tmp);
-}
-
-static void db_discard_cb(void *priv, void* priv2) {
-  BlueFS *bluefs = static_cast<BlueFS*>(priv);
-  interval_set<uint64_t> *tmp = static_cast<interval_set<uint64_t>*>(priv2);
-  bluefs->handle_discard(BlueFS::BDEV_DB, *tmp);
-}
-
-static void slow_discard_cb(void *priv, void* priv2) {
-  BlueFS *bluefs = static_cast<BlueFS*>(priv);
-  interval_set<uint64_t> *tmp = static_cast<interval_set<uint64_t>*>(priv2);
-  bluefs->handle_discard(BlueFS::BDEV_SLOW, *tmp);
-}
 
 BlueFS::BlueFS(CephContext* cct)
   : cct(cct),
     bdev(MAX_BDEV),
     ioc(MAX_BDEV),
-    block_all(MAX_BDEV)
+    block_all(MAX_BDEV),
+    block_total(MAX_BDEV, 0)
 {
-  discard_cb[BDEV_WAL] = wal_discard_cb;
-  discard_cb[BDEV_DB] = db_discard_cb;
-  discard_cb[BDEV_SLOW] = slow_discard_cb;
 }
 
 BlueFS::~BlueFS()
@@ -132,37 +113,33 @@ void BlueFS::_update_logger_stats()
   logger->set(l_bluefs_log_bytes, log_writer->file->fnode.size);
 
   if (alloc[BDEV_WAL]) {
-    logger->set(l_bluefs_wal_total_bytes, block_all[BDEV_WAL].size());
+    logger->set(l_bluefs_wal_total_bytes, block_total[BDEV_WAL]);
     logger->set(l_bluefs_wal_used_bytes,
-		block_all[BDEV_WAL].size() - alloc[BDEV_WAL]->get_free());
+		block_total[BDEV_WAL] - alloc[BDEV_WAL]->get_free());
   }
   if (alloc[BDEV_DB]) {
-    logger->set(l_bluefs_db_total_bytes, block_all[BDEV_DB].size());
+    logger->set(l_bluefs_db_total_bytes, block_total[BDEV_DB]);
     logger->set(l_bluefs_db_used_bytes,
-		block_all[BDEV_DB].size() - alloc[BDEV_DB]->get_free());
+		block_total[BDEV_DB] - alloc[BDEV_DB]->get_free());
   }
   if (alloc[BDEV_SLOW]) {
-    logger->set(l_bluefs_slow_total_bytes, block_all[BDEV_SLOW].size());
+    logger->set(l_bluefs_slow_total_bytes, block_total[BDEV_SLOW]);
     logger->set(l_bluefs_slow_used_bytes,
-		block_all[BDEV_SLOW].size() - alloc[BDEV_SLOW]->get_free());
+		block_total[BDEV_SLOW] - alloc[BDEV_SLOW]->get_free());
   }
 }
 
-int BlueFS::add_block_device(unsigned id, const string& path, bool trim)
+int BlueFS::add_block_device(unsigned id, const string& path)
 {
   dout(10) << __func__ << " bdev " << id << " path " << path << dendl;
-  ceph_assert(id < bdev.size());
-  ceph_assert(bdev[id] == NULL);
-  BlockDevice *b = BlockDevice::create(cct, path, NULL, NULL, discard_cb[id], static_cast<void*>(this));
+  assert(id < bdev.size());
+  assert(bdev[id] == NULL);
+  BlockDevice *b = BlockDevice::create(cct, path, NULL, NULL);
   int r = b->open(path);
   if (r < 0) {
     delete b;
     return r;
   }
-  if (trim) {
-    b->discard(0, b->get_size());
-  }
-
   dout(1) << __func__ << " bdev " << id << " path " << path
 	  << " size " << byte_u_t(b->get_size()) << dendl;
   bdev[id] = b;
@@ -172,8 +149,8 @@ int BlueFS::add_block_device(unsigned id, const string& path, bool trim)
 
 bool BlueFS::bdev_support_label(unsigned id)
 {
-  ceph_assert(id < bdev.size());
-  ceph_assert(bdev[id]);
+  assert(id < bdev.size());
+  assert(bdev[id]);
   return bdev[id]->supported_bdev_label();
 }
 
@@ -190,15 +167,16 @@ void BlueFS::add_block_extent(unsigned id, uint64_t offset, uint64_t length)
   dout(1) << __func__ << " bdev " << id
           << " 0x" << std::hex << offset << "~" << length << std::dec
 	  << dendl;
-  ceph_assert(id < bdev.size());
-  ceph_assert(bdev[id]);
-  ceph_assert(bdev[id]->get_size() >= offset + length);
+  assert(id < bdev.size());
+  assert(bdev[id]);
+  assert(bdev[id]->get_size() >= offset + length);
   block_all[id].insert(offset, length);
+  block_total[id] += length;
 
   if (id < alloc.size() && alloc[id]) {
     log_t.op_alloc_add(id, offset, length);
     int r = _flush_and_sync_log(l);
-    ceph_assert(r == 0);
+    assert(r == 0);
     alloc[id]->init_add_free(offset, length);
   }
 
@@ -213,12 +191,11 @@ int BlueFS::reclaim_blocks(unsigned id, uint64_t want,
   std::unique_lock<std::mutex> l(lock);
   dout(1) << __func__ << " bdev " << id
           << " want 0x" << std::hex << want << std::dec << dendl;
-  ceph_assert(id < alloc.size());
-  ceph_assert(alloc[id]);
+  assert(id < alloc.size());
+  assert(alloc[id]);
 
   int64_t got = alloc[id]->allocate(want, cct->_conf->bluefs_alloc_size, 0,
 				    extents);
-  assert(got != 0);
   if (got < 0) {
     derr << __func__ << " failed to allocate space to return to bluestore"
       << dendl;
@@ -228,24 +205,19 @@ int BlueFS::reclaim_blocks(unsigned id, uint64_t want,
 
   for (auto& p : *extents) {
     block_all[id].erase(p.offset, p.length);
+    block_total[id] -= p.length;
     log_t.op_alloc_rm(id, p.offset, p.length);
   }
 
   flush_bdev();
   int r = _flush_and_sync_log(l);
-  ceph_assert(r == 0);
+  assert(r == 0);
 
-  logger->inc(l_bluefs_reclaim_bytes, got);
+  if (logger)
+    logger->inc(l_bluefs_reclaim_bytes, got);
   dout(1) << __func__ << " bdev " << id << " want 0x" << std::hex << want
 	  << " got " << *extents << dendl;
   return 0;
-}
-
-void BlueFS::handle_discard(unsigned id, interval_set<uint64_t>& to_release)
-{
-  dout(10) << __func__ << " bdev " << id << dendl;
-  ceph_assert(alloc[id]);
-  alloc[id]->release(to_release);
 }
 
 uint64_t BlueFS::get_fs_usage()
@@ -261,14 +233,14 @@ uint64_t BlueFS::get_fs_usage()
 uint64_t BlueFS::get_total(unsigned id)
 {
   std::lock_guard<std::mutex> l(lock);
-  ceph_assert(id < block_all.size());
-  return block_all[id].size();
+  assert(id < block_all.size());
+  return block_total[id];
 }
 
 uint64_t BlueFS::get_free(unsigned id)
 {
   std::lock_guard<std::mutex> l(lock);
-  ceph_assert(id < alloc.size());
+  assert(id < alloc.size());
   return alloc[id]->get_free();
 }
 
@@ -300,9 +272,9 @@ void BlueFS::get_usage(vector<pair<uint64_t,uint64_t>> *usage)
       continue;
     }
     (*usage)[id].first = alloc[id]->get_free();
-    (*usage)[id].second = block_all[id].size();
+    (*usage)[id].second = block_total[id];
     uint64_t used =
-      (block_all[id].size() - (*usage)[id].first) * 100 / block_all[id].size();
+      (block_total[id] - (*usage)[id].first) * 100 / block_total[id];
     dout(10) << __func__ << " bdev " << id
 	     << " free " << (*usage)[id].first
 	     << " (" << byte_u_t((*usage)[id].first) << ")"
@@ -371,7 +343,7 @@ int BlueFS::mkfs(uuid_d osd_uuid)
     log_file->fnode.prefer_bdev,
     cct->_conf->bluefs_max_log_runway,
     &log_file->fnode);
-  ceph_assert(r == 0);
+  assert(r == 0);
   log_writer = _create_writer(log_file);
 
   // initial txn
@@ -399,6 +371,7 @@ int BlueFS::mkfs(uuid_d osd_uuid)
   _close_writer(log_writer);
   log_writer = NULL;
   block_all.clear();
+  block_total.clear();
   _stop_alloc();
   _shutdown_logger();
 
@@ -415,7 +388,7 @@ void BlueFS::_init_alloc()
     if (!bdev[id]) {
       continue;
     }
-    ceph_assert(bdev[id]->get_size());
+    assert(bdev[id]->get_size());
     alloc[id] = Allocator::create(cct, cct->_conf->bluefs_allocator,
 				  bdev[id]->get_size(),
 				  cct->_conf->bluefs_alloc_size);
@@ -429,11 +402,6 @@ void BlueFS::_init_alloc()
 void BlueFS::_stop_alloc()
 {
   dout(20) << __func__ << dendl;
-  for (auto p : bdev) {
-    if (p)
-      p->discard_drain();
-  }
-
   for (auto p : alloc) {
     if (p != nullptr)  {
       p->shutdown();
@@ -455,9 +423,11 @@ int BlueFS::mount()
 
   block_all.clear();
   block_all.resize(MAX_BDEV);
+  block_total.clear();
+  block_total.resize(MAX_BDEV, 0);
   _init_alloc();
 
-  r = _replay(false, false);
+  r = _replay(false);
   if (r < 0) {
     derr << __func__ << " failed to replay log: " << cpp_strerror(r) << dendl;
     _stop_alloc();
@@ -474,7 +444,7 @@ int BlueFS::mount()
 
   // set up the log for future writes
   log_writer = _create_writer(_get_file(1));
-  ceph_assert(log_writer->file->fnode.ino == 1);
+  assert(log_writer->file->fnode.ino == 1);
   log_writer->pos = log_writer->file->fnode.size;
   dout(10) << __func__ << " log write pos set to 0x"
            << std::hex << log_writer->pos << std::dec
@@ -505,21 +475,14 @@ void BlueFS::umount()
   _shutdown_logger();
 }
 
-void BlueFS::collect_metadata(map<string,string> *pm, unsigned skip_bdev_id)
+void BlueFS::collect_metadata(map<string,string> *pm)
 {
-  if (skip_bdev_id != BDEV_DB && bdev[BDEV_DB])
+  if (bdev[BDEV_DB])
     bdev[BDEV_DB]->collect_metadata("bluefs_db_", pm);
   if (bdev[BDEV_WAL])
     bdev[BDEV_WAL]->collect_metadata("bluefs_wal_", pm);
-}
-
-void BlueFS::get_devices(set<string> *ls)
-{
-  for (unsigned i = 0; i < MAX_BDEV; ++i) {
-    if (bdev[i]) {
-      bdev[i]->get_devices(ls);
-    }
-  }
+  if (bdev[BDEV_SLOW])
+    bdev[BDEV_SLOW]->collect_metadata("bluefs_slow_", pm);
 }
 
 int BlueFS::fsck()
@@ -534,13 +497,13 @@ int BlueFS::_write_super()
 {
   // build superblock
   bufferlist bl;
-  encode(super, bl);
+  ::encode(super, bl);
   uint32_t crc = bl.crc32c(-1);
-  encode(crc, bl);
+  ::encode(crc, bl);
   dout(10) << __func__ << " super block length(encoded): " << bl.length() << dendl;
   dout(10) << __func__ << " superblock " << super.version << dendl;
   dout(10) << __func__ << " log_fnode " << super.log_fnode << dendl;
-  ceph_assert(bl.length() <= get_super_length());
+  assert(bl.length() <= get_super_length());
   bl.append_zero(get_super_length() - bl.length());
 
   bdev[BDEV_DB]->write(get_super_offset(), bl, false);
@@ -566,13 +529,13 @@ int BlueFS::_open_super()
     return r;
 
   bufferlist::iterator p = bl.begin();
-  decode(super, p);
+  ::decode(super, p);
   {
     bufferlist t;
     t.substr_of(bl, 0, p.get_off());
     crc = t.crc32c(-1);
   }
-  decode(expected_crc, p);
+  ::decode(expected_crc, p);
   if (crc != expected_crc) {
     derr << __func__ << " bad crc on superblock, expected 0x"
          << std::hex << expected_crc << " != actual 0x" << crc << std::dec
@@ -584,7 +547,7 @@ int BlueFS::_open_super()
   return 0;
 }
 
-int BlueFS::_replay(bool noop, bool to_stdout)
+int BlueFS::_replay(bool noop)
 {
   dout(10) << __func__ << (noop ? " NO-OP" : "") << dendl;
   ino_last = 1;  // by the log
@@ -598,23 +561,20 @@ int BlueFS::_replay(bool noop, bool to_stdout)
   }
   log_file->fnode = super.log_fnode;
   dout(10) << __func__ << " log_fnode " << super.log_fnode << dendl;
-  if (unlikely(to_stdout)) {
-    std::cout << " log_fnode " << super.log_fnode << std::endl;
-  } 
 
   FileReader *log_reader = new FileReader(
     log_file, cct->_conf->bluefs_max_prefetch,
     false,  // !random
     true);  // ignore eof
   while (true) {
-    ceph_assert((log_reader->buf.pos & ~super.block_mask()) == 0);
+    assert((log_reader->buf.pos & ~super.block_mask()) == 0);
     uint64_t pos = log_reader->buf.pos;
     uint64_t read_pos = pos;
     bufferlist bl;
     {
       int r = _read(log_reader, &log_reader->buf, read_pos, super.block_size,
 		    &bl, NULL);
-      ceph_assert(r == (int)super.block_size);
+      assert(r == (int)super.block_size);
       read_pos += r;
     }
     uint64_t more = 0;
@@ -624,13 +584,13 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       bufferlist::iterator p = bl.begin();
       __u8 a, b;
       uint32_t len;
-      decode(a, p);
-      decode(b, p);
-      decode(len, p);
-      decode(uuid, p);
-      decode(seq, p);
+      ::decode(a, p);
+      ::decode(b, p);
+      ::decode(len, p);
+      ::decode(uuid, p);
+      ::decode(seq, p);
       if (len + 6 > bl.length()) {
-	more = round_up_to(len + 6 - bl.length(), super.block_size);
+	more = ROUND_UP_TO(len + 6 - bl.length(), super.block_size);
       }
     }
     if (uuid != super.uuid) {
@@ -656,14 +616,14 @@ int BlueFS::_replay(bool noop, bool to_stdout)
                  << ", which is past eof" << dendl;
 	break;
       }
-      ceph_assert(r == (int)more);
+      assert(r == (int)more);
       bl.claim_append(t);
       read_pos += r;
     }
     bluefs_transaction_t t;
     try {
       bufferlist::iterator p = bl.begin();
-      decode(t, p);
+      ::decode(t, p);
     }
     catch (buffer::error& e) {
       dout(10) << __func__ << " 0x" << std::hex << pos << std::dec
@@ -672,48 +632,32 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       delete log_reader;
       return -EIO;
     }
-    ceph_assert(seq == t.seq);
+    assert(seq == t.seq);
     dout(10) << __func__ << " 0x" << std::hex << pos << std::dec
              << ": " << t << dendl;
-    if (unlikely(to_stdout)) {
-      std::cout << " 0x" << std::hex << pos << std::dec
-                << ": " << t << std::endl;
-    }
 
     bufferlist::iterator p = t.op_bl.begin();
     while (!p.end()) {
       __u8 op;
-      decode(op, p);
+      ::decode(op, p);
       switch (op) {
 
       case bluefs_transaction_t::OP_INIT:
 	dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                  << ":  op_init" << dendl;
-        if (unlikely(to_stdout)) {
-          std::cout << " 0x" << std::hex << pos << std::dec
-                    << ":  op_init" << std::endl;
-        }
-
-	ceph_assert(t.seq == 1);
+	assert(t.seq == 1);
 	break;
 
       case bluefs_transaction_t::OP_JUMP:
         {
 	  uint64_t next_seq;
 	  uint64_t offset;
-	  decode(next_seq, p);
-	  decode(offset, p);
+	  ::decode(next_seq, p);
+	  ::decode(offset, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
 		   << ":  op_jump seq " << next_seq
 		   << " offset 0x" << std::hex << offset << std::dec << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_jump seq " << next_seq
-                      << " offset 0x" << std::hex << offset << std::dec
-                      << std::endl;
-          }
-
-	  ceph_assert(next_seq >= log_seq);
+	  assert(next_seq >= log_seq);
 	  log_seq = next_seq - 1; // we will increment it below
 	  uint64_t skip = offset - read_pos;
 	  if (skip) {
@@ -724,7 +668,7 @@ int BlueFS::_replay(bool noop, bool to_stdout)
 	      dout(10) << __func__ << " 0x" << std::hex << read_pos
 		       << ": stop: failed to skip to " << offset
 		       << std::dec << dendl;
-	      ceph_assert(0 == "problem with op_jump");
+	      assert(0 == "problem with op_jump");
 	    }
 	  }
 	}
@@ -733,15 +677,10 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       case bluefs_transaction_t::OP_JUMP_SEQ:
         {
 	  uint64_t next_seq;
-	  decode(next_seq, p);
+	  ::decode(next_seq, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_jump_seq " << next_seq << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_jump_seq " << next_seq << std::endl;
-          }
-
-	  ceph_assert(next_seq >= log_seq);
+	  assert(next_seq >= log_seq);
 	  log_seq = next_seq - 1; // we will increment it below
 	}
 	break;
@@ -750,22 +689,16 @@ int BlueFS::_replay(bool noop, bool to_stdout)
         {
 	  __u8 id;
 	  uint64_t offset, length;
-	  decode(id, p);
-	  decode(offset, p);
-	  decode(length, p);
+	  ::decode(id, p);
+	  ::decode(offset, p);
+	  ::decode(length, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_alloc_add " << " " << (int)id
                    << ":0x" << std::hex << offset << "~" << length << std::dec
                    << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_alloc_add " << " " << (int)id
-                      << ":0x" << std::hex << offset << "~" << length << std::dec
-                      << std::endl;
-          }
-
 	  if (!noop) {
 	    block_all[id].insert(offset, length);
+	    block_total[id] += length;
 	    alloc[id]->init_add_free(offset, length);
 	  }
 	}
@@ -775,22 +708,16 @@ int BlueFS::_replay(bool noop, bool to_stdout)
         {
 	  __u8 id;
 	  uint64_t offset, length;
-	  decode(id, p);
-	  decode(offset, p);
-	  decode(length, p);
+	  ::decode(id, p);
+	  ::decode(offset, p);
+	  ::decode(length, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_alloc_rm " << " " << (int)id
                    << ":0x" << std::hex << offset << "~" << length << std::dec
                    << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_alloc_rm " << " " << (int)id
-                      << ":0x" << std::hex << offset << "~" << length << std::dec
-                      << std::endl;
-          }
-
 	  if (!noop) {
 	    block_all[id].erase(offset, length);
+	    block_total[id] -= length;
 	    alloc[id]->init_rm_free(offset, length);
 	  }
 	}
@@ -800,27 +727,20 @@ int BlueFS::_replay(bool noop, bool to_stdout)
         {
 	  string dirname, filename;
 	  uint64_t ino;
-	  decode(dirname, p);
-	  decode(filename, p);
-	  decode(ino, p);
+	  ::decode(dirname, p);
+	  ::decode(filename, p);
+	  ::decode(ino, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_dir_link " << " " << dirname << "/" << filename
                    << " to " << ino
 		   << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_dir_link " << " " << dirname << "/" << filename
-                      << " to " << ino
-                      << std::endl;
-          }
-
 	  if (!noop) {
 	    FileRef file = _get_file(ino);
-	    ceph_assert(file->fnode.ino);
+	    assert(file->fnode.ino);
 	    map<string,DirRef>::iterator q = dir_map.find(dirname);
-	    ceph_assert(q != dir_map.end());
+	    assert(q != dir_map.end());
 	    map<string,FileRef>::iterator r = q->second->file_map.find(filename);
-	    ceph_assert(r == q->second->file_map.end());
+	    assert(r == q->second->file_map.end());
 	    q->second->file_map[filename] = file;
 	    ++file->refs;
 	  }
@@ -830,23 +750,17 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       case bluefs_transaction_t::OP_DIR_UNLINK:
         {
 	  string dirname, filename;
-	  decode(dirname, p);
-	  decode(filename, p);
+	  ::decode(dirname, p);
+	  ::decode(filename, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_dir_unlink " << " " << dirname << "/" << filename
                    << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_dir_unlink " << " " << dirname << "/" << filename
-                      << std::endl;
-          }
- 
 	  if (!noop) {
 	    map<string,DirRef>::iterator q = dir_map.find(dirname);
-	    ceph_assert(q != dir_map.end());
+	    assert(q != dir_map.end());
 	    map<string,FileRef>::iterator r = q->second->file_map.find(filename);
-	    ceph_assert(r != q->second->file_map.end());
-            ceph_assert(r->second->refs > 0); 
+	    assert(r != q->second->file_map.end());
+            assert(r->second->refs > 0); 
 	    --r->second->refs;
 	    q->second->file_map.erase(r);
 	  }
@@ -856,17 +770,12 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       case bluefs_transaction_t::OP_DIR_CREATE:
         {
 	  string dirname;
-	  decode(dirname, p);
+	  ::decode(dirname, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_dir_create " << dirname << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_dir_create " << dirname << std::endl;
-          }
-
 	  if (!noop) {
 	    map<string,DirRef>::iterator q = dir_map.find(dirname);
-	    ceph_assert(q == dir_map.end());
+	    assert(q == dir_map.end());
 	    dir_map[dirname] = new Dir;
 	  }
 	}
@@ -875,18 +784,13 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       case bluefs_transaction_t::OP_DIR_REMOVE:
         {
 	  string dirname;
-	  decode(dirname, p);
+	  ::decode(dirname, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_dir_remove " << dirname << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_dir_remove " << dirname << std::endl;
-          }
-
 	  if (!noop) {
 	    map<string,DirRef>::iterator q = dir_map.find(dirname);
-	    ceph_assert(q != dir_map.end());
-	    ceph_assert(q->second->file_map.empty());
+	    assert(q != dir_map.end());
+	    assert(q->second->file_map.empty());
 	    dir_map.erase(q);
 	  }
 	}
@@ -895,14 +799,9 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       case bluefs_transaction_t::OP_FILE_UPDATE:
         {
 	  bluefs_fnode_t fnode;
-	  decode(fnode, p);
+	  ::decode(fnode, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_file_update " << " " << fnode << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_file_update " << " " << fnode << std::endl;
-          }
-
 	  if (!noop) {
 	    FileRef f = _get_file(fnode.ino);
 	    f->fnode = fnode;
@@ -916,17 +815,12 @@ int BlueFS::_replay(bool noop, bool to_stdout)
       case bluefs_transaction_t::OP_FILE_REMOVE:
         {
 	  uint64_t ino;
-	  decode(ino, p);
+	  ::decode(ino, p);
 	  dout(20) << __func__ << " 0x" << std::hex << pos << std::dec
                    << ":  op_file_remove " << ino << dendl;
-          if (unlikely(to_stdout)) {
-            std::cout << " 0x" << std::hex << pos << std::dec
-                      << ":  op_file_remove " << ino << std::endl;
-          }
-
 	  if (!noop) {
 	    auto p = file_map.find(ino);
-	    ceph_assert(p != file_map.end());
+	    assert(p != file_map.end());
 	    file_map.erase(p);
 	  }
 	}
@@ -939,7 +833,7 @@ int BlueFS::_replay(bool noop, bool to_stdout)
         return -EIO;
       }
     }
-    ceph_assert(p.end());
+    assert(p.end());
 
     // we successfully replayed the transaction; bump the seq and log size
     ++log_seq;
@@ -948,11 +842,6 @@ int BlueFS::_replay(bool noop, bool to_stdout)
 
   dout(10) << __func__ << " log file size was 0x"
            << std::hex << log_file->fnode.size << std::dec << dendl;
-  if (unlikely(to_stdout)) {
-    std::cout << " log file size was 0x"
-              << std::hex << log_file->fnode.size << std::dec << std::endl;
-  }
-
   delete log_reader;
 
   if (!noop) {
@@ -968,27 +857,6 @@ int BlueFS::_replay(bool noop, bool to_stdout)
   }
 
   dout(10) << __func__ << " done" << dendl;
-  return 0;
-}
-
-int BlueFS::log_dump(
-  CephContext *cct,
-  const string& path,
-  const vector<string>& devs)
-{
-  int r = _open_super();
-  if (r < 0) {
-    derr << __func__ << " failed to open super: " << cpp_strerror(r) << dendl;
-    return r;
-  }
-
-  // only dump log file's content
-  r = _replay(true, true);
-  if (r < 0) {
-    derr << __func__ << " failed to replay log: " << cpp_strerror(r) << dendl;
-    return r;
-  }
-
   return 0;
 }
 
@@ -1011,11 +879,11 @@ void BlueFS::_drop_link(FileRef file)
 {
   dout(20) << __func__ << " had refs " << file->refs
 	   << " on " << file->fnode << dendl;
-  ceph_assert(file->refs > 0);
+  assert(file->refs > 0);
   --file->refs;
   if (file->refs == 0) {
     dout(20) << __func__ << " destroying " << file->fnode << dendl;
-    ceph_assert(file->num_reading.load() == 0);
+    assert(file->num_reading.load() == 0);
     log_t.op_file_remove(file->fnode.ino);
     for (auto& r : file->fnode.extents) {
       pending_release[r.bdev].insert(r.offset, r.length);
@@ -1024,8 +892,8 @@ void BlueFS::_drop_link(FileRef file)
     file->deleted = true;
 
     if (file->dirty_seq) {
-      ceph_assert(file->dirty_seq > log_seq_stable);
-      ceph_assert(dirty_files.count(file->dirty_seq));
+      assert(file->dirty_seq > log_seq_stable);
+      assert(dirty_files.count(file->dirty_seq));
       auto it = dirty_files[file->dirty_seq].iterator_to(*file);
       dirty_files[file->dirty_seq].erase(it);
       file->dirty_seq = 0;
@@ -1059,13 +927,13 @@ int BlueFS::_read_random(
   while (len > 0) {
     uint64_t x_off = 0;
     auto p = h->file->fnode.seek(off, &x_off);
-    uint64_t l = std::min(p->length - x_off, static_cast<uint64_t>(len));
+    uint64_t l = MIN(p->length - x_off, len);
     dout(20) << __func__ << " read buffered 0x"
              << std::hex << x_off << "~" << l << std::dec
              << " of " << *p << dendl;
     int r = bdev[p->bdev]->read_random(p->offset + x_off, l, out,
 				       cct->_conf->bluefs_buffered_io);
-    ceph_assert(r == 0);
+    assert(r == 0);
     off += l;
     len -= l;
     ret += l;
@@ -1111,11 +979,11 @@ int BlueFS::_read(
       buf->bl_off = off & super.block_mask();
       uint64_t x_off = 0;
       auto p = h->file->fnode.seek(buf->bl_off, &x_off);
-      uint64_t want = round_up_to(len + (off & ~super.block_mask()),
+      uint64_t want = ROUND_UP_TO(len + (off & ~super.block_mask()),
 				  super.block_size);
-      want = std::max(want, buf->max_prefetch);
-      uint64_t l = std::min(p->length - x_off, want);
-      uint64_t eof_offset = round_up_to(h->file->fnode.size, super.block_size);
+      want = MAX(want, buf->max_prefetch);
+      uint64_t l = MIN(p->length - x_off, want);
+      uint64_t eof_offset = ROUND_UP_TO(h->file->fnode.size, super.block_size);
       if (!h->ignore_eof &&
 	  buf->bl_off + l > eof_offset) {
 	l = eof_offset - buf->bl_off;
@@ -1125,13 +993,13 @@ int BlueFS::_read(
                << " of " << *p << dendl;
       int r = bdev[p->bdev]->read(p->offset + x_off, l, &buf->bl, ioc[p->bdev],
 				  cct->_conf->bluefs_buffered_io);
-      ceph_assert(r == 0);
+      assert(r == 0);
     }
     left = buf->get_buf_remaining(off);
     dout(20) << __func__ << " left 0x" << std::hex << left
              << " len 0x" << len << std::dec << dendl;
 
-    int r = std::min(len, left);
+    int r = MIN(len, left);
     if (outbl) {
       bufferlist t;
       t.substr_of(buf->bl, off - buf->bl_off, r);
@@ -1157,7 +1025,7 @@ int BlueFS::_read(
   }
 
   dout(20) << __func__ << " got " << ret << dendl;
-  ceph_assert(!outbl || (int)outbl->length() == ret);
+  assert(!outbl || (int)outbl->length() == ret);
   --h->file->num_reading;
   return ret;
 }
@@ -1169,12 +1037,12 @@ void BlueFS::_invalidate_cache(FileRef f, uint64_t offset, uint64_t length)
            << dendl;
   if (offset & ~super.block_mask()) {
     offset &= super.block_mask();
-    length = round_up_to(length, super.block_size);
+    length = ROUND_UP_TO(length, super.block_size);
   }
   uint64_t x_off = 0;
   auto p = f->fnode.seek(offset, &x_off);
   while (length > 0 && p != f->fnode.extents.end()) {
-    uint64_t x_len = std::min(p->length - x_off, length);
+    uint64_t x_len = MIN(p->length - x_off, length);
     bdev[p->bdev]->invalidate_cache(p->offset + x_off, x_len);
     dout(20) << __func__  << " 0x" << std::hex << x_off << "~" << x_len
              << std:: dec << " of " << *p << dendl;
@@ -1193,7 +1061,7 @@ uint64_t BlueFS::_estimate_log_size()
     size += p.num_intervals() * (1 + 1 + sizeof(uint64_t) * 2);
   size += dir_map.size() + (1 + avg_dir_size);
   size += file_map.size() * (1 + avg_dir_size + avg_file_size);
-  return round_up_to(size, super.block_size);
+  return ROUND_UP_TO(size, super.block_size);
 }
 
 void BlueFS::compact_log()
@@ -1244,7 +1112,7 @@ void BlueFS::_compact_log_dump_metadata(bluefs_transaction_t *t)
     if (p.first == 1)
       continue;
     dout(20) << __func__ << " op_file_update " << p.second->fnode << dendl;
-    ceph_assert(p.first > 1);
+    assert(p.first > 1);
     t->op_file_update(p.second->fnode);
   }
   for (auto& p : dir_map) {
@@ -1273,7 +1141,7 @@ void BlueFS::_compact_log_sync()
   t.op_jump_seq(log_seq);
 
   bufferlist bl;
-  encode(t, bl);
+  ::encode(t, bl);
   _pad_bl(bl);
 
   uint64_t need = bl.length() + cct->_conf->bluefs_max_log_runway;
@@ -1282,25 +1150,26 @@ void BlueFS::_compact_log_sync()
   mempool::bluefs::vector<bluefs_extent_t> old_extents;
   uint64_t old_allocated = 0;
   log_file->fnode.swap_extents(old_extents, old_allocated);
-  int r = _allocate(log_file->fnode.prefer_bdev, need, &log_file->fnode);
-  ceph_assert(r == 0);
+  while (log_file->fnode.get_allocated() < need) {
+    int r = _allocate(log_file->fnode.prefer_bdev,
+		      need - log_file->fnode.get_allocated(),
+		      &log_file->fnode);
+    assert(r == 0);
+  }
 
   _close_writer(log_writer);
 
   log_file->fnode.size = bl.length();
   log_writer = _create_writer(log_file);
   log_writer->append(bl);
-  r = _flush(log_writer, true);
-  ceph_assert(r == 0);
-#ifdef HAVE_LIBAIO
-  if (!cct->_conf->bluefs_sync_write) {
-    list<aio_t> completed_ios;
-    _claim_completed_aios(log_writer, &completed_ios);
-    wait_for_aio(log_writer);
-    completed_ios.clear();
-  }
-#endif
+  int r = _flush(log_writer, true);
+  assert(r == 0);
+  wait_for_aio(log_writer);
+
+  list<aio_t> completed_ios;
+  _claim_completed_aios(log_writer, &completed_ios);
   flush_bdev();
+  completed_ios.clear();
 
   dout(10) << __func__ << " writing super" << dendl;
   super.log_fnode = log_file->fnode;
@@ -1342,8 +1211,8 @@ void BlueFS::_compact_log_async(std::unique_lock<std::mutex>& l)
 {
   dout(10) << __func__ << dendl;
   File *log_file = log_writer->file.get();
-  ceph_assert(!new_log);
-  ceph_assert(!new_log_writer);
+  assert(!new_log);
+  assert(!new_log_writer);
 
   // create a new log [writer] so that we know compaction is in progress
   // (see _should_compact_log)
@@ -1360,11 +1229,15 @@ void BlueFS::_compact_log_async(std::unique_lock<std::mutex>& l)
 
   // 1. allocate new log space and jump to it.
   old_log_jump_to = log_file->fnode.get_allocated();
+  uint64_t need = old_log_jump_to + cct->_conf->bluefs_max_log_runway;
   dout(10) << __func__ << " old_log_jump_to 0x" << std::hex << old_log_jump_to
-           << " need 0x" << (old_log_jump_to + cct->_conf->bluefs_max_log_runway) << std::dec << dendl;
-  int r = _allocate(log_file->fnode.prefer_bdev,
-		    cct->_conf->bluefs_max_log_runway, &log_file->fnode);
-  ceph_assert(r == 0);
+           << " need 0x" << need << std::dec << dendl;
+  while (log_file->fnode.get_allocated() < need) {
+    int r = _allocate(log_file->fnode.prefer_bdev,
+		      cct->_conf->bluefs_max_log_runway,
+		      &log_file->fnode);
+    assert(r == 0);
+  }
   dout(10) << __func__ << " log extents " << log_file->fnode.extents << dendl;
 
   // update the log file change and log a jump to the offset where we want to
@@ -1383,39 +1256,49 @@ void BlueFS::_compact_log_async(std::unique_lock<std::mutex>& l)
   _compact_log_dump_metadata(&t);
 
   // conservative estimate for final encoded size
-  new_log_jump_to = round_up_to(t.op_bl.length() + super.block_size * 2,
+  new_log_jump_to = ROUND_UP_TO(t.op_bl.length() + super.block_size * 2,
                                 cct->_conf->bluefs_alloc_size);
   t.op_jump(log_seq, new_log_jump_to);
 
   bufferlist bl;
-  encode(t, bl);
+  ::encode(t, bl);
   _pad_bl(bl);
 
   dout(10) << __func__ << " new_log_jump_to 0x" << std::hex << new_log_jump_to
 	   << std::dec << dendl;
 
   // allocate
-  r = _allocate(BlueFS::BDEV_DB, new_log_jump_to,
+  int r = _allocate(BlueFS::BDEV_DB, new_log_jump_to,
                     &new_log->fnode);
-  ceph_assert(r == 0);
+  assert(r == 0);
   new_log_writer = _create_writer(new_log);
   new_log_writer->append(bl);
 
   // 3. flush
   r = _flush(new_log_writer, true);
-  ceph_assert(r == 0);
+  assert(r == 0);
+  lock.unlock();
 
   // 4. wait
-  _flush_bdev_safely(new_log_writer);
+  dout(10) << __func__ << " waiting for compacted log to sync" << dendl;
+  wait_for_aio(new_log_writer);
 
-  // 5. update our log fnode
+  list<aio_t> completed_ios;
+  _claim_completed_aios(new_log_writer, &completed_ios);
+  flush_bdev();
+  completed_ios.clear();
+
+  // 5. retake lock
+  lock.lock();
+
+  // 6. update our log fnode
   // discard first old_log_jump_to extents
   dout(10) << __func__ << " remove 0x" << std::hex << old_log_jump_to << std::dec
 	   << " of " << log_file->fnode.extents << dendl;
   uint64_t discarded = 0;
   mempool::bluefs::vector<bluefs_extent_t> old_extents;
   while (discarded < old_log_jump_to) {
-    ceph_assert(!log_file->fnode.extents.empty());
+    assert(!log_file->fnode.extents.empty());
     bluefs_extent_t& e = log_file->fnode.extents.front();
     bluefs_extent_t temp = e;
     if (discarded + e.length <= old_log_jump_to) {
@@ -1448,7 +1331,7 @@ void BlueFS::_compact_log_async(std::unique_lock<std::mutex>& l)
   log_writer->pos = log_writer->file->fnode.size =
     log_writer->pos - old_log_jump_to + new_log_jump_to;
 
-  // 6. write the super block to reflect the changes
+  // 7. write the super block to reflect the changes
   dout(10) << __func__ << " writing super" << dendl;
   super.log_fnode = log_file->fnode;
   ++super.version;
@@ -1458,7 +1341,7 @@ void BlueFS::_compact_log_async(std::unique_lock<std::mutex>& l)
   flush_bdev();
   lock.lock();
 
-  // 7. release old space
+  // 8. release old space
   dout(10) << __func__ << " release old log extents " << old_extents << dendl;
   for (auto& r : old_extents) {
     pending_release[r.bdev].insert(r.offset, r.length);
@@ -1467,7 +1350,7 @@ void BlueFS::_compact_log_async(std::unique_lock<std::mutex>& l)
   // delete the new log, remove from the dirty files list
   _close_writer(new_log_writer);
   if (new_log->dirty_seq) {
-    ceph_assert(dirty_files.count(new_log->dirty_seq));
+    assert(dirty_files.count(new_log->dirty_seq));
     auto it = dirty_files[new_log->dirty_seq].iterator_to(*new_log);
     dirty_files[new_log->dirty_seq].erase(it);
   }
@@ -1503,19 +1386,19 @@ int BlueFS::_flush_and_sync_log(std::unique_lock<std::mutex>& l,
   while (log_flushing) {
     dout(10) << __func__ << " want_seq " << want_seq
 	     << " log is currently flushing, waiting" << dendl;
-    ceph_assert(!jump_to);
+    assert(!jump_to);
     log_cond.wait(l);
   }
   if (want_seq && want_seq <= log_seq_stable) {
     dout(10) << __func__ << " want_seq " << want_seq << " <= log_seq_stable "
 	     << log_seq_stable << ", done" << dendl;
-    ceph_assert(!jump_to);
+    assert(!jump_to);
     return 0;
   }
   if (log_t.empty() && dirty_files.empty()) {
     dout(10) << __func__ << " want_seq " << want_seq
 	     << " " << log_t << " not dirty, dirty_files empty, no-op" << dendl;
-    ceph_assert(!jump_to);
+    assert(!jump_to);
     return 0;
   }
 
@@ -1523,7 +1406,7 @@ int BlueFS::_flush_and_sync_log(std::unique_lock<std::mutex>& l,
   to_release.swap(pending_release);
 
   uint64_t seq = log_t.seq = ++log_seq;
-  ceph_assert(want_seq == 0 || want_seq <= seq);
+  assert(want_seq == 0 || want_seq <= seq);
   log_t.uuid = super.uuid;
 
   // log dirty files
@@ -1537,7 +1420,7 @@ int BlueFS::_flush_and_sync_log(std::unique_lock<std::mutex>& l,
   }
 
   dout(10) << __func__ << " " << log_t << dendl;
-  ceph_assert(!log_t.empty());
+  assert(!log_t.empty());
 
   // allocate some more space (before we run out)?
   int64_t runway = log_writer->file->fnode.get_allocated() -
@@ -1552,12 +1435,12 @@ int BlueFS::_flush_and_sync_log(std::unique_lock<std::mutex>& l,
     int r = _allocate(log_writer->file->fnode.prefer_bdev,
 		      cct->_conf->bluefs_max_log_runway,
 		      &log_writer->file->fnode);
-    ceph_assert(r == 0);
+    assert(r == 0);
     log_t.op_file_update(log_writer->file->fnode);
   }
 
   bufferlist bl;
-  encode(log_t, bl);
+  ::encode(log_t, bl);
 
   // pad to block boundary
   _pad_bl(bl);
@@ -1570,7 +1453,7 @@ int BlueFS::_flush_and_sync_log(std::unique_lock<std::mutex>& l,
   log_flushing = true;
 
   int r = _flush(log_writer, true);
-  ceph_assert(r == 0);
+  assert(r == 0);
 
   if (jump_to) {
     dout(10) << __func__ << " jumping log offset from 0x" << std::hex
@@ -1599,14 +1482,14 @@ int BlueFS::_flush_and_sync_log(std::unique_lock<std::mutex>& l,
       auto l = p->second.begin();
       while (l != p->second.end()) {
         File *file = &*l;
-        ceph_assert(file->dirty_seq > 0);
-        ceph_assert(file->dirty_seq <= log_seq_stable);
+        assert(file->dirty_seq > 0);
+        assert(file->dirty_seq <= log_seq_stable);
         dout(20) << __func__ << " cleaned file " << file->fnode << dendl;
         file->dirty_seq = 0;
         p->second.erase(l++);
       }
 
-      ceph_assert(p->second.empty());
+      assert(p->second.empty());
       dirty_files.erase(p++);
     }
   } else {
@@ -1618,16 +1501,6 @@ int BlueFS::_flush_and_sync_log(std::unique_lock<std::mutex>& l,
   for (unsigned i = 0; i < to_release.size(); ++i) {
     if (!to_release[i].empty()) {
       /* OK, now we have the guarantee alloc[i] won't be null. */
-      int r = 0;
-      if (cct->_conf->bdev_enable_discard && cct->_conf->bdev_async_discard) {
-	r = bdev[i]->queue_discard(to_release[i]);
-	if (r == 0)
-	  continue;
-      } else if (cct->_conf->bdev_enable_discard) {
-	for (auto p = to_release[i].begin(); p != to_release[i].end(); ++p) {
-	  bdev[i]->discard(p.get_start(), p.get_len());
-	}
-      }
       alloc[i]->release(to_release[i]);
     }
   }
@@ -1642,8 +1515,8 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
   dout(10) << __func__ << " " << h << " pos 0x" << std::hex << h->pos
 	   << " 0x" << offset << "~" << length << std::dec
 	   << " to " << h->file->fnode << dendl;
-  ceph_assert(!h->file->deleted);
-  ceph_assert(h->file->num_readers.load() == 0);
+  assert(!h->file->deleted);
+  assert(h->file->num_readers.load() == 0);
 
   h->buffer_appender.flush();
 
@@ -1662,7 +1535,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
              << std::hex << offset << "~" << length << std::dec
              << dendl;
   }
-  ceph_assert(offset <= h->file->fnode.size);
+  assert(offset <= h->file->fnode.size);
 
   uint64_t allocated = h->file->fnode.get_allocated();
 
@@ -1672,7 +1545,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
   if (allocated < offset + length) {
     // we should never run out of log space here; see the min runway check
     // in _flush_and_sync_log.
-    ceph_assert(h->file->fnode.ino != 1);
+    assert(h->file->fnode.ino != 1);
     int r = _allocate(h->file->fnode.prefer_bdev,
 		      offset + length - allocated,
 		      &h->file->fnode);
@@ -1680,7 +1553,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
       derr << __func__ << " allocated: 0x" << std::hex << allocated
            << " offset: 0x" << offset << " length: 0x" << length << std::dec
            << dendl;
-      ceph_assert(0 == "bluefs enospc");
+      assert(0 == "bluefs enospc");
       return r;
     }
     if (cct->_conf->bluefs_preextend_wal_files &&
@@ -1707,7 +1580,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
   }
   if (must_dirty) {
     h->file->fnode.mtime = ceph_clock_now();
-    ceph_assert(h->file->fnode.ino >= 1);
+    assert(h->file->fnode.ino >= 1);
     if (h->file->dirty_seq == 0) {
       h->file->dirty_seq = log_seq + 1;
       dirty_files[h->file->dirty_seq].push_back(*h->file);
@@ -1716,7 +1589,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
     } else {
       if (h->file->dirty_seq != log_seq + 1) {
         // need re-dirty, erase from list first
-        ceph_assert(dirty_files.count(h->file->dirty_seq));
+        assert(dirty_files.count(h->file->dirty_seq));
         auto it = dirty_files[h->file->dirty_seq].iterator_to(*h->file);
         dirty_files[h->file->dirty_seq].erase(it);
         h->file->dirty_seq = log_seq + 1;
@@ -1733,7 +1606,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
 
   uint64_t x_off = 0;
   auto p = h->file->fnode.seek(offset, &x_off);
-  ceph_assert(p != h->file->fnode.extents.end());
+  assert(p != h->file->fnode.extents.end());
   dout(20) << __func__ << " in " << *p << " x_off 0x"
            << std::hex << x_off << std::dec << dendl;
 
@@ -1742,7 +1615,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
   if (partial) {
     dout(20) << __func__ << " using partial tail 0x"
              << std::hex << partial << std::dec << dendl;
-    ceph_assert(h->tail_block.length() == partial);
+    assert(h->tail_block.length() == partial);
     bl.claim_append_piecewise(h->tail_block);
     x_off -= partial;
     offset -= partial;
@@ -1765,7 +1638,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
     dout(20) << " leaving 0x" << std::hex << h->buffer.length() << std::dec
              << " unflushed" << dendl;
   }
-  ceph_assert(bl.length() == length);
+  assert(bl.length() == length);
 
   switch (h->writer_type) {
   case WRITER_WAL:
@@ -1785,7 +1658,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
 
   uint64_t bloff = 0;
   while (length > 0) {
-    uint64_t x_len = std::min(p->length - x_off, length);
+    uint64_t x_len = MIN(p->length - x_off, length);
     bufferlist t;
     t.substr_of(bl, bloff, x_len);
     unsigned tail = x_len & ~super.block_mask();
@@ -1802,7 +1675,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
 	const bufferptr &last = t.back();
 	if (last.unused_tail_length() < zlen) {
 	  derr << " wtf, last is " << last << " from " << t << dendl;
-	  ceph_assert(last.unused_tail_length() >= zlen);
+	  assert(last.unused_tail_length() >= zlen);
 	}
 	bufferptr z = last;
 	z.set_offset(last.offset() + last.length());
@@ -1825,7 +1698,7 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
   }
   for (unsigned i = 0; i < MAX_BDEV; ++i) {
     if (bdev[i]) {
-      ceph_assert(h->iocv[i]);
+      assert(h->iocv[i]);
       if (h->iocv[i]->has_pending_aios()) {
         bdev[i]->aio_submit(h->iocv[i]);
       }
@@ -1836,7 +1709,6 @@ int BlueFS::_flush_range(FileWriter *h, uint64_t offset, uint64_t length)
   return 0;
 }
 
-#ifdef HAVE_LIBAIO
 // we need to retire old completed aios so they don't stick around in
 // memory indefinitely (along with their bufferlist refs).
 void BlueFS::_claim_completed_aios(FileWriter *h, list<aio_t> *ls)
@@ -1860,9 +1732,10 @@ void BlueFS::wait_for_aio(FileWriter *h)
       p->aio_wait();
     }
   }
-  dout(10) << __func__ << " " << h << " done in " << (ceph_clock_now() - start) << dendl;
+  utime_t end = ceph_clock_now();
+  utime_t dur = end - start;
+  dout(10) << __func__ << " " << h << " done in " << dur << dendl;
 }
-#endif
 
 int BlueFS::_flush(FileWriter *h, bool force)
 {
@@ -1884,7 +1757,7 @@ int BlueFS::_flush(FileWriter *h, bool force)
   dout(10) << __func__ << " " << h << " 0x"
            << std::hex << offset << "~" << length << std::dec
 	   << " to " << h->file->fnode << dendl;
-  ceph_assert(h->pos <= h->file->fnode.size);
+  assert(h->pos <= h->file->fnode.size);
   return _flush_range(h, offset, length);
 }
 
@@ -1898,7 +1771,7 @@ int BlueFS::_truncate(FileWriter *h, uint64_t offset)
   }
 
   // we never truncate internal log files
-  ceph_assert(h->file->fnode.ino > 1);
+  assert(h->file->fnode.ino > 1);
 
   h->buffer_appender.flush();
 
@@ -1910,7 +1783,7 @@ int BlueFS::_truncate(FileWriter *h, uint64_t offset)
 	     << " unflushed bytes" << dendl;
     t.substr_of(h->buffer, 0, offset - h->pos);
     h->buffer.swap(t);
-    ceph_assert(0 == "actually this shouldn't happen");
+    assert(0 == "actually this shouldn't happen");
   }
   if (h->buffer.length()) {
     int r = _flush(h, true);
@@ -1921,9 +1794,9 @@ int BlueFS::_truncate(FileWriter *h, uint64_t offset)
     return 0;  // no-op!
   }
   if (offset > h->file->fnode.size) {
-    ceph_assert(0 == "truncate up not supported");
+    assert(0 == "truncate up not supported");
   }
-  ceph_assert(h->file->fnode.size >= offset);
+  assert(h->file->fnode.size >= offset);
   h->file->fnode.size = offset;
   log_t.op_file_update(h->file->fnode);
   return 0;
@@ -1944,7 +1817,7 @@ int BlueFS::_fsync(FileWriter *h, std::unique_lock<std::mutex>& l)
     dout(20) << __func__ << " file metadata was dirty (" << old_dirty_seq
 	     << ") on " << h->file->fnode << ", flushing log" << dendl;
     _flush_and_sync_log(l, old_dirty_seq);
-    ceph_assert(h->file->dirty_seq == 0 ||  // cleaned
+    assert(h->file->dirty_seq == 0 ||  // cleaned
 	   h->file->dirty_seq > s);    // or redirtied by someone else
   }
   return 0;
@@ -1952,7 +1825,6 @@ int BlueFS::_fsync(FileWriter *h, std::unique_lock<std::mutex>& l)
 
 void BlueFS::_flush_bdev_safely(FileWriter *h)
 {
-#ifdef HAVE_LIBAIO
   if (!cct->_conf->bluefs_sync_write) {
     list<aio_t> completed_ios;
     _claim_completed_aios(h, &completed_ios);
@@ -1961,9 +1833,7 @@ void BlueFS::_flush_bdev_safely(FileWriter *h)
     completed_ios.clear();
     flush_bdev();
     lock.lock();
-  } else
-#endif
-  {
+  } else {
     lock.unlock();
     flush_bdev();
     lock.lock();
@@ -1985,10 +1855,10 @@ int BlueFS::_allocate(uint8_t id, uint64_t len,
 {
   dout(10) << __func__ << " len 0x" << std::hex << len << std::dec
            << " from " << (int)id << dendl;
-  ceph_assert(id < alloc.size());
+  assert(id < alloc.size());
   uint64_t min_alloc_size = cct->_conf->bluefs_alloc_size;
 
-  uint64_t left = round_up_to(len, min_alloc_size);
+  uint64_t left = ROUND_UP_TO(len, min_alloc_size);
   int64_t alloc_len = 0;
   PExtentVector extents;
   
@@ -1996,7 +1866,7 @@ int BlueFS::_allocate(uint8_t id, uint64_t len,
     uint64_t hint = 0;
     if (!node->extents.empty() && node->extents.back().bdev == id) {
       hint = node->extents.back().end();
-    }   
+    }
     extents.reserve(4);  // 4 should be (more than) enough for most allocations
     alloc_len = alloc[id]->allocate(left, min_alloc_size, hint, &extents);
   }
@@ -2022,7 +1892,7 @@ int BlueFS::_allocate(uint8_t id, uint64_t len,
       derr << __func__ << " failed to allocate 0x" << std::hex << left
 	   << " on bdev " << (int)id << ", dne" << std::dec << dendl;
     if (alloc[id]) 
-      alloc[id]->dump();    
+      alloc[id]->dump(); 
     return -ENOSPC;
   }
 
@@ -2041,7 +1911,7 @@ int BlueFS::_preallocate(FileRef f, uint64_t off, uint64_t len)
     dout(10) << __func__ << "  deleted, no-op" << dendl;
     return 0;
   }
-  ceph_assert(f->fnode.ino > 1);
+  assert(f->fnode.ino > 1);
   uint64_t allocated = f->fnode.get_allocated();
   if (off + len > allocated) {
     uint64_t want = off + len - allocated;
@@ -2058,13 +1928,13 @@ void BlueFS::sync_metadata()
   std::unique_lock<std::mutex> l(lock);
   if (log_t.empty()) {
     dout(10) << __func__ << " - no pending log events" << dendl;
-  } else {
-    dout(10) << __func__ << dendl;
-    utime_t start = ceph_clock_now();
-    flush_bdev(); // FIXME?
-    _flush_and_sync_log(l);
-    dout(10) << __func__ << " done in " << (ceph_clock_now() - start) << dendl;
+    return;
   }
+  dout(10) << __func__ << dendl;
+  utime_t start = ceph_clock_now();
+  flush_bdev(); // FIXME?
+  _flush_and_sync_log(l);
+  dout(10) << __func__ << " done in " << (ceph_clock_now() - start) << dendl;
 
   if (_should_compact_log()) {
     if (cct->_conf->bluefs_compact_log_sync) {
@@ -2073,6 +1943,10 @@ void BlueFS::sync_metadata()
       _compact_log_async(l);
     }
   }
+
+  utime_t end = ceph_clock_now();
+  utime_t dur = end - start;
+  dout(10) << __func__ << " done in " << dur << dendl;
 }
 
 int BlueFS::open_for_write(
@@ -2129,7 +2003,7 @@ int BlueFS::open_for_write(
       file->fnode.clear_extents();
     }
   }
-  ceph_assert(file->fnode.ino > 1);
+  assert(file->fnode.ino > 1);
 
   file->fnode.mtime = ceph_clock_now();
   file->fnode.prefer_bdev = BlueFS::BDEV_DB;
@@ -2187,7 +2061,7 @@ void BlueFS::_close_writer(FileWriter *h)
   dout(10) << __func__ << " " << h << " type " << h->writer_type << dendl;
   for (unsigned i=0; i<MAX_BDEV; ++i) {
     if (bdev[i]) {
-      ceph_assert(h->iocv[i]);
+      assert(h->iocv[i]);
       h->iocv[i]->aio_wait();
       bdev[i]->queue_reap_ioc(h->iocv[i]);
     }
@@ -2259,7 +2133,7 @@ int BlueFS::rename(
     dout(20) << __func__ << " dir " << new_dirname << " (" << old_dir
 	     << ") file " << new_filename
 	     << " already exists, unlinking" << dendl;
-    ceph_assert(q->second != file);
+    assert(q->second != file);
     log_t.op_dir_unlink(new_dirname, new_filename);
     _drop_link(q->second);
   }
@@ -2374,7 +2248,7 @@ int BlueFS::lock_file(const string& dirname, const string& filename,
     file = q->second.get();
     if (file->locked) {
       dout(10) << __func__ << " already locked" << dendl;
-      return -ENOLCK;
+      return -EBUSY;
     }
   }
   file->locked = true;
@@ -2388,7 +2262,7 @@ int BlueFS::unlock_file(FileLock *fl)
 {
   std::lock_guard<std::mutex> l(lock);
   dout(10) << __func__ << " " << fl << " on " << fl->file->fnode << dendl;
-  ceph_assert(fl->file->locked);
+  assert(fl->file->locked);
   fl->file->locked = false;
   delete fl;
   return 0;

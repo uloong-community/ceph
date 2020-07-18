@@ -31,12 +31,9 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
-
 #include "nvme_internal.h"
-
 #include "spdk/env.h"
-#include "spdk/string.h"
+#include <signal.h>
 
 static int nvme_ctrlr_construct_and_submit_aer(struct spdk_nvme_ctrlr *ctrlr,
 		struct nvme_async_event_request *aer);
@@ -77,64 +74,15 @@ nvme_ctrlr_set_cc(struct spdk_nvme_ctrlr *ctrlr, const union spdk_nvme_cc_regist
 }
 
 void
-spdk_nvme_ctrlr_get_default_ctrlr_opts(struct spdk_nvme_ctrlr_opts *opts, size_t opts_size)
+spdk_nvme_ctrlr_opts_set_defaults(struct spdk_nvme_ctrlr_opts *opts)
 {
-	char host_id_str[SPDK_UUID_STRING_LEN];
-
-	assert(opts);
-
-	memset(opts, 0, opts_size);
-
-#define FIELD_OK(field) \
-	offsetof(struct spdk_nvme_ctrlr_opts, field) + sizeof(opts->field) <= opts_size
-
-	if (FIELD_OK(num_io_queues)) {
-		opts->num_io_queues = DEFAULT_MAX_IO_QUEUES;
-	}
-
-	if (FIELD_OK(use_cmb_sqs)) {
-		opts->use_cmb_sqs = true;
-	}
-
-	if (FIELD_OK(arb_mechanism)) {
-		opts->arb_mechanism = SPDK_NVME_CC_AMS_RR;
-	}
-
-	if (FIELD_OK(keep_alive_timeout_ms)) {
-		opts->keep_alive_timeout_ms = 10 * 1000;
-	}
-
-	if (FIELD_OK(io_queue_size)) {
-		opts->io_queue_size = DEFAULT_IO_QUEUE_SIZE;
-	}
-
-	if (FIELD_OK(io_queue_requests)) {
-		opts->io_queue_requests = DEFAULT_IO_QUEUE_REQUESTS;
-	}
-
-	if (FIELD_OK(host_id)) {
-		memset(opts->host_id, 0, sizeof(opts->host_id));
-	}
-
-	if (FIELD_OK(extended_host_id)) {
-		memcpy(opts->extended_host_id, &g_spdk_nvme_driver->default_extended_host_id,
-		       sizeof(opts->extended_host_id));
-	}
-
-	if (FIELD_OK(hostnqn)) {
-		spdk_uuid_fmt_lower(host_id_str, sizeof(host_id_str),
-				    &g_spdk_nvme_driver->default_extended_host_id);
-		snprintf(opts->hostnqn, sizeof(opts->hostnqn), "2014-08.org.nvmexpress:uuid:%s", host_id_str);
-	}
-
-	if (FIELD_OK(src_addr)) {
-		memset(opts->src_addr, 0, sizeof(opts->src_addr));
-	}
-
-	if (FIELD_OK(src_svcid)) {
-		memset(opts->src_svcid, 0, sizeof(opts->src_svcid));
-	}
-#undef FIELD_OK
+	opts->num_io_queues = DEFAULT_MAX_IO_QUEUES;
+	opts->use_cmb_sqs = false;
+	opts->arb_mechanism = SPDK_NVME_CC_AMS_RR;
+	opts->keep_alive_timeout_ms = 10 * 1000;
+	opts->io_queue_size = DEFAULT_IO_QUEUE_SIZE;
+	strncpy(opts->hostnqn, DEFAULT_HOSTNQN, sizeof(opts->hostnqn));
+	opts->io_queue_requests = DEFAULT_IO_QUEUE_REQUESTS;
 }
 
 /**
@@ -152,7 +100,6 @@ nvme_ctrlr_proc_add_io_qpair(struct spdk_nvme_qpair *qpair)
 		if (active_proc->pid == pid) {
 			TAILQ_INSERT_TAIL(&active_proc->allocated_io_qpairs, qpair,
 					  per_process_tailq);
-			qpair->active_proc = active_proc;
 			break;
 		}
 	}
@@ -193,60 +140,13 @@ nvme_ctrlr_proc_remove_io_qpair(struct spdk_nvme_qpair *qpair)
 	}
 }
 
-void
-spdk_nvme_ctrlr_get_default_io_qpair_opts(struct spdk_nvme_ctrlr *ctrlr,
-		struct spdk_nvme_io_qpair_opts *opts,
-		size_t opts_size)
-{
-	assert(ctrlr);
-
-	assert(opts);
-
-	memset(opts, 0, opts_size);
-
-#define FIELD_OK(field) \
-	offsetof(struct spdk_nvme_io_qpair_opts, field) + sizeof(opts->field) <= opts_size
-
-	if (FIELD_OK(qprio)) {
-		opts->qprio = SPDK_NVME_QPRIO_URGENT;
-	}
-
-	if (FIELD_OK(io_queue_size)) {
-		opts->io_queue_size = ctrlr->opts.io_queue_size;
-	}
-
-	if (FIELD_OK(io_queue_requests)) {
-		opts->io_queue_requests = ctrlr->opts.io_queue_requests;
-	}
-
-#undef FIELD_OK
-}
-
 struct spdk_nvme_qpair *
 spdk_nvme_ctrlr_alloc_io_qpair(struct spdk_nvme_ctrlr *ctrlr,
-			       const struct spdk_nvme_io_qpair_opts *user_opts,
-			       size_t opts_size)
+			       enum spdk_nvme_qprio qprio)
 {
 	uint32_t				qid;
 	struct spdk_nvme_qpair			*qpair;
 	union spdk_nvme_cc_register		cc;
-	struct spdk_nvme_io_qpair_opts		opts;
-
-	if (!ctrlr) {
-		return NULL;
-	}
-
-	/*
-	 * Get the default options, then overwrite them with the user-provided options
-	 * up to opts_size.
-	 *
-	 * This allows for extensions of the opts structure without breaking
-	 * ABI compatibility.
-	 */
-	spdk_nvme_ctrlr_get_default_io_qpair_opts(ctrlr, &opts, sizeof(opts));
-	if (user_opts) {
-		memcpy(&opts, user_opts, spdk_min(sizeof(opts), opts_size));
-	}
 
 	if (nvme_ctrlr_get_cc(ctrlr, &cc)) {
 		SPDK_ERRLOG("get_cc failed\n");
@@ -254,7 +154,7 @@ spdk_nvme_ctrlr_alloc_io_qpair(struct spdk_nvme_ctrlr *ctrlr,
 	}
 
 	/* Only the low 2 bits (values 0, 1, 2, 3) of QPRIO are valid. */
-	if ((opts.qprio & 3) != opts.qprio) {
+	if ((qprio & 3) != qprio) {
 		return NULL;
 	}
 
@@ -262,7 +162,7 @@ spdk_nvme_ctrlr_alloc_io_qpair(struct spdk_nvme_ctrlr *ctrlr,
 	 * Only value SPDK_NVME_QPRIO_URGENT(0) is valid for the
 	 * default round robin arbitration method.
 	 */
-	if ((cc.bits.ams == SPDK_NVME_CC_AMS_RR) && (opts.qprio != SPDK_NVME_QPRIO_URGENT)) {
+	if ((cc.bits.ams == SPDK_NVME_CC_AMS_RR) && (qprio != SPDK_NVME_QPRIO_URGENT)) {
 		SPDK_ERRLOG("invalid queue priority for default round robin arbitration method\n");
 		return NULL;
 	}
@@ -279,9 +179,9 @@ spdk_nvme_ctrlr_alloc_io_qpair(struct spdk_nvme_ctrlr *ctrlr,
 		return NULL;
 	}
 
-	qpair = nvme_transport_ctrlr_create_io_qpair(ctrlr, qid, &opts);
+	qpair = nvme_transport_ctrlr_create_io_qpair(ctrlr, qid, qprio);
 	if (qpair == NULL) {
-		SPDK_ERRLOG("nvme_transport_ctrlr_create_io_qpair() failed\n");
+		SPDK_ERRLOG("transport->ctrlr_create_io_qpair() failed\n");
 		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
 		return NULL;
 	}
@@ -292,10 +192,6 @@ spdk_nvme_ctrlr_alloc_io_qpair(struct spdk_nvme_ctrlr *ctrlr,
 
 	nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
 
-	if (ctrlr->quirks & NVME_QUIRK_DELAY_AFTER_QUEUE_ALLOC) {
-		spdk_delay_us(100);
-	}
-
 	return qpair;
 }
 
@@ -303,7 +199,6 @@ int
 spdk_nvme_ctrlr_free_io_qpair(struct spdk_nvme_qpair *qpair)
 {
 	struct spdk_nvme_ctrlr *ctrlr;
-	void *req_buf;
 
 	if (qpair == NULL) {
 		return 0;
@@ -329,14 +224,12 @@ spdk_nvme_ctrlr_free_io_qpair(struct spdk_nvme_qpair *qpair)
 	TAILQ_REMOVE(&ctrlr->active_io_qpairs, qpair, tailq);
 	spdk_bit_array_set(ctrlr->free_io_qids, qpair->id);
 
-	req_buf = qpair->req_buf;
+	spdk_free(qpair->req_buf);
 
 	if (nvme_transport_ctrlr_delete_io_qpair(ctrlr, qpair)) {
 		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
 		return -1;
 	}
-
-	spdk_dma_free(req_buf);
 
 	nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
 	return 0;
@@ -381,8 +274,8 @@ static int nvme_ctrlr_set_intel_support_log_pages(struct spdk_nvme_ctrlr *ctrlr)
 	struct nvme_completion_poll_status	status;
 	struct spdk_nvme_intel_log_page_directory *log_page_directory;
 
-	log_page_directory = spdk_dma_zmalloc(sizeof(struct spdk_nvme_intel_log_page_directory),
-					      64, &phys_addr);
+	log_page_directory = spdk_zmalloc(sizeof(struct spdk_nvme_intel_log_page_directory),
+					  64, &phys_addr);
 	if (log_page_directory == NULL) {
 		SPDK_ERRLOG("could not allocate log_page_directory\n");
 		return -ENXIO;
@@ -397,13 +290,13 @@ static int nvme_ctrlr_set_intel_support_log_pages(struct spdk_nvme_ctrlr *ctrlr)
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
 	}
 	if (spdk_nvme_cpl_is_error(&status.cpl)) {
-		spdk_dma_free(log_page_directory);
+		spdk_free(log_page_directory);
 		SPDK_ERRLOG("nvme_ctrlr_cmd_get_log_page failed!\n");
 		return -ENXIO;
 	}
 
 	nvme_ctrlr_construct_intel_support_log_page_list(ctrlr, log_page_directory);
-	spdk_dma_free(log_page_directory);
+	spdk_free(log_page_directory);
 	return 0;
 }
 
@@ -475,7 +368,6 @@ nvme_ctrlr_fail(struct spdk_nvme_ctrlr *ctrlr, bool hot_remove)
 		ctrlr->is_removed = true;
 	}
 	ctrlr->is_failed = true;
-	SPDK_ERRLOG("ctrlr %s in failed state.\n", ctrlr->trid.traddr);
 }
 
 static void
@@ -483,8 +375,7 @@ nvme_ctrlr_shutdown(struct spdk_nvme_ctrlr *ctrlr)
 {
 	union spdk_nvme_cc_register	cc;
 	union spdk_nvme_csts_register	csts;
-	uint32_t			ms_waited = 0;
-	uint32_t			shutdown_timeout_ms;
+	int				ms_waited = 0;
 
 	if (ctrlr->is_removed) {
 		return;
@@ -503,18 +394,11 @@ nvme_ctrlr_shutdown(struct spdk_nvme_ctrlr *ctrlr)
 	}
 
 	/*
-	 * The NVMe specification defines RTD3E to be the time between
-	 *  setting SHN = 1 until the controller will set SHST = 10b.
-	 * If the device doesn't report RTD3 entry latency, or if it
-	 *  reports RTD3 entry latency less than 10 seconds, pick
-	 *  10 seconds as a reasonable amount of time to
+	 * The NVMe spec does not define a timeout period
+	 *  for shutdown notification, so we just pick
+	 *  5 seconds as a reasonable amount of time to
 	 *  wait before proceeding.
 	 */
-	SPDK_DEBUGLOG(SPDK_LOG_NVME, "RTD3E = %" PRIu32 " us\n", ctrlr->cdata.rtd3e);
-	shutdown_timeout_ms = (ctrlr->cdata.rtd3e + 999) / 1000;
-	shutdown_timeout_ms = spdk_max(shutdown_timeout_ms, 10000);
-	SPDK_DEBUGLOG(SPDK_LOG_NVME, "shutdown timeout = %" PRIu32 " ms\n", shutdown_timeout_ms);
-
 	do {
 		if (nvme_ctrlr_get_csts(ctrlr, &csts)) {
 			SPDK_ERRLOG("get_csts() failed\n");
@@ -522,16 +406,15 @@ nvme_ctrlr_shutdown(struct spdk_nvme_ctrlr *ctrlr)
 		}
 
 		if (csts.bits.shst == SPDK_NVME_SHST_COMPLETE) {
-			SPDK_DEBUGLOG(SPDK_LOG_NVME, "shutdown complete in %u milliseconds\n",
-				      ms_waited);
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "shutdown complete\n");
 			return;
 		}
 
 		nvme_delay(1000);
 		ms_waited++;
-	} while (ms_waited < shutdown_timeout_ms);
+	} while (ms_waited < 5000);
 
-	SPDK_ERRLOG("did not shutdown within %u milliseconds\n", shutdown_timeout_ms);
+	SPDK_ERRLOG("did not shutdown within 5 seconds\n");
 }
 
 static int
@@ -563,7 +446,7 @@ nvme_ctrlr_enable(struct spdk_nvme_ctrlr *ctrlr)
 	cc.bits.iocqes = 4; /* CQ entry size == 16 == 2^4 */
 
 	/* Page size is 2 ^ (12 + mps). */
-	cc.bits.mps = spdk_u32log2(ctrlr->page_size) - 12;
+	cc.bits.mps = spdk_u32log2(PAGE_SIZE) - 12;
 
 	switch (ctrlr->opts.arb_mechanism) {
 	case SPDK_NVME_CC_AMS_RR:
@@ -620,75 +503,14 @@ nvme_ctrlr_set_state(struct spdk_nvme_ctrlr *ctrlr, enum nvme_ctrlr_state state,
 {
 	ctrlr->state = state;
 	if (timeout_in_ms == NVME_TIMEOUT_INFINITE) {
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "setting state to %s (no timeout)\n",
+		SPDK_TRACELOG(SPDK_TRACE_NVME, "setting state to %s (no timeout)\n",
 			      nvme_ctrlr_state_string(ctrlr->state));
 		ctrlr->state_timeout_tsc = NVME_TIMEOUT_INFINITE;
 	} else {
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "setting state to %s (timeout %" PRIu64 " ms)\n",
+		SPDK_TRACELOG(SPDK_TRACE_NVME, "setting state to %s (timeout %" PRIu64 " ms)\n",
 			      nvme_ctrlr_state_string(ctrlr->state), timeout_in_ms);
 		ctrlr->state_timeout_tsc = spdk_get_ticks() + (timeout_in_ms * spdk_get_ticks_hz()) / 1000;
 	}
-}
-
-static void
-nvme_ctrlr_free_doorbell_buffer(struct spdk_nvme_ctrlr *ctrlr)
-{
-	if (ctrlr->shadow_doorbell) {
-		spdk_dma_free(ctrlr->shadow_doorbell);
-		ctrlr->shadow_doorbell = NULL;
-	}
-
-	if (ctrlr->eventidx) {
-		spdk_dma_free(ctrlr->eventidx);
-		ctrlr->eventidx = NULL;
-	}
-}
-
-static int
-nvme_ctrlr_set_doorbell_buffer_config(struct spdk_nvme_ctrlr *ctrlr)
-{
-	int rc;
-	struct nvme_completion_poll_status status;
-	uint64_t prp1, prp2;
-
-	if (ctrlr->trid.trtype != SPDK_NVME_TRANSPORT_PCIE) {
-		return 0;
-	}
-
-	/* only 1 page size for doorbell buffer */
-	ctrlr->shadow_doorbell = spdk_dma_zmalloc(ctrlr->page_size, ctrlr->page_size,
-				 &prp1);
-	if (ctrlr->shadow_doorbell == NULL) {
-		return -1;
-	}
-
-	ctrlr->eventidx = spdk_dma_zmalloc(ctrlr->page_size, ctrlr->page_size, &prp2);
-	if (ctrlr->eventidx == NULL) {
-		goto error;
-	}
-
-	status.done = false;
-	rc = nvme_ctrlr_cmd_doorbell_buffer_config(ctrlr, prp1, prp2,
-			nvme_completion_poll_cb, &status);
-	if (rc != 0) {
-		goto error;
-	}
-
-	while (status.done == false) {
-		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
-	}
-	if (spdk_nvme_cpl_is_error(&status.cpl)) {
-		goto error;
-	}
-
-	SPDK_INFOLOG(SPDK_LOG_NVME, "NVMe controller: %s doorbell buffer config enabled\n",
-		     ctrlr->trid.traddr);
-
-	return 0;
-
-error:
-	nvme_ctrlr_free_doorbell_buffer(ctrlr);
-	return -1;
 }
 
 int
@@ -727,9 +549,6 @@ spdk_nvme_ctrlr_reset(struct spdk_nvme_ctrlr *ctrlr)
 		nvme_qpair_disable(qpair);
 	}
 
-	/* Doorbell buffer config is invalid during reset */
-	nvme_ctrlr_free_doorbell_buffer(ctrlr);
-
 	/* Set the state back to INIT to cause a full hardware reset. */
 	nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_INIT, NVME_TIMEOUT_INFINITE);
 
@@ -766,9 +585,8 @@ nvme_ctrlr_identify(struct spdk_nvme_ctrlr *ctrlr)
 	int					rc;
 
 	status.done = false;
-	rc = nvme_ctrlr_cmd_identify(ctrlr, SPDK_NVME_IDENTIFY_CTRLR, 0, 0,
-				     &ctrlr->cdata, sizeof(ctrlr->cdata),
-				     nvme_completion_poll_cb, &status);
+	rc = nvme_ctrlr_cmd_identify_controller(ctrlr, &ctrlr->cdata,
+						nvme_completion_poll_cb, &status);
 	if (rc != 0) {
 		return rc;
 	}
@@ -786,99 +604,23 @@ nvme_ctrlr_identify(struct spdk_nvme_ctrlr *ctrlr)
 	 *  controller supports.
 	 */
 	ctrlr->max_xfer_size = nvme_transport_ctrlr_get_max_xfer_size(ctrlr);
-	SPDK_DEBUGLOG(SPDK_LOG_NVME, "transport max_xfer_size %u\n", ctrlr->max_xfer_size);
+	SPDK_TRACELOG(SPDK_TRACE_NVME, "transport max_xfer_size %u\n", ctrlr->max_xfer_size);
 	if (ctrlr->cdata.mdts > 0) {
 		ctrlr->max_xfer_size = spdk_min(ctrlr->max_xfer_size,
 						ctrlr->min_page_size * (1 << (ctrlr->cdata.mdts)));
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "MDTS max_xfer_size %u\n", ctrlr->max_xfer_size);
+		SPDK_TRACELOG(SPDK_TRACE_NVME, "MDTS max_xfer_size %u\n", ctrlr->max_xfer_size);
 	}
 
 	return 0;
-}
-
-
-int
-nvme_ctrlr_identify_active_ns(struct spdk_nvme_ctrlr *ctrlr)
-{
-	struct nvme_completion_poll_status	status;
-	int					rc;
-	uint32_t				i;
-	uint32_t				num_pages;
-	uint32_t				next_nsid = 0;
-	uint32_t				*new_ns_list = NULL;
-
-
-	/*
-	 * The allocated size must be a multiple of sizeof(struct spdk_nvme_ns_list)
-	 */
-	num_pages = (ctrlr->num_ns * sizeof(new_ns_list[0]) - 1) / sizeof(struct spdk_nvme_ns_list) + 1;
-	new_ns_list = spdk_dma_zmalloc(num_pages * sizeof(struct spdk_nvme_ns_list), ctrlr->page_size,
-				       NULL);
-	if (!new_ns_list) {
-		SPDK_ERRLOG("Failed to allocate active_ns_list!\n");
-		return -ENOMEM;
-	}
-	status.done = false;
-	if (SPDK_NVME_VERSION(ctrlr->cdata.ver.bits.mjr, ctrlr->cdata.ver.bits.mnr,
-			      ctrlr->cdata.ver.bits.ter) >= SPDK_NVME_VERSION(1, 1, 0)) {
-		/*
-		 * Iterate through the pages and fetch each chunk of 1024 namespaces until
-		 * there are no more active namespaces
-		 */
-		for (i = 0; i < num_pages; i++) {
-			status.done = false;
-			rc = nvme_ctrlr_cmd_identify(ctrlr, SPDK_NVME_IDENTIFY_ACTIVE_NS_LIST, 0, next_nsid,
-						     &new_ns_list[1024 * i], sizeof(struct spdk_nvme_ns_list),
-						     nvme_completion_poll_cb, &status);
-			if (rc != 0) {
-				goto fail;
-			}
-			while (status.done == false) {
-				spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
-			}
-			if (spdk_nvme_cpl_is_error(&status.cpl)) {
-				SPDK_ERRLOG("nvme_ctrlr_cmd_identify_active_ns_list failed!\n");
-				rc = -ENXIO;
-				goto fail;
-			}
-			next_nsid = new_ns_list[1024 * i + 1023];
-			if (next_nsid == 0) {
-				/*
-				 * No more active namespaces found, no need to fetch additional chunks
-				 */
-				break;
-			}
-		}
-
-	} else {
-		/*
-		 * Controller doesn't support active ns list CNS 0x02 so dummy up
-		 * an active ns list
-		 */
-		for (i = 0; i < ctrlr->num_ns; i++) {
-			new_ns_list[i] = i + 1;
-		}
-	}
-
-	/*
-	 * Now that that the list is properly setup, we can swap it in to the ctrlr and
-	 * free up the previous one.
-	 */
-	spdk_dma_free(ctrlr->active_ns_list);
-	ctrlr->active_ns_list = new_ns_list;
-
-	return 0;
-fail:
-	spdk_dma_free(new_ns_list);
-	return rc;
 }
 
 static int
 nvme_ctrlr_set_num_qpairs(struct spdk_nvme_ctrlr *ctrlr)
 {
 	struct nvme_completion_poll_status	status;
-	uint32_t cq_allocated, sq_allocated, min_allocated, i;
-	int rc;
+	int					cq_allocated, sq_allocated;
+	int					rc;
+	uint32_t				i;
 
 	status.done = false;
 
@@ -901,40 +643,19 @@ nvme_ctrlr_set_num_qpairs(struct spdk_nvme_ctrlr *ctrlr)
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
 	}
 	if (spdk_nvme_cpl_is_error(&status.cpl)) {
-		SPDK_ERRLOG("Set Features - Number of Queues failed!\n");
+		SPDK_ERRLOG("nvme_set_num_queues failed!\n");
+		return -ENXIO;
 	}
 
-	/* Obtain the number of queues allocated using Get Features. */
-	status.done = false;
-	rc = nvme_ctrlr_cmd_get_num_queues(ctrlr, nvme_completion_poll_cb, &status);
-	if (rc != 0) {
-		return rc;
-	}
+	/*
+	 * Data in cdw0 is 0-based.
+	 * Lower 16-bits indicate number of submission queues allocated.
+	 * Upper 16-bits indicate number of completion queues allocated.
+	 */
+	sq_allocated = (status.cpl.cdw0 & 0xFFFF) + 1;
+	cq_allocated = (status.cpl.cdw0 >> 16) + 1;
 
-	while (status.done == false) {
-		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
-	}
-	if (spdk_nvme_cpl_is_error(&status.cpl)) {
-		SPDK_ERRLOG("Get Features - Number of Queues failed!\n");
-		ctrlr->opts.num_io_queues = 0;
-	} else {
-		/*
-		 * Data in cdw0 is 0-based.
-		 * Lower 16-bits indicate number of submission queues allocated.
-		 * Upper 16-bits indicate number of completion queues allocated.
-		 */
-		sq_allocated = (status.cpl.cdw0 & 0xFFFF) + 1;
-		cq_allocated = (status.cpl.cdw0 >> 16) + 1;
-
-		/*
-		 * For 1:1 queue mapping, set number of allocated queues to be minimum of
-		 * submission and completion queues.
-		 */
-		min_allocated = spdk_min(sq_allocated, cq_allocated);
-
-		/* Set number of queues to be minimum of requested and actually allocated. */
-		ctrlr->opts.num_io_queues = spdk_min(min_allocated, ctrlr->opts.num_io_queues);
-	}
+	ctrlr->opts.num_io_queues = spdk_min(sq_allocated, cq_allocated);
 
 	ctrlr->free_io_qids = spdk_bit_array_create(ctrlr->opts.num_io_queues + 1);
 	if (ctrlr->free_io_qids == NULL) {
@@ -962,7 +683,7 @@ nvme_ctrlr_set_keep_alive_timeout(struct spdk_nvme_ctrlr *ctrlr)
 	}
 
 	if (ctrlr->cdata.kas == 0) {
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Controller KAS is 0 - not enabling Keep Alive\n");
+		SPDK_TRACELOG(SPDK_TRACE_NVME, "Controller KAS is 0 - not enabling Keep Alive\n");
 		ctrlr->opts.keep_alive_timeout_ms = 0;
 		return 0;
 	}
@@ -988,7 +709,7 @@ nvme_ctrlr_set_keep_alive_timeout(struct spdk_nvme_ctrlr *ctrlr)
 	}
 
 	if (ctrlr->opts.keep_alive_timeout_ms != status.cpl.cdw0) {
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Controller adjusted keep alive timeout to %u ms\n",
+		SPDK_TRACELOG(SPDK_TRACE_NVME, "Controller adjusted keep alive timeout to %u ms\n",
 			      status.cpl.cdw0);
 	}
 
@@ -998,73 +719,13 @@ nvme_ctrlr_set_keep_alive_timeout(struct spdk_nvme_ctrlr *ctrlr)
 	if (keep_alive_interval_ms == 0) {
 		keep_alive_interval_ms = 1;
 	}
-	SPDK_DEBUGLOG(SPDK_LOG_NVME, "Sending keep alive every %u ms\n", keep_alive_interval_ms);
+	SPDK_TRACELOG(SPDK_TRACE_NVME, "Sending keep alive every %u ms\n", keep_alive_interval_ms);
 
 	ctrlr->keep_alive_interval_ticks = (keep_alive_interval_ms * spdk_get_ticks_hz()) / UINT64_C(1000);
 
 	/* Schedule the first Keep Alive to be sent as soon as possible. */
 	ctrlr->next_keep_alive_tick = spdk_get_ticks();
 
-	return 0;
-}
-
-static int
-nvme_ctrlr_set_host_id(struct spdk_nvme_ctrlr *ctrlr)
-{
-	struct nvme_completion_poll_status status;
-	uint8_t *host_id;
-	uint32_t host_id_size;
-	int rc;
-
-	if (ctrlr->trid.trtype != SPDK_NVME_TRANSPORT_PCIE) {
-		/*
-		 * NVMe-oF sends the host ID during Connect and doesn't allow
-		 * Set Features - Host Identifier after Connect, so we don't need to do anything here.
-		 */
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "NVMe-oF transport - not sending Set Features - Host ID\n");
-		return 0;
-	}
-
-	if (ctrlr->cdata.ctratt.host_id_exhid_supported) {
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Using 128-bit extended host identifier\n");
-		host_id = ctrlr->opts.extended_host_id;
-		host_id_size = sizeof(ctrlr->opts.extended_host_id);
-	} else {
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Using 64-bit host identifier\n");
-		host_id = ctrlr->opts.host_id;
-		host_id_size = sizeof(ctrlr->opts.host_id);
-	}
-
-	/* If the user specified an all-zeroes host identifier, don't send the command. */
-	if (spdk_mem_all_zero(host_id, host_id_size)) {
-		SPDK_DEBUGLOG(SPDK_LOG_NVME,
-			      "User did not specify host ID - not sending Set Features - Host ID\n");
-		return 0;
-	}
-
-	SPDK_TRACEDUMP(SPDK_LOG_NVME, "host_id", host_id, host_id_size);
-
-	status.done = false;
-	rc = nvme_ctrlr_cmd_set_host_id(ctrlr, host_id, host_id_size, nvme_completion_poll_cb, &status);
-	if (rc != 0) {
-		SPDK_ERRLOG("Set Features - Host ID failed: %d\n", rc);
-		return rc;
-	}
-
-	while (status.done == false) {
-		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
-	}
-	if (spdk_nvme_cpl_is_error(&status.cpl)) {
-		SPDK_WARNLOG("Set Features - Host ID failed: SC 0x%x SCT 0x%x\n",
-			     status.cpl.status.sc, status.cpl.status.sct);
-		/*
-		 * Treat Set Features - Host ID failure as non-fatal, since the Host ID feature
-		 * is optional.
-		 */
-		return 0;
-	}
-
-	SPDK_DEBUGLOG(SPDK_LOG_NVME, "Set Features - Host ID was successful\n");
 	return 0;
 }
 
@@ -1078,18 +739,15 @@ nvme_ctrlr_destruct_namespaces(struct spdk_nvme_ctrlr *ctrlr)
 			nvme_ns_destruct(&ctrlr->ns[i]);
 		}
 
-		spdk_dma_free(ctrlr->ns);
+		spdk_free(ctrlr->ns);
 		ctrlr->ns = NULL;
 		ctrlr->num_ns = 0;
 	}
 
 	if (ctrlr->nsdata) {
-		spdk_dma_free(ctrlr->nsdata);
+		spdk_free(ctrlr->nsdata);
 		ctrlr->nsdata = NULL;
 	}
-
-	spdk_dma_free(ctrlr->active_ns_list);
-	ctrlr->active_ns_list = NULL;
 }
 
 static int
@@ -1098,25 +756,25 @@ nvme_ctrlr_construct_namespaces(struct spdk_nvme_ctrlr *ctrlr)
 	uint32_t i, nn = ctrlr->cdata.nn;
 	uint64_t phys_addr = 0;
 
+	if (nn == 0) {
+		SPDK_ERRLOG("controller has 0 namespaces\n");
+		return -1;
+	}
+
 	/* ctrlr->num_ns may be 0 (startup) or a different number of namespaces (reset),
 	 * so check if we need to reallocate.
 	 */
 	if (nn != ctrlr->num_ns) {
 		nvme_ctrlr_destruct_namespaces(ctrlr);
 
-		if (nn == 0) {
-			SPDK_WARNLOG("controller has 0 namespaces\n");
-			return 0;
-		}
-
-		ctrlr->ns = spdk_dma_zmalloc(nn * sizeof(struct spdk_nvme_ns), 64,
-					     &phys_addr);
+		ctrlr->ns = spdk_zmalloc(nn * sizeof(struct spdk_nvme_ns), 64,
+					 &phys_addr);
 		if (ctrlr->ns == NULL) {
 			goto fail;
 		}
 
-		ctrlr->nsdata = spdk_dma_zmalloc(nn * sizeof(struct spdk_nvme_ns_data), 64,
-						 &phys_addr);
+		ctrlr->nsdata = spdk_zmalloc(nn * sizeof(struct spdk_nvme_ns_data), 64,
+					     &phys_addr);
 		if (ctrlr->nsdata == NULL) {
 			goto fail;
 		}
@@ -1124,13 +782,9 @@ nvme_ctrlr_construct_namespaces(struct spdk_nvme_ctrlr *ctrlr)
 		ctrlr->num_ns = nn;
 	}
 
-	if (nvme_ctrlr_identify_active_ns(ctrlr)) {
-		goto fail;
-	}
-
 	for (i = 0; i < nn; i++) {
 		struct spdk_nvme_ns	*ns = &ctrlr->ns[i];
-		uint32_t		nsid = i + 1;
+		uint32_t 		nsid = i + 1;
 
 		if (nvme_ns_construct(ns, nsid, ctrlr) != 0) {
 			goto fail;
@@ -1195,36 +849,19 @@ nvme_ctrlr_construct_and_submit_aer(struct spdk_nvme_ctrlr *ctrlr,
 }
 
 static int
-_nvme_ctrlr_configure_aer(struct spdk_nvme_ctrlr *ctrlr)
+nvme_ctrlr_configure_aer(struct spdk_nvme_ctrlr *ctrlr)
 {
-	const struct spdk_nvme_ctrlr_data		*cdata;
-	union spdk_nvme_feat_async_event_configuration	config;
-	struct nvme_completion_poll_status		status;
-	int						rc;
-
-	cdata = spdk_nvme_ctrlr_get_data(ctrlr);
-
-	config.raw = 0;
-	config.bits.crit_warn.bits.available_spare = 1;
-	config.bits.crit_warn.bits.temperature = 1;
-	config.bits.crit_warn.bits.device_reliability = 1;
-	config.bits.crit_warn.bits.read_only = 1;
-	config.bits.crit_warn.bits.volatile_memory_backup = 1;
-
-	if (cdata->ver.raw >= SPDK_NVME_VERSION(1, 2, 0)) {
-		if (ctrlr->cdata.oaes.ns_attribute_notices) {
-			config.bits.ns_attr_notice = 1;
-		}
-		if (ctrlr->cdata.oaes.fw_activation_notices) {
-			config.bits.fw_activation_notice = 1;
-		}
-	}
-	if (cdata->ver.raw >= SPDK_NVME_VERSION(1, 3, 0) && cdata->lpa.telemetry) {
-		config.bits.telemetry_log_notice = 1;
-	}
+	union spdk_nvme_critical_warning_state	state;
+	struct nvme_async_event_request		*aer;
+	uint32_t				i;
+	struct nvme_completion_poll_status	status;
+	int					rc;
 
 	status.done = false;
-	rc = nvme_ctrlr_cmd_set_async_event_config(ctrlr, config, nvme_completion_poll_cb, &status);
+
+	state.raw = 0xFF;
+	state.bits.reserved = 0;
+	rc = nvme_ctrlr_cmd_set_async_event_config(ctrlr, state, nvme_completion_poll_cb, &status);
 	if (rc != 0) {
 		return rc;
 	}
@@ -1233,22 +870,7 @@ _nvme_ctrlr_configure_aer(struct spdk_nvme_ctrlr *ctrlr)
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
 	}
 	if (spdk_nvme_cpl_is_error(&status.cpl)) {
-		return -ENXIO;
-	}
-
-	return 0;
-}
-
-static int
-nvme_ctrlr_configure_aer(struct spdk_nvme_ctrlr *ctrlr)
-{
-	struct nvme_async_event_request		*aer;
-	uint32_t				i;
-	int					rc;
-
-	rc = _nvme_ctrlr_configure_aer(ctrlr);
-	if (rc != 0) {
-		SPDK_NOTICELOG("nvme_ctrlr_configure_aer failed!\n");
+		SPDK_ERRLOG("nvme_ctrlr_cmd_set_async_event_config failed!\n");
 		return 0;
 	}
 
@@ -1286,7 +908,7 @@ nvme_ctrlr_add_process(struct spdk_nvme_ctrlr *ctrlr, void *devhandle)
 	}
 
 	/* Initialize the per process properties for this ctrlr */
-	ctrlr_proc = spdk_dma_zmalloc(sizeof(struct spdk_nvme_ctrlr_process), 64, NULL);
+	ctrlr_proc = spdk_zmalloc(sizeof(struct spdk_nvme_ctrlr_process), 64, NULL);
 	if (ctrlr_proc == NULL) {
 		SPDK_ERRLOG("failed to allocate memory to track the process props\n");
 
@@ -1323,7 +945,7 @@ nvme_ctrlr_remove_process(struct spdk_nvme_ctrlr *ctrlr,
 
 	TAILQ_REMOVE(&ctrlr->active_procs, proc, tailq);
 
-	spdk_dma_free(proc);
+	spdk_free(proc);
 }
 
 /**
@@ -1355,13 +977,10 @@ nvme_ctrlr_cleanup_process(struct spdk_nvme_ctrlr_process *proc)
 		 *  qpairs to be deleted.
 		 */
 		qpair->in_completion_context = 0;
-
-		qpair->no_deletion_notification_needed = 1;
-
 		spdk_nvme_ctrlr_free_io_qpair(qpair);
 	}
 
-	spdk_dma_free(proc);
+	spdk_free(proc);
 }
 
 /**
@@ -1380,7 +999,7 @@ nvme_ctrlr_free_processes(struct spdk_nvme_ctrlr *ctrlr)
 
 		assert(STAILQ_EMPTY(&active_proc->active_reqs));
 
-		spdk_dma_free(active_proc);
+		spdk_free(active_proc);
 	}
 }
 
@@ -1482,30 +1101,6 @@ nvme_ctrlr_get_ref_count(struct spdk_nvme_ctrlr *ctrlr)
 }
 
 /**
- *  Get the PCI device handle which is only visible to its associated process.
- */
-struct spdk_pci_device *
-nvme_ctrlr_proc_get_devhandle(struct spdk_nvme_ctrlr *ctrlr)
-{
-	struct spdk_nvme_ctrlr_process	*active_proc;
-	pid_t				pid = getpid();
-	struct spdk_pci_device		*devhandle = NULL;
-
-	nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
-
-	TAILQ_FOREACH(active_proc, &ctrlr->active_procs, tailq) {
-		if (active_proc->pid == pid) {
-			devhandle = active_proc->devhandle;
-			break;
-		}
-	}
-
-	nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
-
-	return devhandle;
-}
-
-/**
  * This function will be called repeatedly during initialization until the controller is ready.
  */
 int
@@ -1533,7 +1128,7 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
 			/* While a device is resetting, it may be unable to service MMIO reads
 			 * temporarily. Allow for this case.
 			 */
-			SPDK_ERRLOG("Get registers failed while waiting for CSTS.RDY == 0\n");
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "Get registers failed while waiting for CSTS.RDY == 0\n");
 			goto init_timeout;
 		}
 		SPDK_ERRLOG("Failed to read CC and CSTS in state %d\n", ctrlr->state);
@@ -1550,7 +1145,7 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
 	case NVME_CTRLR_STATE_INIT:
 		/* Begin the hardware initialization by making sure the controller is disabled. */
 		if (cc.bits.en) {
-			SPDK_DEBUGLOG(SPDK_LOG_NVME, "CC.EN = 1\n");
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "CC.EN = 1\n");
 			/*
 			 * Controller is currently enabled. We need to disable it to cause a reset.
 			 *
@@ -1558,13 +1153,13 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
 			 *  Wait for the ready bit to be 1 before disabling the controller.
 			 */
 			if (csts.bits.rdy == 0) {
-				SPDK_DEBUGLOG(SPDK_LOG_NVME, "CC.EN = 1 && CSTS.RDY = 0 - waiting for reset to complete\n");
+				SPDK_TRACELOG(SPDK_TRACE_NVME, "CC.EN = 1 && CSTS.RDY = 0 - waiting for reset to complete\n");
 				nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_DISABLE_WAIT_FOR_READY_1, ready_timeout_in_ms);
 				return 0;
 			}
 
 			/* CC.EN = 1 && CSTS.RDY == 1, so we can immediately disable the controller. */
-			SPDK_DEBUGLOG(SPDK_LOG_NVME, "Setting CC.EN = 0\n");
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "Setting CC.EN = 0\n");
 			cc.bits.en = 0;
 			if (nvme_ctrlr_set_cc(ctrlr, &cc)) {
 				SPDK_ERRLOG("set_cc() failed\n");
@@ -1578,13 +1173,13 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
 			 * Not using sleep() to avoid blocking other controller's initialization.
 			 */
 			if (ctrlr->quirks & NVME_QUIRK_DELAY_BEFORE_CHK_RDY) {
-				SPDK_DEBUGLOG(SPDK_LOG_NVME, "Applying quirk: delay 2 seconds before reading registers\n");
+				SPDK_TRACELOG(SPDK_TRACE_NVME, "Applying quirk: delay 2 seconds before reading registers\n");
 				ctrlr->sleep_timeout_tsc = spdk_get_ticks() + 2 * spdk_get_ticks_hz();
 			}
 			return 0;
 		} else {
 			if (csts.bits.rdy == 1) {
-				SPDK_DEBUGLOG(SPDK_LOG_NVME, "CC.EN = 0 && CSTS.RDY = 1 - waiting for shutdown to complete\n");
+				SPDK_TRACELOG(SPDK_TRACE_NVME, "CC.EN = 0 && CSTS.RDY = 1 - waiting for shutdown to complete\n");
 			}
 
 			nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_DISABLE_WAIT_FOR_READY_0, ready_timeout_in_ms);
@@ -1594,9 +1189,9 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
 
 	case NVME_CTRLR_STATE_DISABLE_WAIT_FOR_READY_1:
 		if (csts.bits.rdy == 1) {
-			SPDK_DEBUGLOG(SPDK_LOG_NVME, "CC.EN = 1 && CSTS.RDY = 1 - disabling controller\n");
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "CC.EN = 1 && CSTS.RDY = 1 - disabling controller\n");
 			/* CC.EN = 1 && CSTS.RDY = 1, so we can set CC.EN = 0 now. */
-			SPDK_DEBUGLOG(SPDK_LOG_NVME, "Setting CC.EN = 0\n");
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "Setting CC.EN = 0\n");
 			cc.bits.en = 0;
 			if (nvme_ctrlr_set_cc(ctrlr, &cc)) {
 				SPDK_ERRLOG("set_cc() failed\n");
@@ -1610,26 +1205,27 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
 
 	case NVME_CTRLR_STATE_DISABLE_WAIT_FOR_READY_0:
 		if (csts.bits.rdy == 0) {
-			SPDK_DEBUGLOG(SPDK_LOG_NVME, "CC.EN = 0 && CSTS.RDY = 0\n");
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "CC.EN = 0 && CSTS.RDY = 0\n");
 			nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_ENABLE, ready_timeout_in_ms);
-			/*
-			 * Delay 100us before setting CC.EN = 1.  Some NVMe SSDs miss CC.EN getting
-			 *  set to 1 if it is too soon after CSTS.RDY is reported as 0.
-			 */
-			spdk_delay_us(100);
+
+			if (ctrlr->quirks & NVME_QUIRK_DELAY_BEFORE_ENABLE) {
+				SPDK_TRACELOG(SPDK_TRACE_NVME, "Applying quirk: Delay 100us before enabling.\n");
+				ctrlr->sleep_timeout_tsc = spdk_get_ticks() + spdk_get_ticks_hz() / 10000;
+			}
+
 			return 0;
 		}
 		break;
 
 	case NVME_CTRLR_STATE_ENABLE:
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Setting CC.EN = 1\n");
+		SPDK_TRACELOG(SPDK_TRACE_NVME, "Setting CC.EN = 1\n");
 		rc = nvme_ctrlr_enable(ctrlr);
 		nvme_ctrlr_set_state(ctrlr, NVME_CTRLR_STATE_ENABLE_WAIT_FOR_READY_1, ready_timeout_in_ms);
 		return rc;
 
 	case NVME_CTRLR_STATE_ENABLE_WAIT_FOR_READY_1:
 		if (csts.bits.rdy == 1) {
-			SPDK_DEBUGLOG(SPDK_LOG_NVME, "CC.EN = 1 && CSTS.RDY = 1 - controller is ready\n");
+			SPDK_TRACELOG(SPDK_TRACE_NVME, "CC.EN = 1 && CSTS.RDY = 1 - controller is ready\n");
 			/*
 			 * The controller has been enabled.
 			 *  Perform the rest of initialization in nvme_ctrlr_start() serially.
@@ -1639,10 +1235,6 @@ nvme_ctrlr_process_init(struct spdk_nvme_ctrlr *ctrlr)
 			return rc;
 		}
 		break;
-
-	case NVME_CTRLR_STATE_READY:
-		SPDK_DEBUGLOG(SPDK_LOG_NVME, "Ctrlr already in ready state\n");
-		return 0;
 
 	default:
 		assert(0);
@@ -1689,22 +1281,10 @@ nvme_ctrlr_start(struct spdk_nvme_ctrlr *ctrlr)
 
 	if (ctrlr->cdata.sgls.supported) {
 		ctrlr->flags |= SPDK_NVME_CTRLR_SGL_SUPPORTED;
-		ctrlr->max_sges = nvme_transport_ctrlr_get_max_sges(ctrlr);
 	}
-
-	if (ctrlr->cdata.oacs.doorbell_buffer_config) {
-		if (nvme_ctrlr_set_doorbell_buffer_config(ctrlr)) {
-			SPDK_WARNLOG("Doorbell buffer config failed\n");
-		}
-	}
-
 
 	if (nvme_ctrlr_set_keep_alive_timeout(ctrlr) != 0) {
 		SPDK_ERRLOG("Setting keep alive timeout failed\n");
-		return -1;
-	}
-
-	if (nvme_ctrlr_set_host_id(ctrlr) != 0) {
 		return -1;
 	}
 
@@ -1753,6 +1333,9 @@ nvme_ctrlr_construct(struct spdk_nvme_ctrlr *ctrlr)
 	}
 
 	TAILQ_INIT(&ctrlr->active_procs);
+	ctrlr->timeout_cb_fn = NULL;
+	ctrlr->timeout_cb_arg = NULL;
+	ctrlr->timeout_ticks = 0;
 
 	return rc;
 }
@@ -1761,42 +1344,35 @@ nvme_ctrlr_construct(struct spdk_nvme_ctrlr *ctrlr)
 void
 nvme_ctrlr_init_cap(struct spdk_nvme_ctrlr *ctrlr, const union spdk_nvme_cap_register *cap)
 {
+	uint32_t max_io_queue_size = nvme_transport_ctrlr_get_max_io_queue_size(ctrlr);
+
 	ctrlr->cap = *cap;
 
 	ctrlr->min_page_size = 1u << (12 + ctrlr->cap.bits.mpsmin);
 
-	/* For now, always select page_size == min_page_size. */
-	ctrlr->page_size = ctrlr->min_page_size;
-
 	ctrlr->opts.io_queue_size = spdk_max(ctrlr->opts.io_queue_size, SPDK_NVME_IO_QUEUE_MIN_ENTRIES);
 	ctrlr->opts.io_queue_size = spdk_min(ctrlr->opts.io_queue_size, ctrlr->cap.bits.mqes + 1u);
+	ctrlr->opts.io_queue_size = spdk_min(ctrlr->opts.io_queue_size, max_io_queue_size);
 
 	ctrlr->opts.io_queue_requests = spdk_max(ctrlr->opts.io_queue_requests, ctrlr->opts.io_queue_size);
 }
 
 void
-nvme_ctrlr_destruct_finish(struct spdk_nvme_ctrlr *ctrlr)
-{
-	pthread_mutex_destroy(&ctrlr->ctrlr_lock);
-}
-
-void
 nvme_ctrlr_destruct(struct spdk_nvme_ctrlr *ctrlr)
 {
-	struct spdk_nvme_qpair *qpair, *tmp;
+	while (!TAILQ_EMPTY(&ctrlr->active_io_qpairs)) {
+		struct spdk_nvme_qpair *qpair = TAILQ_FIRST(&ctrlr->active_io_qpairs);
 
-	SPDK_DEBUGLOG(SPDK_LOG_NVME, "Prepare to destruct SSD: %s\n", ctrlr->trid.traddr);
-	TAILQ_FOREACH_SAFE(qpair, &ctrlr->active_io_qpairs, tailq, tmp) {
 		spdk_nvme_ctrlr_free_io_qpair(qpair);
 	}
-
-	nvme_ctrlr_free_doorbell_buffer(ctrlr);
 
 	nvme_ctrlr_shutdown(ctrlr);
 
 	nvme_ctrlr_destruct_namespaces(ctrlr);
 
 	spdk_bit_array_free(&ctrlr->free_io_qids);
+
+	pthread_mutex_destroy(&ctrlr->ctrlr_lock);
 
 	nvme_transport_ctrlr_destruct(ctrlr);
 }
@@ -1873,7 +1449,7 @@ union spdk_nvme_csts_register spdk_nvme_ctrlr_get_regs_csts(struct spdk_nvme_ctr
 	union spdk_nvme_csts_register csts;
 
 	if (nvme_ctrlr_get_csts(ctrlr, &csts)) {
-		csts.raw = 0xFFFFFFFFu;
+		csts.raw = 0;
 	}
 	return csts;
 }
@@ -1888,7 +1464,7 @@ union spdk_nvme_vs_register spdk_nvme_ctrlr_get_regs_vs(struct spdk_nvme_ctrlr *
 	union spdk_nvme_vs_register vs;
 
 	if (nvme_ctrlr_get_vs(ctrlr, &vs)) {
-		vs.raw = 0xFFFFFFFFu;
+		vs.raw = 0;
 	}
 	return vs;
 }
@@ -1899,81 +1475,14 @@ spdk_nvme_ctrlr_get_num_ns(struct spdk_nvme_ctrlr *ctrlr)
 	return ctrlr->num_ns;
 }
 
-static int32_t
-spdk_nvme_ctrlr_active_ns_idx(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid)
-{
-	int32_t result = -1;
-
-	if (ctrlr->active_ns_list == NULL || nsid == 0 || nsid > ctrlr->num_ns) {
-		return result;
-	}
-
-	int32_t lower = 0;
-	int32_t upper = ctrlr->num_ns - 1;
-	int32_t mid;
-
-	while (lower <= upper) {
-		mid = lower + (upper - lower) / 2;
-		if (ctrlr->active_ns_list[mid] == nsid) {
-			result = mid;
-			break;
-		} else {
-			if (ctrlr->active_ns_list[mid] != 0 && ctrlr->active_ns_list[mid] < nsid) {
-				lower = mid + 1;
-			} else {
-				upper = mid - 1;
-			}
-
-		}
-	}
-
-	return result;
-}
-
-bool
-spdk_nvme_ctrlr_is_active_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid)
-{
-	return spdk_nvme_ctrlr_active_ns_idx(ctrlr, nsid) != -1;
-}
-
-uint32_t
-spdk_nvme_ctrlr_get_first_active_ns(struct spdk_nvme_ctrlr *ctrlr)
-{
-	return ctrlr->active_ns_list ? ctrlr->active_ns_list[0] : 0;
-}
-
-uint32_t
-spdk_nvme_ctrlr_get_next_active_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t prev_nsid)
-{
-	int32_t nsid_idx = spdk_nvme_ctrlr_active_ns_idx(ctrlr, prev_nsid);
-	if (ctrlr->active_ns_list && nsid_idx >= 0 && (uint32_t)nsid_idx < ctrlr->num_ns - 1) {
-		return ctrlr->active_ns_list[nsid_idx + 1];
-	}
-	return 0;
-}
-
 struct spdk_nvme_ns *
-spdk_nvme_ctrlr_get_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid)
+spdk_nvme_ctrlr_get_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t ns_id)
 {
-	if (nsid < 1 || nsid > ctrlr->num_ns) {
+	if (ns_id < 1 || ns_id > ctrlr->num_ns) {
 		return NULL;
 	}
 
-	return &ctrlr->ns[nsid - 1];
-}
-
-struct spdk_pci_device *
-spdk_nvme_ctrlr_get_pci_device(struct spdk_nvme_ctrlr *ctrlr)
-{
-	if (ctrlr == NULL) {
-		return NULL;
-	}
-
-	if (ctrlr->trid.trtype != SPDK_NVME_TRANSPORT_PCIE) {
-		return NULL;
-	}
-
-	return nvme_ctrlr_proc_get_devhandle(ctrlr);
+	return &ctrlr->ns[ns_id - 1];
 }
 
 void
@@ -1989,20 +1498,9 @@ void
 spdk_nvme_ctrlr_register_timeout_callback(struct spdk_nvme_ctrlr *ctrlr,
 		uint32_t nvme_timeout, spdk_nvme_timeout_cb cb_fn, void *cb_arg)
 {
-	struct spdk_nvme_ctrlr_process	*active_proc = NULL;
-	pid_t				pid = getpid();
-
-	TAILQ_FOREACH(active_proc, &ctrlr->active_procs, tailq) {
-		if (active_proc->pid == pid) {
-			break;
-		}
-	}
-
-	assert(active_proc != NULL);
-
-	active_proc->timeout_ticks = nvme_timeout * spdk_get_ticks_hz();
-	active_proc->timeout_cb_fn = cb_fn;
-	active_proc->timeout_cb_arg = cb_arg;
+	ctrlr->timeout_ticks = nvme_timeout * spdk_get_ticks_hz();
+	ctrlr->timeout_cb_fn = cb_fn;
+	ctrlr->timeout_cb_arg = cb_arg;
 }
 
 bool
@@ -2031,9 +1529,8 @@ spdk_nvme_ctrlr_attach_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid,
 	status.done = false;
 	res = nvme_ctrlr_cmd_attach_ns(ctrlr, nsid, payload,
 				       nvme_completion_poll_cb, &status);
-	if (res) {
+	if (res)
 		return res;
-	}
 	while (status.done == false) {
 		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
@@ -2057,9 +1554,8 @@ spdk_nvme_ctrlr_detach_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid,
 	status.done = false;
 	res = nvme_ctrlr_cmd_detach_ns(ctrlr, nsid, payload,
 				       nvme_completion_poll_cb, &status);
-	if (res) {
+	if (res)
 		return res;
-	}
 	while (status.done == false) {
 		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
@@ -2081,9 +1577,8 @@ spdk_nvme_ctrlr_create_ns(struct spdk_nvme_ctrlr *ctrlr, struct spdk_nvme_ns_dat
 
 	status.done = false;
 	res = nvme_ctrlr_cmd_create_ns(ctrlr, payload, nvme_completion_poll_cb, &status);
-	if (res) {
+	if (res)
 		return 0;
-	}
 	while (status.done == false) {
 		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
@@ -2111,9 +1606,8 @@ spdk_nvme_ctrlr_delete_ns(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid)
 
 	status.done = false;
 	res = nvme_ctrlr_cmd_delete_ns(ctrlr, nsid, nvme_completion_poll_cb, &status);
-	if (res) {
+	if (res)
 		return res;
-	}
 	while (status.done == false) {
 		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
@@ -2137,9 +1631,8 @@ spdk_nvme_ctrlr_format(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid,
 	status.done = false;
 	res = nvme_ctrlr_cmd_format(ctrlr, nsid, format, nvme_completion_poll_cb,
 				    &status);
-	if (res) {
+	if (res)
 		return res;
-	}
 	while (status.done == false) {
 		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
@@ -2155,7 +1648,7 @@ spdk_nvme_ctrlr_format(struct spdk_nvme_ctrlr *ctrlr, uint32_t nsid,
 
 int
 spdk_nvme_ctrlr_update_firmware(struct spdk_nvme_ctrlr *ctrlr, void *payload, uint32_t size,
-				int slot, enum spdk_nvme_fw_commit_action commit_action, struct spdk_nvme_status *completion_status)
+				int slot)
 {
 	struct spdk_nvme_fw_commit		fw_commit;
 	struct nvme_completion_poll_status	status;
@@ -2165,21 +1658,8 @@ spdk_nvme_ctrlr_update_firmware(struct spdk_nvme_ctrlr *ctrlr, void *payload, ui
 	unsigned int				transfer;
 	void					*p;
 
-	if (!completion_status) {
-		return -EINVAL;
-	}
-	memset(completion_status, 0, sizeof(struct spdk_nvme_status));
 	if (size % 4) {
 		SPDK_ERRLOG("spdk_nvme_ctrlr_update_firmware invalid size!\n");
-		return -1;
-	}
-
-	/* Current support only for SPDK_NVME_FW_COMMIT_REPLACE_IMG
-	 * and SPDK_NVME_FW_COMMIT_REPLACE_AND_ENABLE_IMG
-	 */
-	if ((commit_action != SPDK_NVME_FW_COMMIT_REPLACE_IMG) &&
-	    (commit_action != SPDK_NVME_FW_COMMIT_REPLACE_AND_ENABLE_IMG)) {
-		SPDK_ERRLOG("spdk_nvme_ctrlr_update_firmware invalid command!\n");
 		return -1;
 	}
 
@@ -2195,9 +1675,8 @@ spdk_nvme_ctrlr_update_firmware(struct spdk_nvme_ctrlr *ctrlr, void *payload, ui
 		res = nvme_ctrlr_cmd_fw_image_download(ctrlr, transfer, offset, p,
 						       nvme_completion_poll_cb,
 						       &status);
-		if (res) {
+		if (res)
 			return res;
-		}
 
 		while (status.done == false) {
 			nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
@@ -2216,60 +1695,24 @@ spdk_nvme_ctrlr_update_firmware(struct spdk_nvme_ctrlr *ctrlr, void *payload, ui
 	/* Firmware commit */
 	memset(&fw_commit, 0, sizeof(struct spdk_nvme_fw_commit));
 	fw_commit.fs = slot;
-	fw_commit.ca = commit_action;
+	fw_commit.ca = SPDK_NVME_FW_COMMIT_REPLACE_IMG;
 
 	status.done = false;
 
 	res = nvme_ctrlr_cmd_fw_commit(ctrlr, &fw_commit, nvme_completion_poll_cb,
 				       &status);
-	if (res) {
+	if (res)
 		return res;
-	}
 
 	while (status.done == false) {
 		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
 		spdk_nvme_qpair_process_completions(ctrlr->adminq, 0);
 		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
 	}
-	memcpy(completion_status, &status.cpl.status, sizeof(struct spdk_nvme_status));
 	if (spdk_nvme_cpl_is_error(&status.cpl)) {
-		if (status.cpl.status.sct != SPDK_NVME_SCT_COMMAND_SPECIFIC ||
-		    status.cpl.status.sc != SPDK_NVME_SC_FIRMWARE_REQ_NVM_RESET) {
-			if (status.cpl.status.sct == SPDK_NVME_SCT_COMMAND_SPECIFIC  &&
-			    status.cpl.status.sc == SPDK_NVME_SC_FIRMWARE_REQ_CONVENTIONAL_RESET) {
-				SPDK_NOTICELOG("firmware activation requires conventional reset to be performed. !\n");
-			} else {
-				SPDK_ERRLOG("nvme_ctrlr_cmd_fw_commit failed!\n");
-			}
-			return -ENXIO;
-		}
+		SPDK_ERRLOG("nvme_ctrlr_cmd_fw_commit failed!\n");
+		return -ENXIO;
 	}
 
 	return spdk_nvme_ctrlr_reset(ctrlr);
-}
-
-void *
-spdk_nvme_ctrlr_alloc_cmb_io_buffer(struct spdk_nvme_ctrlr *ctrlr, size_t size)
-{
-	void *buf;
-
-	if (size == 0) {
-		return NULL;
-	}
-
-	nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
-	buf = nvme_transport_ctrlr_alloc_cmb_io_buffer(ctrlr, size);
-	nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
-
-	return buf;
-}
-
-void
-spdk_nvme_ctrlr_free_cmb_io_buffer(struct spdk_nvme_ctrlr *ctrlr, void *buf, size_t size)
-{
-	if (buf && size) {
-		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
-		nvme_transport_ctrlr_free_cmb_io_buffer(ctrlr, buf, size);
-		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
-	}
 }

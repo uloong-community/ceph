@@ -18,20 +18,22 @@
 #include "msg/Message.h"
 
 class MMDSFragmentNotifyAck : public Message {
+private:
   dirfrag_t base_dirfrag;
   int8_t bits = 0;
 
 public:
+  dirfrag_t get_base_dirfrag() const { return base_dirfrag; }
+  int get_bits() const { return bits; }
+
+  bufferlist basebl;
+
   MMDSFragmentNotifyAck() : Message(MSG_MDS_FRAGMENTNOTIFYACK) {}
   MMDSFragmentNotifyAck(dirfrag_t df, int b, uint64_t tid) :
     Message(MSG_MDS_FRAGMENTNOTIFYACK),
     base_dirfrag(df), bits(b) {
     set_tid(tid);
   }
-
-  dirfrag_t get_base_dirfrag() const { return base_dirfrag; }
-  int get_bits() const { return bits; }
-
 private:
   ~MMDSFragmentNotifyAck() override {}
 
@@ -42,14 +44,13 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(base_dirfrag, payload);
-    encode(bits, payload);
+    ::encode(base_dirfrag, payload);
+    ::encode(bits, payload);
   }
   void decode_payload() override {
     auto p = payload.begin();
-    decode(base_dirfrag, p);
-    decode(bits, p);
+    ::decode(base_dirfrag, p);
+    ::decode(bits, p);
   }
 };
 

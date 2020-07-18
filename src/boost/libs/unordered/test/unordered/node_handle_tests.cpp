@@ -11,7 +11,6 @@
 #include "../helpers/helpers.hpp"
 #include "../helpers/metafunctions.hpp"
 #include "../helpers/test.hpp"
-#include <boost/core/pointer_traits.hpp>
 #include <boost/static_assert.hpp>
 #include <boost/type_traits/is_same.hpp>
 #include <set>
@@ -147,24 +146,24 @@ UNORDERED_AUTO_TEST (failed_insertion_with_hint) {
 
 template <typename NodeHandle>
 bool node_handle_compare(
-  NodeHandle const& nh, typename NodeHandle::value_type const& x)
+  NodeHandle const& nh, BOOST_DEDUCED_TYPENAME NodeHandle::value_type const& x)
 {
   return x == nh.value();
 }
 
 template <typename NodeHandle>
-bool node_handle_compare(
-  NodeHandle const& nh, std::pair<typename NodeHandle::key_type const,
-                          typename NodeHandle::mapped_type> const& x)
+bool node_handle_compare(NodeHandle const& nh,
+  std::pair<BOOST_DEDUCED_TYPENAME NodeHandle::key_type const,
+    BOOST_DEDUCED_TYPENAME NodeHandle::mapped_type> const& x)
 {
   return x.first == nh.key() && x.second == nh.mapped();
 }
 
 template <typename Container> void node_handle_tests_impl(Container& c)
 {
-  typedef typename Container::node_type node_type;
+  typedef BOOST_DEDUCED_TYPENAME Container::node_type node_type;
 
-  typename Container::value_type value = *c.begin();
+  BOOST_DEDUCED_TYPENAME Container::value_type value = *c.begin();
 
   node_type n1;
   BOOST_TEST(!n1);
@@ -195,9 +194,9 @@ template <typename Container> void node_handle_tests_impl(Container& c)
   n3 = boost::move(n3);
   BOOST_TEST(!n3);
 
-  typename Container::value_type value1 = *c.begin();
+  BOOST_DEDUCED_TYPENAME Container::value_type value1 = *c.begin();
   n1 = c.extract(c.begin());
-  typename Container::value_type value2 = *c.begin();
+  BOOST_DEDUCED_TYPENAME Container::value_type value2 = *c.begin();
   n2 = c.extract(c.begin());
   n3 = node_type();
 
@@ -248,13 +247,15 @@ UNORDERED_AUTO_TEST (node_handle_tests) {
 template <typename Container1, typename Container2>
 void insert_node_handle_unique(Container1& c1, Container2& c2)
 {
-  typedef typename Container1::node_type node_type;
-  typedef typename Container1::value_type value_type;
-  BOOST_STATIC_ASSERT(
-    (boost::is_same<node_type, typename Container2::node_type>::value));
+  typedef BOOST_DEDUCED_TYPENAME Container1::node_type node_type;
+  typedef BOOST_DEDUCED_TYPENAME Container1::value_type value_type;
+  BOOST_STATIC_ASSERT(boost::is_same<node_type,
+    BOOST_DEDUCED_TYPENAME Container2::node_type>::value);
 
-  typedef typename Container1::insert_return_type insert_return_type1;
-  typedef typename Container2::insert_return_type insert_return_type2;
+  typedef BOOST_DEDUCED_TYPENAME Container1::insert_return_type
+    insert_return_type1;
+  typedef BOOST_DEDUCED_TYPENAME Container2::insert_return_type
+    insert_return_type2;
 
   insert_return_type1 r1 = c1.insert(node_type());
   insert_return_type2 r2 = c2.insert(node_type());
@@ -267,14 +268,14 @@ void insert_node_handle_unique(Container1& c1, Container2& c2)
 
   while (!c1.empty()) {
     value_type v = *c1.begin();
-    value_type const* v_ptr = boost::to_address(c1.begin());
+    value_type const* v_ptr = boost::addressof(*c1.begin());
     std::size_t count = c2.count(test::get_key<Container1>(v));
     insert_return_type2 r = c2.insert(c1.extract(c1.begin()));
     if (!count) {
       BOOST_TEST(r.inserted);
       BOOST_TEST_EQ(c2.count(test::get_key<Container1>(v)), count + 1);
       BOOST_TEST(r.position != c2.end());
-      BOOST_TEST(boost::to_address(r.position) == v_ptr);
+      BOOST_TEST(boost::addressof(*r.position) == v_ptr);
       BOOST_TEST(!r.node);
     } else {
       BOOST_TEST(!r.inserted);
@@ -291,24 +292,25 @@ void insert_node_handle_unique(Container1& c1, Container2& c2)
 template <typename Container1, typename Container2>
 void insert_node_handle_unique2(Container1& c1, Container2& c2)
 {
-  typedef typename Container1::node_type node_type;
-  typedef typename Container1::value_type value_type;
-  BOOST_STATIC_ASSERT(
-    (boost::is_same<node_type, typename Container2::node_type>::value));
+  typedef BOOST_DEDUCED_TYPENAME Container1::node_type node_type;
+  typedef BOOST_DEDUCED_TYPENAME Container1::value_type value_type;
+  BOOST_STATIC_ASSERT(boost::is_same<node_type,
+    BOOST_DEDUCED_TYPENAME Container2::node_type>::value);
 
-  // typedef typename Container1::insert_return_type
+  // typedef BOOST_DEDUCED_TYPENAME Container1::insert_return_type
   // insert_return_type1;
-  typedef typename Container2::insert_return_type insert_return_type2;
+  typedef BOOST_DEDUCED_TYPENAME Container2::insert_return_type
+    insert_return_type2;
 
   while (!c1.empty()) {
     value_type v = *c1.begin();
-    value_type const* v_ptr = boost::to_address(c1.begin());
+    value_type const* v_ptr = boost::addressof(*c1.begin());
     std::size_t count = c2.count(test::get_key<Container1>(v));
     insert_return_type2 r = c2.insert(c1.extract(test::get_key<Container1>(v)));
     if (r.inserted) {
       BOOST_TEST_EQ(c2.count(test::get_key<Container1>(v)), count + 1);
       BOOST_TEST(r.position != c2.end());
-      BOOST_TEST(boost::to_address(r.position) == v_ptr);
+      BOOST_TEST(boost::addressof(*r.position) == v_ptr);
       BOOST_TEST(!r.node);
     } else {
       BOOST_TEST_EQ(c2.count(test::get_key<Container1>(v)), count);
@@ -324,13 +326,13 @@ void insert_node_handle_unique2(Container1& c1, Container2& c2)
 template <typename Container1, typename Container2>
 void insert_node_handle_equiv(Container1& c1, Container2& c2)
 {
-  typedef typename Container1::node_type node_type;
-  typedef typename Container1::value_type value_type;
-  BOOST_STATIC_ASSERT(
-    (boost::is_same<node_type, typename Container2::node_type>::value));
+  typedef BOOST_DEDUCED_TYPENAME Container1::node_type node_type;
+  typedef BOOST_DEDUCED_TYPENAME Container1::value_type value_type;
+  BOOST_STATIC_ASSERT(boost::is_same<node_type,
+    BOOST_DEDUCED_TYPENAME Container2::node_type>::value);
 
-  typedef typename Container1::iterator iterator1;
-  typedef typename Container2::iterator iterator2;
+  typedef BOOST_DEDUCED_TYPENAME Container1::iterator iterator1;
+  typedef BOOST_DEDUCED_TYPENAME Container2::iterator iterator2;
 
   iterator1 r1 = c1.insert(node_type());
   iterator2 r2 = c2.insert(node_type());
@@ -339,12 +341,12 @@ void insert_node_handle_equiv(Container1& c1, Container2& c2)
 
   while (!c1.empty()) {
     value_type v = *c1.begin();
-    value_type const* v_ptr = boost::to_address(c1.begin());
+    value_type const* v_ptr = boost::addressof(*c1.begin());
     std::size_t count = c2.count(test::get_key<Container1>(v));
     iterator2 r = c2.insert(c1.extract(c1.begin()));
     BOOST_TEST_EQ(c2.count(test::get_key<Container1>(v)), count + 1);
     BOOST_TEST(r != c2.end());
-    BOOST_TEST(boost::to_address(r) == v_ptr);
+    BOOST_TEST(boost::addressof(*r) == v_ptr);
   }
 }
 

@@ -10,7 +10,6 @@
 
 #include <errno.h>
 #include <map>
-#include <sstream>
 
 #include "include/types.h"
 #include "include/utime.h"
@@ -66,7 +65,7 @@ static int read_lock(cls_method_context_t hctx,
 
   try {
     bufferlist::iterator it = bl.begin();
-    decode(*lock, it);
+    ::decode(*lock, it);
   } catch (const buffer::error &err) {
     CLS_ERR("error decoding %s", key.c_str());
     return -EIO;
@@ -100,12 +99,11 @@ static int read_lock(cls_method_context_t hctx,
 
 static int write_lock(cls_method_context_t hctx, const string& name, const lock_info_t& lock)
 {
-  using ceph::encode;
   string key = LOCK_PREFIX;
   key.append(name);
 
   bufferlist lock_bl;
-  encode(lock, lock_bl, cls_get_client_features(hctx));
+  ::encode(lock, lock_bl, cls_get_client_features(hctx));
 
   int r = cls_cxx_setxattr(hctx, key.c_str(), &lock_bl);
   if (r < 0)
@@ -199,27 +197,7 @@ static int lock_obj(cls_method_context_t hctx,
 
   if (!lockers.empty()) {
     if (exclusive) {
-      std::stringstream locker_list;
-      bool first = true;
-      // there could be multiple lockers if they are all shared
-      for (const auto& l : lockers) {
-	if (first) {
-	  first = false;
-	} else {
-	  locker_list << ", ";
-	}
-	locker_list << "{name:" << l.first.locker <<
-	  ", addr:" << l.second.addr <<
-	  ", exp:";
-	const auto& exp = l.second.expiration;
-	if (exp.is_zero()) {
-	  locker_list << "never}";
-	} else {
-	  locker_list << exp.to_real_time() << "}";
-	}
-      }
-      CLS_LOG(20, "could not exclusive-lock object, already locked by [%s]",
-	      locker_list.str().c_str());
+      CLS_LOG(20, "could not exclusive-lock object, already locked");
       return -EBUSY;
     }
 
@@ -264,7 +242,7 @@ static int lock_op(cls_method_context_t hctx,
   cls_lock_lock_op op;
   try {
     bufferlist::iterator iter = in->begin();
-    decode(op, iter);
+    ::decode(op, iter);
   } catch (const buffer::error &err) {
     return -EINVAL;
   }
@@ -334,7 +312,7 @@ static int unlock_op(cls_method_context_t hctx,
   cls_lock_unlock_op op;
   try {
     bufferlist::iterator iter = in->begin();
-    decode(op, iter);
+    ::decode(op, iter);
   } catch (const buffer::error& err) {
     return -EINVAL;
   }
@@ -362,7 +340,7 @@ static int break_lock(cls_method_context_t hctx,
   cls_lock_break_op op;
   try {
     bufferlist::iterator iter = in->begin();
-    decode(op, iter);
+    ::decode(op, iter);
   } catch (const buffer::error& err) {
     return -EINVAL;
   }
@@ -388,7 +366,7 @@ static int get_info(cls_method_context_t hctx, bufferlist *in, bufferlist *out)
   cls_lock_get_info_op op;
   try {
     bufferlist::iterator iter = in->begin();
-    decode(op, iter);
+    ::decode(op, iter);
   } catch (const buffer::error& err) {
     return -EINVAL;
   }
@@ -410,7 +388,7 @@ static int get_info(cls_method_context_t hctx, bufferlist *in, bufferlist *out)
   ret.lock_type = linfo.lock_type;
   ret.tag = linfo.tag;
 
-  encode(ret, *out, cls_get_client_features(hctx));
+  ::encode(ret, *out, cls_get_client_features(hctx));
 
   return 0;
 }
@@ -448,7 +426,7 @@ static int list_locks(cls_method_context_t hctx, bufferlist *in, bufferlist *out
     }
   }
 
-  encode(ret, *out);
+  ::encode(ret, *out);
 
   return 0;
 }
@@ -471,7 +449,7 @@ int assert_locked(cls_method_context_t hctx, bufferlist *in, bufferlist *out)
   cls_lock_assert_op op;
   try {
     bufferlist::iterator iter = in->begin();
-    decode(op, iter);
+    ::decode(op, iter);
   } catch (const buffer::error& err) {
     return -EINVAL;
   }
@@ -543,7 +521,7 @@ int set_cookie(cls_method_context_t hctx, bufferlist *in, bufferlist *out)
   cls_lock_set_cookie_op op;
   try {
     bufferlist::iterator iter = in->begin();
-    decode(op, iter);
+    ::decode(op, iter);
   } catch (const buffer::error& err) {
     return -EINVAL;
   }

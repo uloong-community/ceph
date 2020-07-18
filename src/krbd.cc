@@ -21,7 +21,6 @@
 #include <string.h>
 #include <string>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -41,6 +40,7 @@
 #include <blkid/blkid.h>
 #include <libudev.h>
 
+using namespace std;
 
 const static int POLL_TIMEOUT=120000;
 
@@ -133,13 +133,10 @@ static int build_map_buf(CephContext *cct, const char *pool, const char *image,
   oss << " name=" << cct->_conf->name.get_id();
 
   KeyRing keyring;
-  auto auth_client_required =
-    cct->_conf->get_val<std::string>("auth_client_required");
-  if (auth_client_required != "none") {
+  if (cct->_conf->auth_client_required != "none") {
     r = keyring.from_ceph_context(cct);
-    auto keyfile = cct->_conf->get_val<std::string>("keyfile");
-    auto key = cct->_conf->get_val<std::string>("key");
-    if (r == -ENOENT && keyfile.empty() && key.empty())
+    if (r == -ENOENT && !(cct->_conf->keyfile.length() ||
+                          cct->_conf->key.length()))
       r = 0;
     if (r < 0) {
       cerr << "rbd: failed to get secret" << std::endl;
@@ -183,7 +180,7 @@ static int wait_for_udev_add(struct udev_monitor *mon, const char *pool,
                              const char *image, const char *snap,
                              string *pname)
 {
-  struct udev_device *bus_dev = nullptr;
+  struct udev_device *bus_dev = NULL;
 
   /*
    * Catch /sys/devices/rbd/<id>/ and wait for the corresponding
@@ -193,16 +190,11 @@ static int wait_for_udev_add(struct udev_monitor *mon, const char *pool,
   for (;;) {
     struct pollfd fds[1];
     struct udev_device *dev;
-    int r;
 
     fds[0].fd = udev_monitor_get_fd(mon);
     fds[0].events = POLLIN;
-    r = poll(fds, 1, POLL_TIMEOUT);
-    if (r < 0)
+    if (poll(fds, 1, POLL_TIMEOUT) < 0)
       return -errno;
-
-    if (r == 0)
-      return -ETIMEDOUT;
 
     dev = udev_monitor_receive_device(mon);
     if (!dev)
@@ -265,7 +257,7 @@ static int do_map(struct udev *udev, const char *pool, const char *image,
   if (!mon)
     return -ENOMEM;
 
-  r = udev_monitor_filter_add_match_subsystem_devtype(mon, "rbd", nullptr);
+  r = udev_monitor_filter_add_match_subsystem_devtype(mon, "rbd", NULL);
   if (r < 0)
     goto out_mon;
 
@@ -384,34 +376,6 @@ out_enm:
   return r;
 }
 
-static int enumerate_devices(struct udev_enumerate *enm, const char *pool,
-                             const char *image, const char *snap)
-{
-  int r;
-
-  r = udev_enumerate_add_match_subsystem(enm, "rbd");
-  if (r < 0)
-    return r;
-
-  r = udev_enumerate_add_match_sysattr(enm, "pool", pool);
-  if (r < 0)
-    return r;
-
-  r = udev_enumerate_add_match_sysattr(enm, "name", image);
-  if (r < 0)
-    return r;
-
-  r = udev_enumerate_add_match_sysattr(enm, "current_snap", snap);
-  if (r < 0)
-    return r;
-
-  r = udev_enumerate_scan_devices(enm);
-  if (r < 0)
-    return r;
-
-  return 0;
-}
-
 static int spec_to_devno_and_krbd_id(struct udev *udev, const char *pool,
                                      const char *image, const char *snap,
                                      dev_t *pdevno, string *pid)
@@ -427,7 +391,23 @@ static int spec_to_devno_and_krbd_id(struct udev *udev, const char *pool,
   if (!enm)
     return -ENOMEM;
 
-  r = enumerate_devices(enm, pool, image, snap);
+  r = udev_enumerate_add_match_subsystem(enm, "rbd");
+  if (r < 0)
+    goto out_enm;
+
+  r = udev_enumerate_add_match_sysattr(enm, "pool", pool);
+  if (r < 0)
+    goto out_enm;
+
+  r = udev_enumerate_add_match_sysattr(enm, "name", image);
+  if (r < 0)
+    goto out_enm;
+
+  r = udev_enumerate_add_match_sysattr(enm, "current_snap", snap);
+  if (r < 0)
+    goto out_enm;
+
+  r = udev_enumerate_scan_devices(enm);
   if (r < 0)
     goto out_enm;
 
@@ -494,16 +474,11 @@ static int wait_for_udev_remove(struct udev_monitor *mon, dev_t devno)
   for (;;) {
     struct pollfd fds[1];
     struct udev_device *dev;
-    int r;
 
     fds[0].fd = udev_monitor_get_fd(mon);
     fds[0].events = POLLIN;
-    r = poll(fds, 1, POLL_TIMEOUT);
-    if (r < 0)
+    if (poll(fds, 1, POLL_TIMEOUT) < 0)
       return -errno;
-
-    if (r == 0)
-      return -ETIMEDOUT;
 
     dev = udev_monitor_receive_device(mon);
     if (!dev)
@@ -556,7 +531,7 @@ static int do_unmap(struct udev *udev, dev_t devno, const string& buf)
          * libudev does not provide the "wait until the queue is empty"
          * API or the sufficient amount of primitives to build it from.
          */
-        string err = run_cmd("udevadm", "settle", "--timeout", "10", (char*)NULL);
+        string err = run_cmd("udevadm", "settle", "--timeout", "10", NULL);
         if (!err.empty())
           cerr << "rbd: " << err << std::endl;
       }
@@ -650,8 +625,7 @@ static bool dump_one_image(Formatter *f, TextTable *tbl,
     return false;
 
   if (f) {
-    f->open_object_section("device");
-    f->dump_string("id", id);
+    f->open_object_section(id);
     f->dump_string("pool", pool);
     f->dump_string("name", image);
     f->dump_string("snap", snap);
@@ -667,7 +641,7 @@ static bool dump_one_image(Formatter *f, TextTable *tbl,
 static int do_dump(struct udev *udev, Formatter *f, TextTable *tbl)
 {
   struct udev_enumerate *enm;
-  struct udev_list_entry *l = NULL;
+  struct udev_list_entry *l;
   bool have_output = false;
   int r;
 
@@ -705,7 +679,7 @@ int dump_images(struct krbd_ctx *ctx, Formatter *f)
   int r;
 
   if (f) {
-    f->open_array_section("devices");
+    f->open_object_section("devices");
   } else {
     tbl.define_column("id", TextTable::LEFT, TextTable::LEFT);
     tbl.define_column("pool", TextTable::LEFT, TextTable::LEFT);
@@ -724,46 +698,6 @@ int dump_images(struct krbd_ctx *ctx, Formatter *f)
       cout << tbl;
   }
 
-  return r;
-}
-
-static int is_mapped_image(struct udev *udev, const char *pool,
-                           const char *image, const char *snap, string *pname)
-{
-  struct udev_enumerate *enm;
-  struct udev_list_entry *l;
-  int r;
-
-  if (strcmp(snap, "") == 0)
-    snap = "-";
-
-  enm = udev_enumerate_new(udev);
-  if (!enm)
-    return -ENOMEM;
-
-  r = enumerate_devices(enm, pool, image, snap);
-  if (r < 0)
-    goto out_enm;
-
-  l = udev_enumerate_get_list_entry(enm);
-  if (l) {
-    struct udev_device *dev;
-
-    dev = udev_device_new_from_syspath(udev, udev_list_entry_get_name(l));
-    if (!dev) {
-      r = -ENOMEM;
-      goto out_enm;
-    }
-
-    r = 1;
-    *pname = get_kernel_rbd_name(udev_device_get_sysname(dev));
-    udev_device_unref(dev);
-  } else {
-    r = 0;  /* not mapped */
-  }
-
-out_enm:
-  udev_enumerate_unref(enm);
   return r;
 }
 
@@ -829,24 +763,4 @@ extern "C" int krbd_unmap_by_spec(struct krbd_ctx *ctx, const char *pool,
 int krbd_showmapped(struct krbd_ctx *ctx, Formatter *f)
 {
   return dump_images(ctx, f);
-}
-
-extern "C" int krbd_is_mapped(struct krbd_ctx *ctx, const char *pool,
-                              const char *image, const char *snap,
-                              char **pdevnode)
-{
-  string name;
-  char *devnode;
-  int r;
-
-  r = is_mapped_image(ctx->udev, pool, image, snap, &name);
-  if (r <= 0)  /* error or not mapped */
-    return r;
-
-  devnode = strdup(name.c_str());
-  if (!devnode)
-    return -ENOMEM;
-
-  *pdevnode = devnode;
-  return r;
 }

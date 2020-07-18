@@ -23,8 +23,8 @@ object store and file system designed to provide excellent performance,
 reliability and scalability). If not, please refer to the `project website`_
 and especially the `publications list`_.
 
-.. _`project website`: https://ceph.com
-.. _`publications list`: https://ceph.com/publications/
+.. _`project website`: http://ceph.com
+.. _`publications list`: https://ceph.com/resources/publications/
 
 Since this document is to be consumed by developers, who are assumed to
 have Internet access, topics covered elsewhere, either within the Ceph
@@ -53,7 +53,7 @@ their nicks on `GitHub`_:
 Scope     Lead             GitHub nick
 ========= ================ =============
 Ceph      Sage Weil        liewegas
-RADOS     Josh Durgin      jdurgin
+RADOS     Samuel Just      athanatos
 RGW       Yehuda Sadeh     yehudasa
 RBD       Jason Dillaman   dillaman
 CephFS    Patrick Donnelly batrick
@@ -76,10 +76,10 @@ Licensing
 Ceph is free software.
 
 Unless stated otherwise, the Ceph source code is distributed under the terms of
-the LGPL2.1. For full details, see the file `COPYING`_ in the top-level
-directory of the source-code tree.
+the LGPL2.1. For full details, see `the file COPYING in the top-level
+directory of the source-code tree`_.
 
-.. _`COPYING`:
+.. _`the file COPYING in the top-level directory of the source-code tree`:
   https://github.com/ceph/ceph/blob/master/COPYING
 
 Source code repositories
@@ -93,7 +93,7 @@ the `Ceph "organization"`_.
 To make a meaningful contribution to the project as a developer, a working
 knowledge of git_ is essential.
 
-.. _git: https://git-scm.com/doc
+.. _git: https://git-scm.com/documentation
 
 Although the `Ceph "organization"`_ includes several software repositories,
 this document covers only one: https://github.com/ceph/ceph.
@@ -145,17 +145,17 @@ time using `Internet Relay Chat`_.
 
 .. _`Internet Relay Chat`: http://www.irchelp.org/
 
-See ``https://ceph.com/irc/`` for how to set up your IRC
+See https://ceph.com/irc/ for how to set up your IRC
 client and a list of channels.
 
 Submitting patches
 ------------------
 
 The canonical instructions for submitting patches are contained in the
-file `CONTRIBUTING.rst`_ in the top-level directory of the source-code
-tree. There may be some overlap between this guide and that file.
+`the file CONTRIBUTING.rst in the top-level directory of the source-code
+tree`_. There may be some overlap between this guide and that file.
 
-.. _`CONTRIBUTING.rst`:
+.. _`the file CONTRIBUTING.rst in the top-level directory of the source-code tree`:
   https://github.com/ceph/ceph/blob/master/CONTRIBUTING.rst
 
 All newcomers are encouraged to read that file carefully.
@@ -705,27 +705,22 @@ chapters examine the `make check`_ and integration tests in detail.
 
 .. _`make check`:
 
-Unit tests - make check
------------------------
+Testing - make check
+====================
 
-After compiling Ceph, the code can be run through a battery of tests covering
-various aspects of Ceph. For historical reasons, this battery of tests is often
-referred to as `make check`_ even though the actual command used to run the
-tests is now ``ctest``. For inclusion in this battery of tests, a test must:
+After compiling Ceph, the `make check`_ command can be used to run the
+code through a battery of tests covering various aspects of Ceph. For
+inclusion in `make check`_, a test must:
 
 * bind ports that do not conflict with other tests
 * not require root access
 * not require more than one machine to run
 * complete within a few minutes
 
-For simplicity, we will refer to this class of tests as "make check tests" or
-"unit tests", to distinguish them from the more complex "integration tests"
-that are run via the `teuthology framework`_.
-
-While it is possible to run ``ctest`` directly, it can be tricky to correctly
-set up your environment. Fortunately, a script is provided to make it easier
-run the unit tests on your code. It can be run from the top-level directory of
-the Ceph source tree by doing::
+While it is possible to run `make check`_ directly, it can be tricky to
+correctly set up your environment. Fortunately, a script is provided to
+make it easier run `make check`_ on your code. It can be run from the
+top-level directory of the Ceph source tree by doing::
 
     $ ./run-make-check.sh
 
@@ -734,38 +729,16 @@ command to complete successfully on x86_64 (other architectures may have
 different constraints). Depending on your hardware, it can take from 20
 minutes to three hours to complete, but it's worth the wait.
 
-How unit tests are declared
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Unit tests are declared in the ``CMakeLists.txt`` files (multiple files under
-``./src``) using the ``add_ceph_test`` or ``add_ceph_unittest`` CMake functions,
-which are themselves defined in ``./cmake/modules/AddCephTest.cmake``. Some
-unit tests are scripts, while others are binaries that are compiled during the
-build process.  The ``add_ceph_test`` function is used to declare unit test
-scripts, while ``add_ceph_unittest`` is used for unit test binaries.
-
-Unit testing of CLI tools
-^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Some of the CLI tools are tested using special files ending with the extension
-``.t`` and stored under ``./src/test/cli``. These tests are run using a tool
-called `cram`_ via a shell script ``./src/test/run-cli-tests``.  `cram`_ tests
-that are not suitable for `make check`_ may also be run by teuthology using
-the `cram task`_.
-
-.. _`cram`: https://bitheap.org/cram/
-.. _`cram task`: https://github.com/ceph/ceph/blob/master/qa/tasks/cram.py
-
 Caveats
-^^^^^^^
+-------
 
-1. Unlike the various Ceph daemons and ``ceph-fuse``, the unit tests
+1. Unlike the various Ceph daemons and ``ceph-fuse``, the `make check`_ tests
    are linked against the default memory allocator (glibc) unless explicitly
    linked against something else. This enables tools like valgrind to be used
    in the tests.
 
-Integration tests
------------------
+Testing - integration tests
+===========================
 
 When a test requires multiple machines, root access or lasts for a
 longer time (for example, to simulate a realistic Ceph deployment), it
@@ -778,7 +751,7 @@ In the sections that follow we attempt to provide a detailed introduction
 to that framework from the perspective of a beginning Ceph developer.
 
 Teuthology consumes packages 
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+----------------------------
 
 It may take some time to understand the significance of this fact, but it
 is `very` significant. It means that automated tests can be conducted on
@@ -787,14 +760,14 @@ installed on any machine running those platforms.
 
 Teuthology has a `list of platforms that it supports
 <https://github.com/ceph/ceph/tree/master/qa/distros/supported>`_ (as
-of December 2017 the list consisted of "CentOS 7.2" and "Ubuntu 16.04").  It
+of March 2016 the list consisted of "CentOS 7.2" and "Ubuntu 14.04").  It
 expects to be provided pre-built Ceph packages for these platforms.
 Teuthology deploys these platforms on machines (bare-metal or
 cloud-provisioned), installs the packages on them, and deploys Ceph
 clusters on them - all as called for by the test.
 
 The nightlies
-^^^^^^^^^^^^^
+-------------
 
 A number of integration tests are run on a regular basis in the `Sepia
 lab`_ against the official Ceph repositories (on the ``master`` development
@@ -809,7 +782,7 @@ results are also reported on the `ceph-qa mailing list
 <https://ceph.com/irc/>`_ for analysis.
 
 Suites inventory
-^^^^^^^^^^^^^^^^
+----------------
 
 The ``suites`` directory of the `ceph/qa sub-directory`_ contains
 all the integration tests, for all the Ceph components.
@@ -863,7 +836,7 @@ all the integration tests, for all the Ceph components.
 .. _`ceph-disk man page`: ../../man/8/ceph-disk
 
 teuthology-describe-tests
-^^^^^^^^^^^^^^^^^^^^^^^^^
+-------------------------
 
 In February 2016, a new feature called ``teuthology-describe-tests`` was
 added to the `teuthology framework`_ to facilitate documentation and better
@@ -880,7 +853,7 @@ Developers are encouraged to improve the documentation, in terms of both
 coverage and quality.
 
 How integration tests are run
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+-----------------------------
 
 Given that - as a new Ceph developer - you will typically not have access
 to the `Sepia lab`_, you may rightly ask how you can run the integration
@@ -916,7 +889,7 @@ available by running the following command on the teuthology machine::
 .. _teuthology-suite: http://docs.ceph.com/teuthology/docs/teuthology.suite.html
 
 How integration tests are defined
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+---------------------------------
 
 Integration tests are defined by yaml files found in the ``suites``
 subdirectory of the `ceph/qa sub-directory`_ and implemented by python
@@ -926,7 +899,7 @@ directory tree containing yaml files that are combined, at runtime, into a
 larger yaml file.
 
 Reading a standalone test
-^^^^^^^^^^^^^^^^^^^^^^^^^
+-------------------------
 
 Let us first examine a standalone test, or "singleton". 
 
@@ -996,7 +969,7 @@ This test can be run with::
     $ teuthology-suite --suite rados/singleton/all/admin-socket.yaml fs/ext4.yaml
 
 Test descriptions 
-^^^^^^^^^^^^^^^^^
+-----------------
 
 Each test has a "test description", which is similar to a directory path,
 but not the same. In the case of a standalone test, like the one in
@@ -1025,7 +998,7 @@ signifies the concatenation of two files:
 * ceph-disk/basic/tasks/ceph-disk.yaml
 
 How are tests built from directories?
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+-------------------------------------
 
 As noted in the previous section, most tests are not defined in a single
 yaml file, but rather as a `combination` of files collected from a
@@ -1040,7 +1013,7 @@ operators.  The ``%`` file is the "convolution" operator and ``+``
 signifies concatenation.
 
 Convolution operator
-^^^^^^^^^^^^^^^^^^^^
+--------------------
 
 The convolution operator, implemented as an empty file called ``%``, tells
 teuthology to construct a test matrix from yaml facets found in
@@ -1055,31 +1028,31 @@ subdirectories in the following structure::
       file: %
       directory: distros
          file: centos_7.0.yaml
-         file: ubuntu_16.04.yaml
+         file: ubuntu_14.04.yaml
       directory: tasks
          file: ceph-disk.yaml
 
 This is interpreted as a 2x1 matrix consisting of two tests: 
 
 1. ceph-disk/basic/{distros/centos_7.0.yaml tasks/ceph-disk.yaml}
-2. ceph-disk/basic/{distros/ubuntu_16.04.yaml tasks/ceph-disk.yaml}
+2. ceph-disk/basic/{distros/ubuntu_14.04.yaml tasks/ceph-disk.yaml}
 
 i.e. the concatenation of centos_7.0.yaml and ceph-disk.yaml and
-the concatenation of ubuntu_16.04.yaml and ceph-disk.yaml, respectively.
+the concatenation of ubuntu_14.04.yaml and ceph-disk.yaml, respectively.
 In human terms, this means that the task found in ``ceph-disk.yaml`` is
-intended to run on both CentOS 7.0 and Ubuntu 16.04.
+intended to run on both CentOS 7.0 and Ubuntu 14.04.
 
 Without the file percent, the ``ceph-disk`` tree would be interpreted as
 three standalone tests:
 
 * ceph-disk/basic/distros/centos_7.0.yaml
-* ceph-disk/basic/distros/ubuntu_16.04.yaml
+* ceph-disk/basic/distros/ubuntu_14.04.yaml
 * ceph-disk/basic/tasks/ceph-disk.yaml
 
 (which would of course be wrong in this case).
 
 Referring to the `ceph/qa sub-directory`_, you will notice that the
-``centos_7.0.yaml`` and ``ubuntu_16.04.yaml`` files in the
+``centos_7.0.yaml`` and ``ubuntu_14.04.yaml`` files in the
 ``suites/ceph-disk/basic/distros/`` directory are implemented as symlinks.
 By using symlinks instead of copying, a single file can appear in multiple
 suites. This eases the maintenance of the test framework as a whole.
@@ -1094,7 +1067,7 @@ An individual test from the `ceph-disk suite`_ can be run by adding the
 
   $ teuthology-suite \
       --suite ceph-disk/basic \
-      --filter 'ceph-disk/basic/{distros/ubuntu_16.04.yaml tasks/ceph-disk.yaml}'
+      --filter 'ceph-disk/basic/{distros/ubuntu_14.04.yaml tasks/ceph-disk.yaml}'
 
 .. note: To run a standalone test like the one in `Reading a standalone
    test`_, ``--suite`` alone is sufficient. If you want to run a single
@@ -1103,7 +1076,7 @@ An individual test from the `ceph-disk suite`_ can be run by adding the
    understands POSIX relative paths only.
 
 Concatenation operator
-^^^^^^^^^^^^^^^^^^^^^^
+----------------------
 
 For even greater flexibility in sharing yaml files between suites, the
 special file plus (``+``) can be used to concatenate files within a
@@ -1158,7 +1131,7 @@ A single test from the rbd/thrash suite can be run by adding the
       --filter 'rbd/thrash/{clusters/fixed-2.yaml clusters/openstack.yaml workloads/rbd_api_tests_copy_on_read.yaml}'
 
 Filtering tests by their description
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+------------------------------------
 
 When a few jobs fail and need to be run again, the ``--filter`` option
 can be used to select tests with a matching description. For instance, if the
@@ -1185,7 +1158,7 @@ Each string is looked up anywhere in the test description and has to
 be an exact match: they are not regular expressions.
 
 Reducing the number of tests
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+----------------------------
 
 The ``rados`` suite generates thousands of tests out of a few hundred
 files. This happens because teuthology constructs test matrices from
@@ -1264,7 +1237,7 @@ you have not installed yet.
 
 Once Docker is up and running, install ``ceph-workbench`` by following the
 `Installation instructions in the ceph-workbench documentation
-<http://ceph-workbench.readthedocs.io/en/latest/#installation>`_.
+<http://ceph-workbench.readthedocs.org/en/latest/#installation>`_.
 
 Linking ceph-workbench with your OpenStack tenant
 -------------------------------------------------

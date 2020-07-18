@@ -186,7 +186,6 @@ class TestMisc(CephFSTestCase):
                                 cap_waited, session_timeout
                             ))
 
-            self.assertTrue(self.mount_a.is_blacklisted())
             cap_holder.stdin.close()
             try:
                 cap_holder.wait()
@@ -288,8 +287,3 @@ class TestMisc(CephFSTestCase):
         here.
         """
         self._drop_cache_command_timeout(5)
-    
-    def test_dump_inode(self):
-        info = self.fs.mds_asok(['dump', 'inode', '1'])
-        assert(info['path'] == "/")
-

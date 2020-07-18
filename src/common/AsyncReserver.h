@@ -175,7 +175,7 @@ public:
       queue_pointers.erase(i);
 
       // Like request_reservation() to re-queue it but with new priority
-      ceph_assert(!queue_pointers.count(item) &&
+      assert(!queue_pointers.count(item) &&
 	   !in_progress.count(item));
       r.prio = newprio;
       queues[newprio].push_back(r);
@@ -195,7 +195,7 @@ public:
             // choose highest priority queue
             auto it = queues.end();
             --it;
-            ceph_assert(!it->second.empty());
+            assert(!it->second.empty());
             if (it->first > newprio) {
 	      rdout(10) << __func__ << " update " << p->second
 		        << " lowered priority let do_queues() preempt it" << dendl;

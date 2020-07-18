@@ -225,7 +225,7 @@ int main(int argc, char** argv)
     std::make_shared<session>(ioc, ctx)->run(host, port, text);
 
     // Run the I/O service. The call will return when
-    // the socket is closed.
+    // the get operation is complete.
     ioc.run();
 
     return EXIT_SUCCESS;

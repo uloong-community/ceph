@@ -8,15 +8,13 @@ namespace librbd {
 namespace watcher {
 
 void ClientId::encode(bufferlist &bl) const {
-  using ceph::encode;
-  encode(gid, bl);
-  encode(handle, bl);
+  ::encode(gid, bl);
+  ::encode(handle, bl);
 }
 
 void ClientId::decode(bufferlist::iterator &iter) {
-  using ceph::decode;
-  decode(gid, iter);
-  decode(handle, iter);
+  ::decode(gid, iter);
+  ::decode(handle, iter);
 }
 
 void ClientId::dump(Formatter *f) const {
@@ -24,22 +22,23 @@ void ClientId::dump(Formatter *f) const {
   f->dump_unsigned("handle", handle);
 }
 
+WRITE_CLASS_ENCODER(ClientId);
+
 void NotifyResponse::encode(bufferlist& bl) const {
-  using ceph::encode;
-  encode(acks, bl);
-  encode(timeouts, bl);
+  ::encode(acks, bl);
+  ::encode(timeouts, bl);
 }
 
 void NotifyResponse::decode(bufferlist::iterator& iter) {
-  using ceph::decode;
-  decode(acks, iter);
-  decode(timeouts, iter);
-}
-std::ostream &operator<<(std::ostream &out,
-                         const ClientId &client_id) {
-  out << "[" << client_id.gid << "," << client_id.handle << "]";
-  return out;
+  ::decode(acks, iter);
+  ::decode(timeouts, iter);
 }
 
 } // namespace watcher
 } // namespace librbd
+
+std::ostream &operator<<(std::ostream &out,
+                         const librbd::watcher::ClientId &client_id) {
+  out << "[" << client_id.gid << "," << client_id.handle << "]";
+  return out;
+}

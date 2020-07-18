@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 #
 # Copyright (C) 2015 Red Hat <contact@redhat.com>
 #
@@ -79,7 +79,7 @@ cat > $codename/conf/distributions <<EOF
 Codename: $codename
 Suite: stable
 Components: main
-Architectures: $(dpkg --print-architecture) source
+Architectures: i386 amd64 source
 EOF
 if [ ! -e conf ]; then
     ln -s $codename/conf conf

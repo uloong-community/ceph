@@ -22,11 +22,8 @@ public:
   RGWOp_ZoneGroupMap_Get(bool _old_format):old_format(_old_format) {}
   ~RGWOp_ZoneGroupMap_Get() override {}
 
-  int check_caps(RGWUserCaps& caps) override {
-    return caps.check_cap("zone", RGW_CAP_READ);
-  }
   int verify_permission() override {
-    return check_caps(s->user->caps);
+    return 0; 
   }
   void execute() override;
   void send_response() override;
@@ -45,7 +42,7 @@ public:
   RGWOp_ZoneConfig_Get() {}
 
   int check_caps(RGWUserCaps& caps) {
-    return caps.check_cap("zone", RGW_CAP_READ);
+    return caps.check_cap("admin", RGW_CAP_READ);
   }
   int verify_permission() {
     return check_caps(s->user->caps);

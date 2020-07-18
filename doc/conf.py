@@ -11,8 +11,7 @@ source_suffix = '.rst'
 master_doc = 'index'
 exclude_patterns = ['**/.#*', '**/*~', 'start/quick-common.rst']
 if tags.has('man'):
-    master_doc = 'man_index'
-    exclude_patterns += ['index.rst', 'architecture.rst', 'glossary.rst', 'release*.rst',
+    exclude_patterns += ['architecture.rst', 'glossary.rst', 'release*.rst',
                          'api/*',
                          'cephfs/*',
                          'dev/*',
@@ -23,10 +22,7 @@ if tags.has('man'):
                          'ceph-volume/*',
                          'radosgw/*',
                          'rbd/*',
-                         'start/*',
-                         'releases/*']
-else:
-    exclude_patterns += ['man_index.rst']
+                         'start/*']
 
 pygments_style = 'sphinx'
 
@@ -35,6 +31,7 @@ html_theme_path = ['_themes']
 html_title = "Ceph Documentation"
 html_logo = 'logo.png'
 html_favicon = 'favicon.ico'
+html_use_smartypants = True
 html_show_sphinx = False
 html_static_path = ["_static"]
 html_sidebars = {
@@ -70,6 +67,9 @@ breathe_projects_source = {
              ["rados_types.h", "librados.h"])
 }
 breathe_domain_by_extension = {'py': 'py', 'c': 'c', 'h': 'c', 'cc': 'cxx', 'hpp': 'cxx'}
+pybind = os.path.join(top_level, 'src/pybind')
+if pybind not in sys.path:
+    sys.path.insert(0, pybind)
 
 # the docs are rendered with github links pointing to master. the javascript
 # snippet in _static/ceph.js rewrites the edit links when a page is loaded, to
@@ -80,30 +80,3 @@ edit_on_github_branch = 'master'
 # handles edit-on-github and old version warning display
 def setup(app):
     app.add_javascript('js/ceph.js')
-
-# mocking ceph_module offered by ceph-mgr. `ceph_module` is required by
-# mgr.mgr_module
-class Dummy(object):
-    def __getattr__(self, _):
-        return lambda *args, **kwargs: None
-
-class Mock(object):
-    __all__ = []
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def __call__(self, *args, **kwargs):
-        return Mock()
-
-    @classmethod
-    def __getattr__(cls, name):
-        mock = type(name, (Dummy,), {})
-        mock.__module__ = __name__
-        return mock
-
-sys.modules['ceph_module'] = Mock()
-
-for pybind in [os.path.join(top_level, 'src/pybind'),
-               os.path.join(top_level, 'src/pybind/mgr')]:
-    if pybind not in sys.path:
-        sys.path.insert(0, pybind)

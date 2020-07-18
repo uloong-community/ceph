@@ -27,16 +27,15 @@ class PaxosServiceMessage : public Message {
 
  public:
   void paxos_encode() {
-    using ceph::encode;
-    encode(version, payload);
-    encode(deprecated_session_mon, payload);
-    encode(deprecated_session_mon_tid, payload);
+    ::encode(version, payload);
+    ::encode(deprecated_session_mon, payload);
+    ::encode(deprecated_session_mon_tid, payload);
   }
 
   void paxos_decode( bufferlist::iterator& p ) {
-    decode(version, p);
-    decode(deprecated_session_mon, p);
-    decode(deprecated_session_mon_tid, p);
+    ::decode(version, p);
+    ::decode(deprecated_session_mon, p);
+    ::decode(deprecated_session_mon_tid, p);
   }
 
   void encode_payload(uint64_t features) override {
@@ -59,8 +58,10 @@ class PaxosServiceMessage : public Message {
    * normally.
    */
   MonSession *get_session() {
-    auto priv = get_connection()->get_priv();
-    return static_cast<MonSession*>(priv.get());
+    MonSession *session = (MonSession *)get_connection()->get_priv();
+    if (session)
+      session->put();
+    return session;
   }
   
   const char *get_type_name() const override { return "PaxosServiceMessage"; }

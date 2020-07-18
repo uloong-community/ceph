@@ -14,10 +14,12 @@ set(lib_mon_srcs
   MonmapMonitor.cc
   LogMonitor.cc
   AuthMonitor.cc
-  ConfigMap.cc
-  ConfigMonitor.cc
   Elector.cc
   HealthMonitor.cc
+  OldHealthMonitor.cc
+  DataHealthService.cc
+  PGMonitor.cc
+  PGMap.cc
   ConfigKeyService.cc
   ../mds/MDSAuthCaps.cc
   ../mgr/mgr_commands.cc

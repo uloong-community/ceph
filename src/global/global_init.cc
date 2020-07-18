@@ -26,7 +26,7 @@
 #include "global/signal_handler.h"
 #include "include/compat.h"
 #include "include/str_list.h"
-#include "mon/MonClient.h"
+#include "common/admin_socket.h"
 
 #include <pwd.h>
 #include <grp.h>
@@ -81,89 +81,57 @@ static int chown_path(const std::string &pathname, const uid_t owner, const gid_
   return r;
 }
 
-void global_pre_init(
-  const std::map<std::string,std::string> *defaults,
-  std::vector < const char* >& args,
-  uint32_t module_type, code_environment_t code_env,
-  int flags)
+void global_pre_init(std::vector < const char * > *alt_def_args,
+		     std::vector < const char* >& args,
+		     uint32_t module_type, code_environment_t code_env,
+		     int flags)
 {
   std::string conf_file_list;
   std::string cluster = "";
-
-  CephInitParameters iparams = ceph_argparse_early_args(
-    args, module_type,
-    &cluster, &conf_file_list);
-
+  CephInitParameters iparams = ceph_argparse_early_args(args, module_type,
+							&cluster, &conf_file_list);
   CephContext *cct = common_preinit(iparams, code_env, flags);
   cct->_conf->cluster = cluster;
   global_init_set_globals(cct);
   md_config_t *conf = cct->_conf;
 
-  if (flags & (CINIT_FLAG_NO_DEFAULT_CONFIG_FILE|
-	       CINIT_FLAG_NO_MON_CONFIG)) {
-    conf->no_mon_config = true;
-  }
-
-  // alternate defaults
-  if (defaults) {
-    for (auto& i : *defaults) {
-      conf->set_val_default(i.first, i.second);
-    }
-  }
+  if (alt_def_args)
+    conf->parse_argv(*alt_def_args);  // alternative default args
 
   int ret = conf->parse_config_files(c_str_or_null(conf_file_list),
 				     &cerr, flags);
   if (ret == -EDOM) {
-    cct->_log->flush();
-    cerr << "global_init: error parsing config file." << std::endl;
+    dout_emergency("global_init: error parsing config file.\n");
     _exit(1);
   }
   else if (ret == -ENOENT) {
     if (!(flags & CINIT_FLAG_NO_DEFAULT_CONFIG_FILE)) {
       if (conf_file_list.length()) {
-	cct->_log->flush();
-	cerr << "global_init: unable to open config file from search list "
-	     << conf_file_list << std::endl;
+	ostringstream oss;
+	oss << "global_init: unable to open config file from search list "
+	    << conf_file_list << "\n";
+        dout_emergency(oss.str());
         _exit(1);
       } else {
-	cerr << "did not load config file, using default settings." << std::endl;
+        derr << "did not load config file, using default settings." << dendl;
       }
     }
   }
   else if (ret) {
-    cct->_log->flush();
-    cerr << "global_init: error reading config file." << std::endl;
+    dout_emergency("global_init: error reading config file.\n");
     _exit(1);
   }
 
-  // environment variables override (CEPH_ARGS, CEPH_KEYRING)
-  conf->parse_env();
+  conf->parse_env(); // environment variables override
 
-  // command line (as passed by caller)
-  conf->parse_argv(args);
-
-  if (!conf->no_mon_config) {
-    // make sure our mini-session gets legacy values
-    conf->apply_changes(nullptr);
-
-    MonClient mc_bootstrap(g_ceph_context);
-    if (mc_bootstrap.get_monmap_and_config() < 0) {
-      cct->_log->flush();
-      cerr << "failed to fetch mon config (--no-mon-config to skip)"
-	   << std::endl;
-      _exit(1);
-    }
-  }
-
-  // do the --show-config[-val], if present in argv
-  conf->do_argv_commands();
+  conf->parse_argv(args); // argv override
 
   // Now we're ready to complain about config file parse errors
   g_conf->complain_about_parse_errors(g_ceph_context);
 }
 
 boost::intrusive_ptr<CephContext>
-global_init(const std::map<std::string,std::string> *defaults,
+global_init(std::vector < const char * > *alt_def_args,
 	    std::vector < const char* >& args,
 	    uint32_t module_type, code_environment_t code_env,
 	    int flags,
@@ -174,7 +142,7 @@ global_init(const std::map<std::string,std::string> *defaults,
   if (run_pre_init) {
     // We will run pre_init from here (default).
     assert(!g_ceph_context && first_run);
-    global_pre_init(defaults, args, module_type, code_env, flags);
+    global_pre_init(alt_def_args, args, module_type, code_env, flags);
   } else {
     // Caller should have invoked pre_init manually.
     assert(g_ceph_context && first_run);
@@ -191,10 +159,8 @@ global_init(const std::map<std::string,std::string> *defaults,
   int siglist[] = { SIGPIPE, 0 };
   block_signals(siglist, NULL);
 
-  if (g_conf->fatal_signal_handlers) {
+  if (g_conf->fatal_signal_handlers)
     install_standard_sighandlers();
-  }
-  register_assert_context(g_ceph_context);
 
   if (g_conf->log_flush_on_exit)
     g_ceph_context->_log->set_flush_on_exit();
@@ -316,6 +282,8 @@ global_init(const std::map<std::string,std::string> *defaults,
       cerr << "warning: unable to create " << g_conf->run_dir << ": " << cpp_strerror(errno) << std::endl;
     }
   }
+
+  register_assert_context(g_ceph_context);
 
   // call all observers now.  this has the side-effect of configuring
   // and opening the log file immediately.

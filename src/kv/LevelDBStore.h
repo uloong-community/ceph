@@ -66,7 +66,6 @@ class LevelDBStore : public KeyValueDB {
 #endif
   boost::scoped_ptr<leveldb::DB> db;
 
-  int load_leveldb_options(bool create_if_missing, leveldb::Options &opts);
   int do_open(ostream &out, bool create_if_missing);
 
   // manage async compactions
@@ -175,9 +174,13 @@ public:
   int init(string option_str="") override;
 
   /// Opens underlying db
-  int open(ostream &out, const std::vector<ColumnFamily>& = {}) override;
+  int open(ostream &out) override {
+    return do_open(out, false);
+  }
   /// Creates underlying db if missing and opens it
-  int create_and_open(ostream &out, const std::vector<ColumnFamily>& = {}) override;
+  int create_and_open(ostream &out) override {
+    return do_open(out, true);
+  }
 
   void close() override;
 
@@ -185,7 +188,6 @@ public:
   {
     return logger;
   }
-  int repair(std::ostream &out) override;
 
   class LevelDBTransactionImpl : public KeyValueDB::TransactionImpl {
   public:
@@ -400,7 +402,8 @@ err:
   }
 
 
-  WholeSpaceIterator get_wholespace_iterator() override {
+protected:
+  WholeSpaceIterator _get_iterator() override {
     return std::make_shared<LevelDBWholeSpaceIteratorImpl>(
 	db->NewIterator(leveldb::ReadOptions()));
   }

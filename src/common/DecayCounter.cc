@@ -18,9 +18,9 @@
 void DecayCounter::encode(bufferlist& bl) const
 {
   ENCODE_START(4, 4, bl);
-  encode(val, bl);
-  encode(delta, bl);
-  encode(vel, bl);
+  ::encode(val, bl);
+  ::encode(delta, bl);
+  ::encode(vel, bl);
   ENCODE_FINISH(bl);
 }
 
@@ -28,16 +28,16 @@ void DecayCounter::decode(const utime_t &t, bufferlist::iterator &p)
 {
   DECODE_START_LEGACY_COMPAT_LEN(4, 4, 4, p);
   if (struct_v < 2) {
-    double half_life = 0.0;
-    decode(half_life, p);
+    double half_life;
+    ::decode(half_life, p);
   }
   if (struct_v < 3) {
-    double k = 0.0;
-    decode(k, p);
+    double k;
+    ::decode(k, p);
   }
-  decode(val, p);
-  decode(delta, p);
-  decode(vel, p);
+  ::decode(val, p);
+  ::decode(delta, p);
+  ::decode(vel, p);
   last_decay = t;
   DECODE_FINISH(p);
 }

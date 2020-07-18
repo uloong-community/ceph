@@ -37,10 +37,9 @@ class JournalTool : public MDSUtility
     // Bit hacky, use this `rank` member to control behaviour of the
     // various main_ functions.
     mds_rank_t rank;
+
     // when set, generate per rank dump file path
     bool all_ranks = false;
-   
-    std::string type;
 
     // Entry points
     int main_journal(std::vector<const char*> &argv);
@@ -82,9 +81,6 @@ class JournalTool : public MDSUtility
         bufferlist *out_bl);
     int consume_inos(const std::set<inodeno_t> &inos);
 
-    //validate type
-    int validate_type(const std::string &type);
-
     // generate output file path for dump/export
     std::string gen_dump_file_path(const std::string &prefix);
 
@@ -92,8 +88,9 @@ class JournalTool : public MDSUtility
     // executed on all ranks.
     bool can_execute_for_all_ranks(const std::string &mode,
                                    const std::string &command);
+
   public:
-    static void usage();
+    void usage();
     JournalTool() :
       rank(0), other_pool(false) {}
     int main(std::vector<const char*> &argv);

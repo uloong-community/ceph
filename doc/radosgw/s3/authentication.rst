@@ -193,4 +193,4 @@ policies rather than S3 ACLs when possible.
 
 
 .. _RFC 2104: http://www.ietf.org/rfc/rfc2104.txt
-.. _HMAC: https://en.wikipedia.org/wiki/HMAC
+.. _HMAC: http://en.wikipedia.org/wiki/HMAC

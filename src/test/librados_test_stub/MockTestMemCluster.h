@@ -14,12 +14,15 @@ namespace librados {
 
 class TestRadosClient;
 
-class MockTestMemCluster : public TestMemCluster {
+class MockTestMemCluster : public TestCluster {
 public:
   TestRadosClient *create_rados_client(CephContext *cct) override {
     return new ::testing::NiceMock<librados::MockTestMemRadosClient>(
-      cct, this);
+      cct, &m_mem_cluster);
   }
+
+private:
+  TestMemCluster m_mem_cluster;
 
 };
 

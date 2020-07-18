@@ -3,13 +3,6 @@
 
 /*
  * Copyright (C) 2017 Red Hat Inc.
- *
- * Author: J. Eric Ivancich <ivancich@redhat.com>
- *
- * This is free software; you can redistribute it and/or modify it
- * under the terms of the GNU Lesser General Public License version
- * 2.1, as published by the Free Software Foundation.  See file
- * COPYING.
  */
 
 
@@ -24,7 +17,7 @@ namespace crimson {
   namespace dmclock {
     using Counter = uint64_t;
 
-    enum class PhaseType : uint8_t { reservation, priority };
+    enum class PhaseType { reservation, priority };
 
     inline std::ostream& operator<<(std::ostream& out, const PhaseType& phase) {
       out << (PhaseType::reservation == phase ? "reservation" : "priority");

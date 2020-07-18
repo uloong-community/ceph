@@ -52,9 +52,13 @@ public:
   int init();
 
   /// Opens underlying db
-  int open(ostream &out, const std::vector<ColumnFamily>& = {}) override;
+  int open(ostream &out) {
+    return do_open(out, false);
+  }
   /// Creates underlying db if missing and opens it
-  int create_and_open(ostream &out, const std::vector<ColumnFamily>& = {}) override;
+  int create_and_open(ostream &out) {
+    return do_open(out, true);
+  }
 
   void close();
 
@@ -145,7 +149,8 @@ public:
   }
 
 
-  WholeSpaceIterator get_wholespace_iterator() {
+protected:
+  WholeSpaceIterator _get_iterator() {
     return std::make_shared<KineticWholeSpaceIteratorImpl>(kinetic_conn.get());
   }
 };

@@ -17,6 +17,7 @@
 #include <boost/circular_buffer.hpp>
 #include <boost/container/flat_map.hpp>
 
+#include "include/scope_guard.h"
 #include "common/bounded_key_counter.h"
 #include "common/errno.h"
 #include "rgw_sync_log_trim.h"
@@ -113,29 +114,27 @@ std::ostream& operator<<(std::ostream& out, const TrimCounters::BucketCounter& r
 
 void TrimCounters::BucketCounter::encode(bufferlist& bl) const
 {
-  using ceph::encode;
   // no versioning to save space
-  encode(bucket, bl);
-  encode(count, bl);
+  ::encode(bucket, bl);
+  ::encode(count, bl);
 }
 void TrimCounters::BucketCounter::decode(bufferlist::iterator& p)
 {
-  using ceph::decode;
-  decode(bucket, p);
-  decode(count, p);
+  ::decode(bucket, p);
+  ::decode(count, p);
 }
 WRITE_CLASS_ENCODER(TrimCounters::BucketCounter);
 
 void TrimCounters::Request::encode(bufferlist& bl) const
 {
   ENCODE_START(1, 1, bl);
-  encode(max_buckets, bl);
+  ::encode(max_buckets, bl);
   ENCODE_FINISH(bl);
 }
 void TrimCounters::Request::decode(bufferlist::iterator& p)
 {
   DECODE_START(1, p);
-  decode(max_buckets, p);
+  ::decode(max_buckets, p);
   DECODE_FINISH(p);
 }
 WRITE_CLASS_ENCODER(TrimCounters::Request);
@@ -143,13 +142,13 @@ WRITE_CLASS_ENCODER(TrimCounters::Request);
 void TrimCounters::Response::encode(bufferlist& bl) const
 {
   ENCODE_START(1, 1, bl);
-  encode(bucket_counters, bl);
+  ::encode(bucket_counters, bl);
   ENCODE_FINISH(bl);
 }
 void TrimCounters::Response::decode(bufferlist::iterator& p)
 {
   DECODE_START(1, p);
-  decode(bucket_counters, p);
+  ::decode(bucket_counters, p);
   DECODE_FINISH(p);
 }
 WRITE_CLASS_ENCODER(TrimCounters::Response);
@@ -158,12 +157,12 @@ void TrimCounters::Handler::handle(bufferlist::iterator& input,
                                    bufferlist& output)
 {
   Request request;
-  decode(request, input);
+  ::decode(request, input);
   auto count = std::min<uint16_t>(request.max_buckets, 128);
 
   Response response;
   server->get_bucket_counters(count, response.bucket_counters);
-  encode(response, output);
+  ::encode(response, output);
 }
 
 /// api to notify peer gateways that trim has completed and their bucket change
@@ -219,12 +218,12 @@ void TrimComplete::Handler::handle(bufferlist::iterator& input,
                                    bufferlist& output)
 {
   Request request;
-  decode(request, input);
+  ::decode(request, input);
 
   server->reset_bucket_counters();
 
   Response response;
-  encode(response, output);
+  ::encode(response, output);
 }
 
 
@@ -308,7 +307,7 @@ class BucketTrimWatcher : public librados::WatchCtx2 {
     try {
       auto p = bl.begin();
       TrimNotifyType type;
-      decode(type, p);
+      ::decode(type, p);
 
       auto handler = handlers.find(type);
       if (handler != handlers.end()) {
@@ -349,9 +348,7 @@ int take_min_status(CephContext *cct, Iter first, Iter last,
                     std::vector<std::string> *status)
 {
   status->clear();
-  // The initialisation below is required to silence a false positive
-  // -Wmaybe-uninitialized warning
-  boost::optional<size_t> num_shards = boost::make_optional(false, 0UL);
+  boost::optional<size_t> num_shards;
   for (auto peer = first; peer != last; ++peer) {
     const size_t peer_shards = peer->size();
     if (!num_shards) {
@@ -421,7 +418,6 @@ class BucketTrimInstanceCR : public RGWCoroutine {
   std::string bucket_instance;
   const std::string& zone_id; //< my zone id
   RGWBucketInfo bucket_info; //< bucket instance info to locate bucket indices
-  int child_ret = 0;
 
   using StatusShards = std::vector<rgw_bucket_shard_sync_info>;
   std::vector<StatusShards> peer_status; //< sync status for each peer
@@ -472,6 +468,7 @@ int BucketTrimInstanceCR::operate()
     }
     // wait for a response from each peer. all must respond to attempt trim
     while (num_spawned()) {
+      int child_ret;
       yield wait_for_child();
       collect(&child_ret, nullptr);
       if (child_ret < 0) {
@@ -548,13 +545,13 @@ int accumulate_peer_counters(bufferlist& bl, BucketChangeCounter& counter)
     auto p = bl.begin();
     std::map<std::pair<uint64_t, uint64_t>, bufferlist> replies;
     std::set<std::pair<uint64_t, uint64_t>> timeouts;
-    decode(replies, p);
-    decode(timeouts, p);
+    ::decode(replies, p);
+    ::decode(timeouts, p);
 
     for (auto& peer : replies) {
       auto q = peer.second.begin();
       TrimCounters::Response response;
-      decode(response, q);
+      ::decode(response, q);
       for (const auto& b : response.bucket_counters) {
         counter.insert(b.bucket, b.count);
       }
@@ -577,7 +574,6 @@ class AsyncMetadataList : public RGWAsyncRadosRequest {
   const std::string section;
   const std::string start_marker;
   MetadataListCallback callback;
-  void *handle{nullptr};
 
   int _send_request() override;
  public:
@@ -588,54 +584,55 @@ class AsyncMetadataList : public RGWAsyncRadosRequest {
     : RGWAsyncRadosRequest(caller, cn), cct(cct), mgr(mgr),
       section(section), start_marker(start_marker), callback(callback)
   {}
-  ~AsyncMetadataList() override {
-    if (handle) {
-      mgr->list_keys_complete(handle);
-    }
-  }
 };
 
 int AsyncMetadataList::_send_request()
 {
-  // start a listing at the given marker
-  int r = mgr->list_keys_init(section, start_marker, &handle);
-  if (r < 0) {
-    ldout(cct, 10) << "failed to init metadata listing: "
-        << cpp_strerror(r) << dendl;
-    return r;
-  }
-  ldout(cct, 20) << "starting metadata listing at " << start_marker << dendl;
-
+  void* handle = nullptr;
   std::list<std::string> keys;
   bool truncated{false};
   std::string marker;
 
-  do {
-    // get the next key and marker
-    r = mgr->list_keys_next(handle, 1, keys, &truncated);
-    if (r < 0) {
-      ldout(cct, 10) << "failed to list metadata: "
-          << cpp_strerror(r) << dendl;
-      return r;
-    }
-    marker = mgr->get_marker(handle);
+  // start a listing at the given marker
+  int r = mgr->list_keys_init(section, start_marker, &handle);
+  if (r == -EINVAL) {
+    // restart with empty marker below
+  } else if (r < 0) {
+    ldout(cct, 10) << "failed to init metadata listing: "
+        << cpp_strerror(r) << dendl;
+    return r;
+  } else {
+    ldout(cct, 20) << "starting metadata listing at " << start_marker << dendl;
 
-    if (!keys.empty()) {
-      assert(keys.size() == 1);
-      auto& key = keys.front();
-      if (!callback(std::move(key), std::move(marker))) {
-        return 0;
+    // release the handle when scope exits
+    auto g = make_scope_guard([=] { mgr->list_keys_complete(handle); });
+
+    do {
+      // get the next key and marker
+      r = mgr->list_keys_next(handle, 1, keys, &truncated);
+      if (r < 0) {
+        ldout(cct, 10) << "failed to list metadata: "
+            << cpp_strerror(r) << dendl;
+        return r;
       }
-    }
-  } while (truncated);
+      marker = mgr->get_marker(handle);
 
-  if (start_marker.empty()) {
-    // already listed all keys
-    return 0;
+      if (!keys.empty()) {
+        ceph_assert(keys.size() == 1);
+        auto& key = keys.front();
+        if (!callback(std::move(key), std::move(marker))) {
+          return 0;
+        }
+      }
+    } while (truncated);
+
+    if (start_marker.empty()) {
+      // already listed all keys
+      return 0;
+    }
   }
 
   // restart the listing from the beginning (empty marker)
-  mgr->list_keys_complete(handle);
   handle = nullptr;
 
   r = mgr->list_keys_init(section, "", &handle);
@@ -646,6 +643,8 @@ int AsyncMetadataList::_send_request()
   }
   ldout(cct, 20) << "restarting metadata listing" << dendl;
 
+  // release the handle when scope exits
+  auto g = make_scope_guard([=] { mgr->list_keys_complete(handle); });
   do {
     // get the next key and marker
     r = mgr->list_keys_next(handle, 1, keys, &truncated);
@@ -751,8 +750,8 @@ int BucketTrimCR::operate()
         const TrimNotifyType type = NotifyTrimCounters;
         TrimCounters::Request request{32};
         bufferlist bl;
-        encode(type, bl);
-        encode(request, bl);
+        ::encode(type, bl);
+        ::encode(request, bl);
         call(new RGWRadosNotifyCR(store, obj, bl, config.notify_timeout_ms,
                                   &notify_replies));
       }
@@ -854,8 +853,8 @@ int BucketTrimCR::operate()
       const TrimNotifyType type = NotifyTrimComplete;
       TrimComplete::Request request;
       bufferlist bl;
-      encode(type, bl);
-      encode(request, bl);
+      ::encode(type, bl);
+      ::encode(request, bl);
       call(new RGWRadosNotifyCR(store, obj, bl, config.notify_timeout_ms,
                                 nullptr));
     }
@@ -897,7 +896,7 @@ int BucketTrimPollCR::operate()
   reenter(this) {
     for (;;) {
       set_status("sleeping");
-      wait(utime_t{static_cast<time_t>(config.trim_interval_sec), 0});
+      wait(utime_t{config.trim_interval_sec, 0});
 
       // prevent others from trimming for our entire wait interval
       set_status("acquiring trim lock");

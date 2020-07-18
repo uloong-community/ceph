@@ -12,9 +12,9 @@ namespace object_map {
 template <typename I>
 struct MockInvalidateRequestBase {
   static std::list<InvalidateRequest<I>*> s_requests;
-  uint64_t snap_id = 0;
-  bool force = false;
-  Context *on_finish = nullptr;
+  uint64_t snap_id;
+  bool force;
+  Context *on_finish;
 
   static InvalidateRequest<I>* create(I &image_ctx, uint64_t snap_id,
                                       bool force, Context *on_finish) {

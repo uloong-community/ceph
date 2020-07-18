@@ -41,7 +41,7 @@ class Messenger;
 struct Connection : public RefCountedObject {
   mutable Mutex lock;
   Messenger *msgr;
-  RefCountedPtr priv;
+  RefCountedObject *priv;
   int peer_type;
   entity_addr_t peer_addr;
   utime_t last_keepalive, last_keepalive_ack;
@@ -63,6 +63,7 @@ public:
     : RefCountedObject(cct, 0),
       lock("Connection::lock"),
       msgr(m),
+      priv(NULL),
       peer_type(-1),
       features(0),
       failed(false),
@@ -71,16 +72,24 @@ public:
 
   ~Connection() override {
     //generic_dout(0) << "~Connection " << this << dendl;
+    if (priv) {
+      //generic_dout(0) << "~Connection " << this << " dropping priv " << priv << dendl;
+      priv->put();
+    }
   }
 
-  void set_priv(const RefCountedPtr& o) {
+  void set_priv(RefCountedObject *o) {
     Mutex::Locker l(lock);
+    if (priv)
+      priv->put();
     priv = o;
   }
 
-  RefCountedPtr get_priv() {
+  RefCountedObject *get_priv() {
     Mutex::Locker l(lock);
-    return priv;
+    if (priv)
+      return priv->get();
+    return NULL;
   }
 
   /**
@@ -108,12 +117,6 @@ public:
    * @return 0 on success, or -errno on failure.
    */
   virtual int send_message(Message *m) = 0;
-
-  int send_message(boost::intrusive_ptr<Message> m)
-  {
-    return send_message(m.detach()); /* send_message(Message *m) consumes a reference */
-  }
-
   /**
    * Send a "keepalive" ping along the given Connection, if it's working.
    * If the underlying connection has broken, this function does nothing.

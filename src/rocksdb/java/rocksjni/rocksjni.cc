@@ -1,7 +1,7 @@
 // Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+// This source code is licensed under the BSD-style license found in the
+// LICENSE file in the root directory of this source tree. An additional grant
+// of patent rights can be found in the PATENTS file in the same directory.
 //
 // This file implements the "bridge" between Java and C++ and enables
 // calling c++ rocksdb::DB methods from Java side.
@@ -122,7 +122,7 @@ jlongArray rocksdb_open_helper(JNIEnv* env, jlong jopt_handle,
   env->ReleaseLongArrayElements(jcolumn_options, jco, JNI_ABORT);
 
   if(has_exception == JNI_TRUE) {
-    // exception occurred
+    // exception occured
     env->ReleaseStringUTFChars(jdb_path, db_path);
     return nullptr;
   }
@@ -424,7 +424,7 @@ jboolean key_may_exist_helper(JNIEnv* env, rocksdb::DB* db,
   }
 
   rocksdb::Slice key_slice(reinterpret_cast<char*>(key), jkey_len);
-
+  
   std::string value;
   bool value_found = false;
   bool keyMayExist;
@@ -727,7 +727,7 @@ inline void multi_get_helper_release_keys(JNIEnv* env,
  * cf multi get
  *
  * @return byte[][] of values or nullptr if an exception occurs
- */
+ */ 
 jobjectArray multi_get_helper(JNIEnv* env, jobject jdb, rocksdb::DB* db,
     const rocksdb::ReadOptions& rOpt, jobjectArray jkeys,
     jintArray jkey_offs, jintArray jkey_lens,
@@ -1373,7 +1373,7 @@ bool rocksdb_merge_helper(JNIEnv* env, rocksdb::DB* db,
   }
   rocksdb::Slice key_slice(reinterpret_cast<char*>(key), jkey_len);
 
-  jbyte* value = new jbyte[jval_len];
+  jbyte* value = new jbyte[jkey_len];
   env->GetByteArrayRegion(jval, jval_off, jval_len, value);
   if(env->ExceptionCheck()) {
     // exception thrown: ArrayIndexOutOfBoundsException
@@ -2164,62 +2164,39 @@ void Java_org_rocksdb_RocksDB_setOptions(JNIEnv* env, jobject jdb,
 }
 
 //////////////////////////////////////////////////////////////////////////////
-// rocksdb::DB::IngestExternalFile
+// rocksdb::DB::AddFile
 
 /*
  * Class:     org_rocksdb_RocksDB
- * Method:    ingestExternalFile
- * Signature: (JJ[Ljava/lang/String;IJ)V
+ * Method:    addFile
+ * Signature: (JJ[Ljava/lang/String;IZ)V
  */
-void Java_org_rocksdb_RocksDB_ingestExternalFile(
+void Java_org_rocksdb_RocksDB_addFile__JJ_3Ljava_lang_String_2IZ(
     JNIEnv* env, jobject jdb, jlong jdb_handle, jlong jcf_handle,
     jobjectArray jfile_path_list, jint jfile_path_list_len,
-    jlong jingest_external_file_options_handle) {
+    jboolean jmove_file) {
+
   jboolean has_exception = JNI_FALSE;
   std::vector<std::string> file_path_list =
       rocksdb::JniUtil::copyStrings(env, jfile_path_list, jfile_path_list_len,
           &has_exception);
   if(has_exception == JNI_TRUE) {
-    // exception occurred
+    // exception occured
     return;
   }
 
   auto* db = reinterpret_cast<rocksdb::DB*>(jdb_handle);
   auto* column_family =
       reinterpret_cast<rocksdb::ColumnFamilyHandle*>(jcf_handle);
-  auto* ifo =
-      reinterpret_cast<rocksdb::IngestExternalFileOptions*>(
-          jingest_external_file_options_handle);
+  rocksdb::IngestExternalFileOptions ifo;
+  ifo.move_files = static_cast<bool>(jmove_file);
+  ifo.snapshot_consistency = true;
+  ifo.allow_global_seqno = false;
+  ifo.allow_blocking_flush = false;
   rocksdb::Status s =
-      db->IngestExternalFile(column_family, file_path_list, *ifo);
+      db->IngestExternalFile(column_family, file_path_list, ifo);
   if (!s.ok()) {
     rocksdb::RocksDBExceptionJni::ThrowNew(env, s);
   }
 }
 
-/*
- * Class:     org_rocksdb_RocksDB
- * Method:    destroyDB
- * Signature: (Ljava/lang/String;J)V
- */
-void Java_org_rocksdb_RocksDB_destroyDB(
-    JNIEnv* env, jclass jcls, jstring jdb_path, jlong joptions_handle) {
-  const char* db_path = env->GetStringUTFChars(jdb_path, nullptr);
-  if(db_path == nullptr) {
-    // exception thrown: OutOfMemoryError
-    return;
-  }
-
-  auto* options = reinterpret_cast<rocksdb::Options*>(joptions_handle);
-  if (options == nullptr) {
-    rocksdb::RocksDBExceptionJni::ThrowNew(env,
-        rocksdb::Status::InvalidArgument("Invalid Options."));
-  }
-
-  rocksdb::Status s = rocksdb::DestroyDB(db_path, *options);
-  env->ReleaseStringUTFChars(jdb_path, db_path);
-
-  if (!s.ok()) {
-    rocksdb::RocksDBExceptionJni::ThrowNew(env, s);
-  }
-}

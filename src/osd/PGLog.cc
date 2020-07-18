@@ -26,7 +26,7 @@
 
 static ostream& _prefix(std::ostream *_dout, const PGLog *pglog)
 {
-  return pglog->gen_prefix(*_dout);
+  return *_dout << pglog->gen_prefix();
 }
 
 //////////////////// PGLog::IndexedLog ////////////////////
@@ -65,7 +65,7 @@ void PGLog::IndexedLog::trim(
       break;
     lgeneric_subdout(cct, osd, 20) << "trim " << e << dendl;
     if (trimmed)
-      trimmed->emplace(e.version);
+      trimmed->insert(e.version);
 
     unindex(e);         // remove from index,
 
@@ -113,7 +113,9 @@ void PGLog::IndexedLog::trim(
     lgeneric_subdout(cct, osd, 20) << "trim dup " << e << dendl;
     if (trimmed_dups)
       trimmed_dups->insert(e.get_key_name());
-    unindex(e);
+    if (indexed_data & PGLOG_INDEXED_DUPS) {
+      dup_index.erase(e.reqid);
+    }
     dups.pop_front();
   }
 
@@ -167,16 +169,15 @@ void PGLog::clear_info_log(
 void PGLog::trim(
   eversion_t trim_to,
   pg_info_t &info,
-  bool transaction_applied,
-  bool async)
+  bool transaction_applied)
 {
   dout(10) << __func__ << " proposed trim_to = " << trim_to << dendl;
   // trim?
   if (trim_to > log.tail) {
     dout(10) << __func__ << " missing = " << missing.num_missing() << dendl;
-    // Don't assert for async_recovery_targets or backfill_targets
+    // Don't assert for backfill_targets
     // or whenever there are missing items
-    if (transaction_applied && !async && (missing.num_missing() == 0))
+    if (transaction_applied && (missing.num_missing() == 0))
       assert(trim_to <= info.last_complete);
 
     dout(10) << "trim " << log << " to " << trim_to << dendl;
@@ -206,6 +207,7 @@ void PGLog::proc_replica_log(
 	     << "for divergent objects" << dendl;
     return;
   }
+  assert(olog.head >= log.tail);
 
   /*
     basically what we're doing here is rewinding the remote log,
@@ -243,23 +245,18 @@ void PGLog::proc_replica_log(
    * Furthermore, the event represented by a log tail was necessarily trimmed,
    * thus neither olog.tail nor log.tail can be divergent. It's
    * possible that olog/log contain no actual events between olog.head and
-   * max(log.tail, olog.tail), however, since they might have been split out.
+   * MAX(log.tail, olog.tail), however, since they might have been split out.
    * Thus, if we cannot find an event e such that
    * log.tail <= e.version <= log.head, the last_update must actually be
-   * max(log.tail, olog.tail).
+   * MAX(log.tail, olog.tail).
    */
-  eversion_t limit = std::max(olog.tail, log.tail);
+  eversion_t limit = MAX(olog.tail, log.tail);
   eversion_t lu =
     (first_non_divergent == log.log.rend() ||
      first_non_divergent->version < limit) ?
     limit :
     first_non_divergent->version;
 
-  // We need to preserve the original crt before it gets updated in rewind_from_head().
-  // Later, in merge_object_divergent_entries(), we use it to check whether we can rollback
-  // a divergent entry or not.
-  eversion_t original_crt = log.get_can_rollback_to();
-  dout(20) << __func__ << " original_crt = " << original_crt << dendl;
   IndexedLog folog(olog);
   auto divergent = folog.rewind_from_head(lu);
   _merge_divergent_entries(
@@ -267,7 +264,6 @@ void PGLog::proc_replica_log(
     divergent,
     oinfo,
     olog.get_can_rollback_to(),
-    original_crt,
     omissing,
     0,
     this);
@@ -310,11 +306,7 @@ void PGLog::rewind_divergent_log(eversion_t newhead,
   dout(10) << "rewind_divergent_log truncate divergent future " <<
     newhead << dendl;
 
-  // We need to preserve the original crt before it gets updated in rewind_from_head().
-  // Later, in merge_object_divergent_entries(), we use it to check whether we can rollback
-  // a divergent entry or not.
-  eversion_t original_crt = log.get_can_rollback_to();
-  dout(20) << __func__ << " original_crt = " << original_crt << dendl;
+
   if (info.last_complete > newhead)
     info.last_complete = newhead;
 
@@ -332,7 +324,6 @@ void PGLog::rewind_divergent_log(eversion_t newhead,
     divergent,
     info,
     log.get_can_rollback_to(),
-    original_crt,
     missing,
     rollbacker,
     this);
@@ -414,14 +405,14 @@ void PGLog::merge_log(pg_info_t &oinfo, pg_log_t &olog, pg_shard_t fromosd,
     // find start point in olog
     list<pg_log_entry_t>::iterator to = olog.log.end();
     list<pg_log_entry_t>::iterator from = olog.log.end();
-    eversion_t lower_bound = std::max(olog.tail, orig_tail);
+    eversion_t lower_bound = MAX(olog.tail, orig_tail);
     while (1) {
       if (from == olog.log.begin())
 	break;
       --from;
       dout(20) << "  ? " << *from << dendl;
       if (from->version <= log.head) {
-	lower_bound = std::max(lower_bound, from->version);
+	lower_bound = MAX(lower_bound, from->version);
 	++from;
 	break;
       }
@@ -430,11 +421,6 @@ void PGLog::merge_log(pg_info_t &oinfo, pg_log_t &olog, pg_shard_t fromosd,
 	     << lower_bound << dendl;
     mark_dirty_from(lower_bound);
 
-    // We need to preserve the original crt before it gets updated in rewind_from_head().
-    // Later, in merge_object_divergent_entries(), we use it to check whether we can rollback
-    // a divergent entry or not.
-    eversion_t original_crt = log.get_can_rollback_to();
-    dout(20) << __func__ << " original_crt = " << original_crt << dendl;
     auto divergent = log.rewind_from_head(lower_bound);
     // move aside divergent items
     for (auto &&oe: divergent) {
@@ -459,7 +445,6 @@ void PGLog::merge_log(pg_info_t &oinfo, pg_log_t &olog, pg_shard_t fromosd,
       divergent,
       info,
       log.get_can_rollback_to(),
-      original_crt,
       missing,
       rollbacker,
       this);
@@ -621,8 +606,8 @@ void PGLog::write_log_and_missing(
       dirty_to,
       dirty_from,
       writeout_from,
-      std::move(trimmed),
-      std::move(trimmed_dups),
+      trimmed,
+      trimmed_dups,
       missing,
       !touched_log,
       require_rollback,
@@ -651,6 +636,8 @@ void PGLog::write_log_and_missing_wo_missing(
   _write_log_and_missing_wo_missing(
     t, km, log, coll, log_oid,
     divergent_priors, eversion_t::max(), eversion_t(), eversion_t(),
+    set<eversion_t>(),
+    set<string>(),
     true, true, require_rollback,
     eversion_t::max(), eversion_t(), eversion_t(), nullptr);
 }
@@ -691,6 +678,8 @@ void PGLog::_write_log_and_missing_wo_missing(
   eversion_t dirty_to,
   eversion_t dirty_from,
   eversion_t writeout_from,
+  const set<eversion_t> &trimmed,
+  const set<string> &trimmed_dups,
   bool dirty_divergent_priors,
   bool touch_log,
   bool require_rollback,
@@ -700,6 +689,17 @@ void PGLog::_write_log_and_missing_wo_missing(
   set<string> *log_keys_debug
   )
 {
+  set<string> to_remove(trimmed_dups);
+  for (set<eversion_t>::const_iterator i = trimmed.begin();
+       i != trimmed.end();
+       ++i) {
+    to_remove.insert(i->get_key_name());
+    if (log_keys_debug) {
+      assert(log_keys_debug->count(i->get_key_name()));
+      log_keys_debug->erase(i->get_key_name());
+    }
+  }
+
   // dout(10) << "write_log_and_missing, clearing up to " << dirty_to << dendl;
   if (touch_log)
     t.touch(coll, log_oid);
@@ -768,7 +768,7 @@ void PGLog::_write_log_and_missing_wo_missing(
     if (entry.version > dirty_to_dups)
       break;
     bufferlist bl;
-    encode(entry, bl);
+    ::encode(entry, bl);
     (*km)[entry.get_key_name()].claim(bl);
   }
 
@@ -778,22 +778,25 @@ void PGLog::_write_log_and_missing_wo_missing(
 	 p->version >= dirty_to_dups;
        ++p) {
     bufferlist bl;
-    encode(*p, bl);
+    ::encode(*p, bl);
     (*km)[p->get_key_name()].claim(bl);
   }
 
   if (dirty_divergent_priors) {
     //dout(10) << "write_log_and_missing: writing divergent_priors" << dendl;
-    encode(divergent_priors, (*km)["divergent_priors"]);
+    ::encode(divergent_priors, (*km)["divergent_priors"]);
   }
   if (require_rollback) {
-    encode(
+    ::encode(
       log.get_can_rollback_to(),
       (*km)["can_rollback_to"]);
-    encode(
+    ::encode(
       log.get_rollback_info_trimmed_to(),
       (*km)["rollback_info_trimmed_to"]);
   }
+
+  if (!to_remove.empty())
+    t.omap_rmkeys(coll, log_oid, to_remove);
 }
 
 // static
@@ -805,8 +808,8 @@ void PGLog::_write_log_and_missing(
   eversion_t dirty_to,
   eversion_t dirty_from,
   eversion_t writeout_from,
-  set<eversion_t> &&trimmed,
-  set<string> &&trimmed_dups,
+  const set<eversion_t> &trimmed,
+  const set<string> &trimmed_dups,
   const pg_missing_tracker_t &missing,
   bool touch_log,
   bool require_rollback,
@@ -817,18 +820,16 @@ void PGLog::_write_log_and_missing(
   bool *rebuilt_missing_with_deletes, // in/out param
   set<string> *log_keys_debug
   ) {
-  set<string> to_remove;
-  to_remove.swap(trimmed_dups);
-  for (auto& t : trimmed) {
-    string key = t.get_key_name();
+  set<string> to_remove(trimmed_dups);
+  for (set<eversion_t>::const_iterator i = trimmed.begin();
+       i != trimmed.end();
+       ++i) {
+    to_remove.insert(i->get_key_name());
     if (log_keys_debug) {
-      auto it = log_keys_debug->find(key);
-      assert(it != log_keys_debug->end());
-      log_keys_debug->erase(it);
+      assert(log_keys_debug->count(i->get_key_name()));
+      log_keys_debug->erase(i->get_key_name());
     }
-    to_remove.emplace(std::move(key));
   }
-  trimmed.clear();
 
   if (touch_log)
     t.touch(coll, log_oid);
@@ -897,7 +898,7 @@ void PGLog::_write_log_and_missing(
     if (entry.version > dirty_to_dups)
       break;
     bufferlist bl;
-    encode(entry, bl);
+    ::encode(entry, bl);
     (*km)[entry.get_key_name()].claim(bl);
   }
 
@@ -907,7 +908,7 @@ void PGLog::_write_log_and_missing(
 	 p->version >= dirty_to_dups;
        ++p) {
     bufferlist bl;
-    encode(*p, bl);
+    ::encode(*p, bl);
     (*km)[p->get_key_name()].claim(bl);
   }
 
@@ -929,14 +930,14 @@ void PGLog::_write_log_and_missing(
 	to_remove.insert(key);
       } else {
 	uint64_t features = missing.may_include_deletes ? CEPH_FEATURE_OSD_RECOVERY_DELETES : 0;
-	encode(make_pair(obj, item), (*km)[key], features);
+	::encode(make_pair(obj, item), (*km)[key], features);
       }
     });
   if (require_rollback) {
-    encode(
+    ::encode(
       log.get_can_rollback_to(),
       (*km)["can_rollback_to"]);
-    encode(
+    ::encode(
       log.get_rollback_info_trimmed_to(),
       (*km)["rollback_info_trimmed_to"]);
   }
@@ -945,10 +946,9 @@ void PGLog::_write_log_and_missing(
     t.omap_rmkeys(coll, log_oid, to_remove);
 }
 
-void PGLog::rebuild_missing_set_with_deletes(
-  ObjectStore *store,
-  ObjectStore::CollectionHandle& ch,
-  const pg_info_t &info)
+void PGLog::rebuild_missing_set_with_deletes(ObjectStore *store,
+					     coll_t pg_coll,
+					     const pg_info_t &info)
 {
   // save entries not generated from the current log (e.g. added due
   // to repair, EIO handling, or divergent_priors).
@@ -980,7 +980,7 @@ void PGLog::rebuild_missing_set_with_deletes(
 
     bufferlist bv;
     int r = store->getattr(
-      ch,
+	pg_coll,
 	ghobject_t(i->soid, ghobject_t::NO_GEN, info.pgid.shard),
 	OI_ATTR,
 	bv);

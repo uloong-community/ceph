@@ -19,23 +19,13 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <list>
-#include <map>
 #include <mutex>
-#include <set>
-#include <string>
-#include <vector>
+#include <list>
 
 #include "acconfig.h"
-#ifdef HAVE_LIBAIO
 #include "aio.h"
-#endif
-#include "include/assert.h"
-#include "include/buffer.h"
-#include "include/interval_set.h"
-#define SPDK_PREFIX "spdk:"
 
-class CephContext;
+#define SPDK_PREFIX "spdk:"
 
 /// track in-flight io
 struct IOContext {
@@ -50,13 +40,11 @@ public:
 #ifdef HAVE_SPDK
   void *nvme_task_first = nullptr;
   void *nvme_task_last = nullptr;
-  std::atomic_int total_nseg = {0};
 #endif
 
-#ifdef HAVE_LIBAIO
+
   std::list<aio_t> pending_aios;    ///< not yet submitted
   std::list<aio_t> running_aios;    ///< submitting or submitted
-#endif
   std::atomic_int num_pending = {0};
   std::atomic_int num_running = {0};
   bool allow_eio;
@@ -72,12 +60,11 @@ public:
   bool has_pending_aios() {
     return num_pending.load();
   }
-  void release_running_aios();
+
   void aio_wait();
-  uint64_t get_num_ios() const;
 
   void try_aio_wake() {
-    std::lock_guard l(lock);
+    std::lock_guard<std::mutex> l(lock);
     if (num_running == 1) {
 
       // we might have some pending IOs submitted after the check
@@ -86,7 +73,7 @@ public:
       // aio_wait has to handle that hence do not care here.
       cond.notify_all();
       --num_running;
-      ceph_assert(num_running >= 0);
+      assert(num_running >= 0);
     } else {
       --num_running;
     }
@@ -105,56 +92,30 @@ public:
 class BlockDevice {
 public:
   CephContext* cct;
-  typedef void (*aio_callback_t)(void *handle, void *aio);
 private:
   std::mutex ioc_reap_lock;
   std::vector<IOContext*> ioc_reap_queue;
   std::atomic_int ioc_reap_count = {0};
 
 protected:
-  uint64_t size;
-  uint64_t block_size;
   bool rotational = true;
 
 public:
-  aio_callback_t aio_callback;
-  void *aio_callback_priv;
-  BlockDevice(CephContext* cct, aio_callback_t cb, void *cbpriv)
-  : cct(cct),
-    size(0),
-    block_size(0),
-    aio_callback(cb),
-    aio_callback_priv(cbpriv)
- {}
+  BlockDevice(CephContext* cct) : cct(cct) {}
   virtual ~BlockDevice() = default;
+  typedef void (*aio_callback_t)(void *handle, void *aio);
 
   static BlockDevice *create(
-    CephContext* cct, const std::string& path, aio_callback_t cb, void *cbpriv, aio_callback_t d_cb, void *d_cbpriv);
+    CephContext* cct, const std::string& path, aio_callback_t cb, void *cbpriv);
   virtual bool supported_bdev_label() { return true; }
   virtual bool is_rotational() { return rotational; }
 
   virtual void aio_submit(IOContext *ioc) = 0;
 
-  uint64_t get_size() const { return size; }
-  uint64_t get_block_size() const { return block_size; }
+  virtual uint64_t get_size() const = 0;
+  virtual uint64_t get_block_size() const = 0;
 
-  /// hook to provide utilization of thinly-provisioned device
-  virtual bool get_thin_utilization(uint64_t *total, uint64_t *avail) const {
-    return false;
-  }
-
-  virtual int collect_metadata(const std::string& prefix, std::map<std::string,std::string> *pm) const = 0;
-
-  virtual int get_devname(std::string *out) {
-    return -ENOENT;
-  }
-  virtual int get_devices(std::set<std::string> *ls) {
-    std::string s;
-    if (get_devname(&s) == 0) {
-      ls->insert(s);
-    }
-    return 0;
-  }
+  virtual int collect_metadata(std::string prefix, std::map<std::string,std::string> *pm) const = 0;
 
   virtual int read(
     uint64_t off,
@@ -183,9 +144,6 @@ public:
     IOContext *ioc,
     bool buffered) = 0;
   virtual int flush() = 0;
-  virtual int discard(uint64_t offset, uint64_t len) { return 0; }
-  virtual int queue_discard(interval_set<uint64_t> &to_release) { return -1; }
-  virtual void discard_drain() { return; }
 
   void queue_reap_ioc(IOContext *ioc);
   void reap_ioc();
@@ -194,15 +152,6 @@ public:
   virtual int invalidate_cache(uint64_t off, uint64_t len) = 0;
   virtual int open(const std::string& path) = 0;
   virtual void close() = 0;
-
-protected:
-  bool is_valid_io(uint64_t off, uint64_t len) const {
-    return (off % block_size == 0 &&
-            len % block_size == 0 &&
-            len > 0 &&
-            off < size &&
-            off + len <= size);
-  }
 };
 
 #endif //CEPH_OS_BLUESTORE_BLOCKDEVICE_H

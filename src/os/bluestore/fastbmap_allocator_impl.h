@@ -8,6 +8,7 @@
 
 #ifndef __FAST_BITMAP_ALLOCATOR_IMPL_H
 #define __FAST_BITMAP_ALLOCATOR_IMPL_H
+#include <type_traits>
 #include "include/intarith.h"
 
 #include <vector>
@@ -272,7 +273,7 @@ protected:
 
     // capacity to have slot alignment at l1
     auto aligned_capacity =
-      p2roundup((int64_t)capacity,
+      P2ROUNDUP((int64_t)capacity,
         int64_t(l1_granularity * slotset_width * _children_per_slot()));
     size_t slot_count =
       aligned_capacity / l1_granularity / _children_per_slot();
@@ -287,7 +288,7 @@ protected:
     partial_l1_count = unalloc_l1_count = 0;
     if (mark_as_free) {
       unalloc_l1_count = slot_count * _children_per_slot();
-      auto l0_pos_no_use = p2roundup((int64_t)capacity, (int64_t)l0_granularity) / l0_granularity;
+      auto l0_pos_no_use = P2ROUNDUP((int64_t)capacity, (int64_t)l0_granularity) / l0_granularity;
       _mark_alloc_l1_l0(l0_pos_no_use, aligned_capacity / l0_granularity);
     }
   }
@@ -325,8 +326,8 @@ protected:
   void _mark_alloc_l1_l0(int64_t l0_pos_start, int64_t l0_pos_end)
   {
     _mark_alloc_l0(l0_pos_start, l0_pos_end);
-    l0_pos_start = p2align(l0_pos_start, int64_t(bits_per_slotset));
-    l0_pos_end = p2roundup(l0_pos_end, int64_t(bits_per_slotset));
+    l0_pos_start = P2ALIGN(l0_pos_start, int64_t(bits_per_slotset));
+    l0_pos_end = P2ROUNDUP(l0_pos_end, int64_t(bits_per_slotset));
     _mark_l1_on_l0(l0_pos_start, l0_pos_end);
   }
 
@@ -336,23 +337,23 @@ protected:
 
     auto pos = l0_pos_start;
     slot_t bits = (slot_t)1 << (l0_pos_start % d0);
-    slot_t* val_s = &l0[pos / d0];
-    int64_t pos_e = std::min(l0_pos_end,
-                             p2roundup<int64_t>(l0_pos_start + 1, d0));
+    slot_t& val_s = l0[pos / d0];
+    int64_t pos_e = std::min(l0_pos_end, (int64_t)P2ROUNDUP(l0_pos_start + 1, d0));
     while (pos < pos_e) {
-      *val_s |=  bits;
+      val_s |= bits;
       bits <<= 1;
       pos++;
     }
-    pos_e = std::min(l0_pos_end, p2align<int64_t>(l0_pos_end, d0));
+    pos_e = std::min(l0_pos_end, (int64_t)P2ALIGN(l0_pos_end, d0));
+    auto idx = pos / d0;
     while (pos < pos_e) {
-      *(++val_s) = all_slot_set;
+      l0[idx++] = all_slot_set;
       pos += d0;
     }
     bits = 1;
-    ++val_s;
+    uint64_t& val_e = l0[pos / d0];
     while (pos < l0_pos_end) {
-      *val_s |= bits;
+      val_e |= bits;
       bits <<= 1;
       pos++;
     }
@@ -361,8 +362,8 @@ protected:
   void _mark_free_l1_l0(int64_t l0_pos_start, int64_t l0_pos_end)
   {
     _mark_free_l0(l0_pos_start, l0_pos_end);
-    l0_pos_start = p2align(l0_pos_start, int64_t(bits_per_slotset));
-    l0_pos_end = p2roundup(l0_pos_end, int64_t(bits_per_slotset));
+    l0_pos_start = P2ALIGN(l0_pos_start, int64_t(bits_per_slotset));
+    l0_pos_end = P2ROUNDUP(l0_pos_end, int64_t(bits_per_slotset));
     _mark_l1_on_l0(l0_pos_start, l0_pos_end);
   }
 
@@ -407,10 +408,10 @@ protected:
     uint64_t* allocated,
     interval_vector_t* res);
 
-  uint64_t _mark_alloc_l1(uint64_t offset, uint64_t length)
+  uint64_t _mark_alloc_l1(const interval_t& r)
   {
-    uint64_t l0_pos_start = offset / l0_granularity;
-    uint64_t l0_pos_end = p2roundup(offset + length, l0_granularity) / l0_granularity;
+    uint64_t l0_pos_start = r.offset / l0_granularity;
+    uint64_t l0_pos_end = P2ROUNDUP(r.offset + r.length, l0_granularity) / l0_granularity;
     _mark_alloc_l1_l0(l0_pos_start, l0_pos_end);
     return l0_granularity * (l0_pos_end - l0_pos_start);
   }
@@ -418,7 +419,7 @@ protected:
   uint64_t _free_l1(uint64_t offs, uint64_t len)
   {
     uint64_t l0_pos_start = offs / l0_granularity;
-    uint64_t l0_pos_end = p2roundup(offs + len, l0_granularity) / l0_granularity;
+    uint64_t l0_pos_end = P2ROUNDUP(offs + len, l0_granularity) / l0_granularity;
     _mark_free_l1_l0(l0_pos_start, l0_pos_end);
     return l0_granularity * (l0_pos_end - l0_pos_start);
   }
@@ -513,7 +514,7 @@ public:
   void collect_stats(
     std::map<size_t, size_t>& bins_overall) override {
 
-      std::lock_guard l(lock);
+      std::lock_guard<std::mutex> l(lock);
       l1.collect_stats(bins_overall);
   }
 
@@ -540,7 +541,7 @@ protected:
 
   void _init(uint64_t capacity, uint64_t _alloc_unit, bool mark_as_free = true)
   {
-    assert(isp2(_alloc_unit));
+    assert(ISP2(_alloc_unit));
     l1._init(capacity, _alloc_unit, mark_as_free);
 
     l2_granularity =
@@ -548,7 +549,7 @@ protected:
 
     // capacity to have slot alignment at l2
     auto aligned_capacity =
-      p2roundup((int64_t)capacity, (int64_t)l2_granularity * CHILD_PER_SLOT);
+      P2ROUNDUP((int64_t)capacity, (int64_t)l2_granularity * CHILD_PER_SLOT);
     size_t elem_count = aligned_capacity / l2_granularity / CHILD_PER_SLOT;
     // we use set bit(s) as a marker for (partially) free entry
     l2.resize(elem_count, mark_as_free ? all_slot_set : all_slot_clear);
@@ -556,9 +557,9 @@ protected:
     if (mark_as_free) {
       // capacity to have slotset alignment at l1
       auto l2_pos_no_use =
-	p2roundup((int64_t)capacity, (int64_t)l2_granularity) / l2_granularity;
+	P2ROUNDUP((int64_t)capacity, (int64_t)l2_granularity) / l2_granularity;
       _mark_l2_allocated(l2_pos_no_use, aligned_capacity / l2_granularity);
-      available = p2align(capacity, _alloc_unit);
+      available = P2ALIGN(capacity, _alloc_unit);
     } else {
       available = 0;
     }
@@ -600,7 +601,7 @@ protected:
     while (idx < idx_end) {
       if (!l1._is_slot_fully_allocated(idx)) {
         all_allocated = false;
-        idx = p2roundup(int64_t(++idx), int64_t(slotset_width));
+        idx = P2ROUNDUP(int64_t(++idx), int64_t(slotset_width));
       }
       else {
         ++idx;
@@ -628,7 +629,7 @@ protected:
   {
     uint64_t prev_allocated = *allocated;
     uint64_t d = CHILD_PER_SLOT;
-    assert(isp2(min_length));
+    assert(ISP2(min_length));
     assert(min_length <= l2_granularity);
     assert(max_length == 0 || max_length >= min_length);
     assert(max_length == 0 || (max_length % min_length) == 0);
@@ -648,7 +649,7 @@ protected:
       return;
     }
     if (hint != 0) {
-      last_pos = (hint / d) < l2.size() ? p2align(hint, d) : 0;
+      last_pos = (hint / d) < l2.size() ? P2ALIGN(hint, d) : 0;
     }
     auto l2_pos = last_pos;
     auto last_pos0 = last_pos;
@@ -716,7 +717,7 @@ protected:
     for (auto r : rr) {
       released += l1._free_l1(r.first, r.second);
       uint64_t l2_pos = r.first / l2_granularity;
-      uint64_t l2_pos_end = p2roundup(int64_t(r.first + r.second), int64_t(l2_granularity)) / l2_granularity;
+      uint64_t l2_pos_end = P2ROUNDUP(int64_t(r.first + r.second), int64_t(l2_granularity)) / l2_granularity;
 
       _mark_l2_free(l2_pos, l2_pos_end);
     }
@@ -732,7 +733,7 @@ protected:
     for (auto r : rr) {
       released += l1._free_l1(r.offset, r.length);
       uint64_t l2_pos = r.offset / l2_granularity;
-      uint64_t l2_pos_end = p2roundup(int64_t(r.offset + r.length), int64_t(l2_granularity)) / l2_granularity;
+      uint64_t l2_pos_end = P2ROUNDUP(int64_t(r.offset + r.length), int64_t(l2_granularity)) / l2_granularity;
 
       _mark_l2_free(l2_pos, l2_pos_end);
     }
@@ -742,10 +743,10 @@ protected:
   void _mark_allocated(uint64_t o, uint64_t len)
   {
     uint64_t l2_pos = o / l2_granularity;
-    uint64_t l2_pos_end = p2roundup(int64_t(o + len), int64_t(l2_granularity)) / l2_granularity;
+    uint64_t l2_pos_end = P2ROUNDUP(int64_t(o + len), int64_t(l2_granularity)) / l2_granularity;
 
     std::lock_guard<std::mutex> l(lock);
-    auto allocated = l1._mark_alloc_l1(o, len);
+    auto allocated = l1._mark_alloc_l1(interval_t(o, len));
     assert(available >= allocated);
     available -= allocated;
     _mark_l2_on_l1(l2_pos, l2_pos_end);
@@ -754,7 +755,7 @@ protected:
   void _mark_free(uint64_t o, uint64_t len)
   {
     uint64_t l2_pos = o / l2_granularity;
-    uint64_t l2_pos_end = p2roundup(int64_t(o + len), int64_t(l2_granularity)) / l2_granularity;
+    uint64_t l2_pos_end = P2ROUNDUP(int64_t(o + len), int64_t(l2_granularity)) / l2_granularity;
 
     std::lock_guard<std::mutex> l(lock);
     available += l1._free_l1(o, len);

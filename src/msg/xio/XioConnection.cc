@@ -100,6 +100,7 @@ XioConnection::XioConnection(XioMessenger *m, XioConnection::type _type,
   in_seq(),
   cstate(this)
 {
+  pthread_spin_init(&sp, PTHREAD_PROCESS_PRIVATE);
   set_peer_type(peer.name.type());
   set_peer_addr(peer.addr);
 
@@ -159,7 +160,7 @@ void XioConnection::send_keepalive_or_ack(bool ack, const utime_t *tp)
 {
   /* If con is not in READY state, we need to queue the request */
   if (cstate.session_state.read() != XioConnection::UP) {
-    std::lock_guad<ceph::util::spinlock> lg(sp);
+    pthread_spin_lock(&sp);
     if (cstate.session_state.read() != XioConnection::UP) {
       if (ack) {
 	outgoing.ack = true;
@@ -168,8 +169,10 @@ void XioConnection::send_keepalive_or_ack(bool ack, const utime_t *tp)
       else {
 	outgoing.keepalive = true;
       }
+      pthread_spin_unlock(&sp);
       return;
     }
+    pthread_spin_unlock(&sp);
   }
 
   send_keepalive_or_ack_internal(ack, tp);
@@ -344,7 +347,7 @@ int XioConnection::handle_data_msg(struct xio_session *session,
        * split due to coalescing of a segment (front, middle,
        * data) boundary */
 
-      take_len = std::min(blen, msg_iov->iov_len);
+      take_len = MIN(blen, msg_iov->iov_len);
       payload.append(
 	buffer::create_msg(
 	  take_len, (char*) msg_iov->iov_base, m_hook));
@@ -386,7 +389,7 @@ int XioConnection::handle_data_msg(struct xio_session *session,
     iovs = vmsg_sglist(&tmsg->in);
     for (; blen && (ix < iov_len); ++ix) {
       msg_iov = &iovs[ix];
-      take_len = std::min(blen, msg_iov->iov_len);
+      take_len = MIN(blen, msg_iov->iov_len);
       middle.append(
 	buffer::create_msg(
 	  take_len, (char*) msg_iov->iov_base, m_hook));
@@ -609,7 +612,7 @@ void XioConnection::msg_release_fail(struct xio_msg *msg, int code)
 int XioConnection::flush_out_queues(uint32_t flags) {
   XioMessenger* msgr = static_cast<XioMessenger*>(get_messenger());
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.lock();
+    pthread_spin_lock(&sp);
 
   if (outgoing.keepalive) {
     outgoing.keepalive = false;
@@ -634,7 +637,7 @@ int XioConnection::flush_out_queues(uint32_t flags) {
     msgr->_send_message_impl(m, this);
   }
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.unlock();
+    pthread_spin_unlock(&sp);
   return 0;
 }
 
@@ -644,7 +647,7 @@ int XioConnection::discard_out_queues(uint32_t flags)
   XioSubmit::Queue deferred_q;
 
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.lock();
+    pthread_spin_lock(&sp);
 
   /* the two send queues contain different objects:
    * - anything on the mqueue is a Message
@@ -659,7 +662,7 @@ int XioConnection::discard_out_queues(uint32_t flags)
   outgoing.keepalive = outgoing.ack = false;
 
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.unlock();
+    pthread_spin_unlock(&sp);
 
   // mqueue
   while (!disc_q.empty()) {
@@ -697,11 +700,11 @@ int XioConnection::discard_out_queues(uint32_t flags)
 int XioConnection::adjust_clru(uint32_t flags)
 {
   if (flags & CState::OP_FLAG_LOCKED)
-    sp.unlock();
+    pthread_spin_unlock(&sp);
 
   XioMessenger* msgr = static_cast<XioMessenger*>(get_messenger());
   msgr->conns_sp.lock();
-  sp.lock();
+  pthread_spin_lock(&sp);
 
   if (cstate.flags & CState::FLAG_MAPPED) {
     XioConnection::ConnList::iterator citer =
@@ -713,7 +716,7 @@ int XioConnection::adjust_clru(uint32_t flags)
   msgr->conns_sp.unlock();
 
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.unlock();
+    pthread_spin_unlock(&sp);
 
   return 0;
 }
@@ -739,7 +742,7 @@ void XioConnection::mark_down()
 int XioConnection::_mark_down(uint32_t flags)
 {
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.lock();
+    pthread_spin_lock(&sp);
 
   // per interface comment, we only stage a remote reset if the
   // current policy required it
@@ -753,7 +756,7 @@ int XioConnection::_mark_down(uint32_t flags)
   discard_out_queues(flags|CState::OP_FLAG_LOCKED);
 
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.unlock();
+    pthread_spin_unlock(&sp);
 
   return 0;
 }
@@ -766,12 +769,12 @@ void XioConnection::mark_disposable()
 int XioConnection::_mark_disposable(uint32_t flags)
 {
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.lock();
+    pthread_spin_lock(&sp);
 
   cstate.policy.lossy = true;
 
   if (! (flags & CState::OP_FLAG_LOCKED))
-    sp.unlock();
+    pthread_spin_unlock(&sp);
 
   return 0;
 }
@@ -779,7 +782,7 @@ int XioConnection::_mark_disposable(uint32_t flags)
 int XioConnection::CState::state_up_ready(uint32_t flags)
 {
   if (! (flags & CState::OP_FLAG_LOCKED))
-    xcon->sp.lock();
+    pthread_spin_lock(&xcon->sp);
 
   xcon->flush_out_queues(flags|CState::OP_FLAG_LOCKED);
 
@@ -787,7 +790,7 @@ int XioConnection::CState::state_up_ready(uint32_t flags)
   startup_state = session_startup_states::READY;
 
   if (! (flags & CState::OP_FLAG_LOCKED))
-    xcon->sp.unlock();
+    pthread_spin_unlock(&xcon->sp);
 
   return (0);
 }
@@ -803,12 +806,12 @@ int XioConnection::CState::state_discon()
 int XioConnection::CState::state_flow_controlled(uint32_t flags)
 {
   if (! (flags & OP_FLAG_LOCKED))
-    xcon->sp.lock();
+    pthread_spin_lock(&xcon->sp);
 
   session_state = session_states::FLOW_CONTROLLED;
 
   if (! (flags & OP_FLAG_LOCKED))
-    xcon->sp.unlock();
+    pthread_spin_unlock(&xcon->sp);
 
   return (0);
 }
@@ -816,11 +819,11 @@ int XioConnection::CState::state_flow_controlled(uint32_t flags)
 int XioConnection::CState::state_fail(Message* m, uint32_t flags)
 {
   if (! (flags & OP_FLAG_LOCKED))
-    xcon->sp.lock();
+    pthread_spin_lock(&xcon->sp);
 
   // advance to state FAIL, drop queued, msgs, adjust LRU
-  session_state = session_states::DISCONNECTED;
-  startup_state = session_startup_states::FAIL;
+  session_state = session_states::DISCONNECTED);
+  startup_state = session_startup_states::FAIL);
 
   xcon->discard_out_queues(flags|OP_FLAG_LOCKED);
   xcon->adjust_clru(flags|OP_FLAG_LOCKED|OP_FLAG_LRU);
@@ -828,7 +831,7 @@ int XioConnection::CState::state_fail(Message* m, uint32_t flags)
   xcon->disconnect();
 
   if (! (flags & OP_FLAG_LOCKED))
-    xcon->sp.unlock();
+    pthread_spin_unlock(&xcon->sp);
 
   // notify ULP
   XioMessenger* msgr = static_cast<XioMessenger*>(xcon->get_messenger());
