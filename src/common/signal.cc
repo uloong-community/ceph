@@ -13,9 +13,10 @@
  */
 
 #include "common/BackTrace.h"
-#include "common/Logger.h"
+#include "common/ProfLogger.h"
 #include "common/debug.h"
-#include "config.h"
+#include "common/signal.h"
+#include "common/config.h"
 
 #include <signal.h>
 #include <sstream>
@@ -23,14 +24,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#undef dout_prefix
 #define dout_prefix *_dout
-#undef derr
-#define derr dout(0)
 
-typedef void (*signal_handler_t)(int);
-
-static void install_sighandler(int signum, signal_handler_t handler, int flags)
+void install_sighandler(int signum, signal_handler_t handler, int flags)
 {
   int ret;
   struct sigaction oldact;
@@ -43,14 +39,16 @@ static void install_sighandler(int signum, signal_handler_t handler, int flags)
 
   ret = sigaction(signum, &act, &oldact);
   if (ret != 0) {
-    *_dout << "install_sighandler: sigaction returned " << ret << " when "
-         << "trying to install a signal handler for "
-	 << sys_siglist[signum] << "\n";
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "install_sighandler: sigaction returned "
+	    "%d when trying to install a signal handler for %s\n",
+	     ret, sys_siglist[signum]);
+    dout_emergency(buf);
     exit(1);
   }
 }
 
-static void sighup_handler(int signum)
+void sighup_handler(int signum)
 {
   // All this does is set a few bits telling us to re-open our logfiles and
   // restart our central logging service.
@@ -63,29 +61,35 @@ static void handle_fatal_signal(int signum)
   // This code may itself trigger a SIGSEGV if the heap is corrupt. In that
   // case, SA_RESETHAND specifies that the default signal handler--
   // presumably dump core-- will handle it.
-  *_dout << "*** Caught signal (" << sys_siglist[signum] << ") ***"
-	 << std::endl;
-  *_dout << "in thread " << std::hex << pthread_self() << std::endl;
+  char buf[1024];
+  snprintf(buf, sizeof(buf), "*** Caught signal (%s) **\n "
+	    "in thread %p\n", sys_siglist[signum], (void*)pthread_self());
+  dout_emergency(buf);
+
+  // TODO: don't use an ostringstream here. It could call malloc(), which we
+  // don't want inside a signal handler.
+  // Also fix the backtrace code not to allocate memory.
   BackTrace bt(0);
-  bt.print(*_dout);
-  _dout->flush();
+  ostringstream oss;
+  bt.print(oss);
+  dout_emergency(oss.str());
 
   // Use default handler to dump core
   int ret = raise(signum);
 
   // Normally, we won't get here. If we do, something is very weird.
   if (ret) {
-    *_dout << "handle_fatal_signal: failed to re-raise signal " << signum
-	   << std::endl;
+    snprintf(buf, sizeof(buf), "handle_fatal_signal: failed to re-raise "
+	    "signal %d\n", signum);
+    dout_emergency(buf);
   }
   else {
-    *_dout << "handle_fatal_signal: default handler for signal " << signum
-	   << " didn't terminate the process?" << std::endl;
+    snprintf(buf, sizeof(buf), "handle_fatal_signal: default handler for "
+	    "signal %d didn't terminate the process?\n", signum);
+    dout_emergency(buf);
   }
   exit(1);
 }
-
-#include <syslog.h>
 
 std::string signal_mask_to_str()
 {
@@ -120,10 +124,20 @@ void install_standard_sighandlers(void)
   install_sighandler(SIGSYS, handle_fatal_signal, SA_RESETHAND | SA_NODEFER);
 }
 
-void block_all_signals(sigset_t *old_sigset)
+void block_signals(sigset_t *old_sigset, int *siglist)
 {
   sigset_t sigset;
-  sigfillset(&sigset);
+  if (!siglist) {
+    sigfillset(&sigset);
+  }
+  else {
+    int i = 0;
+    sigemptyset(&sigset);
+    while (siglist[i]) {
+      sigaddset(&sigset, siglist[i]);
+      ++i;
+    }
+  }
   sigdelset(&sigset, SIGKILL);
   if (pthread_sigmask(SIG_BLOCK, &sigset, old_sigset)) {
     derr << "block_all_signals: sigprocmask failed" << dendl;

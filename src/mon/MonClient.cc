@@ -21,6 +21,7 @@
 #include "messages/MMonSubscribe.h"
 #include "messages/MMonSubscribeAck.h"
 #include "common/ConfUtils.h"
+#include "common/ceph_argparse.h"
 
 #include "MonClient.h"
 #include "MonMap.h"
@@ -31,12 +32,12 @@
 #include "include/str_list.h"
 #include "include/addr_parsing.h"
 
-#include "config.h"
+#include "common/config.h"
 
 
 #define DOUT_SUBSYS monc
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "monclient" << (hunting ? "(hunting)":"") << ": "
+#define dout_prefix *_dout << "monclient" << (hunting ? "(hunting)":"") << ": "
 
 
 /*
@@ -83,6 +84,8 @@ int MonClient::build_initial_monmap()
       strcpy(old_addrs, g_conf.mon_host);
       hosts = mount_resolve_dest(old_addrs);
       delete [] old_addrs;
+      if (!hosts)
+        return -EINVAL;
       bool success = parse_ip_port_vec(hosts, addrs);
       free(hosts);
       if (success) {
@@ -260,9 +263,11 @@ void MonClient::handle_monmap(MMonMap *m)
   map_cond.Signal();
   want_monmap = false;
 
-  if (!cur_mon.empty() && monmap.get_rank(cur_mon) < 0) {
-    dout(10) << "mon." << cur_mon << " went away" << dendl;
-    cur_mon.clear();
+  if (!cur_mon.empty()) {
+    if (!monmap.get_addr_name(cur_mon_addr, cur_mon)) {
+      dout(10) << "mon." << cur_mon << " went away" << dendl;
+      cur_mon.clear();
+    }
   }
 
   if (cur_mon.empty())

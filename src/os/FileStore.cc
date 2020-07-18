@@ -15,6 +15,7 @@
 
 
 #include "FileStore.h"
+#include "common/BackTrace.h"
 #include "include/types.h"
 
 #include "FileJournal.h"
@@ -24,6 +25,9 @@
 #include "include/color.h"
 
 #include "common/Timer.h"
+#include "common/errno.h"
+#include "common/run_cmd.h"
+#include "common/safe_io.h"
 
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
@@ -52,7 +56,6 @@
 
 #include <sstream>
 
-
 #define ATTR_MAX_NAME_LEN  128
 #define ATTR_MAX_BLOCK_LEN 2048
 
@@ -67,11 +70,11 @@
 # endif
 #endif
 
-#include "config.h"
+#include "common/config.h"
 
 #define DOUT_SUBSYS filestore
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "filestore(" << basedir << ") "
+#define dout_prefix *_dout << "filestore(" << basedir << ") "
 
 #include "include/buffer.h"
 
@@ -97,13 +100,13 @@ static int sys_removexattr(const char *fn, const char *name)
 }
 
 
-int sys_removexattr(const char *fn, const char *name)
+static int sys_removexattr(const char *fn, const char *name)
 {
   int r = ::removexattr(fn, name, 0);
   return (r < 0 ? -errno : r);
 }
 
-int sys_listxattr(const char *fn, char *names, size_t len)
+static int sys_listxattr(const char *fn, char *names, size_t len)
 {
   int r = ::listxattr(fn, names, len, 0);
   return (r < 0 ? -errno : r);
@@ -359,9 +362,36 @@ done:
   return r;
 }
 
+FileStore::FileStore(const char *base, const char *jdev) :
+  basedir(base), journalpath(jdev ? jdev:""),
+  fsid(0),
+  btrfs(false), btrfs_trans_start_end(false), btrfs_clone_range(false),
+  btrfs_snap_create(false),
+  btrfs_snap_destroy(false),
+  btrfs_snap_create_v2(false),
+  btrfs_wait_sync(false),
+  ioctl_fiemap(false),
+  fsid_fd(-1), op_fd(-1),
+  basedir_fd(-1), current_fd(-1),
+  attrs(this), fake_attrs(false),
+  collections(this), fake_collections(false),
+  lock("FileStore::lock"),
+  force_sync(false), sync_epoch(0),
+  sync_entry_timeo_lock("sync_entry_timeo_lock"),
+  timer(sync_entry_timeo_lock),
+  stop(false), sync_thread(this),
+  op_queue_len(0), op_queue_bytes(0), next_finish(0),
+  op_tp("FileStore::op_tp", g_conf.filestore_op_threads), op_wq(this, &op_tp),
+  flusher_queue_len(0), flusher_thread(this)
+{
+  ostringstream oss;
+  oss << basedir << "/current";
+  current_fn = oss.str();
 
-// .............
-
+  ostringstream sss;
+  sss << basedir << "/current/commit_op_seq";
+  current_op_seq_fn = sss.str();
+}
 
 static void get_attrname(const char *name, char *buf, int len)
 {
@@ -389,6 +419,8 @@ static int do_fiemap(int fd, off_t start, size_t len, struct fiemap **pfiemap)
 
   fiemap->fm_start = start;
   fiemap->fm_length = len;
+
+  fsync(fd); /* flush extents to disk if needed */
 
   if (ioctl(fd, FS_IOC_FIEMAP, fiemap) < 0) {
     ret = -errno;
@@ -538,141 +570,236 @@ int FileStore::wipe_subvol(const char *s)
   memset(&volargs, 0, sizeof(volargs));
   strcpy(volargs.name, s);
   int fd = ::open(basedir.c_str(), O_RDONLY);
-  if (fd < 0)
-    return fd;
+  if (fd < 0) {
+    int err = errno;
+    derr << "FileStore::wipe_subvol: failed to open " << basedir << ": "
+	 << cpp_strerror(err) << dendl;
+    return -err;
+  }
   int r = ::ioctl(fd, BTRFS_IOC_SNAP_DESTROY, &volargs);
-  ::close(fd);
+  TEMP_FAILURE_RETRY(::close(fd));
   if (r == 0) {
     dout(0) << "mkfs  removed old subvol " << s << dendl;
-    return r;
+    return 0;
   }
 
   dout(0) << "mkfs  removing old directory " << s << dendl;
-  char cmd[PATH_MAX];
-  snprintf(cmd, sizeof(cmd), "rm -r %s/%s", basedir.c_str(), s);
-  system(cmd);
-  return 0;
-}
-
-int FileStore::mkfs()
-{
-  char cmd[PATH_MAX];
-  if (g_conf.filestore_dev) {
-    dout(0) << "mounting" << dendl;
-    snprintf(cmd, sizeof(cmd), "mount %s", g_conf.filestore_dev);
-    system(cmd);
+  ostringstream old_dir;
+  old_dir << basedir << "/" << s;
+  DIR *dir = ::opendir(old_dir.str().c_str());
+  if (!dir) {
+    int err = errno;
+    derr << "FileStore::wipe_subvol: failed to opendir " << old_dir << ": "
+	 << cpp_strerror(err) << dendl;
+    return -err;
   }
-
-  dout(1) << "mkfs in " << basedir << dendl;
-
-  char fn[PATH_MAX];
-  snprintf(fn, sizeof(fn), "%s/fsid", basedir.c_str());
-  fsid_fd = ::open(fn, O_CREAT|O_RDWR, 0644);
-  if (fsid_fd < 0)
-    return -errno;
-  if (lock_fsid() < 0)
-    return -EBUSY;
-
-  // wipe
-  DIR *dir = ::opendir(basedir.c_str());
-  if (!dir)
-    return -errno;
-  struct dirent sde, *de;
-  while (::readdir_r(dir, &sde, &de) == 0) {
+  struct dirent *de;
+  char buf[PATH_MAX];
+  while (::readdir_r(dir, (struct dirent*)buf, &de) == 0) {
     if (!de)
       break;
     if (strcmp(de->d_name, ".") == 0 ||
 	strcmp(de->d_name, "..") == 0)
       continue;
+    ostringstream oss;
+    oss << old_dir.str().c_str() << "/" << de->d_name;
+    int ret = run_cmd("rm", "-rf", oss.str().c_str(), NULL);
+    if (ret) {
+      derr << "FileStore::wipe_subvol: failed to remove " << oss.str() << ": "
+	   << "error " << ret << dendl;
+      ::closedir(dir);
+      return ret;
+    }
+  }
+  ::closedir(dir);
+  return 0;
+}
+
+int FileStore::mkfs()
+{
+  int ret = 0;
+  char buf[PATH_MAX];
+  DIR *dir;
+  struct dirent *de;
+  int basedir_fd;
+  struct btrfs_ioctl_vol_args volargs;
+
+  if (g_conf.filestore_dev) {
+    dout(0) << "mounting" << dendl;
+    ret = run_cmd("mount", g_conf.filestore_dev, NULL);
+    if (ret) {
+      derr << "FileStore::mkfs: failed to mount g_conf.filestore_dev "
+	   << "'" << g_conf.filestore_dev << "'. Error code " << ret << dendl;
+      goto out;
+    }
+  }
+
+  dout(1) << "mkfs in " << basedir << dendl;
+
+  snprintf(buf, sizeof(buf), "%s/fsid", basedir.c_str());
+  fsid_fd = ::open(buf, O_CREAT|O_WRONLY, 0644);
+  if (fsid_fd < 0) {
+    ret = -errno;
+    derr << "FileStore::mkfs: failed to open " << buf << ": "
+	 << cpp_strerror(ret) << dendl;
+    goto out;
+  }
+  if (lock_fsid() < 0) {
+    ret = -EBUSY;
+    goto close_fsid_fd;
+  }
+
+  // wipe
+  dir = ::opendir(basedir.c_str());
+  if (!dir) {
+    ret = -errno;
+    derr << "FileStore::mkfs: failed to opendir " << basedir << dendl;
+    goto close_fsid_fd;
+  }
+  while (::readdir_r(dir, (struct dirent*)buf, &de) == 0) {
+    if (!de)
+      break;
+    if (strcmp(de->d_name, ".") == 0 ||
+	strcmp(de->d_name, "..") == 0)
+      continue;
+    if (strcmp(de->d_name, "fsid") == 0)
+      continue;
 
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/%s", basedir.c_str(), de->d_name);
     struct stat st;
-    int r = ::stat(path, &st);
-    if (S_ISDIR(st.st_mode)) 
-      r = wipe_subvol(de->d_name);
+    if (::stat(path, &st)) {
+      ret = -errno;
+      derr << "FileStore::mkfs: failed to stat " << de->d_name << dendl;
+      goto close_dir;
+    }
+    if (S_ISDIR(st.st_mode)) {
+      ret = wipe_subvol(de->d_name);
+      if (ret)
+	goto close_dir;
+    }
     else {
-      r = ::unlink(path);
+      if (::unlink(path)) {
+	ret = -errno;
+	derr << "FileStore::mkfs: failed to remove old file "
+	     << de->d_name << dendl;
+	goto close_dir;
+      }
       dout(0) << "mkfs  removing old file " << de->d_name << dendl;
     }
-    if (r < 0) {
-      char buf[100];
-      dout(0) << "problem wiping out " << de->d_name << ": " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-      return -errno;
-    }
   }
-  ::closedir(dir);
- 
-  
+
   // fsid
   srand(time(0) + getpid());
   fsid = rand();
-
-  ::close(fsid_fd);
-  fsid_fd = ::open(fn, O_CREAT|O_RDWR, 0644);
-  if (fsid_fd < 0)
-    return -errno;
-  if (lock_fsid() < 0)
-    return -EBUSY;
-  ::write(fsid_fd, &fsid, sizeof(fsid));
-  ::close(fsid_fd);
+  ret = safe_write(fsid_fd, &fsid, sizeof(fsid));
+  if (ret) {
+    derr << "FileStore::mkfs: failed to write fsid: "
+	 << cpp_strerror(ret) << dendl;
+    goto close_fsid_fd;
+  }
+  if (TEMP_FAILURE_RETRY(::close(fsid_fd))) {
+    ret = errno;
+    derr << "FileStore::mkfs: close failed: can't write fsid: "
+	 << cpp_strerror(ret) << dendl;
+    fsid_fd = -1;
+    goto close_fsid_fd;
+  }
+  fsid_fd = -1;
   dout(10) << "mkfs fsid is " << fsid << dendl;
 
   // current
-  struct btrfs_ioctl_vol_args volargs;
   memset(&volargs, 0, sizeof(volargs));
-  int fd = ::open(basedir.c_str(), O_RDONLY);
+  basedir_fd = ::open(basedir.c_str(), O_RDONLY);
   volargs.fd = 0;
   strcpy(volargs.name, "current");
-  int r = ::ioctl(fd, BTRFS_IOC_SUBVOL_CREATE, (unsigned long int)&volargs);
-  if (r == 0) {
-    // yay
-    dout(2) << " created btrfs subvol " << current_fn << dendl;
-    ::chmod(current_fn, 0755);
-  } else if (errno == EEXIST) {
-    dout(2) << " current already exists" << dendl;
-    r = 0;
-  } else if (errno == EOPNOTSUPP || errno == ENOTTY) {
-    dout(2) << " BTRFS_IOC_SUBVOL_CREATE ioctl failed, trying mkdir " << current_fn << dendl;
-    r = ::mkdir(current_fn, 0755);
-    if (errno == EEXIST)
-      r = 0;
+  if (::ioctl(basedir_fd, BTRFS_IOC_SUBVOL_CREATE, (unsigned long int)&volargs)) {
+    ret = errno;
+    if (ret == EEXIST) {
+      dout(2) << " current already exists" << dendl;
+      // not fatal
+    }
+    else if (ret == EOPNOTSUPP || ret == ENOTTY) {
+      dout(2) << " BTRFS_IOC_SUBVOL_CREATE ioctl failed, trying mkdir "
+	      << current_fn << dendl;
+      if (::mkdir(current_fn.c_str(), 0755)) {
+	ret = errno;
+	if (ret != EEXIST) {
+	  derr << "FileStore::mkfs: mkdir " << current_fn << " failed: "
+	       << cpp_strerror(ret) << dendl;
+	  goto close_basedir_fd;
+	}
+      }
+    }
+    else {
+      derr << "FileStore::mkfs: BTRFS_IOC_SUBVOL_CREATE failed with error "
+	   << cpp_strerror(ret) << dendl;
+      goto close_basedir_fd;
+    }
   }
-  ::close(fd);
-  if (r < 0) {
-    char err[80];
-    dout(0) << "failed to create current: " << strerror_r(errno, err, sizeof(err)) << dendl;
-    return -errno;
+  else {
+    // ioctl succeeded. yay
+    dout(2) << " created btrfs subvol " << current_fn << dendl;
+    if (::chmod(current_fn.c_str(), 0755)) {
+      ret = -errno;
+      derr << "FileStore::mkfs: failed to chmod " << current_fn << " to 0755: "
+	   << cpp_strerror(ret) << dendl;
+      goto close_basedir_fd;
+    }
   }
 
   // journal?
-  int err = mkjournal();
-  if (err)
-    return err;
+  ret = mkjournal();
+  if (ret)
+    goto close_basedir_fd;
 
   if (g_conf.filestore_dev) {
-    char cmd[PATH_MAX];
     dout(0) << "umounting" << dendl;
-    snprintf(cmd, sizeof(cmd), "umount %s", g_conf.filestore_dev);
+    snprintf(buf, sizeof(buf), "umount %s", g_conf.filestore_dev);
     //system(cmd);
   }
 
   dout(1) << "mkfs done in " << basedir << dendl;
-  return 0;
+  ret = 0;
+
+close_basedir_fd:
+  TEMP_FAILURE_RETRY(::close(basedir_fd));
+close_dir:
+  ::closedir(dir);
+close_fsid_fd:
+  if (fsid_fd != -1) {
+    TEMP_FAILURE_RETRY(::close(fsid_fd));
+    fsid_fd = -1;
+  }
+out:
+  return ret;
 }
 
 int FileStore::mkjournal()
 {
   // read fsid
+  int ret;
   char fn[PATH_MAX];
   snprintf(fn, sizeof(fn), "%s/fsid", basedir.c_str());
   int fd = ::open(fn, O_RDONLY, 0644);
-  if (fd < 0)
-    return -errno;
-  ::read(fd, &fsid, sizeof(fsid));
-  ::close(fd);
+  if (fd < 0) {
+    int err = errno;
+    derr << "FileStore::mkjournal: open error: " << cpp_strerror(err) << dendl;
+    return -err;
+  }
+  ret = safe_read(fd, &fsid, sizeof(fsid));
+  if (ret < 0) {
+    derr << "FileStore::mkjournal: read error: " << cpp_strerror(ret) << dendl;
+    TEMP_FAILURE_RETRY(::close(fd));
+    return ret;
+  }
+  if (TEMP_FAILURE_RETRY(::close(fd))) {
+    int err = errno;
+    derr << "FileStore::mkjournal: close error: " << cpp_strerror(err) << dendl;
+    return -err;
+  }
 
-  int ret = 0;
+  ret = 0;
 
   open_journal();
   if (journal) {
@@ -699,7 +826,7 @@ int FileStore::lock_fsid()
   int r = ::fcntl(fsid_fd, F_SETLK, &l);
   if (r < 0) {
     char buf[80];
-    derr(0) << "lock_fsid failed to lock " << basedir << "/fsid, is another cosd still running? " << strerror_r(errno, buf, sizeof(buf)) << dendl;
+    dout(0) << "lock_fsid failed to lock " << basedir << "/fsid, is another cosd still running? " << strerror_r(errno, buf, sizeof(buf)) << dendl;
     return -errno;
   }
   return 0;
@@ -748,7 +875,7 @@ int FileStore::_detect_fs()
 	     << " " << strerror(errno)
 	     << dendl;*/
     if (x != y) {
-      derr(0) << "xattrs don't appear to work (" << strerror_r(errno, buf, sizeof(buf))
+      dout(0) << "xattrs don't appear to work (" << strerror_r(errno, buf, sizeof(buf))
 	      << ") on " << fn << ", be sure to mount underlying file system with 'user_xattr' option" << dendl;
       return -errno;
     }
@@ -774,7 +901,8 @@ int FileStore::_detect_fs()
   if (r < 0)
     return -errno;
 
-  if (st.f_type == 0x9123683E) {
+  static const __SWORD_TYPE BTRFS_F_TYPE(0x9123683E);
+  if (st.f_type == BTRFS_F_TYPE) {
     dout(0) << "mount detected btrfs" << dendl;      
     btrfs = true;
 
@@ -954,21 +1082,19 @@ int FileStore::_sanity_check_fs()
 
 int FileStore::read_op_seq(const char *fn, uint64_t *seq)
 {
-  int op_fd = ::open(current_op_seq_fn, O_CREAT|O_RDWR, 0644);
+  int op_fd = ::open(current_op_seq_fn.c_str(), O_CREAT|O_RDWR, 0644);
   if (op_fd < 0)
-    return op_fd;
-
+    return -errno;
   char s[40];
-  int l = ::read(op_fd, s, sizeof(s));
-  if (l >= 0) {
-    s[l] = 0;
-    *seq = atoll(s);
-  } else {
-    char buf[80];
-    dout(0) << "error reading " << current_op_seq_fn << ": "
-     << strerror_r(errno, buf, sizeof(buf)) << dendl;
+  memset(s, 0, sizeof(s));
+  int ret = safe_read(op_fd, s, sizeof(s) - 1);
+  if (ret < 0) {
+    derr << "error reading " << current_op_seq_fn << ": "
+	 << cpp_strerror(ret) << dendl;
+    TEMP_FAILURE_RETRY(::close(op_fd));
+    return ret;
   }
-
+  *seq = atoll(s);
   return op_fd;
 }
 
@@ -977,59 +1103,84 @@ int FileStore::write_op_seq(int fd, uint64_t seq)
   char s[30];
   int ret;
   snprintf(s, sizeof(s), "%" PRId64 "\n", seq);
-  ret = ::pwrite(fd, s, strlen(s), 0);
+  ret = TEMP_FAILURE_RETRY(::pwrite(fd, s, strlen(s), 0));
   return ret;
 }
 
 int FileStore::mount() 
 {
-  char buf[80];
+  int ret;
+  char buf[PATH_MAX];
+  uint64_t initial_op_seq;
 
   if (g_conf.filestore_dev) {
     dout(0) << "mounting" << dendl;
-    char cmd[100];
-    snprintf(cmd, sizeof(cmd), "mount %s", g_conf.filestore_dev);
-    //system(cmd);
+    //run_cmd("mount", g_conf.filestore_dev, NULL);
   }
 
   dout(5) << "basedir " << basedir << " journal " << journalpath << dendl;
   
   // make sure global base dir exists
-  struct stat st;
-  int r = ::stat(basedir.c_str(), &st);
-  if (r != 0) {
-    derr(0) << "unable to stat basedir " << basedir << ", " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-    return -errno;
+  if (::access(basedir.c_str(), R_OK | W_OK)) {
+    ret = -errno;
+    derr << "FileStore::mount: unable to access basedir '" << basedir << "': "
+	    << cpp_strerror(ret) << dendl;
+    goto done;
   }
-  
+
   // test for btrfs, xattrs, etc.
-  r = _detect_fs();
-  if (r < 0)
-    return r;
+  ret = _detect_fs();
+  if (ret)
+    goto done;
 
   // get fsid
-  char fn[PATH_MAX];
-  snprintf(fn, sizeof(fn), "%s/fsid", basedir.c_str());
-  fsid_fd = ::open(fn, O_RDWR|O_CREAT, 0644);
-  ::read(fsid_fd, &fsid, sizeof(fsid));
+  snprintf(buf, sizeof(buf), "%s/fsid", basedir.c_str());
+  fsid_fd = ::open(buf, O_RDWR|O_CREAT, 0644);
+  if (fsid_fd < 0) {
+    ret = -errno;
+    derr << "FileStore::mount: error opening '" << buf << "': "
+	 << cpp_strerror(ret) << dendl;
+    goto done;
+  }
 
-  if (lock_fsid() < 0)
-    return -EBUSY;
+  fsid = 0;
+  ret = safe_read_exact(fsid_fd, &fsid, sizeof(fsid));
+  if (ret) {
+    derr << "FileStore::mount: error reading fsid_fd: " << cpp_strerror(ret)
+	 << dendl;
+    goto close_fsid_fd;
+  }
+
+  if (lock_fsid() < 0) {
+    derr << "FileStore::mount: lock_fsid failed" << dendl;
+    ret = -EBUSY;
+    goto close_fsid_fd;
+  }
 
   dout(10) << "mount fsid is " << fsid << dendl;
 
   // open some dir handles
   basedir_fd = ::open(basedir.c_str(), O_RDONLY);
+  if (basedir_fd < 0) {
+    ret = -errno;
+    derr << "FileStore::mount: failed to open " << basedir << ": "
+	 << cpp_strerror(ret) << dendl;
+    basedir_fd = -1;
+    goto close_fsid_fd;
+  }
 
-  // roll back?
-  if (true) {
+  {
     // get snap list
     DIR *dir = ::opendir(basedir.c_str());
-    if (!dir)
-      return -errno;
+    if (!dir) {
+      ret = -errno;
+      derr << "FileStore::mount: opendir '" << basedir << "' failed: "
+	   << cpp_strerror(ret) << dendl;
+      goto close_basedir_fd;
+    }
 
-    struct dirent sde, *de;
-    while (::readdir_r(dir, &sde, &de) == 0) {
+    struct dirent *de;
+    while (::readdir_r(dir, (struct dirent *)buf, &de) == 0) {
       if (!de)
 	break;
       long long unsigned c;
@@ -1037,10 +1188,16 @@ int FileStore::mount()
 	snaps.push_back(c);
     }
     
-    ::closedir(dir);
+    if (::closedir(dir) < 0) {
+      ret = -errno;
+      derr << "FileStore::closedir(basedir) failed: error " << cpp_strerror(ret)
+	   << dendl;
+      goto close_basedir_fd;
+    }
 
     dout(0) << "mount found snaps " << snaps << dendl;
   }
+
   if (btrfs && g_conf.filestore_btrfs_snap) {
     if (snaps.empty()) {
       dout(0) << "mount WARNING: no consistent snaps found, store may be in inconsistent state" << dendl;
@@ -1050,28 +1207,23 @@ int FileStore::mount()
       uint64_t cp = snaps.back();
       uint64_t curr_seq;
 
-      int curr_fd = read_op_seq(current_op_seq_fn, &curr_seq);
-      assert(curr_fd >= 0);
-      ::close(curr_fd);
-      curr_fd = -1;
+      {
+	int fd = read_op_seq(current_op_seq_fn.c_str(), &curr_seq);
+	assert(fd >= 0);
+	TEMP_FAILURE_RETRY(::close(fd));
+      }
       dout(10) << "*** curr_seq=" << curr_seq << " cp=" << cp << dendl;
      
       if (cp != curr_seq && !g_conf.osd_use_stale_snap) { 
-        dout(0) << "\n"
-             << " ** ERROR: current volume data version is not equal to snapshotted version\n"
-	     << "           which can lead to data inconsistency. \n"
-	     << "           Current version=" << curr_seq << " snapshot version=" << cp << "\n"
-	     << "           Startup with snapshotted version can be forced using the\n"
-             <<"            'osd use stale snap = true' config option.\n"
-	     << dendl;
-        cerr << TEXT_RED
+        derr << TEXT_RED
 	     << " ** ERROR: current volume data version is not equal to snapshotted version\n"
 	     << "           which can lead to data inconsistency. \n"
 	     << "           Current version=" << curr_seq << " snapshot version=" << cp << "\n"
 	     << "           Startup with snapshotted version can be forced using the\n"
              <<"            'osd use stale snap = true' config option.\n"
-	     << TEXT_NORMAL;
-        exit(1);
+	     << TEXT_NORMAL << dendl;
+	ret = -ENOTSUP;
+	goto close_basedir_fd;
       }
 
       if (cp != curr_seq) {
@@ -1084,49 +1236,71 @@ int FileStore::mount()
       btrfs_ioctl_vol_args vol_args;
       vol_args.fd = 0;
       strcpy(vol_args.name, "current");
-      int r = ::ioctl(basedir_fd,
+      ret = ::ioctl(basedir_fd,
 		      BTRFS_IOC_SNAP_DESTROY,
 		      &vol_args);
-      if (r) {
-	char buf[80];
-	dout(0) << "error removing old current subvol: " << strerror_r(errno, buf, sizeof(buf)) << dendl;
+      if (ret) {
+	ret = errno;
+	derr << "FileStore::mount: error removing old current subvol: "
+	     << cpp_strerror(ret) << dendl;
 	char s[PATH_MAX];
 	snprintf(s, sizeof(s), "%s/current.remove.me.%d", basedir.c_str(), rand());
-	r = ::rename(current_fn, s);
-	if (r) {
-	  dout(0) << "error renaming old current subvol: " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-	  return -errno;
+	if (::rename(current_fn.c_str(), s)) {
+	  ret = -errno;
+	  derr << "FileStore::mount: error renaming old current subvol: "
+	       << cpp_strerror(ret) << dendl;
+	  goto close_basedir_fd;
 	}
       }
-      assert(r == 0);
 
       // roll back
       char s[PATH_MAX];
       snprintf(s, sizeof(s), "%s/" COMMIT_SNAP_ITEM, basedir.c_str(), (long long unsigned)cp);
       vol_args.fd = ::open(s, O_RDONLY);
-      r = ::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE, &vol_args);
-      assert(r == 0);
-      ::close(vol_args.fd);
+      if (vol_args.fd < 0) {
+	ret = -errno;
+	derr << "FileStore::mount: error opening '" << s << "': "
+	     << cpp_strerror(ret) << dendl;
+	goto close_basedir_fd;
+      }
+      if (::ioctl(basedir_fd, BTRFS_IOC_SNAP_CREATE, &vol_args)) {
+	ret = -errno;
+	derr << "FileStore::mount: error ioctl(BTRFS_IOC_SNAP_CREATE) failed: "
+	     << cpp_strerror(ret) << dendl;
+	TEMP_FAILURE_RETRY(::close(vol_args.fd));
+	goto close_basedir_fd;
+      }
+      TEMP_FAILURE_RETRY(::close(vol_args.fd));
       dout(10) << "mount rolled back to consistent snap " << cp << dendl;
       snaps.pop_back();
 
       if (cp != curr_seq) {
-        curr_fd = read_op_seq(current_op_seq_fn, &curr_seq);
+        int fd = read_op_seq(current_op_seq_fn.c_str(), &curr_seq);
+	assert(fd >= 0);
         /* we'll use the higher version from now on */
         curr_seq = cp;
-        write_op_seq(curr_fd, curr_seq);
-	::close(curr_fd);
+        write_op_seq(fd, curr_seq);
+	TEMP_FAILURE_RETRY(::close(fd));
       }
     }
   }
+  initial_op_seq = 0;
 
-  uint64_t initial_op_seq = 0;
+  current_fd = ::open(current_fn.c_str(), O_RDONLY);
+  if (current_fd < 0) {
+    derr << "FileStore::mount: error opening: " << current_fn << ": "
+	 << cpp_strerror(ret) << dendl;
+    goto close_basedir_fd;
+  }
 
-  current_fd = ::open(current_fn, O_RDONLY);
   assert(current_fd >= 0);
 
-  op_fd = read_op_seq(current_op_seq_fn, &initial_op_seq);
-  assert (op_fd >= 0);
+  op_fd = read_op_seq(current_op_seq_fn.c_str(), &initial_op_seq);
+  if (op_fd < 0) {
+    derr << "FileStore::mount: read_op_seq failed" << dendl;
+    goto close_current_fd;
+  }
+
   dout(5) << "mount op_seq is " << initial_op_seq << dendl;
 
   // journal
@@ -1162,21 +1336,22 @@ int FileStore::mount()
       journal->set_wait_on_full(true);
   }
 
-  r = _sanity_check_fs();
-  if (r < 0)
-    return r;
+  ret = _sanity_check_fs();
+  if (ret) {
+    derr << "FileStore::mount: _sanity_check_fs failed with error "
+	 << ret << dendl;
+    goto close_current_fd;
+  }
 
-  r = journal_replay(initial_op_seq);
-  if (r < 0) {
-    char buf[40];
-    dout(0) << "mount failed to open journal " << journalpath << ": "
-	    << strerror_r(-r, buf, sizeof(buf)) << dendl;
-    cerr << "mount failed to open journal " << journalpath << ": "
-	 << strerror_r(-r, buf, sizeof(buf)) << std::endl;
-    if (r == -ENOTTY)
-      cerr << "maybe journal is not pointing to a block device and its size wasn't configured?" << std::endl;
-
-    return r;
+  ret = journal_replay(initial_op_seq);
+  if (ret < 0) {
+    derr << "mount failed to open journal " << journalpath << ": "
+	 << cpp_strerror(ret) << dendl;
+    if (ret == -ENOTTY) {
+      derr << "maybe journal is not pointing to a block device and its size "
+	   << "wasn't configured?" << dendl;
+    }
+    goto close_current_fd;
   }
 
   journal_start();
@@ -1187,8 +1362,23 @@ int FileStore::mount()
   op_finisher.start();
   ondisk_finisher.start();
 
+  timer.init();
+
   // all okay.
   return 0;
+
+close_current_fd:
+  TEMP_FAILURE_RETRY(::close(current_fd));
+  current_fd = -1;
+close_basedir_fd:
+  TEMP_FAILURE_RETRY(::close(basedir_fd));
+  basedir_fd = -1;
+close_fsid_fd:
+  fsid = 0;
+  TEMP_FAILURE_RETRY(::close(fsid_fd));
+  fsid_fd = -1;
+done:
+  return ret;
 }
 
 int FileStore::umount() 
@@ -1211,16 +1401,31 @@ int FileStore::umount()
   op_finisher.stop();
   ondisk_finisher.stop();
 
-  ::close(fsid_fd);
-  ::close(op_fd);
-  ::close(current_fd);
-  ::close(basedir_fd);
+  if (fsid_fd >= 0) {
+    TEMP_FAILURE_RETRY(::close(fsid_fd));
+    fsid_fd = -1;
+  }
+  if (op_fd >= 0) {
+    TEMP_FAILURE_RETRY(::close(op_fd));
+    op_fd = -1;
+  }
+  if (current_fd >= 0) {
+    TEMP_FAILURE_RETRY(::close(current_fd));
+    current_fd = -1;
+  }
+  if (basedir_fd >= 0) {
+    TEMP_FAILURE_RETRY(::close(basedir_fd));
+    basedir_fd = -1;
+  }
 
   if (g_conf.filestore_dev) {
-    char cmd[PATH_MAX];
     dout(0) << "umounting" << dendl;
-    snprintf(cmd, sizeof(cmd), "umount %s", g_conf.filestore_dev);
-    //system(cmd);
+    //run_cmd("umount", g_conf.filestore_dev, NULL);
+  }
+
+  {
+    Mutex::Locker l(sync_entry_timeo_lock);
+    timer.shutdown();
   }
 
   // nothing
@@ -1459,12 +1664,13 @@ void FileStore::_journaled_ahead(OpSequencer *osr, uint64_t op,
 
   op_queue_throttle();
 
-  osr->dequeue_journal();
 
   // this should queue in order because the journal does it's completions in order.
   journal_lock.Lock();
   queue_op(osr, op, tls, onreadable, onreadable_sync);
   journal_lock.Unlock();
+
+  osr->dequeue_journal();
 
   // do ondisk completions async, to prevent any onreadable_sync completions
   // getting blocked behind an ondisk completion.
@@ -1547,14 +1753,14 @@ int FileStore::_transaction_start(uint64_t bytes, uint64_t ops)
   char buf[80];
   int fd = ::open(basedir.c_str(), O_RDONLY);
   if (fd < 0) {
-    derr(0) << "transaction_start got " << strerror_r(errno, buf, sizeof(buf))
+    dout(0) << "transaction_start got " << strerror_r(errno, buf, sizeof(buf))
  	    << " from btrfs open" << dendl;
     assert(0);
   }
 
   int r = ::ioctl(fd, BTRFS_IOC_TRANS_START);
   if (r < 0) {
-    derr(0) << "transaction_start got " << strerror_r(errno, buf, sizeof(buf))
+    dout(0) << "transaction_start got " << strerror_r(errno, buf, sizeof(buf))
  	    << " from btrfs ioctl" << dendl;    
     ::close(fd);
     return -errno;
@@ -1596,6 +1802,8 @@ unsigned FileStore::_do_transaction(Transaction& t)
     int op = t.get_op();
     int r = 0;
     switch (op) {
+    case Transaction::OP_NOP:
+      break;
     case Transaction::OP_TOUCH:
       {
 	coll_t cid = t.get_cid();
@@ -1782,6 +1990,9 @@ unsigned FileStore::_do_transaction(Transaction& t)
       assert(0);
     }
 
+    if (r == -ENOTEMPTY) {
+      assert(0 == "ENOTEMPTY suggests garbage data in osd data dir");
+    }
     if (r == -ENOSPC) {
       // For now, if we hit _any_ ENOSPC, crash, before we do any damage
       // by partially applying transactions.
@@ -1829,40 +2040,44 @@ int FileStore::stat(coll_t cid, const sobject_t& oid, struct stat *st)
 }
 
 int FileStore::read(coll_t cid, const sobject_t& oid, 
-                    uint64_t offset, size_t len,
-                    bufferlist& bl) {
+                    uint64_t offset, size_t len, bufferlist& bl)
+{
+  int got;
   char fn[PATH_MAX];
   get_coname(cid, oid, fn, sizeof(fn));
 
   dout(15) << "read " << fn << " " << offset << "~" << len << dendl;
 
-  int r;
   int fd = ::open(fn, O_RDONLY);
   if (fd < 0) {
-    char buf[80];
-    dout(10) << "read couldn't open " << fn << " errno " << errno << " " << strerror_r(errno, buf, sizeof(buf)) << dendl;
-    r = -errno;
-  } else {
-    uint64_t actual = ::lseek64(fd, offset, SEEK_SET);
-    size_t got = 0;
-    
-    if (len == 0) {
-      struct stat st;
-      ::fstat(fd, &st);
-      len = st.st_size;
-    }
-    
-    if (actual == offset) {
-      bufferptr bptr(len);  // prealloc space for entire read
-      got = ::read(fd, bptr.c_str(), len);
-      bptr.set_length(got);   // properly size the buffer
-      if (got > 0) bl.push_back( bptr );   // put it in the target bufferlist
-    }
-    ::close(fd);
-    r = got;
+    int err = errno;
+    dout(10) << "FileStore::read(" << fn << "): open error "
+	     << cpp_strerror(err) << dendl;
+    return err;
   }
-  dout(10) << "read " << fn << " " << offset << "~" << len << " = " << r << dendl;
-  return r;
+
+  if (len == 0) {
+    struct stat st;
+    memset(&st, 0, sizeof(struct stat));
+    ::fstat(fd, &st);
+    len = st.st_size;
+  }
+
+  bufferptr bptr(len);  // prealloc space for entire read
+  got = safe_pread(fd, bptr.c_str(), len, offset);
+  if (got < 0) {
+    dout(10) << "FileStore::read(" << fn << "): pread error "
+	     << cpp_strerror(got) << dendl;
+    TEMP_FAILURE_RETRY(::close(fd));
+    return got;
+  }
+  bptr.set_length(got);   // properly size the buffer
+  bl.push_back(bptr);   // put it in the target bufferlist
+  TEMP_FAILURE_RETRY(::close(fd));
+
+  dout(10) << "FileStore::read " << fn << " " << offset << "~"
+	   << got << "/" << len << dendl;
+  return got;
 }
 
 int FileStore::fiemap(coll_t cid, const sobject_t& oid,
@@ -1915,6 +2130,9 @@ int FileStore::fiemap(coll_t cid, const sobject_t& oid,
     while (i < fiemap->fm_mapped_extents) {
       struct fiemap_extent *next = extent + 1;
 
+      dout(10) << "FileStore::fiemap() fm_mapped_extents=" << fiemap->fm_mapped_extents
+	       << " fe_logical=" << extent->fe_logical << " fe_length=" << extent->fe_length << dendl;
+
       /* try to merge extents */
       while ((i < fiemap->fm_mapped_extents - 1) &&
              (extent->fe_logical + extent->fe_length == next->fe_logical)) {
@@ -1925,8 +2143,8 @@ int FileStore::fiemap(coll_t cid, const sobject_t& oid,
           i++;
       }
 
-      if (extent->fe_logical + extent->fe_length > len)
-        extent->fe_length = len - extent->fe_logical;
+      if (extent->fe_logical + extent->fe_length > offset + len)
+        extent->fe_length = offset + len - extent->fe_logical;
       extmap[extent->fe_logical] = extent->fe_length;
       i++;
     }
@@ -2000,7 +2218,7 @@ int FileStore::_write(coll_t cid, const sobject_t& oid,
   int flags = O_WRONLY|O_CREAT;
   int fd = ::open(fn, flags, 0644);
   if (fd < 0) {
-    derr(0) << "write couldn't open " << fn << " flags " << flags << " errno " << errno << " " << strerror_r(errno, buf, sizeof(buf)) << dendl;
+    dout(0) << "write couldn't open " << fn << " flags " << flags << " errno " << errno << " " << strerror_r(errno, buf, sizeof(buf)) << dendl;
     r = -errno;
     goto out;
   }
@@ -2116,30 +2334,35 @@ int FileStore::_do_clone_range(int from, int to, uint64_t off, uint64_t len)
     int l = MIN(end-pos, buflen);
     r = ::read(from, buf, l);
     dout(25) << "  read from " << from << "~" << l << " got " << r << dendl;
-    if (r < 0)
+    if (r < 0) {
+      r = -errno;
+      derr << "FileStore::_do_clone_range: read error at " << from << "~" << len
+	   << ", " << cpp_strerror(r) << dendl;
       break;
+    }
     if (r == 0) {
       // hrm, bad source range, wtf.
-      dout(0) << "_do_clone_range got short read result at " << from << " of " << from << "~" << len << dendl;
       r = -ERANGE;
+      derr << "FileStore::_do_clone_range got short read result at " << from
+	      << " of " << from << "~" << len << dendl;
       break;
     }
     int op = 0;
     while (op < r) {
-      int r2 = ::write(to, buf+op, r-op);
+      int r2 = safe_write(to, buf+op, r-op);
       dout(25) << " write to " << to << "~" << (r-op) << " got " << r2 << dendl;      
       if (r2 < 0) {
 	r = r2;
+	derr << "FileStore::_do_clone_range: write error at " << to << "~" << r-op
+	     << ", " << cpp_strerror(r) << dendl;
 	break;
       }
-      op += r2;
+      op += (r-op);
     }
     if (r < 0)
       break;
     pos += r;
   }
-  if (r < 0)
-    r = -errno;
   dout(20) << "_do_clone_range " << off << "~" << len << " = " << r << dendl;
   return r;
 }
@@ -2245,6 +2468,21 @@ void FileStore::flusher_entry()
   lock.Unlock();
 }
 
+class SyncEntryTimeout : public Context {
+public:
+  SyncEntryTimeout() { }
+
+  void finish(int r) {
+    BackTrace *bt = new BackTrace(1);
+    generic_dout(-1) << "FileStore: sync_entry timed out after "
+	   << g_conf.filestore_commit_timeout << " seconds.\n";
+    bt->print(*_dout);
+    *_dout << dendl;
+    delete bt;
+    ceph_abort();
+  }
+};
+
 void FileStore::sync_entry()
 {
   lock.Lock();
@@ -2287,6 +2525,11 @@ void FileStore::sync_entry()
     if (commit_start()) {
       utime_t start = g_clock.now();
       uint64_t cp = committing_seq;
+
+      SyncEntryTimeout *sync_entry_timeo = new SyncEntryTimeout();
+      sync_entry_timeo_lock.Lock();
+      timer.add_event_after(g_conf.filestore_commit_timeout, sync_entry_timeo);
+      sync_entry_timeo_lock.Unlock();
 
       // make flusher stop flushing previously queued stuff
       sync_epoch++;
@@ -2382,6 +2625,10 @@ void FileStore::sync_entry()
       }
 
       dout(15) << "sync_entry committed to op_seq " << cp << dendl;
+
+      sync_entry_timeo_lock.Lock();
+      timer.cancel_event(sync_entry_timeo);
+      sync_entry_timeo_lock.Unlock();
     }
     
     lock.Lock();
@@ -2642,10 +2889,10 @@ int FileStore::_setattrs(coll_t cid, const sobject_t& oid, map<string,bufferptr>
       val = p->second.c_str();
     else
       val = "";
+    // ??? Why do we skip setting all the other attrs if one fails?
     r = do_setxattr(fn, n, val, p->second.length());
     if (r < 0) {
-      char buf[80];
-      cerr << "error setxattr " << strerror_r(errno, buf, sizeof(buf)) << std::endl;
+      derr << "FileStore::_setattrs: do_setxattr returned " << r << dendl;
       break;
     }
   }
@@ -2861,17 +3108,17 @@ bool FileStore::collection_empty(coll_t c)
 {  
   if (fake_collections) return collections.collection_empty(c);
 
-  char fn[PATH_MAX];
-  get_cdir(c, fn, sizeof(fn));
-  dout(15) << "collection_empty " << fn << dendl;
+  char buf[PATH_MAX];
+  get_cdir(c, buf, sizeof(buf));
+  dout(15) << "collection_empty " << buf << dendl;
 
-  DIR *dir = ::opendir(fn);
+  DIR *dir = ::opendir(buf);
   if (!dir)
     return -errno;
 
   bool empty = true;
-  struct dirent sde, *de;
-  while (::readdir_r(dir, &sde, &de) == 0) {
+  struct dirent *de;
+  while (::readdir_r(dir, (struct dirent*)buf, &de) == 0) {
     if (!de)
       break;
     // parse
@@ -2885,7 +3132,7 @@ bool FileStore::collection_empty(coll_t c)
   }
   
   ::closedir(dir);
-  dout(10) << "collection_empty " << fn << " = " << empty << dendl;
+  dout(10) << "collection_empty " << c << " = " << empty << dendl;
   return empty;
 }
 
@@ -2894,18 +3141,20 @@ int FileStore::collection_list_partial(coll_t c, snapid_t seq, vector<sobject_t>
 {  
   if (fake_collections) return collections.collection_list(c, ls);
 
-  char fn[PATH_MAX];
-  get_cdir(c, fn, sizeof(fn));
+  char buf[PATH_MAX];
+  get_cdir(c, buf, sizeof(buf));
 
   DIR *dir = NULL;
-  struct dirent sde, *de;
+
+  struct dirent *de;
   bool end;
   
-  dir = ::opendir(fn);
+  dir = ::opendir(buf);
 
   if (!dir) {
-    dout(0) << "error opening directory " << fn << dendl;
-    return -errno;
+    int err = -errno;
+    dout(0) << "error opening directory " << buf << dendl;
+    return err;
   }
 
   if (handle && *handle) {
@@ -2917,10 +3166,12 @@ int FileStore::collection_list_partial(coll_t c, snapid_t seq, vector<sobject_t>
   while (i < max_count) {
     errno = 0;
     end = false;
-    ::readdir_r(dir, &sde, &de);
-    if (!de && errno) {
-      dout(0) << "error reading directory " << fn << dendl;
-      return -errno;
+    ::readdir_r(dir, (struct dirent*)buf, &de);
+    int err = errno;
+    if (!de && err) {
+      dout(0) << "error reading directory for " << c << dendl;
+      ::closedir(dir);
+      return -err;
     }
     if (!de) {
       end = true;
@@ -2946,7 +3197,7 @@ int FileStore::collection_list_partial(coll_t c, snapid_t seq, vector<sobject_t>
 
   ::closedir(dir);
 
-  dout(10) << "collection_list " << fn << " = 0 (" << ls.size() << " objects)" << dendl;
+  dout(10) << "collection_list " << c << " = 0 (" << ls.size() << " objects)" << dendl;
   return 0;
 }
 
@@ -2955,19 +3206,19 @@ int FileStore::collection_list(coll_t c, vector<sobject_t>& ls)
 {  
   if (fake_collections) return collections.collection_list(c, ls);
 
-  char fn[PATH_MAX];
-  get_cdir(c, fn, sizeof(fn));
-  dout(10) << "collection_list " << fn << dendl;
+  char buf[PATH_MAX];
+  get_cdir(c, buf, sizeof(buf));
+  dout(10) << "collection_list " << buf << dendl;
 
-  DIR *dir = ::opendir(fn);
+  DIR *dir = ::opendir(buf);
   if (!dir)
     return -errno;
   
   // first, build (ino, object) list
   vector< pair<ino_t,sobject_t> > inolist;
 
-  struct dirent sde, *de;
-  while (::readdir_r(dir, &sde, &de) == 0) {
+  struct dirent *de;
+  while (::readdir_r(dir, (struct dirent*)buf, &de) == 0) {
     if (!de)
       break;
     // parse
@@ -2982,7 +3233,7 @@ int FileStore::collection_list(coll_t c, vector<sobject_t>& ls)
   }
 
   // sort
-  dout(10) << "collection_list " << fn << " sorting " << inolist.size() << " objects" << dendl;
+  dout(10) << "collection_list " << c << " sorting " << inolist.size() << " objects" << dendl;
   sort(inolist.begin(), inolist.end());
 
   // build final list
@@ -2991,7 +3242,7 @@ int FileStore::collection_list(coll_t c, vector<sobject_t>& ls)
   for (vector< pair<ino_t,sobject_t> >::iterator p = inolist.begin(); p != inolist.end(); p++)
     ls[i++].swap(p->second);
   
-  dout(10) << "collection_list " << fn << " = 0 (" << ls.size() << " objects)" << dendl;
+  dout(10) << "collection_list " << c << " = 0 (" << ls.size() << " objects)" << dendl;
   ::closedir(dir);
   return 0;
 }
@@ -3018,9 +3269,6 @@ int FileStore::_destroy_collection(coll_t c)
   get_cdir(c, fn, sizeof(fn));
   dout(15) << "_destroy_collection " << fn << dendl;
   int r = ::rmdir(fn);
-  //char cmd[PATH_MAX];
-  //snprintf(cmd, sizeof(cmd), "test -d %s && rm -r %s", fn, fn);
-  //system(cmd);
   if (r < 0) r = -errno;
   dout(10) << "_destroy_collection " << fn << " = " << r << dendl;
   return r;

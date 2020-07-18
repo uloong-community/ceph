@@ -34,6 +34,7 @@ usage_exit() {
 
 . $LIBDIR/ceph_common.sh
 
+EXIT_STATUS=0
 
 signal_daemon() {
     name=$1
@@ -175,7 +176,7 @@ for name in $what; do
     check_host || continue
 
     get_conf pid_file "/var/run/ceph/$type.$id.pid" "pid file"
-    [ -n "$pid_file" ] && mkdir -p `dirname $pid_file`
+    [ -n "$pid_file" ] && do_cmd "mkdir -p "`dirname $pid_file`
 
     get_conf log_dir "/var/log/ceph" "log dir"
     get_conf log_sym_dir "" "log sym dir"
@@ -230,6 +231,17 @@ for name in $what; do
 
     case "$command" in
 	start)
+            # Increase max_open_files, if the configuration calls for it.
+            get_conf max_open_files "0" "max open files"
+            if [ $max_open_files != "0" ]; then
+                # Note: Don't try to do math with these numbers, because POSIX shells
+                # can't do 64-bit math (natively). Just treat them as strings.
+                cur=`ulimit -n`
+                if [ "x$max_open_files" != "x$cur" ]; then
+                    ulimit -n $max_open_files
+                fi
+            fi
+
             # build final command
 	    wrap=""
 	    runmode=""
@@ -278,9 +290,12 @@ for name in $what; do
 	    ;;
 
 	status)
-	    pid=`cat $pid_file`
-	    ps $pid &> /dev/null
-	    exit $?
+	    if daemon_is_running $name c$type $id $pid_file; then
+                echo "running..."
+            else
+                echo "dead."
+                EXIT_STATUS=1
+            fi
 	    ;;
 	forcestop)
 	    get_conf pre_forcestop "" "pre forcestop command"
@@ -326,4 +341,4 @@ for name in $what; do
     esac
 done
 
-exit 0
+exit $EXIT_STATUS

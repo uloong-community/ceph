@@ -5,9 +5,10 @@
 
 using namespace std;
 
-#include "config.h"
+#include "common/config.h"
 
 #include <cryptopp/osrng.h>
+#include "common/ceph_argparse.h"
 #include "common/common_init.h"
 
 #include "common/armor.h"
@@ -30,7 +31,7 @@ void usage()
   cerr << "   --display-name=<name>" << std::endl;
   cerr << "   --bucket=<bucket>" << std::endl;
   cerr << "   --object=<object>" << std::endl;
-  generic_usage();
+  generic_client_usage();
   exit(1);
 }
 
@@ -82,8 +83,8 @@ int main(int argc, char **argv)
   argv_to_vec(argc, (const char **)argv, args);
   env_to_vec(args);
 
-  common_set_defaults(true);
-  common_init(args, "rgw", true);
+  common_init(args, "rgw",
+	      STARTUP_FLAG_FORCE_FG_LOGGING | STARTUP_FLAG_INIT_KEYS);
 
   const char *user_id = 0;
   const char *secret_key = 0;
@@ -100,8 +101,6 @@ int main(int argc, char **argv)
   uint64_t auid = 0;
   RGWUserInfo info;
   RGWAccess *store;
-
-  if (g_conf.clock_tare) g_clock.tare();
 
   FOR_EACH_ARG(args) {
     if (CONF_ARG_EQ("user-gen", 'g')) {

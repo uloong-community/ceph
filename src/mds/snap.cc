@@ -26,8 +26,7 @@
 #undef dout_prefix
 #define dout_prefix _prefix(mdcache->mds->get_nodeid(), inode, srnode.seq, this)
 static ostream& _prefix(int whoami, CInode *inode, uint64_t seq, SnapRealm *realm) {
-  return *_dout << dbeginl
-		<< " mds" << whoami
+  return *_dout << " mds" << whoami
 		<< ".cache.snaprealm(" << inode->ino()
 		<< " seq " << seq << " " << realm << ") ";
 }
@@ -238,7 +237,8 @@ const SnapContext& SnapRealm::get_snap_context()
 
 void SnapRealm::get_snap_info(map<snapid_t,SnapInfo*>& infomap, snapid_t first, snapid_t last)
 {
-  dout(10) << "get_snap_info snaps " << get_snaps() << dendl;
+  const set<snapid_t>& snaps = get_snaps();
+  dout(10) << "get_snap_info snaps " << snaps << dendl;
 
   // include my snaps within interval [first,last]
   for (map<snapid_t, SnapInfo>::iterator p = srnode.snaps.lower_bound(first); // first element >= first

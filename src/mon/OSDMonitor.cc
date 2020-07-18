@@ -34,7 +34,7 @@
 
 #include "common/Timer.h"
 
-#include "config.h"
+#include "common/config.h"
 
 #include <sstream>
 
@@ -42,8 +42,7 @@
 #undef dout_prefix
 #define dout_prefix _prefix(mon, osdmap)
 static ostream& _prefix(Monitor *mon, OSDMap& osdmap) {
-  return *_dout << dbeginl 
-		<< "mon." << mon->name << "@" << mon->rank
+  return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".osd e" << osdmap.get_epoch() << " ";
 }
@@ -147,6 +146,80 @@ void OSDMonitor::remove_redundant_pg_temp()
   }
 }
 
+/* Assign a lower weight to overloaded OSDs.
+ *
+ * The osds that will get a lower weight are those with with a utilization
+ * percentage 'oload' percent greater than the average utilization.
+ */
+int OSDMonitor::reweight_by_utilization(int oload, std::string& out_str)
+{
+  if (oload <= 100) {
+    ostringstream oss;
+    oss << "You must give a percentageh higher than 100. "
+      "The reweighting threshold will be calculated as <average-utilization> "
+      "times <input-percentage>. For example, an argument of 200 would "
+      "reweight OSDs which are twice as utilized as the average OSD.\n";
+    out_str = oss.str();
+    dout(0) << "reweight_by_utilization: " << out_str << dendl;
+    return -EINVAL;
+  }
+
+  // Avoid putting a small number (or 0) in the denominator when calculating
+  // average_full
+  const PGMap &pgm = mon->pgmon()->pg_map;
+  if (pgm.osd_sum.kb < 1024) {
+    ostringstream oss;
+    oss << "Refusing to reweight: we only have " << pgm.osd_sum << " kb "
+      "across all osds!\n";
+    out_str = oss.str();
+    dout(0) << "reweight_by_utilization: " << out_str << dendl;
+    return -EDOM;
+  }
+
+  if (pgm.osd_sum.kb_used < 5 * 1024) {
+    ostringstream oss;
+    oss << "Refusing to reweight: we only have " << pgm.osd_sum << " kb "
+      "used across all osds!\n";
+    out_str = oss.str();
+    dout(0) << "reweight_by_utilization: " << out_str << dendl;
+    return -EDOM;
+  }
+
+  // Assign a lower weight to overloaded OSDs
+  float average_full = pgm.osd_sum.kb_used;
+  average_full /= pgm.osd_sum.kb;
+  float overload_full = average_full;
+  overload_full *= oload;
+  overload_full /= 100.0;
+
+  ostringstream oss;
+  char buf[128];
+  snprintf(buf, sizeof(buf), "average_full: %04f, overload_full: %04f. ",
+	   average_full, overload_full);
+  oss << buf;
+  std::string sep;
+  oss << "overloaded osds: ";
+  for (hash_map<int,osd_stat_t>::const_iterator p = pgm.osd_stat.begin();
+       p != pgm.osd_stat.end();
+       ++p) {
+    float full = p->second.kb_used;
+    full /= p->second.kb;
+    if (full >= overload_full) {
+      sep = ", ";
+      float new_weight = (1.0f - full) / (1.0f - overload_full);
+      osdmap.set_weightf(p->first, new_weight);
+      char buf[128];
+      snprintf(buf, sizeof(buf), "%d [%04f]", p->first, new_weight);
+      oss << sep << buf;
+    }
+  }
+  if (sep.empty()) {
+    oss << "(none)";
+  }
+  out_str = oss.str();
+  dout(0) << "reweight_by_utilization: finished with " << out_str << dendl;
+  return 0;
+}
 
 void OSDMonitor::create_pending()
 {
@@ -374,12 +447,10 @@ bool OSDMonitor::preprocess_failure(MOSDFailure *m)
 
 bool OSDMonitor::prepare_failure(MOSDFailure *m)
 {
-  stringstream ss;
   dout(1) << "prepare_failure " << m->get_target() << " from " << m->get_orig_source_inst()
           << " is reporting failure:" << m->if_osd_failed() << dendl;
-
-  ss << m->get_target() << " failed (by " << m->get_orig_source_inst() << ")";
-  mon->get_logclient()->log(LOG_INFO, ss);
+  mon->clog.info() << m->get_target() << " failed (by "
+		     << m->get_orig_source_inst() << ")\n";
   
   int target_osd = m->get_target().name.num();
   int reporter = m->get_orig_source().num();
@@ -569,9 +640,7 @@ void OSDMonitor::_booted(MOSDBoot *m, bool logit)
 	  << " w " << m->sb.weight << " from " << m->sb.current_epoch << dendl;
 
   if (logit) {
-    stringstream ss;
-    ss << m->get_orig_source_inst() << " boot";
-    mon->get_logclient()->log(LOG_INFO, ss);
+    mon->clog.info() << m->get_orig_source_inst() << " boot\n";
   }
 
   send_latest(m, m->sb.current_epoch+1);
@@ -597,14 +666,14 @@ bool OSDMonitor::preprocess_alive(MOSDAlive *m)
 
   if (osdmap.is_up(from) &&
       osdmap.get_inst(from) == m->get_orig_source_inst() &&
-      osdmap.get_up_thru(from) >= m->map_epoch) {
+      osdmap.get_up_thru(from) >= m->want) {
     // yup.
-    dout(7) << "preprocess_alive e" << m->map_epoch << " dup from " << m->get_orig_source_inst() << dendl;
-    _reply_map(m, m->map_epoch);
+    dout(7) << "preprocess_alive want up_thru " << m->want << " dup from " << m->get_orig_source_inst() << dendl;
+    _reply_map(m, m->version);
     return true;
   }
   
-  dout(10) << "preprocess_alive e" << m->map_epoch
+  dout(10) << "preprocess_alive want up_thru " << m->want
 	   << " from " << m->get_orig_source_inst() << dendl;
   return false;
 
@@ -618,14 +687,13 @@ bool OSDMonitor::prepare_alive(MOSDAlive *m)
   int from = m->get_orig_source().num();
 
   if (0) {  // we probably don't care much about these
-    stringstream ss;
-    ss << m->get_orig_source_inst() << " alive";
-    mon->get_logclient()->log(LOG_DEBUG, ss);
+    mon->clog.debug() << m->get_orig_source_inst() << " alive\n";
   }
 
-  dout(7) << "prepare_alive e" << m->map_epoch << " from " << m->get_orig_source_inst() << dendl;
-  pending_inc.new_up_thru[from] = m->map_epoch;
-  paxos->wait_for_commit(new C_ReplyMap(this, m, m->map_epoch));
+  dout(7) << "prepare_alive want up_thru " << m->want << " have " << m->version
+	  << " from " << m->get_orig_source_inst() << dendl;
+  pending_inc.new_up_thru[from] = m->version;  // set to the latest map the OSD has
+  paxos->wait_for_commit(new C_ReplyMap(this, m, m->version));
   return true;
 }
 
@@ -932,9 +1000,7 @@ void OSDMonitor::tick()
 	pending_inc.new_weight[o] = CEPH_OSD_OUT;
 	do_propose = true;
 	
-	stringstream ss;
-	ss << "osd" << o << " out (down for " << down << ")";
-	mon->get_logclient()->log(LOG_INFO, ss);
+	mon->clog.info() << "osd" << o << " out (down for " << down << ")\n";
       } else
 	continue;
     }
@@ -998,6 +1064,42 @@ void OSDMonitor::tick()
 }
 
 
+void OSDMonitor::handle_osd_timeouts(const utime_t &now,
+			 const std::map<int,utime_t> &last_osd_report)
+{
+  utime_t timeo(g_conf.mon_osd_report_timeout, 0);
+  int max_osd = osdmap.get_max_osd();
+  bool new_down = false;
+
+  for (int i=0; i < max_osd; ++i) {
+    dout(30) << "handle_osd_timeouts: checking up on osd " << i << dendl;
+    if (!osdmap.exists(i))
+      continue;
+    if (!osdmap.is_up(i))
+      continue;
+    const std::map<int,utime_t>::const_iterator t = last_osd_report.find(i);
+    if (t == last_osd_report.end()) {
+      derr << "OSDMonitor::handle_osd_timeouts: never got MOSDPGStat "
+	   << "info from osd " << i << ". Marking down!" << dendl;
+      pending_inc.new_down[i] = true;
+      new_down = true;
+    }
+    else {
+      utime_t diff(now);
+      diff -= t->second;
+      if (diff > timeo) {
+	derr << "OSDMonitor::handle_osd_timeouts: last got MOSDPGStat "
+	     << "info from osd " << i << " at " << t->second << ". It has "
+	     << "been " << diff << ", so we're marking it down!" << dendl;
+	pending_inc.new_down[i] = true;
+	new_down = true;
+      }
+    }
+  }
+  if (new_down) {
+    propose_pending();
+  }
+}
 
 void OSDMonitor::mark_all_down()
 {
@@ -1017,7 +1119,7 @@ void OSDMonitor::mark_all_down()
   propose_pending();
 }
 
-enum health_status_t OSDMonitor::get_health(std::ostream &ss)
+enum health_status_t OSDMonitor::get_health(std::ostream &ss) const
 {
   enum health_status_t ret(HEALTH_OK);
 
@@ -1605,6 +1707,21 @@ bool OSDMonitor::prepare_command(MMonCommand *m)
 	goto out;
       }
     }
+    else if ((m->cmd.size() > 1) &&
+	     (m->cmd[1] == "reweight-by-utilization")) {
+      int oload = 70;
+      if (m->cmd.size() > 2) {
+	oload = atoi(m->cmd[2].c_str());
+      }
+      string out_str;
+      err = reweight_by_utilization(oload, out_str);
+      if (err) {
+	ss << "FAILED to reweight-by-utilization: " << out_str;
+      }
+      else {
+	ss << "SUCCESSFUL reweight-by-utilization: " << out_str;
+      }
+    }
     else {
       ss << "unknown command " << m->cmd[1];
     }
@@ -1624,10 +1741,6 @@ bool OSDMonitor::preprocess_pool_op(MPoolOp *m)
     return preprocess_pool_op_create(m);
   }
 
-  if (m->pool < 0 ) {
-    _pool_op(m, -ENOENT, pending_inc.epoch);
-    return true; //done with this message
-  }
   bool snap_exists = false;
   pg_pool_t *pp = 0;
   if (pending_inc.new_pools.count(m->pool))

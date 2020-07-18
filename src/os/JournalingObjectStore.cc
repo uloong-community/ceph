@@ -1,11 +1,11 @@
 
 #include "JournalingObjectStore.h"
 
-#include "config.h"
+#include "common/config.h"
 
 #define DOUT_SUBSYS journal
 #undef dout_prefix
-#define dout_prefix *_dout << dbeginl << "journal "
+#define dout_prefix *_dout << "journal "
 
 
 

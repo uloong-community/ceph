@@ -22,6 +22,7 @@
 #define CEPH_PGMAP_H
 
 #include "osd/osd_types.h"
+#include "common/config.h"
 #include <sstream>
 
 class PGMap {
@@ -31,7 +32,6 @@ public:
   epoch_t last_osdmap_epoch;   // last osdmap epoch i applied to the pgmap
   epoch_t last_pg_scan;  // osdmap epoch
   hash_map<pg_t,pg_stat_t> pg_stat;
-  set<pg_t>                pg_set;
   hash_map<int,osd_stat_t> osd_stat;
   set<int> full_osds;
   set<int> nearfull_osds;
@@ -73,26 +73,43 @@ public:
     Incremental() : version(0), osdmap_epoch(0), pg_scan(0) {}
   };
 
-  void apply_incremental(Incremental& inc) {
+  void apply_incremental(const Incremental& inc) {
     assert(inc.version == version+1);
     version++;
-    for (map<pg_t,pg_stat_t>::iterator p = inc.pg_stat_updates.begin();
+    for (map<pg_t,pg_stat_t>::const_iterator p = inc.pg_stat_updates.begin();
 	 p != inc.pg_stat_updates.end();
 	 ++p) {
-      if (pg_stat.count(p->first))
-	stat_pg_sub(p->first, pg_stat[p->first]);
-      if (pg_stat.count(p->first) == 0)
-	pg_set.insert(p->first);
-      pg_stat[p->first] = p->second;
-      stat_pg_add(p->first, p->second);
+      const pg_t &update_pg(p->first);
+      const pg_stat_t &update_stat(p->second);
+      hash_map<pg_t,pg_stat_t>::iterator t = pg_stat.find(update_pg);
+      if (t == pg_stat.end()) {
+	hash_map<pg_t,pg_stat_t>::value_type v(update_pg, update_stat);
+	pg_stat.insert(v);
+      }
+      else {
+	stat_pg_sub(update_pg, t->second);
+	t->second = update_stat;
+      }
+      stat_pg_add(update_pg, update_stat);
     }
-    for (map<int,osd_stat_t>::iterator p = inc.osd_stat_updates.begin();
+    for (map<int,osd_stat_t>::const_iterator p = inc.osd_stat_updates.begin();
 	 p != inc.osd_stat_updates.end();
 	 ++p) {
-      if (osd_stat.count(p->first))
-	stat_osd_sub(osd_stat[p->first]);
-      osd_stat[p->first] = p->second;
-      stat_osd_add(p->second);
+      int osd = p->first;
+      const osd_stat_t &new_stats(p->second);
+
+      hash_map<int,osd_stat_t>::iterator t = osd_stat.find(osd);
+      if (t == osd_stat.end()) {
+	hash_map<int,osd_stat_t>::value_type v(osd, new_stats);
+	osd_stat.insert(v);
+      }
+      else {
+	stat_osd_sub(t->second);
+	t->second = new_stats;
+      }
+
+      stat_osd_add(new_stats);
+
       //update the full/nearful_osd sets
       int from = p->first;
       float ratio = ((float)p->second.kb_used) / (float) p->second.kb;
@@ -109,23 +126,26 @@ public:
 	nearfull_osds.erase(from);
       }
     }
-    for (set<pg_t>::iterator p = inc.pg_remove.begin();
+    for (set<pg_t>::const_iterator p = inc.pg_remove.begin();
 	 p != inc.pg_remove.end();
 	 p++) {
-      if (pg_set.count(*p)) {
-	pg_set.erase(*p);
-	stat_pg_sub(*p, pg_stat[*p]);
-	pg_stat.erase(*p);
+      const pg_t &removed_pg(*p);
+      hash_map<pg_t,pg_stat_t>::iterator s = pg_stat.find(removed_pg);
+      if (s != pg_stat.end()) {
+	stat_pg_sub(removed_pg, s->second);
+	pg_stat.erase(s);
       }
     }
 
     for (set<int>::iterator p = inc.osd_stat_rm.begin();
 	 p != inc.osd_stat_rm.end();
-	 p++) 
-      if (osd_stat.count(*p)) {
-	stat_osd_sub(osd_stat[*p]);
-	osd_stat.erase(*p);
+	 p++) {
+      hash_map<int,osd_stat_t>::iterator t = osd_stat.find(*p);
+      if (t != osd_stat.end()) {
+	stat_osd_sub(t->second);
+	osd_stat.erase(t);
       }
+    }
 
     if (inc.osdmap_epoch)
       last_osdmap_epoch = inc.osdmap_epoch;
@@ -153,7 +173,7 @@ public:
     pg_sum = pool_stat_t();
     osd_sum = osd_stat_t();
   }
-  void stat_pg_add(pg_t pgid, pg_stat_t &s) {
+  void stat_pg_add(const pg_t &pgid, const pg_stat_t &s) {
     num_pg++;
     num_pg_by_state[s.state]++;
     pg_pool_sum[pgid.pool()].add(s);
@@ -161,7 +181,7 @@ public:
     if (s.state & PG_STATE_CREATING)
       creating_pgs.insert(pgid);
   }
-  void stat_pg_sub(pg_t pgid, pg_stat_t &s) {
+  void stat_pg_sub(const pg_t &pgid, const pg_stat_t &s) {
     num_pg--;
     if (--num_pg_by_state[s.state] == 0)
       num_pg_by_state.erase(s.state);
@@ -170,11 +190,11 @@ public:
     if (s.state & PG_STATE_CREATING)
       creating_pgs.erase(pgid);
   }
-  void stat_osd_add(osd_stat_t &s) {
+  void stat_osd_add(const osd_stat_t &s) {
     num_osd++;
     osd_sum.add(s);
   }
-  void stat_osd_sub(osd_stat_t &s) {
+  void stat_osd_sub(const osd_stat_t &s) {
     num_osd--;
     osd_sum.sub(s);
   }
@@ -183,8 +203,8 @@ public:
 	    last_osdmap_epoch(0), last_pg_scan(0),
 	    num_pg(0),
 	    num_osd(0),
-	    full_ratio(CEPH_OSD_FULL_RATIO),
-	    nearfull_ratio(CEPH_OSD_NEARFULL_RATIO) {}
+	    full_ratio(((float)g_conf.mon_osd_full_ratio)/100),
+	    nearfull_ratio(((float)g_conf.mon_osd_nearfull_ratio)/100) {}
 
   void encode(bufferlist &bl) {
     __u8 v = 1;
@@ -208,7 +228,6 @@ public:
 	 p != pg_stat.end();
 	 ++p) {
       stat_pg_add(p->first, p->second);
-      pg_set.insert(p->first);
     }
     for (hash_map<int,osd_stat_t>::iterator p = osd_stat.begin();
 	 p != osd_stat.end();
@@ -224,16 +243,10 @@ public:
     ss << "full_ratio " << full_ratio << std::endl;
     ss << "nearfull_ratio " << nearfull_ratio << std::endl;
     ss << "pg_stat\tobjects\tmip\tunf\tdegr\tkb\tbytes\tlog\tdisklog\tstate\tv\treported\tup\tacting\tlast_scrub" << std::endl;
-    for (set<pg_t>::const_iterator p = pg_set.begin();
-	 p != pg_set.end();
-	 p++) {
-      hash_map<pg_t,pg_stat_t>::const_iterator i = pg_stat.find(*p);
-      if (i == pg_stat.end()) {
-	ss << *p << ": ERROR: no pg_stat information found" << std::endl;
-	continue;
-      }
+    for (hash_map<pg_t,pg_stat_t>::const_iterator i = pg_stat.begin();
+	 i != pg_stat.end(); ++i) {
       const pg_stat_t &st(i->second);
-      ss << *p 
+      ss << i->first
 	 << "\t" << st.num_objects
 	//<< "\t" << st.num_object_copies
 	 << "\t" << st.num_objects_missing_on_primary
