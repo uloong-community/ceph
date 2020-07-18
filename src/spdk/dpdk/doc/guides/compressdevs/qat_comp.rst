@@ -9,7 +9,6 @@ support for the following hardware accelerator devices:
 
 * ``Intel QuickAssist Technology C62x``
 * ``Intel QuickAssist Technology C3xxx``
-* ``Intel QuickAssist Technology DH895x``
 
 
 Features
@@ -19,7 +18,11 @@ QAT compression PMD has support for:
 
 Compression/Decompression algorithm:
 
-    * DEFLATE - using Fixed and Dynamic Huffman encoding
+    * DEFLATE
+
+Huffman code type:
+
+    * FIXED
 
 Window size support:
 
@@ -33,16 +36,12 @@ Limitations
 -----------
 
 * Compressdev level 0, no compression, is not supported.
-* Queue pairs are not thread-safe (that is, within a single queue pair, RX and TX from different lcores is not supported).
-* No BSD support as BSD QAT kernel driver not available.
-* When using Deflate dynamic huffman encoding for compression, the input size (op.src.length)
-  must be < CONFIG_RTE_PMD_QAT_COMP_IM_BUFFER_SIZE from the config file,
-  see :ref:`building_qat_config` for more details.
 
+* Dynamic Huffman encoding is not yet supported.
 
 Installation
 ------------
 
 The QAT compression PMD is built by default with a standard DPDK build.
 
-It depends on a QAT kernel driver, see :ref:`building_qat`.
+It depends on a QAT kernel driver, see :ref:`qat_kernel_installation`.

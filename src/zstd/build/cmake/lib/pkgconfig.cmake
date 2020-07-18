@@ -1,1 +1,1 @@
-configure_file("${IN}" "${OUT}" @ONLY)
+CONFIGURE_FILE("${IN}" "${OUT}" @ONLY)

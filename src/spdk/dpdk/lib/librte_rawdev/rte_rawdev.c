@@ -13,7 +13,6 @@
 #include <sys/types.h>
 #include <sys/queue.h>
 
-#include <rte_string_fns.h>
 #include <rte_byteorder.h>
 #include <rte_log.h>
 #include <rte_debug.h>
@@ -36,19 +35,21 @@
 /* dynamic log identifier */
 int librawdev_logtype;
 
-static struct rte_rawdev rte_rawdevices[RTE_RAWDEV_MAX_DEVS];
+struct rte_rawdev rte_rawdevices[RTE_RAWDEV_MAX_DEVS];
 
-struct rte_rawdev *rte_rawdevs = rte_rawdevices;
+struct rte_rawdev *rte_rawdevs = &rte_rawdevices[0];
 
 static struct rte_rawdev_global rawdev_globals = {
 	.nb_devs		= 0
 };
 
+struct rte_rawdev_global *rte_rawdev_globals = &rawdev_globals;
+
 /* Raw device, northbound API implementation */
 uint8_t
 rte_rawdev_count(void)
 {
-	return rawdev_globals.nb_devs;
+	return rte_rawdev_globals->nb_devs;
 }
 
 uint16_t
@@ -59,7 +60,7 @@ rte_rawdev_get_dev_id(const char *name)
 	if (!name)
 		return -EINVAL;
 
-	for (i = 0; i < rawdev_globals.nb_devs; i++)
+	for (i = 0; i < rte_rawdev_globals->nb_devs; i++)
 		if ((strcmp(rte_rawdevices[i].name, name)
 				== 0) &&
 				(rte_rawdevices[i].attached ==
@@ -509,7 +510,7 @@ rte_rawdev_pmd_allocate(const char *name, size_t dev_priv_size, int socket_id)
 	rawdev->dev_id = dev_id;
 	rawdev->socket_id = socket_id;
 	rawdev->started = 0;
-	strlcpy(rawdev->name, name, RTE_RAWDEV_NAME_MAX_LEN);
+	snprintf(rawdev->name, RTE_RAWDEV_NAME_MAX_LEN, "%s", name);
 
 	rawdev->attached = RTE_RAWDEV_ATTACHED;
 	rawdev_globals.nb_devs++;

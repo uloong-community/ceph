@@ -128,6 +128,23 @@ LogClient::LogClient(CephContext *cct, Messenger *m, MonMap *mm,
 {
 }
 
+LogClientTemp::LogClientTemp(clog_type type_, LogChannel &parent_)
+  : type(type_), parent(parent_)
+{
+}
+
+LogClientTemp::LogClientTemp(const LogClientTemp &rhs)
+  : type(rhs.type), parent(rhs.parent)
+{
+  // don't want to-- nor can we-- copy the ostringstream
+}
+
+LogClientTemp::~LogClientTemp()
+{
+  if (ss.peek() != EOF)
+    parent.do_log(type, ss);
+}
+
 void LogChannel::update_config(map<string,string> &log_to_monitors,
 			       map<string,string> &log_to_syslog,
 			       map<string,string> &log_channels,
@@ -238,7 +255,7 @@ void LogChannel::do_log(clog_type prio, const std::string& s)
   }
 }
 
-ceph::ref_t<Message> LogClient::get_mon_log_message(bool flush)
+Message *LogClient::get_mon_log_message(bool flush)
 {
   std::lock_guard l(log_lock);
   if (flush) {
@@ -256,18 +273,18 @@ bool LogClient::are_pending()
   return last_log > last_log_sent;
 }
 
-ceph::ref_t<Message> LogClient::_get_mon_log_message()
+Message *LogClient::_get_mon_log_message()
 {
   ceph_assert(ceph_mutex_is_locked(log_lock));
   if (log_queue.empty())
-    return {};
+    return NULL;
 
   // only send entries that haven't been sent yet during this mon
   // session!  monclient needs to call reset_session() on mon session
   // reset for this to work right.
 
   if (last_log_sent == last_log)
-    return {};
+    return NULL;
 
   // limit entries per message
   unsigned num_unsent = last_log - last_log_sent;
@@ -296,8 +313,10 @@ ceph::ref_t<Message> LogClient::_get_mon_log_message()
     ++p;
   }
   
-  return ceph::make_message<MLog>(monmap->get_fsid(),
-				  std::move(o));
+  MLog *log = new MLog(monmap->get_fsid());
+  log->entries.swap(o);
+
+  return log;
 }
 
 void LogClient::_send_to_mon()
@@ -306,8 +325,8 @@ void LogClient::_send_to_mon()
   ceph_assert(is_mon);
   ceph_assert(messenger->get_myname().is_mon());
   ldout(cct,10) << __func__ << " log to self" << dendl;
-  auto log = _get_mon_log_message();
-  messenger->get_loopback_connection()->send_message2(std::move(log));
+  Message *log = _get_mon_log_message();
+  messenger->get_loopback_connection()->send_message(log);
 }
 
 version_t LogClient::queue(LogEntry &entry)

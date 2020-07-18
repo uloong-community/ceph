@@ -159,13 +159,11 @@ show port
 
 Display information for a given port or all ports::
 
-   testpmd> show port (info|summary|stats|xstats|fdir|stat_qmap|dcb_tc|cap) (port_id|all)
+   testpmd> show port (info|stats|xstats|fdir|stat_qmap|dcb_tc|cap) (port_id|all)
 
 The available information categories are:
 
 * ``info``: General port information such as MAC address.
-
-* ``summary``: Brief port summary such as Device Name, Driver Name etc.
 
 * ``stats``: RX/TX statistics.
 
@@ -218,7 +216,6 @@ For example:
      vxlan
      geneve
      nvgre
-     vxlan-gpe
 
 show port rss reta
 ~~~~~~~~~~~~~~~~~~
@@ -234,7 +231,7 @@ show port rss-hash
 
 Display the RSS hash functions and RSS hash key of a port::
 
-   testpmd> show port (port_id) rss-hash [key]
+   testpmd> show port (port_id) rss-hash ipv4|ipv4-frag|ipv4-tcp|ipv4-udp|ipv4-sctp|ipv4-other|ipv6|ipv6-frag|ipv6-tcp|ipv6-udp|ipv6-sctp|ipv6-other|l2-payload|ipv6-ex|ipv6-tcp-ex|ipv6-udp-ex [key]
 
 clear port
 ~~~~~~~~~~
@@ -292,7 +289,7 @@ set fwd
 Set the packet forwarding mode::
 
    testpmd> set fwd (io|mac|macswap|flowgen| \
-                     rxonly|txonly|csum|icmpecho|noisy) (""|retry)
+                     rxonly|txonly|csum|icmpecho) (""|retry)
 
 ``retry`` can be specified for forwarding engines except ``rx_only``.
 
@@ -303,9 +300,9 @@ The available information categories are:
   This is the default mode.
 
 * ``mac``: Changes the source and the destination Ethernet addresses of packets before forwarding them.
-  Default application behavior is to set source Ethernet address to that of the transmitting interface, and destination
+  Default application behaviour is to set source Ethernet address to that of the transmitting interface, and destination
   address to a dummy value (set during init). The user may specify a target destination Ethernet address via the 'eth-peer' or
-  'eth-peers-configfile' command-line options. It is not currently possible to specify a specific source Ethernet address.
+  'eth-peer-configfile' command-line options. It is not currently possible to specify a specific source Ethernet address.
 
 * ``macswap``: MAC swap forwarding mode.
   Swaps the source and the destination Ethernet addresses of packets before forwarding them.
@@ -319,16 +316,12 @@ The available information categories are:
 
 * ``csum``: Changes the checksum field with hardware or software methods depending on the offload flags on the packet.
 
-* ``icmpecho``: Receives a burst of packets, lookup for ICMP echo requests and, if any, send back ICMP echo replies.
+* ``icmpecho``: Receives a burst of packets, lookup for IMCP echo requests and, if any, send back ICMP echo replies.
 
 * ``ieee1588``: Demonstrate L2 IEEE1588 V2 PTP timestamping for RX and TX. Requires ``CONFIG_RTE_LIBRTE_IEEE1588=y``.
 
 * ``softnic``: Demonstrates the softnic forwarding operation. In this mode, packet forwarding is
   similar to I/O mode except for the fact that packets are loopback to the softnic ports only. Therefore, portmask parameter should be set to softnic port only. The various software based custom NIC pipelines specified through the softnic firmware (DPDK packet framework script) can be tested in this mode. Furthermore, it allows to build 5-level hierarchical QoS scheduler as a default option that can be enabled through CLI once testpmd application is initialised. The user can modify the default scheduler hierarchy or can specify the new QoS Scheduler hierarchy through CLI. Requires ``CONFIG_RTE_LIBRTE_PMD_SOFTNIC=y``.
-
-* ``noisy``: Noisy neighbor simulation.
-  Simulate more realistic behavior of a guest machine engaged in receiving
-  and sending packets performing Virtual Network Function (VNF).
 
 Example::
 
@@ -336,42 +329,6 @@ Example::
 
    Set rxonly packet forwarding mode
 
-
-show fwd
-~~~~~~~~
-
-When running, forwarding engines maintain statistics from the time they have been started.
-Example for the io forwarding engine, with some packet drops on the tx side::
-
-   testpmd> show fwd stats all
-
-     ------- Forward Stats for RX Port= 0/Queue= 0 -> TX Port= 1/Queue= 0 -------
-     RX-packets: 274293770      TX-packets: 274293642      TX-dropped: 128
-
-     ------- Forward Stats for RX Port= 1/Queue= 0 -> TX Port= 0/Queue= 0 -------
-     RX-packets: 274301850      TX-packets: 274301850      TX-dropped: 0
-
-     ---------------------- Forward statistics for port 0  ----------------------
-     RX-packets: 274293802      RX-dropped: 0             RX-total: 274293802
-     TX-packets: 274301862      TX-dropped: 0             TX-total: 274301862
-     ----------------------------------------------------------------------------
-
-     ---------------------- Forward statistics for port 1  ----------------------
-     RX-packets: 274301894      RX-dropped: 0             RX-total: 274301894
-     TX-packets: 274293706      TX-dropped: 128           TX-total: 274293834
-     ----------------------------------------------------------------------------
-
-     +++++++++++++++ Accumulated forward statistics for all ports+++++++++++++++
-     RX-packets: 548595696      RX-dropped: 0             RX-total: 548595696
-     TX-packets: 548595568      TX-dropped: 128           TX-total: 548595696
-     ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-
-clear fwd
-~~~~~~~~~
-
-Clear the forwarding engines statistics::
-
-   testpmd> clear fwd stats all
 
 read rxd
 ~~~~~~~~
@@ -460,62 +417,6 @@ List port level and all queue level Tx offloading configuration::
 
    testpmd> show port (port_id) tx_offload configuration
 
-show tx metadata setting
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-Show Tx metadata value set for a specific port::
-
-   testpmd> show port (port_id) tx_metadata
-
-dump physmem
-~~~~~~~~~~~~
-
-Dumps all physical memory segment layouts::
-
-   testpmd> dump_physmem
-
-dump memzone
-~~~~~~~~~~~~
-
-Dumps the layout of all memory zones::
-
-   testpmd> dump_memzone
-
-
-dump struct size
-~~~~~~~~~~~~~~~~
-
-Dumps the size of all memory structures::
-
-   testpmd> dump_struct_sizes
-
-dump ring
-~~~~~~~~~
-
-Dumps the status of all or specific element in DPDK rings::
-
-   testpmd> dump_ring [ring_name]
-
-dump mempool
-~~~~~~~~~~~~
-
-Dumps the statistics of all or specific memory pool::
-
-   testpmd> dump_mempool [mempool_name]
-
-dump devargs
-~~~~~~~~~~~~
-
-Dumps the user device list::
-
-   testpmd> dump_devargs
-
-dump log types
-~~~~~~~~~~~~~~
-
-Dumps the log level for all the dpdk modules::
-
-   testpmd> dump_log_types
 
 Configuration Functions
 -----------------------
@@ -542,12 +443,7 @@ Set the debug verbosity level::
 
    testpmd> set verbose (level)
 
-Available levels are as following:
-
-* ``0`` silent except for error.
-* ``1`` fully verbose except for Tx packets.
-* ``2`` fully verbose except for Rx packets.
-* ``> 2`` fully verbose.
+Currently the only available levels are 0 (silent except for error) and 1 (fully verbose).
 
 set log
 ~~~~~~~
@@ -563,11 +459,9 @@ Where:
 * ``level`` is the log level.
 
 For example, to change the global log level::
-
 	testpmd> set log global (level)
 
 Regexes can also be used for type. To change log level of user1, user2 and user3::
-
 	testpmd> set log user[1-3] (level)
 
 set nbport
@@ -697,17 +591,6 @@ For example, to change the port forwarding:
    RX P=2/Q=0 (socket 0) -> TX P=0/Q=0 (socket 0) peer=02:00:00:00:00:00
    RX P=1/Q=0 (socket 0) -> TX P=3/Q=0 (socket 0) peer=02:00:00:00:00:03
    RX P=3/Q=0 (socket 0) -> TX P=1/Q=0 (socket 0) peer=02:00:00:00:00:02
-
-set port setup on
-~~~~~~~~~~~~~~~~~
-
-Select how to retrieve new ports created after "port attach" command::
-
-   testpmd> set port setup on (iterator|event)
-
-For each new port, a setup is done.
-It will find the probed ports via RTE_ETH_FOREACH_MATCHING_DEV loop
-in iterator mode, or via RTE_ETH_EVENT_NEW in event mode.
 
 set tx loopback
 ~~~~~~~~~~~~~~~
@@ -883,7 +766,7 @@ tunnel_filter add
 Add a tunnel filter on a port::
 
    testpmd> tunnel_filter add (port_id) (outer_mac) (inner_mac) (ip_addr) \
-            (inner_vlan) (vxlan|nvgre|ipingre|vxlan-gpe) (imac-ivlan|imac-ivlan-tenid|\
+            (inner_vlan) (vxlan|nvgre|ipingre) (imac-ivlan|imac-ivlan-tenid|\
             imac-tenid|imac|omac-imac-tenid|oip|iip) (tenant_id) (queue_id)
 
 The available information categories are:
@@ -893,8 +776,6 @@ The available information categories are:
 * ``nvgre``: Set tunnel type as NVGRE.
 
 * ``ipingre``: Set tunnel type as IP-in-GRE.
-
-* ``vxlan-gpe``: Set tunnel type as VXLAN-GPE
 
 * ``imac-ivlan``: Set filter type as Inner MAC and VLAN.
 
@@ -923,7 +804,7 @@ tunnel_filter remove
 Remove a tunnel filter on a port::
 
    testpmd> tunnel_filter rm (port_id) (outer_mac) (inner_mac) (ip_addr) \
-            (inner_vlan) (vxlan|nvgre|ipingre|vxlan-gpe) (imac-ivlan|imac-ivlan-tenid|\
+            (inner_vlan) (vxlan|nvgre|ipingre) (imac-ivlan|imac-ivlan-tenid|\
             imac-tenid|imac|omac-imac-tenid|oip|iip) (tenant_id) (queue_id)
 
 rx_vxlan_port add
@@ -976,7 +857,7 @@ csum set
 Select hardware or software calculation of the checksum when
 transmitting a packet using the ``csum`` forwarding engine::
 
-   testpmd> csum set (ip|udp|tcp|sctp|outer-ip|outer-udp) (hw|sw) (port_id)
+   testpmd> csum set (ip|udp|tcp|sctp|outer-ip) (hw|sw) (port_id)
 
 Where:
 
@@ -984,10 +865,6 @@ Where:
 
 * ``outer-ip`` relates to the outer IP layer (only for IPv4) in the case where the packet is recognized
   as a tunnel packet by the forwarding engine (vxlan, gre and ipip are
-  supported). See also the ``csum parse-tunnel`` command.
-
-* ``outer-udp`` relates to the outer UDP layer in the case where the packet is recognized
-  as a tunnel packet by the forwarding engine (vxlan, vxlan-gpe are
   supported). See also the ``csum parse-tunnel`` command.
 
 .. note::
@@ -1021,12 +898,11 @@ Flush all queue region related configuration on a port::
 
 where:
 
-* ``on``: is just an enable function which server for other configuration,
+* "on"is just an enable function which server for other configuration,
   it is for all configuration about queue region from up layer,
-  at first will only keep in DPDK software stored in driver,
+  at first will only keep in DPDK softwarestored in driver,
   only after "flush on", it commit all configuration to HW.
-
-* ``"off``: is just clean all configuration about queue region just now,
+  "off" is just clean all configuration about queue region just now,
   and restore all to DPDK i40e driver default config when start up.
 
 Show all queue region related configuration info on a port::
@@ -1064,7 +940,7 @@ Consider a packet in packet like the following::
 
 * If parse-tunnel is enabled, the ``ip|udp|tcp|sctp`` parameters of ``csum set``
   command relate to the inner headers (here ``ipv4_in`` and ``tcp_in``), and the
-  ``outer-ip|outer-udp`` parameter relates to the outer headers (here ``ipv4_out`` and ``udp_out``).
+  ``outer-ip parameter`` relates to the outer headers (here ``ipv4_out``).
 
 * If parse-tunnel is disabled, the ``ip|udp|tcp|sctp`` parameters of ``csum  set``
    command relate to the outer headers, here ``ipv4_out`` and ``udp_out``.
@@ -1093,20 +969,6 @@ tso show
 Display the status of TCP Segmentation Offload::
 
    testpmd> tso show (port_id)
-
-tunnel tso set
-~~~~~~~~~~~~~~
-
-Set tso segment size of tunneled packets for a port in csum engine::
-
-   testpmd> tunnel_tso set (tso_segsz) (port_id)
-
-tunnel tso show
-~~~~~~~~~~~~~~~
-
-Display the status of tunneled TCP Segmentation Offload for a port::
-
-   testpmd> tunnel_tso show (port_id)
 
 set port - gro
 ~~~~~~~~~~~~~~
@@ -1229,22 +1091,6 @@ Remove a MAC address from a port::
 
    testpmd> mac_addr remove (port_id) (XX:XX:XX:XX:XX:XX)
 
-mcast_addr add
-~~~~~~~~~~~~~~
-
-To add the multicast MAC address to/from the set of multicast addresses
-filtered by port::
-
-   testpmd> mcast_addr add (port_id) (mcast_addr)
-
-mcast_addr remove
-~~~~~~~~~~~~~~~~~
-
-To remove the multicast MAC address to/from the set of multicast addresses
-filtered by port::
-
-   testpmd> mcast_addr remove (port_id) (mcast_addr)
-
 mac_addr add (for VF)
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -1271,7 +1117,7 @@ set eth-peer
 
 Set the forwarding peer address for certain port::
 
-   testpmd> set eth-peer (port_id) (peer_addr)
+   testpmd> set eth-peer (port_id) (perr_addr)
 
 This is equivalent to the ``--eth-peer`` command-line option.
 
@@ -1671,8 +1517,7 @@ Enable or disable a per port Tx offloading on all Tx queues of a port::
                   sctp_cksum, tcp_tso, udp_tso, outer_ipv4_cksum,
                   qinq_insert, vxlan_tnl_tso, gre_tnl_tso,
                   ipip_tnl_tso, geneve_tnl_tso, macsec_insert,
-                  mt_lockfree, multi_segs, mbuf_fast_free, security,
-                  match_metadata
+                  mt_lockfree, multi_segs, mbuf_fast_free, security
 
 This command should be run when the port is stopped, or else it will fail.
 
@@ -1705,11 +1550,7 @@ Configure the outer layer to encapsulate a packet inside a VXLAN tunnel::
  udp-dst (udp-dst) ip-src (ip-src) ip-dst (ip-dst) vlan-tci (vlan-tci) \
  eth-src (eth-src) eth-dst (eth-dst)
 
- set vxlan-tos-ttl ip-version (ipv4|ipv6) vni (vni) udp-src (udp-src) \
- udp-dst (udp-dst) ip-tos (ip-tos) ip-ttl (ip-ttl) ip-src (ip-src) \
- ip-dst (ip-dst) eth-src (eth-src) eth-dst (eth-dst)
-
-These commands will set an internal configuration inside testpmd, any following
+Those command will set an internal configuration inside testpmd, any following
 flow rule using the action vxlan_encap will use the last configuration set.
 To have a different encapsulation header, one of those commands must be called
 before the flow rule creation.
@@ -1724,95 +1565,9 @@ Configure the outer layer to encapsulate a packet inside a NVGRE tunnel::
  set nvgre-with-vlan ip-version (ipv4|ipv6) tni (tni) ip-src (ip-src) \
         ip-dst (ip-dst) vlan-tci (vlan-tci) eth-src (eth-src) eth-dst (eth-dst)
 
-These commands will set an internal configuration inside testpmd, any following
+Those command will set an internal configuration inside testpmd, any following
 flow rule using the action nvgre_encap will use the last configuration set.
 To have a different encapsulation header, one of those commands must be called
-before the flow rule creation.
-
-Config L2 Encap
-~~~~~~~~~~~~~~~
-
-Configure the l2 to be used when encapsulating a packet with L2::
-
- set l2_encap ip-version (ipv4|ipv6) eth-src (eth-src) eth-dst (eth-dst)
- set l2_encap-with-vlan ip-version (ipv4|ipv6) vlan-tci (vlan-tci) \
-        eth-src (eth-src) eth-dst (eth-dst)
-
-Those commands will set an internal configuration inside testpmd, any following
-flow rule using the action l2_encap will use the last configuration set.
-To have a different encapsulation header, one of those commands must be called
-before the flow rule creation.
-
-Config L2 Decap
-~~~~~~~~~~~~~~~
-
-Configure the l2 to be removed when decapsulating a packet with L2::
-
- set l2_decap ip-version (ipv4|ipv6)
- set l2_decap-with-vlan ip-version (ipv4|ipv6)
-
-Those commands will set an internal configuration inside testpmd, any following
-flow rule using the action l2_decap will use the last configuration set.
-To have a different encapsulation header, one of those commands must be called
-before the flow rule creation.
-
-Config MPLSoGRE Encap outer layers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Configure the outer layer to encapsulate a packet inside a MPLSoGRE tunnel::
-
- set mplsogre_encap ip-version (ipv4|ipv6) label (label) \
-        ip-src (ip-src) ip-dst (ip-dst) eth-src (eth-src) eth-dst (eth-dst)
- set mplsogre_encap-with-vlan ip-version (ipv4|ipv6) label (label) \
-        ip-src (ip-src) ip-dst (ip-dst) vlan-tci (vlan-tci) \
-        eth-src (eth-src) eth-dst (eth-dst)
-
-These commands will set an internal configuration inside testpmd, any following
-flow rule using the action mplsogre_encap will use the last configuration set.
-To have a different encapsulation header, one of those commands must be called
-before the flow rule creation.
-
-Config MPLSoGRE Decap outer layers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Configure the outer layer to decapsulate MPLSoGRE packet::
-
- set mplsogre_decap ip-version (ipv4|ipv6)
- set mplsogre_decap-with-vlan ip-version (ipv4|ipv6)
-
-These commands will set an internal configuration inside testpmd, any following
-flow rule using the action mplsogre_decap will use the last configuration set.
-To have a different decapsulation header, one of those commands must be called
-before the flow rule creation.
-
-Config MPLSoUDP Encap outer layers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Configure the outer layer to encapsulate a packet inside a MPLSoUDP tunnel::
-
- set mplsoudp_encap ip-version (ipv4|ipv6) label (label) udp-src (udp-src) \
-        udp-dst (udp-dst) ip-src (ip-src) ip-dst (ip-dst) \
-        eth-src (eth-src) eth-dst (eth-dst)
- set mplsoudp_encap-with-vlan ip-version (ipv4|ipv6) label (label) \
-        udp-src (udp-src) udp-dst (udp-dst) ip-src (ip-src) ip-dst (ip-dst) \
-        vlan-tci (vlan-tci) eth-src (eth-src) eth-dst (eth-dst)
-
-These commands will set an internal configuration inside testpmd, any following
-flow rule using the action mplsoudp_encap will use the last configuration set.
-To have a different encapsulation header, one of those commands must be called
-before the flow rule creation.
-
-Config MPLSoUDP Decap outer layers
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Configure the outer layer to decapsulate MPLSoUDP packet::
-
- set mplsoudp_decap ip-version (ipv4|ipv6)
- set mplsoudp_decap-with-vlan ip-version (ipv4|ipv6)
-
-These commands will set an internal configuration inside testpmd, any following
-flow rule using the action mplsoudp_decap will use the last configuration set.
-To have a different decapsulation header, one of those commands must be called
 before the flow rule creation.
 
 Port Functions
@@ -2010,13 +1765,6 @@ Start/stop a rx/tx queue on a specific port::
 
    testpmd> port (port_id) (rxq|txq) (queue_id) (start|stop)
 
-port config - queue deferred start
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Switch on/off deferred start of a specific port queue::
-
-   testpmd> port (port_id) (rxq|txq) (queue_id) deferred_start (on|off)
-
 port setup queue
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -2145,7 +1893,7 @@ port config - RSS
 
 Set the RSS (Receive Side Scaling) mode on or off::
 
-   testpmd> port config all rss (all|default|ip|tcp|udp|sctp|ether|port|vxlan|geneve|nvgre|vxlan-gpe|none)
+   testpmd> port config all rss (all|default|ip|tcp|udp|sctp|ether|port|vxlan|geneve|nvgre|none)
 
 RSS is on by default.
 
@@ -2239,13 +1987,11 @@ port config input set
 ~~~~~~~~~~~~~~~~~~~~~
 
 Config RSS/FDIR/FDIR flexible payload input set for some pctype::
-
    testpmd> port config (port_id) pctype (pctype_id) \
             (hash_inset|fdir_inset|fdir_flx_inset) \
 	    (get|set|clear) field (field_idx)
 
 Clear RSS/FDIR/FDIR flexible payload input set for some pctype::
-
    testpmd> port config (port_id) pctype (pctype_id) \
             (hash_inset|fdir_inset|fdir_flx_inset) clear all
 
@@ -2258,36 +2004,7 @@ port config udp_tunnel_port
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Add/remove UDP tunnel port for VXLAN/GENEVE tunneling protocols::
-
-    testpmd> port config (port_id) udp_tunnel_port add|rm vxlan|geneve|vxlan-gpe (udp_port)
-
-port config tx_metadata
-~~~~~~~~~~~~~~~~~~~~~~~
-
-Set Tx metadata value per port.
-testpmd will add this value to any Tx packet sent from this port::
-
-   testpmd> port config (port_id) tx_metadata (value)
-
-port config mtu
-~~~~~~~~~~~~~~~
-
-To configure MTU(Maximum Transmission Unit) on devices using testpmd::
-
-   testpmd> port config mtu (port_id) (value)
-
-port config rss hash key
-~~~~~~~~~~~~~~~~~~~~~~~~
-
-To configure the RSS hash key used to compute the RSS
-hash of input [IP] packets received on port::
-
-   testpmd> port config <port_id> rss-hash-key (ipv4|ipv4-frag|\
-                     ipv4-tcp|ipv4-udp|ipv4-sctp|ipv4-other|\
-                     ipv6|ipv6-frag|ipv6-tcp|ipv6-udp|ipv6-sctp|\
-                     ipv6-other|l2-payload|ipv6-ex|ipv6-tcp-ex|\
-                     ipv6-udp-ex <string of hex digits \
-                     (variable length, NIC dependent)>)
+    testpmd> port config (port_id) udp_tunnel_port add|rm vxlan|geneve (udp_port)
 
 Link Bonding Functions
 ----------------------
@@ -2395,7 +2112,7 @@ set bonding lacp dedicated_queue
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Enable dedicated tx/rx queues on bonding devices slaves to handle LACP control plane traffic
-when in mode 4 (link-aggregation-802.3ad)::
+when in mode 4 (link-aggregration-802.3ad)::
 
    testpmd> set bonding lacp dedicated_queues (port_id) (enable|disable)
 
@@ -2403,7 +2120,7 @@ when in mode 4 (link-aggregation-802.3ad)::
 set bonding agg_mode
 ~~~~~~~~~~~~~~~~~~~~
 
-Enable one of the specific aggregators mode when in mode 4 (link-aggregation-802.3ad)::
+Enable one of the specific aggregators mode when in mode 4 (link-aggregration-802.3ad)::
 
    testpmd> set bonding agg_mode (port_id) (bandwidth|count|stable)
 
@@ -2734,16 +2451,13 @@ Add port traffic management private shaper profile
 Add the port traffic management private shaper profile::
 
    testpmd> add port tm node shaper profile (port_id) (shaper_profile_id) \
-   (cmit_tb_rate) (cmit_tb_size) (peak_tb_rate) (peak_tb_size) \
-   (packet_length_adjust)
+   (tb_rate) (tb_size) (packet_length_adjust)
 
 where:
 
 * ``shaper_profile id``: Shaper profile ID for the new profile.
-* ``cmit_tb_rate``: Committed token bucket rate (bytes per second).
-* ``cmit_tb_size``: Committed token bucket size (bytes).
-* ``peak_tb_rate``: Peak token bucket rate (bytes per second).
-* ``peak_tb_size``: Peak token bucket size (bytes).
+* ``tb_rate``: Token bucket rate (bytes per second).
+* ``tb_size``: Token bucket size (bytes).
 * ``packet_length_adjust``: The value (bytes) to be added to the length of
   each packet for the purpose of shaping. This parameter value can be used to
   correct the packet length with the framing overhead bytes that are consumed
@@ -2797,8 +2511,8 @@ where:
 
 * ``shared_shaper_id``: Shared shaper ID to be deleted.
 
-Set port traffic management hierarchy node private shaper
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Set port traffic management hiearchy node private shaper
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 set the port traffic management hierarchy node private shaper::
 
@@ -2849,7 +2563,7 @@ Delete the WRED profile::
 Add port traffic management hierarchy nonleaf node
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Add nonleaf node to port traffic management hierarchy::
+Add nonleaf node to port traffic management hiearchy::
 
    testpmd> add port tm nonleaf node (port_id) (node_id) (parent_node_id) \
    (priority) (weight) (level_id) (shaper_profile_id) \
@@ -2864,7 +2578,7 @@ where:
 * ``weight``: Node weight (lowest weight is one). The node weight is relative
   to the weight sum of all siblings that have the same priority. It is used by
   the WFQ algorithm running on the parent node for scheduling this node.
-* ``level_id``: Hierarchy level of the node.
+* ``level_id``: Hiearchy level of the node.
 * ``shaper_profile_id``: Shaper profile ID of the private shaper to be used by
   the node.
 * ``n_sp_priorities``: Number of strict priorities.
@@ -2875,7 +2589,7 @@ where:
 Add port traffic management hierarchy leaf node
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Add leaf node to port traffic management hierarchy::
+Add leaf node to port traffic management hiearchy::
 
    testpmd> add port tm leaf node (port_id) (node_id) (parent_node_id) \
    (priority) (weight) (level_id) (shaper_profile_id) \
@@ -2890,7 +2604,7 @@ where:
 * ``weight``: Node weight (lowest weight is one). The node weight is relative
   to the weight sum of all siblings that have the same priority. It is used by
   the WFQ algorithm running on the parent node for scheduling this node.
-* ``level_id``: Hierarchy level of the node.
+* ``level_id``: Hiearchy level of the node.
 * ``shaper_profile_id``: Shaper profile ID of the private shaper to be used by
   the node.
 * ``cman_mode``: Congestion management mode to be enabled for this node.
@@ -2902,7 +2616,7 @@ where:
 Delete port traffic management hierarchy node
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Delete node from port traffic management hierarchy::
+Delete node from port traffic management hiearchy::
 
    testpmd> del port tm node (port_id) (node_id)
 
@@ -2941,63 +2655,6 @@ where:
 * ``clean_on_fail``: When set to non-zero, hierarchy is cleared on function
   call failure. On the other hand, hierarchy is preserved when this parameter
   is equal to zero.
-
-Set port traffic management mark VLAN dei
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Enables/Disables the traffic management marking on the port for VLAN packets::
-
-   testpmd> set port tm mark vlan_dei <port_id> <green> <yellow> <red>
-
-where:
-
-* ``port_id``: The port which on which VLAN packets marked as ``green`` or
-  ``yellow`` or ``red`` will have dei bit enabled
-
-* ``green`` enable 1, disable 0 marking for dei bit of VLAN packets marked as green
-
-* ``yellow`` enable 1, disable 0 marking for dei bit of VLAN packets marked as yellow
-
-* ``red`` enable 1, disable 0 marking for dei bit of VLAN packets marked as red
-
-Set port traffic management mark IP dscp
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Enables/Disables the traffic management marking on the port for IP dscp packets::
-
-   testpmd> set port tm mark ip_dscp <port_id> <green> <yellow> <red>
-
-where:
-
-* ``port_id``: The port which on which IP packets marked as ``green`` or
-  ``yellow`` or ``red`` will have IP dscp bits updated
-
-* ``green`` enable 1, disable 0 marking IP dscp to low drop precedence for green packets
-
-* ``yellow`` enable 1, disable 0 marking IP dscp to medium drop precedence for yellow packets
-
-* ``red`` enable 1, disable 0 marking IP dscp to high drop precedence for red packets
-
-Set port traffic management mark IP ecn
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Enables/Disables the traffic management marking on the port for IP ecn packets::
-
-   testpmd> set port tm mark ip_ecn <port_id> <green> <yellow> <red>
-
-where:
-
-* ``port_id``: The port which on which IP packets marked as ``green`` or
-  ``yellow`` or ``red`` will have IP ecn bits updated
-
-* ``green`` enable 1, disable 0 marking IP ecn for green marked packets with ecn of 2'b01  or 2'b10
-  to ecn of 2'b11 when IP is caring TCP or SCTP
-
-* ``yellow`` enable 1, disable 0 marking IP ecn for yellow marked packets with ecn of 2'b01  or 2'b10
-  to ecn of 2'b11 when IP is caring TCP or SCTP
-
-* ``red`` enable 1, disable 0 marking IP ecn for yellow marked packets with ecn of 2'b01  or 2'b10
-  to ecn of 2'b11 when IP is caring TCP or SCTP
 
 Set port traffic management default hierarchy (softnic forwarding mode)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3651,7 +3308,7 @@ accordingly. Possible assignment tokens are:
 - ``spec``: match value according to configured bit-mask.
 - ``last``: specify upper bound to establish a range.
 - ``mask``: specify bit-mask with relevant bits set to one.
-- ``prefix``: generate bit-mask with <prefix-length> most-significant bits set to one.
+- ``prefix``: generate bit-mask from a prefix length.
 
 These yield identical results::
 
@@ -3854,14 +3511,10 @@ This section lists supported pattern items and their attributes, if any.
 
   - ``sla {MAC-48}``: source Ethernet LLA.
 
-- ``icmp6_nd_opt_tla_eth``: match ICMPv6 neighbor discovery target Ethernet
+- ``icmp6_nd_opt_sla_eth``: match ICMPv6 neighbor discovery target Ethernet
   link-layer address option.
 
   - ``tla {MAC-48}``: target Ethernet LLA.
-
-- ``meta``: match application specific metadata.
-
-  - ``data {unsigned}``: metadata value.
 
 Actions list
 ^^^^^^^^^^^^
@@ -4043,68 +3696,6 @@ This section lists supported actions and their attributes, if any.
 
 - ``nvgre_decap``: Performs a decapsulation action by stripping all headers of
   the NVGRE tunnel network overlay from the matched flow.
-
-- ``l2_encap``: Performs a L2 encapsulation, L2 configuration
-  is done through `Config L2 Encap`_.
-
-- ``l2_decap``: Performs a L2 decapsulation, L2 configuration
-  is done through `Config L2 Decap`_.
-
-- ``mplsogre_encap``: Performs a MPLSoGRE encapsulation, outer layer
-  configuration is done through `Config MPLSoGRE Encap outer layers`_.
-
-- ``mplsogre_decap``: Performs a MPLSoGRE decapsulation, outer layer
-  configuration is done through `Config MPLSoGRE Decap outer layers`_.
-
-- ``mplsoudp_encap``: Performs a MPLSoUDP encapsulation, outer layer
-  configuration is done through `Config MPLSoUDP Encap outer layers`_.
-
-- ``mplsoudp_decap``: Performs a MPLSoUDP decapsulation, outer layer
-  configuration is done through `Config MPLSoUDP Decap outer layers`_.
-
-- ``set_ipv4_src``: Set a new IPv4 source address in the outermost IPv4 header.
-
-  - ``ipv4_addr``: New IPv4 source address.
-
-- ``set_ipv4_dst``: Set a new IPv4 destination address in the outermost IPv4
-  header.
-
-  - ``ipv4_addr``: New IPv4 destination address.
-
-- ``set_ipv6_src``: Set a new IPv6 source address in the outermost IPv6 header.
-
-  - ``ipv6_addr``: New IPv6 source address.
-
-- ``set_ipv6_dst``: Set a new IPv6 destination address in the outermost IPv6
-  header.
-
-  - ``ipv6_addr``: New IPv6 destination address.
-
-- ``set_tp_src``: Set a new source port number in the outermost TCP/UDP
-  header.
-
-  - ``port``: New TCP/UDP source port number.
-
-- ``set_tp_dst``: Set a new destination port number in the outermost TCP/UDP
-  header.
-
-  - ``port``: New TCP/UDP destination port number.
-
-- ``mac_swap``: Swap the source and destination MAC addresses in the outermost
-  Ethernet header.
-
-- ``dec_ttl``: Performs a decrease TTL value action
-
-- ``set_ttl``: Set TTL value with specified value
-  - ``ttl_value {unsigned}``: The new TTL value to be set
-
-- ``set_mac_src``: set source MAC address
-
-  - ``mac_addr {MAC-48}``: new source MAC address
-
-- ``set_mac_dst``: set destination MAC address
-
-  - ``mac_addr {MAC-48}``: new destination MAC address
 
 Destroying flow rules
 ~~~~~~~~~~~~~~~~~~~~~
@@ -4390,12 +3981,6 @@ IPv4 VXLAN outer header::
  testpmd> flow create 0 ingress pattern end actions vxlan_encap /
          queue index 0 / end
 
- testpmd> set vxlan-tos-ttl ip-version ipv4 vni 4 udp-src 4 udp-dst 4 ip-tos 0
-         ip-ttl 255 ip-src 127.0.0.1 ip-dst 128.0.0.1 eth-src 11:11:11:11:11:11
-         eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 ingress pattern end actions vxlan_encap /
-         queue index 0 / end
-
 IPv6 VXLAN outer header::
 
  testpmd> set vxlan ip-version ipv6 vni 4 udp-src 4 udp-dst 4 ip-src ::1
@@ -4405,12 +3990,6 @@ IPv6 VXLAN outer header::
 
  testpmd> set vxlan-with-vlan ip-version ipv6 vni 4 udp-src 4 udp-dst 4
          ip-src ::1 ip-dst ::2222 vlan-tci 34 eth-src 11:11:11:11:11:11
-         eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 ingress pattern end actions vxlan_encap /
-         queue index 0 / end
-
- testpmd> set vxlan-tos-ttl ip-version ipv6 vni 4 udp-src 4 udp-dst 4
-         ip-tos 0 ip-ttl 255 ::1 ip-dst ::2222 eth-src 11:11:11:11:11:11
          eth-dst 22:22:22:22:22:22
  testpmd> flow create 0 ingress pattern end actions vxlan_encap /
          queue index 0 / end
@@ -4446,180 +4025,6 @@ IPv6 NVGRE outer header::
  testpmd> flow create 0 ingress pattern end actions nvgre_encap /
         queue index 0 / end
 
-Sample L2 encapsulation rule
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-L2 encapsulation has default value pre-configured in testpmd
-source code, those can be changed by using the following commands
-
-L2 header::
-
- testpmd> set l2_encap ip-version ipv4
-        eth-src 11:11:11:11:11:11 eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 ingress pattern eth / ipv4 / udp / mpls / end actions
-        mplsoudp_decap / l2_encap / end
-
-L2 with VXLAN header::
-
- testpmd> set l2_encap-with-vlan ip-version ipv4 vlan-tci 34
-         eth-src 11:11:11:11:11:11 eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 ingress pattern eth / ipv4 / udp / mpls / end actions
-        mplsoudp_decap / l2_encap / end
-
-Sample L2 decapsulation rule
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-L2 decapsulation has default value pre-configured in testpmd
-source code, those can be changed by using the following commands
-
-L2 header::
-
- testpmd> set l2_decap
- testpmd> flow create 0 egress pattern eth / end actions l2_decap / mplsoudp_encap /
-        queue index 0 / end
-
-L2 with VXLAN header::
-
- testpmd> set l2_encap-with-vlan
- testpmd> flow create 0 egress pattern eth / end actions l2_encap / mplsoudp_encap /
-         queue index 0 / end
-
-Sample MPLSoGRE encapsulation rule
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-MPLSoGRE encapsulation outer layer has default value pre-configured in testpmd
-source code, those can be changed by using the following commands
-
-IPv4 MPLSoGRE outer header::
-
- testpmd> set mplsogre_encap ip-version ipv4 label 4
-        ip-src 127.0.0.1 ip-dst 128.0.0.1 eth-src 11:11:11:11:11:11
-        eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsogre_encap / end
-
-IPv4 MPLSoGRE with VLAN outer header::
-
- testpmd> set mplsogre_encap-with-vlan ip-version ipv4 label 4
-        ip-src 127.0.0.1 ip-dst 128.0.0.1 vlan-tci 34
-        eth-src 11:11:11:11:11:11 eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsogre_encap / end
-
-IPv6 MPLSoGRE outer header::
-
- testpmd> set mplsogre_encap ip-version ipv6 mask 4
-        ip-src ::1 ip-dst ::2222 eth-src 11:11:11:11:11:11
-        eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsogre_encap / end
-
-IPv6 MPLSoGRE with VLAN outer header::
-
- testpmd> set mplsogre_encap-with-vlan ip-version ipv6 mask 4
-        ip-src ::1 ip-dst ::2222 vlan-tci 34
-        eth-src 11:11:11:11:11:11 eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsogre_encap / end
-
-Sample MPLSoGRE decapsulation rule
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-MPLSoGRE decapsulation outer layer has default value pre-configured in testpmd
-source code, those can be changed by using the following commands
-
-IPv4 MPLSoGRE outer header::
-
- testpmd> set mplsogre_decap ip-version ipv4
- testpmd> flow create 0 ingress pattern eth / ipv4 / gre / mpls / end actions
-        mplsogre_decap / l2_encap / end
-
-IPv4 MPLSoGRE with VLAN outer header::
-
- testpmd> set mplsogre_decap-with-vlan ip-version ipv4
- testpmd> flow create 0 ingress pattern eth / vlan / ipv4 / gre / mpls / end
-        actions mplsogre_decap / l2_encap / end
-
-IPv6 MPLSoGRE outer header::
-
- testpmd> set mplsogre_decap ip-version ipv6
- testpmd> flow create 0 ingress pattern eth / ipv6 / gre / mpls / end
-        actions mplsogre_decap / l2_encap / end
-
-IPv6 MPLSoGRE with VLAN outer header::
-
- testpmd> set mplsogre_decap-with-vlan ip-version ipv6
- testpmd> flow create 0 ingress pattern eth / vlan / ipv6 / gre / mpls / end
-        actions mplsogre_decap / l2_encap / end
-
-Sample MPLSoUDP encapsulation rule
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-MPLSoUDP encapsulation outer layer has default value pre-configured in testpmd
-source code, those can be changed by using the following commands
-
-IPv4 MPLSoUDP outer header::
-
- testpmd> set mplsoudp_encap ip-version ipv4 label 4 udp-src 5 udp-dst 10
-        ip-src 127.0.0.1 ip-dst 128.0.0.1 eth-src 11:11:11:11:11:11
-        eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsoudp_encap / end
-
-IPv4 MPLSoUDP with VLAN outer header::
-
- testpmd> set mplsoudp_encap-with-vlan ip-version ipv4 label 4 udp-src 5
-        udp-dst 10 ip-src 127.0.0.1 ip-dst 128.0.0.1 vlan-tci 34
-        eth-src 11:11:11:11:11:11 eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsoudp_encap / end
-
-IPv6 MPLSoUDP outer header::
-
- testpmd> set mplsoudp_encap ip-version ipv6 mask 4 udp-src 5 udp-dst 10
-        ip-src ::1 ip-dst ::2222 eth-src 11:11:11:11:11:11
-        eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsoudp_encap / end
-
-IPv6 MPLSoUDP with VLAN outer header::
-
- testpmd> set mplsoudp_encap-with-vlan ip-version ipv6 mask 4 udp-src 5
-        udp-dst 10 ip-src ::1 ip-dst ::2222 vlan-tci 34
-        eth-src 11:11:11:11:11:11 eth-dst 22:22:22:22:22:22
- testpmd> flow create 0 egress pattern eth / end actions l2_decap /
-        mplsoudp_encap / end
-
-Sample MPLSoUDP decapsulation rule
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-MPLSoUDP decapsulation outer layer has default value pre-configured in testpmd
-source code, those can be changed by using the following commands
-
-IPv4 MPLSoUDP outer header::
-
- testpmd> set mplsoudp_decap ip-version ipv4
- testpmd> flow create 0 ingress pattern eth / ipv4 / udp / mpls / end actions
-        mplsoudp_decap / l2_encap / end
-
-IPv4 MPLSoUDP with VLAN outer header::
-
- testpmd> set mplsoudp_decap-with-vlan ip-version ipv4
- testpmd> flow create 0 ingress pattern eth / vlan / ipv4 / udp / mpls / end
-        actions mplsoudp_decap / l2_encap / end
-
-IPv6 MPLSoUDP outer header::
-
- testpmd> set mplsoudp_decap ip-version ipv6
- testpmd> flow create 0 ingress pattern eth / ipv6 / udp / mpls / end
-        actions mplsoudp_decap / l2_encap / end
-
-IPv6 MPLSoUDP with VLAN outer header::
-
- testpmd> set mplsoudp_decap-with-vlan ip-version ipv6
- testpmd> flow create 0 ingress pattern eth / vlan / ipv6 / udp / mpls / end
-        actions mplsoudp_decap / l2_encap / end
-
 BPF Functions
 --------------
 
@@ -4628,7 +4033,7 @@ The following sections show functions to load/unload eBPF based filters.
 bpf-load
 ~~~~~~~~
 
-Load an eBPF program as a callback for particular RX/TX queue::
+Load an eBPF program as a callback for partciular RX/TX queue::
 
    testpmd> bpf-load rx|tx (portid) (queueid) (load-flags) (bpf-prog-filename)
 
@@ -4648,25 +4053,25 @@ For example:
 
 .. code-block:: console
 
-   cd examples/bpf
+   cd test/bpf
    clang -O2 -target bpf -c t1.c
 
-Then to load (and JIT compile) t1.o at RX queue 0, port 1:
+Then to load (and JIT compile) t1.o at RX queue 0, port 1::
 
 .. code-block:: console
 
-   testpmd> bpf-load rx 1 0 J ./dpdk.org/examples/bpf/t1.o
+   testpmd> bpf-load rx 1 0 J ./dpdk.org/test/bpf/t1.o
 
-To load (not JITed) t1.o at TX queue 0, port 0:
+To load (not JITed) t1.o at TX queue 0, port 0::
 
 .. code-block:: console
 
-   testpmd> bpf-load tx 0 0 - ./dpdk.org/examples/bpf/t1.o
+   testpmd> bpf-load tx 0 0 - ./dpdk.org/test/bpf/t1.o
 
 bpf-unload
 ~~~~~~~~~~
 
-Unload previously loaded eBPF program for particular RX/TX queue::
+Unload previously loaded eBPF program for partciular RX/TX queue::
 
    testpmd> bpf-unload rx|tx (portid) (queueid)
 
@@ -4674,4 +4079,4 @@ For example to unload BPF filter from TX queue 0, port 0:
 
 .. code-block:: console
 
-   testpmd> bpf-unload tx 0 0
+   testpmd> bpf-load tx 0 0 - ./dpdk.org/test/bpf/t1.o

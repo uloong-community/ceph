@@ -270,13 +270,13 @@ struct rte_cryptodev_scheduler {
 };
 
 /** Round-robin mode scheduler */
-extern struct rte_cryptodev_scheduler *crypto_scheduler_roundrobin;
+extern struct rte_cryptodev_scheduler *roundrobin_scheduler;
 /** Packet-size based distribution mode scheduler */
-extern struct rte_cryptodev_scheduler *crypto_scheduler_pkt_size_based_distr;
+extern struct rte_cryptodev_scheduler *pkt_size_based_distr_scheduler;
 /** Fail-over mode scheduler */
-extern struct rte_cryptodev_scheduler *crypto_scheduler_failover;
+extern struct rte_cryptodev_scheduler *failover_scheduler;
 /** multi-core mode scheduler */
-extern struct rte_cryptodev_scheduler *crypto_scheduler_multicore;
+extern struct rte_cryptodev_scheduler *multicore_scheduler;
 
 #ifdef __cplusplus
 }

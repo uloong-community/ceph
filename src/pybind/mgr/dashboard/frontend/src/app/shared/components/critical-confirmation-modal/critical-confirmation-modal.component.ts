@@ -13,7 +13,7 @@ import { SubmitButtonComponent } from '../submit-button/submit-button.component'
   styleUrls: ['./critical-confirmation-modal.component.scss']
 })
 export class CriticalConfirmationModalComponent implements OnInit {
-  @ViewChild(SubmitButtonComponent, { static: true })
+  @ViewChild(SubmitButtonComponent)
   submitButton: SubmitButtonComponent;
   bodyTemplate: TemplateRef<any>;
   bodyContext: object;

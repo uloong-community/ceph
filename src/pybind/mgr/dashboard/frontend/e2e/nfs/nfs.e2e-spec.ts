@@ -1,23 +1,24 @@
-import { NfsPageHelper } from './nfs.po';
+import { Helper } from '../helper.po';
+import { NfsPage } from './nfs.po';
 
 describe('Nfs page', () => {
-  let nfs: NfsPageHelper;
+  let page: NfsPage;
 
   beforeAll(() => {
-    nfs = new NfsPageHelper();
+    page = new NfsPage();
   });
 
-  afterEach(async () => {
-    await NfsPageHelper.checkConsole();
+  afterEach(() => {
+    Helper.checkConsole();
   });
 
   describe('breadcrumb test', () => {
-    beforeAll(async () => {
-      await nfs.navigateTo();
+    beforeAll(() => {
+      page.navigateTo();
     });
 
-    it('should open and show breadcrumb', async () => {
-      await nfs.waitTextToBePresent(nfs.getBreadcrumb(), 'NFS');
+    it('should open and show breadcrumb', () => {
+      Helper.waitTextToBePresent(Helper.getBreadcrumb(), 'NFS');
     });
   });
 });

@@ -108,7 +108,7 @@ static unsigned char cipherCBC128[] = {
 #define NUMBYTES (NUMBLOCKS * 16)
 
 
-static int
+static void
 known_answer_test(MB_MGR *mb_mgr)
 {
         uint8_t test_buf[NUMBYTES];
@@ -168,28 +168,27 @@ known_answer_test(MB_MGR *mb_mgr)
         job = IMB_SUBMIT_JOB(mb_mgr);
         if (job) {
                 printf("Unexpected return from submit_job\n");
-                return 1;
+                return;
         }
         job = IMB_FLUSH_JOB(mb_mgr);
         if (!job) {
                 printf("Unexpected null return from flush_job\n");
-                return 1;
+                return;
         }
         for (i=0; i<NUMBYTES; i++) {
                 if (test_buf[i] != plain[i]) {
                         printf("AES128 Dec mismatch on byte %d\n", i);
-                        return 1;
+                        return;
                 }
         }
 
         for (i=0; i<12; i++) {
                 if (digest[i] != hmac12[i]) {
                         printf("HMAC/SHA1 mismatch on byte %d\n", i);
-                        return 1;
+                        return;
                 }
         }
         printf("Known answer passes\n");
-        return 0;
 }
 
 static void
@@ -219,7 +218,7 @@ test_aux_func(MB_MGR *mgr)
         IMB_AES_KEYEXP_256(mgr, keys, k1_exp, k1_exp);
 }
 
-static int
+static void
 do_test(MB_MGR *mb_mgr)
 {
         uint32_t size;
@@ -252,35 +251,17 @@ do_test(MB_MGR *mb_mgr)
                 job->cipher_mode = CBC;
                 job->hash_alg = SHA1;
 
-                switch (rand() % 3) {
-                case 0:
+                if (rand() & 1)
                         job->aes_key_len_in_bytes = 16;
-                        break;
-                case 1:
-                        job->aes_key_len_in_bytes = 24;
-                        break;
-                default:
+                else
                         job->aes_key_len_in_bytes = 32;
-                        break;
-                }
 
-                switch (rand() % 4) {
-		case 0:
-                        job->cipher_direction = ENCRYPT;
-                        job->chain_order = HASH_CIPHER;
-			break;
-		case 1:
+                if (rand() & 1) {
                         job->cipher_direction = ENCRYPT;
                         job->chain_order = CIPHER_HASH;
-			break;
-                case 2:
-			job->cipher_direction = DECRYPT;
-			job->chain_order = CIPHER_HASH;
-			break;
-		case 3:
-			job->cipher_direction = DECRYPT;
-			job->chain_order = HASH_CIPHER;
-			break;
+                } else {
+                        job->cipher_direction = DECRYPT;
+                        job->chain_order = HASH_CIPHER;
                 }
                 job = IMB_SUBMIT_JOB(mb_mgr);
                 while (job) {
@@ -289,14 +270,9 @@ do_test(MB_MGR *mb_mgr)
         } /* end for size */
 
         while ((job = IMB_FLUSH_JOB(mb_mgr)) != NULL) {
-                do {
-                        job = IMB_GET_COMPLETED_JOB(mb_mgr);
-                } while (job);
         }
 
         test_aux_func(mb_mgr);
-
-        return 0;
 }
 
 #endif /* DO_TEST_H */

@@ -124,7 +124,7 @@ int KrbServiceHandler::handle_request(
             << gss_minor_status << " " 
             << status_str 
             << dendl;
-        result = (-EACCES);
+        result = (-EPERM);
         break;
       }
   }
@@ -206,7 +206,7 @@ int KrbServiceHandler::start_session(
         << gss_minor_status << " " 
         << status_str 
         << dendl;
-    return (-EACCES);
+    return (-EPERM);
   } else {
     KrbResponse krb_response;
     krb_response.m_response_type = 

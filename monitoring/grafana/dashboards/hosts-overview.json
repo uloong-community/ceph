@@ -670,7 +670,7 @@
       "timeFrom": null,
       "timeRegions": [],
       "timeShift": null,
-      "title": "Network Load - Top 10 Hosts",
+      "title": "Network Load - Top 10",
       "tooltip": {
         "shared": true,
         "sort": 2,

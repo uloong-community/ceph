@@ -1079,7 +1079,7 @@ class Module(MgrModule):
         for opt in self.MODULE_OPTIONS:
             setattr(self,
                     opt['name'],
-                    self.get_module_option(opt['name']))
+                    self.get_module_option(opt['name']) or opt['default'])
 
         if not self.kubernetes_control:
             # Populate the config

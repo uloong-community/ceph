@@ -26,7 +26,6 @@
 #include <rte_ring.h>
 
 #include <dpaa_mempool.h>
-#include <dpaax_iova_table.h>
 
 /* List of all the memseg information locally maintained in dpaa driver. This
  * is to optimize the PA_to_VA searches until a better mechanism (algo) is
@@ -35,7 +34,7 @@
 struct dpaa_memseg_list rte_dpaa_memsegs
 	= TAILQ_HEAD_INITIALIZER(rte_dpaa_memsegs);
 
-struct dpaa_bp_info *rte_dpaa_bpid_info;
+struct dpaa_bp_info rte_dpaa_bpid_info[DPAA_MAX_BPOOLS];
 
 static int
 dpaa_mbuf_create_pool(struct rte_mempool *mp)
@@ -73,14 +72,6 @@ dpaa_mbuf_create_pool(struct rte_mempool *mp)
 	if (num_bufs)
 		DPAA_MEMPOOL_WARN("drained %u bufs from BPID %d",
 				  num_bufs, bpid);
-
-	if (rte_dpaa_bpid_info == NULL) {
-		rte_dpaa_bpid_info = (struct dpaa_bp_info *)rte_zmalloc(NULL,
-				sizeof(struct dpaa_bp_info) * DPAA_MAX_BPOOLS,
-				RTE_CACHE_LINE_SIZE);
-		if (rte_dpaa_bpid_info == NULL)
-			return -ENOMEM;
-	}
 
 	rte_dpaa_bpid_info[bpid].mp = mp;
 	rte_dpaa_bpid_info[bpid].bpid = bpid;
@@ -131,7 +122,7 @@ dpaa_buf_free(struct dpaa_bp_info *bp_info, uint64_t addr)
 	struct bm_buffer buf;
 	int ret;
 
-	DPAA_MEMPOOL_DPDEBUG("Free 0x%" PRIx64 " to bpid: %d",
+	DPAA_MEMPOOL_DEBUG("Free 0x%" PRIx64 " to bpid: %d",
 			   addr, bp_info->bpid);
 
 	bm_buffer_set64(&buf, addr);
@@ -294,9 +285,6 @@ dpaa_populate(struct rte_mempool *mp, unsigned int max_objs,
 		return 0;
 	}
 
-	/* Update the PA-VA Table */
-	dpaax_iova_table_update(paddr, vaddr, len);
-
 	bp_info = DPAA_MEMPOOL_TO_POOL_INFO(mp);
 	total_elt_sz = mp->header_size + mp->elt_size + mp->trailer_size;
 
@@ -336,7 +324,7 @@ dpaa_populate(struct rte_mempool *mp, unsigned int max_objs,
 					       obj_cb, obj_cb_arg);
 }
 
-static const struct rte_mempool_ops dpaa_mpool_ops = {
+struct rte_mempool_ops dpaa_mpool_ops = {
 	.name = DPAA_MEMPOOL_OPS_NAME,
 	.alloc = dpaa_mbuf_create_pool,
 	.free = dpaa_mbuf_free_pool,

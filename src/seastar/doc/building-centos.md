@@ -5,11 +5,11 @@
 Installing required packages:
 ```
 sudo ./install-dependencies.sh
-./cooking.sh -r dev -i c-ares -i fmt -t Release
+./cooking.sh -r dev -i c-ares -i fmt
 ```
 
 To compile Seastar explicitly using gcc 5, use:
 ```
-CXX=/opt/scylladb/bin/g++ ./cooking.sh -i c-ares -i fmt -t Release
+CXX=/opt/scylladb/bin/g++ ./cooking.sh -r dev -i c-ares -i fmt
 ninja-build -C build
 ```

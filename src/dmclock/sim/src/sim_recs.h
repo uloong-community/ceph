@@ -31,8 +31,8 @@
 #include <functional>
 
 
-using ClientId = unsigned;
-using ServerId = unsigned;
+using ClientId = uint;
+using ServerId = uint;
 
 
 namespace crimson {

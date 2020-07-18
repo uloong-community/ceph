@@ -34,7 +34,7 @@ describe('AuthService', () => {
   it('should login and save the user', fakeAsync(() => {
     const fakeCredentials = { username: 'foo', password: 'bar' };
     const fakeResponse = { username: 'foo', token: 'tokenbytes' };
-    service.login(fakeCredentials).subscribe();
+    service.login(<any>fakeCredentials);
     const req = httpTesting.expectOne('api/auth');
     expect(req.request.method).toBe('POST');
     expect(req.request.body).toEqual(fakeCredentials);

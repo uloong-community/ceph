@@ -22,7 +22,6 @@
 #include <boost/assign.hpp>
 #include <boost/bimap.hpp>
 #include <boost/program_options.hpp>
-#include "json_spirit/json_spirit.h"
 
 namespace rbd {
 namespace action {

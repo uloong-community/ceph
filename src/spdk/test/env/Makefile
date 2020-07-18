@@ -36,10 +36,10 @@ include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
 
 ENV_NAME := $(notdir $(CONFIG_ENV))
 
-DIRS-y = mem_callbacks vtophys
+DIRS-y = vtophys
 
 ifeq ($(ENV_NAME),env_dpdk)
-DIRS-y += env_dpdk_post_init memory pci
+DIRS-y += memory pci
 endif
 
 .PHONY: all clean $(DIRS-y)

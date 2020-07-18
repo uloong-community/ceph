@@ -1,12 +1,12 @@
 ..  SPDX-License-Identifier: BSD-3-Clause
     Copyright(c) 2018 Cavium Networks.
 
-OCTEON TX ZIP Compression Poll Mode Driver
-==========================================
+Octeontx ZIP Compression Poll Mode Driver
+=========================================
 
-The OCTEON TX ZIP PMD (**librte_pmd_octeontx_zip**) provides poll mode
+The Octeontx ZIP PMD (**librte_pmd_octeontx_zip**) provides poll mode
 compression & decompression driver for ZIP HW offload device, found in
-**Cavium OCTEON TX** SoC family.
+**Cavium OCTEONTX** SoC family.
 
 More information can be found at `Cavium, Inc Official Website
 <http://www.cavium.com/OCTEON-TX_ARM_Processors.html>`_.
@@ -14,7 +14,7 @@ More information can be found at `Cavium, Inc Official Website
 Features
 --------
 
-OCTEON TX ZIP PMD has support for:
+Octeontx ZIP PMD has support for:
 
 Compression/Decompression algorithm:
 
@@ -34,24 +34,24 @@ Limitations
 
 * Chained mbufs are not supported.
 
-Supported OCTEON TX SoCs
-------------------------
+Supported OCTEONTX SoCs
+-----------------------
 
 - CN83xx
 
 Steps To Setup Platform
 -----------------------
 
-   OCTEON TX SDK includes kernel image which provides OCTEON TX ZIP PF
+   Octeontx SDK includes kernel image which provides Octeontx ZIP PF
    driver to manage configuration of ZIPVF device
    Required version of SDK is "OCTEONTX-SDK-6.2.0-build35" or above.
 
    SDK can be install by using below command.
-   #rpm -ivh OCTEONTX-SDK-6.2.0-build35.x86_64.rpm --force --nodeps
+   #rpm -ivh CTEONTX-SDK-6.2.0-build35.x86_64.rpm --force --nodeps
    It will install OCTEONTX-SDK at following default location
    /usr/local/Cavium_Networks/OCTEONTX-SDK/
 
-   For more information on building and booting linux kernel on OCTEON TX
+   For more information on building and booting linux kernel on OCTEONTX
    please refer /usr/local/Cavium_Networks/OCTEONTX-SDK/docs/OcteonTX-SDK-UG_6.2.0.pdf.
 
    SDK and related information can be obtained from: `Cavium support site <https://support.cavium.com/>`_.
@@ -62,19 +62,19 @@ Installation
 Driver Compilation
 ~~~~~~~~~~~~~~~~~~
 
-To compile the OCTEON TX ZIP PMD for Linux arm64 gcc target, run the
+To compile the OCTEONTX ZIP PMD for Linux arm64 gcc target, run the
 following ``make`` command:
 
    .. code-block:: console
 
       cd <DPDK-source-directory>
-      make config T=arm64-thunderx-linux-gcc install
+      make config T=arm64-thunderx-linuxapp-gcc install
 
 
 Initialization
 --------------
 
-The OCTEON TX zip is exposed as pci device which consists of a set of
+The octeontx zip is exposed as pci device which consists of a set of
 PCIe VF devices. On EAL initialization, ZIP PCIe VF devices will be
 probed. To use the PMD in an application, user must:
 
@@ -97,9 +97,9 @@ probed. To use the PMD in an application, user must:
 
       reserve enough huge pages
       cd to the top-level DPDK directory
-      export RTE_TARGET=arm64-thunderx-linux-gcc
+      export RTE_TARGET=arm64-thunderx-linuxapp-gcc
       export RTE_SDK=`pwd`
-      cd to app/test
+      cd to test/test
       type the command "make" to compile
       run the tests with "./test"
       type the command "compressdev_autotest" to test

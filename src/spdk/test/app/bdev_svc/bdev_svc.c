@@ -44,14 +44,13 @@ bdev_svc_usage(void)
 {
 }
 
-static int
+static void
 bdev_svc_parse_arg(int ch, char *arg)
 {
-	return 0;
 }
 
 static void
-bdev_svc_start(void *arg1)
+bdev_svc_start(void *arg1, void *arg2)
 {
 	int fd;
 	int shm_id = (intptr_t)arg1;
@@ -87,6 +86,7 @@ main(int argc, char **argv)
 
 	opts.name = "bdev_svc";
 	opts.shutdown_cb = bdev_svc_shutdown;
+	opts.max_delay_us = 1000 * 1000;
 
 	if ((rc = spdk_app_parse_args(argc, argv, &opts, "", NULL,
 				      bdev_svc_parse_arg, bdev_svc_usage)) !=
@@ -104,7 +104,7 @@ main(int argc, char **argv)
 		g_unaffinitize_thread = true;
 	}
 
-	rc = spdk_app_start(&opts, bdev_svc_start, (void *)(intptr_t)opts.shm_id);
+	rc = spdk_app_start(&opts, bdev_svc_start, (void *)(intptr_t)opts.shm_id, NULL);
 
 	spdk_app_fini();
 

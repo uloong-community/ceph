@@ -5,7 +5,7 @@
  * CRUSH functions for find rules and then mapping an input to an
  * output set.
  *
- * LGPL-2.1 or LGPL-3.0
+ * LGPL2.1
  */
 
 #include "crush.h"

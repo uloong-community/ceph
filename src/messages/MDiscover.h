@@ -22,10 +22,10 @@
 #include <string>
 
 
-class MDiscover : public SafeMessage {
+class MDiscover : public MessageInstance<MDiscover> {
+public:
+  friend factory;
 private:
-  static constexpr int HEAD_VERSION = 1;
-  static constexpr int COMPAT_VERSION = 1;
 
   inodeno_t       base_ino;          // 1 -> root
   frag_t          base_dir_frag;
@@ -34,7 +34,7 @@ private:
   filepath        want;   // ... [/]need/this/stuff
 
   bool want_base_dir = true;
-  bool path_locked = false;
+  bool want_xlocked = false;
 
  public:
   inodeno_t get_base_ino() const { return base_ino; }
@@ -45,25 +45,25 @@ private:
   const std::string& get_dentry(int n) const { return want[n]; }
 
   bool wants_base_dir() const { return want_base_dir; }
-  bool is_path_locked() const { return path_locked; }
+  bool wants_xlocked() const { return want_xlocked; }
   
   void set_base_dir_frag(frag_t f) { base_dir_frag = f; }
 
 protected:
-  MDiscover() : SafeMessage(MSG_MDS_DISCOVER, HEAD_VERSION, COMPAT_VERSION) { }
+  MDiscover() : MessageInstance(MSG_MDS_DISCOVER) { }
   MDiscover(inodeno_t base_ino_,
 	    frag_t base_frag_,
 	    snapid_t s,
             filepath& want_path_,
             bool want_base_dir_ = true,
-	    bool path_locked_ = false) :
-    SafeMessage{MSG_MDS_DISCOVER},
+	    bool discover_xlocks_ = false) :
+    MessageInstance(MSG_MDS_DISCOVER),
     base_ino(base_ino_),
     base_dir_frag(base_frag_),
     snapid(s),
     want(want_path_),
     want_base_dir(want_base_dir_),
-    path_locked(path_locked_) { }
+    want_xlocked(discover_xlocks_) { }
   ~MDiscover() override {}
 
 public:
@@ -80,7 +80,7 @@ public:
     decode(snapid, p);
     decode(want, p);
     decode(want_base_dir, p);
-    decode(path_locked, p);
+    decode(want_xlocked, p);
   }
   void encode_payload(uint64_t features) override {
     using ceph::encode;
@@ -89,11 +89,9 @@ public:
     encode(snapid, payload);
     encode(want, payload);
     encode(want_base_dir, payload);
-    encode(path_locked, payload);
+    encode(want_xlocked, payload);
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
+
 };
 
 #endif

@@ -16,13 +16,7 @@ export class OsdDetailsComponent implements OnChanges {
   @Input()
   selection: CdTableSelection;
 
-  osd: {
-    id?: number;
-    loaded?: boolean;
-    details?: any;
-    histogram_failed?: string;
-    tree?: any;
-  };
+  osd: any;
   grafanaPermission: Permission;
 
   constructor(private osdService: OsdService, private authStorageService: AuthStorageService) {
@@ -40,7 +34,7 @@ export class OsdDetailsComponent implements OnChanges {
   }
 
   refresh() {
-    this.osdService.getDetails(this.osd.id).subscribe((data) => {
+    this.osdService.getDetails(this.osd.id).subscribe((data: any) => {
       this.osd.details = data;
       this.osd.histogram_failed = '';
       if (!_.isObject(data.histogram)) {

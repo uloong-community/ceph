@@ -22,7 +22,6 @@
 #pragma once
 
 #include <seastar/core/sstring.hh>
-#include "abort_on_ebadf.hh"
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -45,7 +44,6 @@
 #include <sys/uio.h>
 
 #include <seastar/net/socket_defs.hh>
-#include <seastar/util/std-compat.hh>
 
 namespace seastar {
 
@@ -96,11 +94,6 @@ public:
         _fd = -1;
     }
     int get() const { return _fd; }
-
-    static file_desc from_fd(int fd) {
-        return file_desc(fd);
-    }
-
     static file_desc open(sstring name, int flags, mode_t mode = 0) {
         int fd = ::open(name.c_str(), flags, mode);
         throw_system_error_on(fd == -1, "open");
@@ -132,17 +125,8 @@ public:
         throw_system_error_on(fd == -1, "dup");
         return file_desc(fd);
     }
-    file_desc accept(socket_address& sa, int flags = 0) {
-        auto ret = ::accept4(_fd, &sa.as_posix_sockaddr(), &sa.addr_length, flags);
-        throw_system_error_on(ret == -1, "accept4");
-        return file_desc(ret);
-    }
-    // return nullopt if no connection is availbale to be accepted
-    compat::optional<file_desc> try_accept(socket_address& sa, int flags = 0) {
-        auto ret = ::accept4(_fd, &sa.as_posix_sockaddr(), &sa.addr_length, flags);
-        if (ret == -1 && errno == EAGAIN) {
-            return {};
-        }
+    file_desc accept(sockaddr& sa, socklen_t& sl, int flags = 0) {
+        auto ret = ::accept4(_fd, &sa, &sl, flags);
         throw_system_error_on(ret == -1, "accept4");
         return file_desc(ret);
     }
@@ -245,7 +229,7 @@ public:
         return { size_t(r) };
     }
     boost::optional<size_t> sendto(socket_address& addr, const void* buf, size_t len, int flags) {
-        auto r = ::sendto(_fd, buf, len, flags, &addr.u.sa, addr.length());
+        auto r = ::sendto(_fd, buf, len, flags, &addr.u.sa, sizeof(addr.u.sas));
         if (r == -1 && errno == EAGAIN) {
             return {};
         }
@@ -273,7 +257,8 @@ public:
     }
     socket_address get_address() {
         socket_address addr;
-        auto r = ::getsockname(_fd, &addr.u.sa, &addr.addr_length);
+        auto len = (socklen_t) sizeof(addr.u.sas);
+        auto r = ::getsockname(_fd, &addr.u.sa, &len);
         throw_system_error_on(r == -1, "getsockname");
         return addr;
     }
@@ -422,9 +407,6 @@ public:
 inline
 void throw_system_error_on(bool condition, const char* what_arg) {
     if (condition) {
-        if ((errno == EBADF || errno == ENOTSOCK) && is_abort_on_ebadf_enabled()) {
-            abort();
-        }
         throw std::system_error(errno, std::system_category(), what_arg);
     }
 }
@@ -434,10 +416,6 @@ inline
 void throw_kernel_error(T r) {
     static_assert(std::is_signed<T>::value, "kernel error variables must be signed");
     if (r < 0) {
-        auto ec = -r;
-        if ((ec == EBADF || ec == ENOTSOCK) && is_abort_on_ebadf_enabled()) {
-            abort();
-        }
         throw std::system_error(-r, std::system_category());
     }
 }

@@ -40,8 +40,10 @@ sensible.
     Telegraf module <telegraf>
     Telemetry module <telemetry>
     Iostat module <iostat>
-    OSD Support module <osd_support>
     Crash module <crash>
-    Insights module <insights>
-    Orchestrator module <orchestrator>
+    Orchestrator CLI module <orchestrator_cli>
     Rook module <rook>
+    DeepSea module <deepsea>
+    Insights module <insights>
+    Ansible module <ansible>
+    SSH orchestrator <ssh>

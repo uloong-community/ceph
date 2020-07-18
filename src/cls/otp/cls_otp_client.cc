@@ -22,7 +22,7 @@ using namespace librados;
 #include "cls/otp/cls_otp_ops.h"
 #include "cls/otp/cls_otp_client.h"
 
-#include "common/random_string.h" /* for gen_rand_alphanumeric */
+#include "rgw/rgw_common.h" /* for gen_random_bytes() */
 
 namespace rados {
   namespace cls {
@@ -61,7 +61,9 @@ namespace rados {
         op.id = id;
         op.val = val;
 #define TOKEN_LEN 16
-        op.token = gen_rand_alphanumeric(cct, TOKEN_LEN);
+        char buf[TOKEN_LEN + 1];
+        gen_rand_alphanumeric(cct, buf, sizeof(buf));;
+        op.token = buf;
         
         bufferlist in;
         bufferlist out;
@@ -72,7 +74,7 @@ namespace rados {
         }
 
         cls_otp_get_result_op op2;
-        op2.token = op.token;
+        op2.token = buf;
         bufferlist in2;
         bufferlist out2;
         encode(op2, in2);

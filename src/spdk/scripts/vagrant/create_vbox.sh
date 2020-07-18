@@ -15,11 +15,10 @@ SPDK_DIR="$( cd "${DIR}/../../" && pwd )"
 # The command line help
 display_help() {
 	echo
-	echo " Usage: ${0##*/} [-b nvme-backing-file] [-n <num-cpus>] [-s <ram-size>] [-x <http-proxy>] [-hvrld] <distro>"
+	echo " Usage: ${0##*/} [-n <num-cpus>] [-s <ram-size>] [-x <http-proxy>] [-hvrld] <distro>"
 	echo
 	echo "  distro = <centos7 | ubuntu16 | ubuntu18 | fedora26 | fedora27 | freebsd11> "
 	echo
-	echo "  -b <nvme-backing-file>    default: ${NVME_FILE}"
 	echo "  -s <ram-size> in kb       default: ${SPDK_VAGRANT_VMRAM}"
 	echo "  -n <num-cpus> 1 to 4      default: ${SPDK_VAGRANT_VMCPU}"
 	echo "  -x <http-proxy>           default: \"${SPDK_VAGRANT_HTTP_PROXY}\""
@@ -54,11 +53,9 @@ DEPLOY_TEST_VM=0
 SPDK_VAGRANT_DISTRO="distro"
 SPDK_VAGRANT_VMCPU=4
 SPDK_VAGRANT_VMRAM=4096
-SPDK_VAGRANT_PROVIDER="virtualbox"
 OPTIND=1
-NVME_FILE="nvme_disk.img"
 
-while getopts ":b:n:s:x:p:vrldh-:" opt; do
+while getopts ":n:s:x:p:vrldh-:" opt; do
 	case "${opt}" in
 		-)
 		case "${OPTARG}" in
@@ -79,7 +76,7 @@ while getopts ":b:n:s:x:p:vrldh-:" opt; do
 			SPDK_VAGRANT_VMRAM=$OPTARG
 		;;
 		p)
-			SPDK_VAGRANT_PROVIDER=$OPTARG
+			PROVIDER=$OPTARG
 		;;
 		v)
 			VERBOSE=1
@@ -96,9 +93,6 @@ while getopts ":b:n:s:x:p:vrldh-:" opt; do
 		;;
 		d)
 			DEPLOY_TEST_VM=1
-		;;
-		b)
-			NVME_FILE=$OPTARG
 		;;
 		*)
 			echo "  Invalid argument: -$OPTARG" >&2
@@ -153,11 +147,9 @@ if [ ${VERBOSE} = 1 ]; then
 	echo VAGRANT_TARGET=${VAGRANT_TARGET}
 	echo HELP=$HELP
 	echo DRY_RUN=$DRY_RUN
-	echo NVME_FILE=$NVME_FILE
 	echo SPDK_VAGRANT_DISTRO=$SPDK_VAGRANT_DISTRO
 	echo SPDK_VAGRANT_VMCPU=$SPDK_VAGRANT_VMCPU
 	echo SPDK_VAGRANT_VMRAM=$SPDK_VAGRANT_VMRAM
-	echo SPDK_VAGRANT_PROVIDER=$SPDK_VAGRANT_PROVIDER
 	echo SPDK_VAGRANT_HTTP_PROXY=$SPDK_VAGRANT_HTTP_PROXY
 	echo VHOST_HOST_DIR=$VHOST_HOST_DIR
 	echo VHOST_VM_DIR=$VHOST_VM_DIR
@@ -170,10 +162,9 @@ export SPDK_VAGRANT_VMRAM
 export SPDK_DIR
 export COPY_SPDK_DIR
 export DEPLOY_TEST_VM
-export NVME_FILE
 
-if [ -n "$SPDK_VAGRANT_PROVIDER" ]; then
-    provider="--provider=${SPDK_VAGRANT_PROVIDER}"
+if [ -n "$PROVIDER" ]; then
+    provider="--provider=${PROVIDER}"
 fi
 
 if [ -n "$VHOST_HOST_DIR" ]; then
@@ -184,29 +175,24 @@ if [ -n "$VHOST_VM_DIR" ]; then
     export VHOST_VM_DIR
 fi
 
-if [ -n "$SPDK_VAGRANT_PROVIDER" ]; then
-    export SPDK_VAGRANT_PROVIDER
-fi
-
 if [ ${DRY_RUN} = 1 ]; then
 	echo "Environemnt Variables"
 	printenv SPDK_VAGRANT_DISTRO
 	printenv SPDK_VAGRANT_VMRAM
 	printenv SPDK_VAGRANT_VMCPU
-	printenv SPDK_VAGRANT_PROVIDER
 	printenv SPDK_VAGRANT_HTTP_PROXY
 	printenv SPDK_DIR
 fi
 
-if [ -d "${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}-${SPDK_VAGRANT_PROVIDER}" ]; then
-	echo "Error: ${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}-${SPDK_VAGRANT_PROVIDER} already exists!"
+if [ -d "${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}" ]; then
+	echo "Error: ${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO} already exists!"
 	exit 1
 fi
 
 if [ ${DRY_RUN} != 1 ]; then
-	mkdir -vp "${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}-${SPDK_VAGRANT_PROVIDER}"
-	cp ${DIR}/Vagrantfile ${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}-${SPDK_VAGRANT_PROVIDER}
-	pushd "${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}-${SPDK_VAGRANT_PROVIDER}"
+	mkdir -vp "${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}"
+	cp ${DIR}/Vagrantfile ${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}
+	pushd "${VAGRANT_TARGET}/${SPDK_VAGRANT_DISTRO}"
 	if [ ! -z "${http_proxy}" ]; then
 		export http_proxy
 		export https_proxy
@@ -227,7 +213,7 @@ EOF
 	echo ""
 	echo "  SUCCESS!"
 	echo ""
-	echo "  cd to ${SPDK_VAGRANT_DISTRO}-${SPDK_VAGRANT_PROVIDER} and type \"vagrant ssh\" to use."
+	echo "  cd to ${SPDK_VAGRANT_DISTRO} and type \"vagrant ssh\" to use."
 	echo "  Use vagrant \"suspend\" and vagrant \"resume\" to stop and start."
 	echo "  Use vagrant \"destroy\" followed by \"rm -rf ${SPDK_VAGRANT_DISTRO}\" to destroy all trace of vm."
 	echo ""

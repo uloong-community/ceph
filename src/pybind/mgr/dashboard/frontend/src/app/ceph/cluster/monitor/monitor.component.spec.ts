@@ -23,7 +23,7 @@ describe('MonitorComponent', () => {
   beforeEach(() => {
     fixture = TestBed.createComponent(MonitorComponent);
     component = fixture.componentInstance;
-    const getMonitorPayload: Record<string, any> = {
+    const getMonitorPayload = {
       in_quorum: [
         {
           stats: { num_sessions: [[1, 5]] }

@@ -545,7 +545,6 @@ static int
 parse_args(int argc, char **argv)
 {
 	int op;
-	long int val;
 
 	/* default value */
 	g_io_size_bytes = 0;
@@ -558,19 +557,10 @@ parse_args(int argc, char **argv)
 			exit(0);
 			break;
 		case 's':
-			val = spdk_strtol(optarg, 10);
-			if (val < 0) {
-				fprintf(stderr, "Invalid io size\n");
-				return val;
-			}
-			g_io_size_bytes = (uint32_t)val;
+			g_io_size_bytes = atoi(optarg);
 			break;
 		case 't':
-			g_time_in_sec = spdk_strtol(optarg, 10);
-			if (g_time_in_sec < 0) {
-				fprintf(stderr, "Invalid run time\n");
-				return g_time_in_sec;
-			}
+			g_time_in_sec = atoi(optarg);
 			break;
 		case 'H':
 			g_enable_histogram = true;

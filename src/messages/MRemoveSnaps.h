@@ -17,15 +17,17 @@
 
 #include "messages/PaxosServiceMessage.h"
 
-class MRemoveSnaps : public PaxosServiceMessage {
+class MRemoveSnaps : public MessageInstance<MRemoveSnaps, PaxosServiceMessage> {
 public:
-  map<int32_t, vector<snapid_t> > snaps;
+  friend factory;
+
+  map<int, vector<snapid_t> > snaps;
   
 protected:
   MRemoveSnaps() : 
-    PaxosServiceMessage{MSG_REMOVE_SNAPS, 0} { }
+    MessageInstance(MSG_REMOVE_SNAPS, 0) { }
   MRemoveSnaps(map<int, vector<snapid_t> >& s) : 
-    PaxosServiceMessage{MSG_REMOVE_SNAPS, 0} {
+    MessageInstance(MSG_REMOVE_SNAPS, 0) {
     snaps.swap(s);
   }
   ~MRemoveSnaps() override {}
@@ -47,9 +49,7 @@ public:
     decode(snaps, p);
     ceph_assert(p.end());
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
+
 };
 
 #endif

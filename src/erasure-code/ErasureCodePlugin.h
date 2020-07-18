@@ -18,7 +18,7 @@
 #ifndef CEPH_ERASURE_CODE_PLUGIN_H
 #define CEPH_ERASURE_CODE_PLUGIN_H
 
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "ErasureCodeInterface.h"
 
 extern "C" {
@@ -44,9 +44,9 @@ namespace ceph {
 
   class ErasureCodePluginRegistry {
   public:
-    ceph::mutex lock = ceph::make_mutex("ErasureCodePluginRegistry::lock");
-    bool loading = false;
-    bool disable_dlclose = false;
+    Mutex lock;
+    bool loading;
+    bool disable_dlclose;
     std::map<std::string,ErasureCodePlugin*> plugins;
 
     static ErasureCodePluginRegistry singleton;

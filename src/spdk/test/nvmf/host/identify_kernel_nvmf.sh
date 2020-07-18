@@ -6,7 +6,13 @@ source $rootdir/test/common/autotest_common.sh
 source $rootdir/test/nvmf/common.sh
 
 set -e
-nvmftestinit
+
+RDMA_IP_LIST=$(get_available_rdma_ips)
+NVMF_FIRST_TARGET_IP=$(echo "$RDMA_IP_LIST" | head -n 1)
+if [ -z $NVMF_FIRST_TARGET_IP ]; then
+	echo "no NIC for nvmf test"
+	exit 0
+fi
 
 timing_enter identify_kernel_nvmf_tgt
 
@@ -44,13 +50,13 @@ ln -s /sys/kernel/config/nvmet/subsystems/$subsystemname /sys/kernel/config/nvme
 sleep 4
 
 $rootdir/examples/nvme/identify/identify -r "\
-	trtype:$TEST_TRANSPORT \
+	trtype:RDMA \
 	adrfam:IPv4 \
 	traddr:$NVMF_FIRST_TARGET_IP \
 	trsvcid:$NVMF_PORT \
 	subnqn:nqn.2014-08.org.nvmexpress.discovery" -t all
 $rootdir/examples/nvme/identify/identify -r "\
-	trtype:$TEST_TRANSPORT \
+	trtype:RDMA \
 	adrfam:IPv4 \
 	traddr:$NVMF_FIRST_TARGET_IP \
 	trsvcid:$NVMF_PORT \
@@ -71,5 +77,4 @@ rmmod nvmet-rdma
 rmmod null_blk
 rmmod nvmet
 
-nvmftestfini
 timing_exit identify_kernel_nvmf_tgt

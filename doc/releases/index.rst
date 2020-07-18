@@ -1,22 +1,20 @@
-.. _ceph-releases-index:
+=============
+Ceph Releases
+=============
 
-=====================
-Ceph Releases (index)
-=====================
+.. _ceph-releases:
 
-.. toctree::
-   :maxdepth: 1
-
-Pending Release
----------------
+Release Index
+-------------
 
 .. toctree::
    :maxdepth: 1
 
-   Octopus <octopus>
+   Release Schedule <schedule>
+
 
 Active Releases
----------------
+~~~~~~~~~~~~~~~
 
 .. toctree::
    :maxdepth: 1
@@ -24,9 +22,10 @@ Active Releases
    Nautilus <nautilus>
    Mimic <mimic>
    Luminous <luminous>
+   Jewel <jewel>
 
 Archived Releases
------------------
+~~~~~~~~~~~~~~~~~
 
 .. toctree::
    :maxdepth: 1 

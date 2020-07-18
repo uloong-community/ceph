@@ -21,8 +21,6 @@
 #include "messages/MMDSLoadTargets.h"
 #include "messages/MMDSTableRequest.h"
 
-#include "mgr/MgrClient.h"
-
 #include "MDSDaemon.h"
 #include "MDSMap.h"
 #include "SnapClient.h"
@@ -42,7 +40,7 @@
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << whoami << '.' << incarnation << ' '
-using TOPNSPC::common::cmd_getval;
+
 class C_Flush_Journal : public MDSInternalContext {
 public:
   C_Flush_Journal(MDCache *mdcache, MDLog *mdlog, MDSRank *mds,
@@ -53,7 +51,7 @@ public:
   }
 
   void send() {
-    assert(ceph_mutex_is_locked(mds->mds_lock));
+    assert(mds->mds_lock.is_locked());
 
     dout(20) << __func__ << dendl;
 
@@ -81,7 +79,7 @@ private:
     // previous segments for expiry
     mdlog->start_new_segment();
 
-    Context *ctx = new LambdaContext([this](int r) {
+    Context *ctx = new FunctionContext([this](int r) {
         handle_flush_mdlog(r);
       });
 
@@ -106,7 +104,7 @@ private:
   void clear_mdlog() {
     dout(20) << __func__ << dendl;
 
-    Context *ctx = new LambdaContext([this](int r) {
+    Context *ctx = new FunctionContext([this](int r) {
         handle_clear_mdlog(r);
       });
 
@@ -163,7 +161,7 @@ private:
       return;
     }
 
-    Context *ctx = new LambdaContext([this](int r) {
+    Context *ctx = new FunctionContext([this](int r) {
         handle_expire_segments(r);
       });
     expiry_gather->set_finisher(new MDSInternalContextWrapper(mds, ctx));
@@ -181,7 +179,7 @@ private:
   void trim_segments() {
     dout(20) << __func__ << dendl;
 
-    Context *ctx = new C_OnFinisher(new LambdaContext([this](int) {
+    Context *ctx = new C_OnFinisher(new FunctionContext([this](int _) {
           std::lock_guard locker(mds->mds_lock);
           trim_expired_segments();
         }), mds->finisher);
@@ -206,7 +204,7 @@ private:
   void write_journal_head() {
     dout(20) << __func__ << dendl;
 
-    Context *ctx = new LambdaContext([this](int r) {
+    Context *ctx = new FunctionContext([this](int r) {
         std::lock_guard locker(mds->mds_lock);
         handle_write_head(r);
       });
@@ -255,7 +253,7 @@ public:
   void send() {
     // not really a hard requirement here, but lets ensure this in
     // case we change the logic here.
-    assert(ceph_mutex_is_locked(mds->mds_lock));
+    assert(mds->mds_lock.is_locked());
 
     dout(20) << __func__ << dendl;
     f->open_object_section("result");
@@ -272,6 +270,7 @@ private:
     C_ContextTimeout(MDSRank *mds, uint64_t timeout, Context *on_finish)
       : MDSInternalContext(mds),
         timeout(timeout),
+        lock("mds::context::timeout", false, true),
         on_finish(on_finish) {
     }
     ~C_ContextTimeout() {
@@ -283,7 +282,7 @@ private:
         return;
       }
 
-      timer_task = new LambdaContext([this](int) {
+      timer_task = new FunctionContext([this](int _) {
           timer_task = nullptr;
           complete(-ETIMEDOUT);
         });
@@ -309,7 +308,7 @@ private:
     }
 
     uint64_t timeout;
-    ceph::mutex lock = ceph::make_mutex("mds::context::timeout");
+    Mutex lock;
     Context *on_finish = nullptr;
     Context *timer_task = nullptr;
   };
@@ -338,7 +337,7 @@ private:
     caps_recalled += count;
     if ((throttled || count > 0) && (recall_timeout == 0 || duration < recall_timeout)) {
       C_ContextTimeout *ctx = new C_ContextTimeout(
-        mds, 1, new LambdaContext([this](int r) {
+        mds, 1, new FunctionContext([this](int r) {
           recall_client_state();
       }));
       ctx->start_timer();
@@ -357,7 +356,7 @@ private:
       } else {
         uint64_t remaining = (recall_timeout == 0 ? 0 : recall_timeout-duration);
         C_ContextTimeout *ctx = new C_ContextTimeout(
-          mds, remaining, new LambdaContext([this](int r) {
+          mds, remaining, new FunctionContext([this](int r) {
               handle_recall_client_state(r);
             }));
 
@@ -385,7 +384,7 @@ private:
   void flush_journal() {
     dout(20) << __func__ << dendl;
 
-    Context *ctx = new LambdaContext([this](int r) {
+    Context *ctx = new FunctionContext([this](int r) {
         handle_flush_journal(r);
       });
 
@@ -416,7 +415,7 @@ private:
 
     auto [throttled, count] = do_trim();
     if (throttled && count > 0) {
-      auto timer = new LambdaContext([this](int) {
+      auto timer = new FunctionContext([this](int _) {
         trim_cache();
       });
       mds->timer.add_event_after(1.0, timer);
@@ -475,50 +474,68 @@ private:
 
 MDSRank::MDSRank(
     mds_rank_t whoami_,
-    ceph::mutex &mds_lock_,
+    Mutex &mds_lock_,
     LogChannelRef &clog_,
     SafeTimer &timer_,
     Beacon &beacon_,
     std::unique_ptr<MDSMap>& mdsmap_,
     Messenger *msgr,
     MonClient *monc_,
-    MgrClient *mgrc,
     Context *respawn_hook_,
-    Context *suicide_hook_) :
-    cct(msgr->cct), mds_lock(mds_lock_), clog(clog_),
-    timer(timer_), mdsmap(mdsmap_),
+    Context *suicide_hook_)
+  :
+    whoami(whoami_), incarnation(0),
+    mds_lock(mds_lock_), cct(msgr->cct), clog(clog_), timer(timer_),
+    mdsmap(mdsmap_),
     objecter(new Objecter(g_ceph_context, msgr, monc_, nullptr, 0, 0)),
-    damage_table(whoami_), sessionmap(this),
+    server(NULL), mdcache(NULL), locker(NULL), mdlog(NULL),
+    balancer(NULL), scrubstack(NULL),
+    damage_table(whoami_),
+    inotable(NULL), snapserver(NULL), snapclient(NULL),
+    sessionmap(this), logger(NULL), mlogger(NULL),
     op_tracker(g_ceph_context, g_conf()->mds_enable_op_tracker,
                g_conf()->osd_num_op_tracker_shard),
-    progress_thread(this), whoami(whoami_),
+    last_state(MDSMap::STATE_BOOT),
+    state(MDSMap::STATE_BOOT),
+    cluster_degraded(false), stopping(false),
     purge_queue(g_ceph_context, whoami_,
       mdsmap_->get_metadata_pool(), objecter,
-      new LambdaContext([this](int r) {
-	  std::lock_guard l(mds_lock);
-	  handle_write_error(r);
-	}
+      new FunctionContext(
+          [this](int r){
+          // Purge Queue operates inside mds_lock when we're calling into
+          // it, and outside when in background, so must handle both cases.
+          if (mds_lock.is_locked_by_me()) {
+            handle_write_error(r);
+          } else {
+            std::lock_guard l(mds_lock);
+            handle_write_error(r);
+          }
+        }
       )
     ),
-    beacon(beacon_),
-    messenger(msgr), monc(monc_), mgrc(mgrc),
+    progress_thread(this), dispatch_depth(0),
+    hb(NULL), last_tid(0), osd_epoch_barrier(0), beacon(beacon_),
+    mds_slow_req_count(0),
+    last_client_mdsmap_bcast(0),
+    messenger(msgr), monc(monc_),
     respawn_hook(respawn_hook_),
     suicide_hook(suicide_hook_),
+    standby_replaying(false),
     starttime(mono_clock::now())
 {
   hb = g_ceph_context->get_heartbeat_map()->add_worker("MDSRank", pthread_self());
 
   purge_queue.update_op_limit(*mdsmap);
 
-  objecter->unset_honor_pool_full();
+  objecter->unset_honor_osdmap_full();
 
-  finisher = new Finisher(cct, "MDSRank", "MR_Finisher");
+  finisher = new Finisher(cct);
 
   mdcache = new MDCache(this, purge_queue);
   mdlog = new MDLog(this);
   balancer = new MDBalancer(this, messenger, monc);
 
-  scrubstack = new ScrubStack(mdcache, clog, finisher);
+  scrubstack = new ScrubStack(mdcache, finisher);
 
   inotable = new InoTable(this);
   snapserver = new SnapServer(this, monc);
@@ -531,8 +548,6 @@ MDSRank::MDSRank(
                                          cct->_conf->mds_op_log_threshold);
   op_tracker.set_history_size_and_duration(cct->_conf->mds_op_history_size,
                                            cct->_conf->mds_op_history_duration);
-
-  schedule_update_timer_task();
 }
 
 MDSRank::~MDSRank()
@@ -634,7 +649,7 @@ void MDSRank::update_targets()
 
   if (send) {
     dout(15) << "updating export_targets, now " << new_map_targets.size() << " ranks are targets" << dendl;
-    auto m = make_message<MMDSLoadTargets>(mds_gid_t(monc->get_global_id()), new_map_targets);
+    auto m = MMDSLoadTargets::create(mds_gid_t(monc->get_global_id()), new_map_targets);
     monc->send_mon_message(m.detach());
   }
 }
@@ -818,9 +833,9 @@ void MDSRankDispatcher::shutdown()
 
   purge_queue.shutdown();
 
-  mds_lock.unlock();
+  mds_lock.Unlock();
   finisher->stop(); // no flushing
-  mds_lock.lock();
+  mds_lock.Lock();
 
   if (objecter->initialized)
     objecter->shutdown();
@@ -833,12 +848,12 @@ void MDSRankDispatcher::shutdown()
 
   // release mds_lock for finisher/messenger threads (e.g.
   // MDSDaemon::ms_handle_reset called from Messenger).
-  mds_lock.unlock();
+  mds_lock.Unlock();
 
   // shut down messenger
   messenger->shutdown();
 
-  mds_lock.lock();
+  mds_lock.Lock();
 
   // Workaround unclean shutdown: HeartbeatMap will assert if
   // worker is not removed (as we do in ~MDS), but ~MDS is not
@@ -913,7 +928,7 @@ void MDSRank::respawn()
 void MDSRank::damaged()
 {
   ceph_assert(whoami != MDS_RANK_NONE);
-  ceph_assert(ceph_mutex_is_locked_by_me(mds_lock));
+  ceph_assert(mds_lock.is_locked_by_me());
 
   beacon.set_want_state(*mdsmap, MDSMap::STATE_DAMAGED);
   monc->flush_log();  // Flush any clog error from before we were called
@@ -955,13 +970,13 @@ void MDSRank::handle_write_error(int err)
 
 void *MDSRank::ProgressThread::entry()
 {
-  std::unique_lock l(mds->mds_lock);
+  std::lock_guard l(mds->mds_lock);
   while (true) {
-    cond.wait(l, [this] {
-      return (mds->stopping ||
-	      !mds->finished_queue.empty() ||
-	      (!mds->waiting_for_nolaggy.empty() && !mds->beacon.is_laggy()));
-    });
+    while (!mds->stopping &&
+	   mds->finished_queue.empty() &&
+	   (mds->waiting_for_nolaggy.empty() || mds->beacon.is_laggy())) {
+      cond.Wait(mds->mds_lock);
+    }
 
     if (mds->stopping) {
       break;
@@ -976,22 +991,22 @@ void *MDSRank::ProgressThread::entry()
 
 void MDSRank::ProgressThread::shutdown()
 {
-  ceph_assert(ceph_mutex_is_locked_by_me(mds->mds_lock));
+  ceph_assert(mds->mds_lock.is_locked_by_me());
   ceph_assert(mds->stopping);
 
   if (am_self()) {
     // Stopping is set, we will fall out of our main loop naturally
   } else {
     // Kick the thread to notice mds->stopping, and join it
-    cond.notify_all();
-    mds->mds_lock.unlock();
+    cond.Signal();
+    mds->mds_lock.Unlock();
     if (is_started())
       join();
-    mds->mds_lock.lock();
+    mds->mds_lock.Lock();
   }
 }
 
-bool MDSRankDispatcher::ms_dispatch(const cref_t<Message> &m)
+bool MDSRankDispatcher::ms_dispatch(const Message::const_ref &m)
 {
   if (m->get_source().is_client()) {
     Session *session = static_cast<Session*>(m->get_connection()->get_priv().get());
@@ -1005,7 +1020,7 @@ bool MDSRankDispatcher::ms_dispatch(const cref_t<Message> &m)
   return ret;
 }
 
-bool MDSRank::_dispatch(const cref_t<Message> &m, bool new_msg)
+bool MDSRank::_dispatch(const Message::const_ref &m, bool new_msg)
 {
   if (is_stale_message(m)) {
     return true;
@@ -1060,9 +1075,14 @@ bool MDSRank::_dispatch(const cref_t<Message> &m, bool new_msg)
     // pick a random dir inode
     CInode *in = mdcache->hack_pick_random_inode();
 
-    auto&& ls = in->get_dirfrags();
+    list<CDir*> ls;
+    in->get_dirfrags(ls);
     if (!ls.empty()) {	// must be an open dir.
-      const auto& dir = ls[rand() % ls.size()];
+      list<CDir*>::iterator p = ls.begin();
+      int n = rand() % ls.size();
+      while (n--)
+        ++p;
+      CDir *dir = *p;
       if (!dir->get_parent_dir()) continue;    // must be linked.
       if (!dir->is_auth()) continue;           // must be auth.
 
@@ -1085,7 +1105,8 @@ bool MDSRank::_dispatch(const cref_t<Message> &m, bool new_msg)
     // pick a random dir inode
     CInode *in = mdcache->hack_pick_random_inode();
 
-    auto&& ls = in->get_dirfrags();
+    list<CDir*> ls;
+    in->get_dirfrags(ls);
     if (ls.empty()) continue;                // must be an open dir.
     CDir *dir = ls.front();
     if (!dir->get_parent_dir()) continue;    // must be linked.
@@ -1135,7 +1156,7 @@ void MDSRank::update_mlogger()
 /*
  * lower priority messages we defer if we seem laggy
  */
-bool MDSRank::handle_deferrable_message(const cref_t<Message> &m)
+bool MDSRank::handle_deferrable_message(const Message::const_ref &m)
 {
   int port = m->get_type() & 0xff00;
 
@@ -1174,7 +1195,7 @@ bool MDSRank::handle_deferrable_message(const cref_t<Message> &m)
     case MSG_MDS_TABLE_REQUEST:
       ALLOW_MESSAGES_FROM(CEPH_ENTITY_TYPE_MDS);
       {
-        const cref_t<MMDSTableRequest> &req = ref_cast<MMDSTableRequest>(m);
+        const MMDSTableRequest::const_ref &req = MMDSTableRequest::msgref_cast(m);
         if (req->op < 0) {
           MDSTableClient *client = get_table_client(req->table);
           client->handle_request(req);
@@ -1214,7 +1235,7 @@ bool MDSRank::handle_deferrable_message(const cref_t<Message> &m)
  */
 void MDSRank::_advance_queues()
 {
-  ceph_assert(ceph_mutex_is_locked_by_me(mds_lock));
+  ceph_assert(mds_lock.is_locked_by_me());
 
   if (!finished_queue.empty()) {
     dout(7) << "mds has " << finished_queue.size() << " queued contexts" << dendl;
@@ -1234,7 +1255,7 @@ void MDSRank::_advance_queues()
     if (beacon.is_laggy())
       break;
 
-    cref_t<Message> old = waiting_for_nolaggy.front();
+    Message::const_ref old = waiting_for_nolaggy.front();
     waiting_for_nolaggy.pop_front();
 
     if (!is_stale_message(old)) {
@@ -1269,7 +1290,7 @@ void MDSRank::heartbeat_reset()
   g_ceph_context->get_heartbeat_map()->reset_timeout(hb, grace, 0);
 }
 
-bool MDSRank::is_stale_message(const cref_t<Message> &m) const
+bool MDSRank::is_stale_message(const Message::const_ref &m) const
 {
   // from bad mds?
   if (m->get_source().is_mds()) {
@@ -1309,7 +1330,7 @@ bool MDSRank::is_stale_message(const cref_t<Message> &m) const
   return false;
 }
 
-Session *MDSRank::get_session(const cref_t<Message> &m)
+Session *MDSRank::get_session(const Message::const_ref &m)
 {
   // do not carry ref
   auto session = static_cast<Session *>(m->get_connection()->get_priv().get());
@@ -1345,14 +1366,14 @@ Session *MDSRank::get_session(const cref_t<Message> &m)
   return session;
 }
 
-void MDSRank::send_message(const ref_t<Message>& m, const ConnectionRef& c)
+void MDSRank::send_message(const Message::ref& m, const ConnectionRef& c)
 {
   ceph_assert(c);
   c->send_message2(m);
 }
 
 
-void MDSRank::send_message_mds(const ref_t<Message>& m, mds_rank_t mds)
+void MDSRank::send_message_mds(const Message::ref& m, mds_rank_t mds)
 {
   if (!mdsmap->is_up(mds)) {
     dout(10) << "send_message_mds mds." << mds << " not up, dropping " << *m << dendl;
@@ -1361,16 +1382,16 @@ void MDSRank::send_message_mds(const ref_t<Message>& m, mds_rank_t mds)
 
   // send mdsmap first?
   if (mds != whoami && peer_mdsmap_epoch[mds] < mdsmap->get_epoch()) {
-    auto _m = make_message<MMDSMap>(monc->get_fsid(), *mdsmap);
+    auto _m = MMDSMap::create(monc->get_fsid(), *mdsmap);
     messenger->send_to_mds(_m.detach(), mdsmap->get_addrs(mds));
     peer_mdsmap_epoch[mds] = mdsmap->get_epoch();
   }
 
   // send message
-  messenger->send_to_mds(ref_t<Message>(m).detach(), mdsmap->get_addrs(mds));
+  messenger->send_to_mds(Message::ref(m).detach(), mdsmap->get_addrs(mds));
 }
 
-void MDSRank::forward_message_mds(const cref_t<MClientRequest>& m, mds_rank_t mds)
+void MDSRank::forward_message_mds(const MClientRequest::const_ref& m, mds_rank_t mds)
 {
   ceph_assert(mds != whoami);
 
@@ -1385,11 +1406,11 @@ void MDSRank::forward_message_mds(const cref_t<MClientRequest>& m, mds_rank_t md
 
   // tell the client where it should go
   auto session = get_session(m);
-  auto f = make_message<MClientRequestForward>(m->get_tid(), mds, m->get_num_fwd()+1, client_must_resend);
+  auto f = MClientRequestForward::create(m->get_tid(), mds, m->get_num_fwd()+1, client_must_resend);
   send_message_client(f, session);
 }
 
-void MDSRank::send_message_client_counted(const ref_t<Message>& m, client_t client)
+void MDSRank::send_message_client_counted(const Message::ref& m, client_t client)
 {
   Session *session = sessionmap.get_session(entity_name_t::CLIENT(client.v));
   if (session) {
@@ -1399,7 +1420,7 @@ void MDSRank::send_message_client_counted(const ref_t<Message>& m, client_t clie
   }
 }
 
-void MDSRank::send_message_client_counted(const ref_t<Message>& m, const ConnectionRef& connection)
+void MDSRank::send_message_client_counted(const Message::ref& m, const ConnectionRef& connection)
 {
   // do not carry ref
   auto session = static_cast<Session *>(connection->get_priv().get());
@@ -1411,7 +1432,7 @@ void MDSRank::send_message_client_counted(const ref_t<Message>& m, const Connect
   }
 }
 
-void MDSRank::send_message_client_counted(const ref_t<Message>& m, Session* session)
+void MDSRank::send_message_client_counted(const Message::ref& m, Session* session)
 {
   version_t seq = session->inc_push_seq();
   dout(10) << "send_message_client_counted " << session->info.inst.name << " seq "
@@ -1423,7 +1444,7 @@ void MDSRank::send_message_client_counted(const ref_t<Message>& m, Session* sess
   }
 }
 
-void MDSRank::send_message_client(const ref_t<Message>& m, Session* session)
+void MDSRank::send_message_client(const Message::ref& m, Session* session)
 {
   dout(10) << "send_message_client " << session->info.inst << " " << *m << dendl;
   if (session->get_connection()) {
@@ -1446,7 +1467,7 @@ void MDSRank::set_osd_epoch_barrier(epoch_t e)
   osd_epoch_barrier = e;
 }
 
-void MDSRank::retry_dispatch(const cref_t<Message> &m)
+void MDSRank::retry_dispatch(const Message::const_ref &m)
 {
   inc_dispatch_depth();
   _dispatch(m, false);
@@ -1603,7 +1624,7 @@ void MDSRank::boot_start(BootStep step, int r)
 
 void MDSRank::validate_sessions()
 {
-  ceph_assert(ceph_mutex_is_locked_by_me(mds_lock));
+  ceph_assert(mds_lock.is_locked_by_me());
   bool valid = true;
 
   // Identify any sessions which have state inconsistent with other,
@@ -1985,7 +2006,6 @@ void MDSRank::recovery_done(int oldstate)
     return;
 
   mdcache->start_recovered_truncates();
-  mdcache->start_purge_inodes();
   mdcache->do_file_recover();
 
   // tell connected clients
@@ -2102,7 +2122,7 @@ void MDSRank::stopping_done()
 }
 
 void MDSRankDispatcher::handle_mds_map(
-    const cref_t<MMDSMap> &m,
+    const MMDSMap::const_ref &m,
     const MDSMap &oldmap)
 {
   // I am only to be passed MDSMaps in which I hold a rank
@@ -2150,8 +2170,7 @@ void MDSRankDispatcher::handle_mds_map(
   if (objecter->get_client_incarnation() != incarnation)
     objecter->set_client_incarnation(incarnation);
 
-  if (mdsmap->get_min_compat_client() < ceph_release_t::max &&
-      oldmap.get_min_compat_client() != mdsmap->get_min_compat_client())
+  if (oldmap.get_min_compat_client() != mdsmap->get_min_compat_client())
     server->update_required_client_features();
 
   // for debug
@@ -2382,9 +2401,6 @@ void MDSRankDispatcher::handle_mds_map(
     purge_queue.update_op_limit(*mdsmap);
   }
 
-  if (mdsmap->get_inline_data_enabled() && !oldmap.get_inline_data_enabled())
-    dout(0) << "WARNING: inline_data support has been deprecated and will be removed in a future release" << dendl;
-
   if (scrubstack->is_scrubbing()) {
     if (mdsmap->get_max_mds() > 1) {
       auto c = new C_MDSInternalNoop;
@@ -2420,176 +2436,110 @@ void MDSRank::handle_mds_failure(mds_rank_t who)
   snapclient->handle_mds_failure(who);
 }
 
-void MDSRankDispatcher::handle_asok_command(
-  std::string_view command,
-  const cmdmap_t& cmdmap,
-  Formatter *f,
-  const bufferlist &inbl,
-  std::function<void(int,const std::string&,bufferlist&)> on_finish)
+bool MDSRankDispatcher::handle_asok_command(std::string_view command,
+					    const cmdmap_t& cmdmap,
+					    Formatter *f,
+					    std::ostream& ss)
 {
-  int r = 0;
-  stringstream ss;
-  bufferlist outbl;
   if (command == "dump_ops_in_flight" ||
-      command == "ops") {
+             command == "ops") {
     if (!op_tracker.dump_ops_in_flight(f)) {
-      ss << "op_tracker disabled; set mds_enable_op_tracker=true to enable";
+      ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
+	  please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "dump_blocked_ops") {
     if (!op_tracker.dump_ops_in_flight(f, true)) {
-      ss << "op_tracker disabled; set mds_enable_op_tracker=true to enable";
+      ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
+	Please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "dump_historic_ops") {
     if (!op_tracker.dump_historic_ops(f)) {
-      ss << "op_tracker disabled; set mds_enable_op_tracker=true to enable";
+      ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
+	  please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "dump_historic_ops_by_duration") {
     if (!op_tracker.dump_historic_ops(f, true)) {
-      ss << "op_tracker disabled; set mds_enable_op_tracker=true to enable";
+      ss << "op_tracker tracking is not enabled now, so no ops are tracked currently, even those get stuck. \
+	  please enable \"mds_enable_op_tracker\", and the tracker will start to track new ops received afterwards.";
     }
   } else if (command == "osdmap barrier") {
     int64_t target_epoch = 0;
-    bool got_val = cmd_getval(cmdmap, "target_epoch", target_epoch);
+    bool got_val = cmd_getval(g_ceph_context, cmdmap, "target_epoch", target_epoch);
 
     if (!got_val) {
       ss << "no target epoch given";
-      r = -EINVAL;
-      goto out;
+      return true;
     }
-    {
-      std::lock_guard l(mds_lock);
-      set_osd_epoch_barrier(target_epoch);
-    }
+
+    mds_lock.Lock();
+    set_osd_epoch_barrier(target_epoch);
+    mds_lock.Unlock();
+
     C_SaferCond cond;
     bool already_got = objecter->wait_for_map(target_epoch, &cond);
     if (!already_got) {
       dout(4) << __func__ << ": waiting for OSD epoch " << target_epoch << dendl;
       cond.wait();
     }
-  } else if (command == "session ls" ||
-	     command == "client ls") {
+  } else if (command == "session ls") {
     std::lock_guard l(mds_lock);
-    std::vector<std::string> filter_args;
-    cmd_getval(cmdmap, "filters", filter_args);
-    SessionFilter filter;
-    r = filter.parse(filter_args, &ss);
-    if (r != 0) {
-      goto out;
-    }
-    dump_sessions(filter, f);
-  } else if (command == "session evict" ||
-	     command == "client evict") {
-    std::lock_guard l(mds_lock);
-    std::vector<std::string> filter_args;
-    cmd_getval(cmdmap, "filters", filter_args);
 
-    SessionFilter filter;
-    r = filter.parse(filter_args, &ss);
-    if (r != 0) {
-      r = -EINVAL;
-      goto out;
-    }
-    evict_clients(filter, on_finish);
-    return;
-  } else if (command == "session kill") {
+    heartbeat_reset();
+
+    dump_sessions(SessionFilter(), f);
+  } else if (command == "session evict") {
     std::string client_id;
-    if (!cmd_getval(cmdmap, "client_id", client_id)) {
+    const bool got_arg = cmd_getval(g_ceph_context, cmdmap, "client_id", client_id);
+    if(!got_arg) {
       ss << "Invalid client_id specified";
-      r = -ENOENT;
-      goto out;
+      return true;
     }
-    std::lock_guard l(mds_lock);
+
+    mds_lock.Lock();
+    std::stringstream dss;
     bool evicted = evict_client(strtol(client_id.c_str(), 0, 10), true,
-        g_conf()->mds_session_blacklist_on_evict, ss);
+        g_conf()->mds_session_blacklist_on_evict, dss);
     if (!evicted) {
-      dout(15) << ss.str() << dendl;
-      r = -ENOENT;
+      dout(15) << dss.str() << dendl;
+      ss << dss.str();
     }
-  } else if (command == "session config" ||
-	     command == "client config") {
+    mds_lock.Unlock();
+  } else if (command == "session config") {
     int64_t client_id;
     std::string option;
     std::string value;
 
-    cmd_getval(cmdmap, "client_id", client_id);
-    cmd_getval(cmdmap, "option", option);
-    bool got_value = cmd_getval(cmdmap, "value", value);
+    cmd_getval(g_ceph_context, cmdmap, "client_id", client_id);
+    cmd_getval(g_ceph_context, cmdmap, "option", option);
+    bool got_value = cmd_getval(g_ceph_context, cmdmap, "value", value);
 
-    std::lock_guard l(mds_lock);
-    r = config_client(client_id, !got_value, option, value, ss);
-  } else if (command == "scrub start" ||
-	     command == "scrub_start") {
+    mds_lock.Lock();
+    config_client(client_id, !got_value, option, value, ss);
+    mds_lock.Unlock();
+  } else if (command == "scrub_path") {
     string path;
-    string tag;
     vector<string> scrubop_vec;
-    cmd_getval(cmdmap, "scrubops", scrubop_vec);
-    cmd_getval(cmdmap, "path", path);
-    cmd_getval(cmdmap, "tag", tag);
+    cmd_getval(g_ceph_context, cmdmap, "scrubops", scrubop_vec);
+    cmd_getval(g_ceph_context, cmdmap, "path", path);
 
     /* Multiple MDS scrub is not currently supported. See also: https://tracker.ceph.com/issues/12274 */
     if (mdsmap->get_max_mds() > 1) {
       ss << "Scrub is not currently supported for multiple active MDS. Please reduce max_mds to 1 and then scrub.";
-      r = -EINVAL;
-      goto out;
+      return true;
     }
 
-    finisher->queue(
-      new LambdaContext(
-	[this, on_finish, f, path, tag, scrubop_vec](int r) {
-	  command_scrub_start(
-	    f, path, tag, scrubop_vec,
-	    new LambdaContext(
-	      [on_finish](int r) {
-		bufferlist outbl;
-		on_finish(r, {}, outbl);
-	      }));
-	}));
-    return;
-  } else if (command == "scrub abort") {
-    finisher->queue(
-      new LambdaContext(
-	[this, on_finish, f](int r) {
-	  command_scrub_abort(
-	    f,
-	    new LambdaContext(
-	      [on_finish, f](int r) {
-		bufferlist outbl;
-		f->open_object_section("result");
-		f->dump_int("return_code", r);
-		f->close_section();
-		on_finish(r, {}, outbl);
-	      }));
-	}));
-    return;
-  } else if (command == "scrub pause") {
-    finisher->queue(
-      new LambdaContext(
-	[this, on_finish, f](int r) {
-	  command_scrub_pause(
-	    f,
-	    new LambdaContext(
-	      [on_finish, f](int r) {
-		bufferlist outbl;
-		f->open_object_section("result");
-		f->dump_int("return_code", r);
-		f->close_section();
-		on_finish(r, {}, outbl);
-	      }));
-	}));
-    return;
-  } else if (command == "scrub resume") {
-    command_scrub_resume(f);
-  } else if (command == "scrub status") {
-    command_scrub_status(f);
+    C_SaferCond cond;
+    command_scrub_start(f, path, "", scrubop_vec, &cond);
+    cond.wait();
   } else if (command == "tag path") {
     string path;
-    cmd_getval(cmdmap, "path", path);
+    cmd_getval(g_ceph_context, cmdmap, "path", path);
     string tag;
-    cmd_getval(cmdmap, "tag", tag);
+    cmd_getval(g_ceph_context, cmdmap, "tag", tag);
     command_tag_path(f, path, tag);
   } else if (command == "flush_path") {
     string path;
-    cmd_getval(cmdmap, "path", path);
+    cmd_getval(g_ceph_context, cmdmap, "path", path);
     command_flush_path(f, path);
   } else if (command == "flush journal") {
     command_flush_journal(f);
@@ -2597,41 +2547,30 @@ void MDSRankDispatcher::handle_asok_command(
     command_get_subtrees(f);
   } else if (command == "export dir") {
     string path;
-    if(!cmd_getval(cmdmap, "path", path)) {
+    if(!cmd_getval(g_ceph_context, cmdmap, "path", path)) {
       ss << "malformed path";
-      r = -EINVAL;
-      goto out;
+      return true;
     }
     int64_t rank;
-    if(!cmd_getval(cmdmap, "rank", rank)) {
+    if(!cmd_getval(g_ceph_context, cmdmap, "rank", rank)) {
       ss << "malformed rank";
-      r = -EINVAL;
-      goto out;
+      return true;
     }
     command_export_dir(f, path, (mds_rank_t)rank);
   } else if (command == "dump cache") {
     std::lock_guard l(mds_lock);
     string path;
-    if (!cmd_getval(cmdmap, "path", path)) {
+    int r;
+    if(!cmd_getval(g_ceph_context, cmdmap, "path", path)) {
       r = mdcache->dump_cache(f);
     } else {
       r = mdcache->dump_cache(path);
     }
-  } else if (command == "cache drop") {
-    int64_t timeout = 0;
-    cmd_getval(cmdmap, "timeout", timeout);
-    finisher->queue(
-      new LambdaContext(
-	[this, on_finish, f, timeout](int r) {
-	  command_cache_drop(
-	    timeout, f,
-	    new LambdaContext(
-	      [on_finish](int r) {
-		bufferlist outbl;
-		on_finish(r, {}, outbl);
-	      }));
-	}));
-    return;
+
+    if (r != 0) {
+      ss << "Failed to dump cache: " << cpp_strerror(r);
+      f->reset();
+    }
   } else if (command == "cache status") {
     std::lock_guard l(mds_lock);
     mdcache->cache_status(f);
@@ -2639,20 +2578,27 @@ void MDSRankDispatcher::handle_asok_command(
     command_dump_tree(cmdmap, ss, f);
   } else if (command == "dump loads") {
     std::lock_guard l(mds_lock);
-    r = balancer->dump_loads(f);
+    int r = balancer->dump_loads(f);
+    if (r != 0) {
+      ss << "Failed to dump loads: " << cpp_strerror(r);
+      f->reset();
+    }
   } else if (command == "dump snaps") {
     std::lock_guard l(mds_lock);
     string server;
-    cmd_getval(cmdmap, "server", server);
+    cmd_getval(g_ceph_context, cmdmap, "server", server);
     if (server == "--server") {
       if (mdsmap->get_tableserver() == whoami) {
 	snapserver->dump(f);
       } else {
-	r = -EXDEV;
 	ss << "Not snapserver";
       }
     } else {
-      r = snapclient->dump_cache(f);
+      int r = snapclient->dump_cache(f);
+      if (r != 0) {
+	ss << "Failed to dump snapclient: " << cpp_strerror(r);
+	f->reset();
+      }
     }
   } else if (command == "force_readonly") {
     std::lock_guard l(mds_lock);
@@ -2667,36 +2613,133 @@ void MDSRankDispatcher::handle_asok_command(
     command_openfiles_ls(f);
   } else if (command == "dump inode") {
     command_dump_inode(f, cmdmap, ss);
-  } else if (command == "damage ls") {
-    std::lock_guard l(mds_lock);
-    damage_table.dump(f);
-  } else if (command == "damage rm") {
-    std::lock_guard l(mds_lock);
-    damage_entry_id_t id = 0;
-    if (!cmd_getval(cmdmap, "damage_id", (int64_t&)id)) {
-      r = -EINVAL;
-      goto out;
-    }
-    damage_table.erase(id);
   } else {
-    r = -ENOSYS;
+    return false;
   }
-out:
-  on_finish(r, ss.str(), outbl);
+
+  return true;
 }
+
+class C_MDS_Send_Command_Reply : public MDSInternalContext {
+protected:
+  MCommand::const_ref m;
+public:
+  C_MDS_Send_Command_Reply(MDSRank *_mds, const MCommand::const_ref &_m) :
+    MDSInternalContext(_mds), m(_m) {}
+
+  void send(int r, std::string_view ss) {
+    std::stringstream ds;
+    send(r, ss, ds);
+  }
+
+  void send(int r, std::string_view ss, std::stringstream &ds) {
+    bufferlist bl;
+    bl.append(ds);
+    MDSDaemon::send_command_reply(m, mds, r, bl, ss);
+  }
+
+  void finish(int r) override {
+    send(r, "");
+  }
+};
+
+class C_ExecAndReply : public C_MDS_Send_Command_Reply {
+public:
+  C_ExecAndReply(MDSRank *mds, const MCommand::const_ref &m)
+    : C_MDS_Send_Command_Reply(mds, m), f(true) {
+  }
+
+  void finish(int r) override {
+    std::stringstream ds;
+    std::stringstream ss;
+    if (r != 0) {
+      f.flush(ss);
+    } else {
+      f.flush(ds);
+    }
+
+    send(r, ss.str(), ds);
+  }
+
+  virtual void exec() = 0;
+
+protected:
+  JSONFormatter f;
+};
+
+class C_CacheDropExecAndReply : public C_ExecAndReply {
+public:
+  C_CacheDropExecAndReply(MDSRank *mds, const MCommand::const_ref &m,
+                          uint64_t timeout)
+    : C_ExecAndReply(mds, m), timeout(timeout) {
+  }
+
+  void exec() override {
+    mds->command_cache_drop(timeout, &f, this);
+  }
+
+private:
+  uint64_t timeout;
+};
+
+class C_ScrubExecAndReply : public C_ExecAndReply {
+public:
+  C_ScrubExecAndReply(MDSRank *mds, const MCommand::const_ref &m,
+                      const std::string &path, const std::string &tag,
+                      const std::vector<std::string> &scrubop)
+    : C_ExecAndReply(mds, m), path(path), tag(tag), scrubop(scrubop) {
+  }
+
+  void exec() override {
+    mds->command_scrub_start(&f, path, tag, scrubop, this);
+  }
+
+private:
+  std::string path;
+  std::string tag;
+  std::vector<std::string> scrubop;
+};
+
+class C_ScrubControlExecAndReply : public C_ExecAndReply {
+public:
+  C_ScrubControlExecAndReply(MDSRank *mds, const MCommand::const_ref &m,
+                             const std::string &command)
+    : C_ExecAndReply(mds, m), command(command) {
+  }
+
+  void exec() override {
+    if (command == "abort") {
+      mds->command_scrub_abort(&f, this);
+    } else if (command == "pause") {
+      mds->command_scrub_pause(&f, this);
+    } else {
+      ceph_abort();
+    }
+  }
+
+  void finish(int r) override {
+    f.open_object_section("result");
+    f.dump_int("return_code", r);
+    f.close_section();
+    C_ExecAndReply::finish(r);
+  }
+
+private:
+  std::string command;
+};
 
 /**
  * This function drops the mds_lock, so don't do anything with
  * MDSRank after calling it (we could have gone into shutdown): just
  * send your result back to the calling client and finish.
  */
-void MDSRankDispatcher::evict_clients(
-  const SessionFilter &filter,
-  std::function<void(int,const std::string&,bufferlist&)> on_finish)
+void MDSRankDispatcher::evict_clients(const SessionFilter &filter, const MCommand::const_ref &m)
 {
-  bufferlist outbl;
+  C_MDS_Send_Command_Reply *reply = new C_MDS_Send_Command_Reply(this, m);
+
   if (is_any_replay()) {
-    on_finish(-EAGAIN, "MDS is replaying log", outbl);
+    reply->send(-EAGAIN, "MDS is replaying log");
+    delete reply;
     return;
   }
 
@@ -2709,8 +2752,7 @@ void MDSRankDispatcher::evict_clients(
 
     Session *s = p.second;
 
-    if (filter.match(*s, std::bind(&Server::waiting_for_reconnect, server,
-				   std::placeholders::_1))) {
+    if (filter.match(*s, std::bind(&Server::waiting_for_reconnect, server, std::placeholders::_1))) {
       victims.push_back(s);
     }
   }
@@ -2718,15 +2760,12 @@ void MDSRankDispatcher::evict_clients(
   dout(20) << __func__ << " matched " << victims.size() << " sessions" << dendl;
 
   if (victims.empty()) {
-    on_finish(0, {}, outbl);
+    reply->send(0, "");
+    delete reply;
     return;
   }
 
-  C_GatherBuilder gather(g_ceph_context,
-			 new LambdaContext([on_finish](int r) {
-					     bufferlist bl;
-					     on_finish(r, {}, bl);
-					   }));
+  C_GatherBuilder gather(g_ceph_context, reply);
   for (const auto s : victims) {
     std::stringstream ss;
     evict_client(s->get_client().v, false,
@@ -2796,7 +2835,6 @@ void MDSRank::command_scrub_pause(Formatter *f, Context *on_finish) {
 }
 
 void MDSRank::command_scrub_resume(Formatter *f) {
-  std::lock_guard l(mds_lock);
   int r = scrubstack->scrub_resume();
 
   f->open_object_section("result");
@@ -2805,7 +2843,6 @@ void MDSRank::command_scrub_resume(Formatter *f) {
 }
 
 void MDSRank::command_scrub_status(Formatter *f) {
-  std::lock_guard l(mds_lock);
   scrubstack->scrub_status(f);
 }
 
@@ -2909,8 +2946,8 @@ void MDSRank::command_dump_tree(const cmdmap_t &cmdmap, std::ostream &ss, Format
 {
   std::string root;
   int64_t depth;
-  cmd_getval(cmdmap, "root", root);
-  if (!cmd_getval(cmdmap, "depth", depth))
+  cmd_getval(g_ceph_context, cmdmap, "root", root);
+  if (!cmd_getval(g_ceph_context, cmdmap, "depth", depth))
     depth = -1;
   std::lock_guard l(mds_lock);
   CInode *in = mdcache->cache_traverse(filepath(root.c_str()));
@@ -2928,14 +2965,14 @@ CDir *MDSRank::_command_dirfrag_get(
     std::ostream &ss)
 {
   std::string path;
-  bool got = cmd_getval(cmdmap, "path", path);
+  bool got = cmd_getval(g_ceph_context, cmdmap, "path", path);
   if (!got) {
     ss << "missing path argument";
     return NULL;
   }
 
   std::string frag_str;
-  if (!cmd_getval(cmdmap, "frag", frag_str)) {
+  if (!cmd_getval(g_ceph_context, cmdmap, "frag", frag_str)) {
     ss << "missing frag argument";
     return NULL;
   }
@@ -2978,7 +3015,7 @@ bool MDSRank::command_dirfrag_split(
 {
   std::lock_guard l(mds_lock);
   int64_t by = 0;
-  if (!cmd_getval(cmdmap, "bits", by)) {
+  if (!cmd_getval(g_ceph_context, cmdmap, "bits", by)) {
     ss << "missing bits argument";
     return false;
   }
@@ -3004,14 +3041,14 @@ bool MDSRank::command_dirfrag_merge(
 {
   std::lock_guard l(mds_lock);
   std::string path;
-  bool got = cmd_getval(cmdmap, "path", path);
+  bool got = cmd_getval(g_ceph_context, cmdmap, "path", path);
   if (!got) {
     ss << "missing path argument";
     return false;
   }
 
   std::string frag_str;
-  if (!cmd_getval(cmdmap, "frag", frag_str)) {
+  if (!cmd_getval(g_ceph_context, cmdmap, "frag", frag_str)) {
     ss << "missing frag argument";
     return false;
   }
@@ -3040,7 +3077,7 @@ bool MDSRank::command_dirfrag_ls(
 {
   std::lock_guard l(mds_lock);
   std::string path;
-  bool got = cmd_getval(cmdmap, "path", path);
+  bool got = cmd_getval(g_ceph_context, cmdmap, "path", path);
   if (!got) {
     ss << "missing path argument";
     return false;
@@ -3081,7 +3118,7 @@ void MDSRank::command_dump_inode(Formatter *f, const cmdmap_t &cmdmap, std::ostr
 {
   std::lock_guard l(mds_lock);
   int64_t number;
-  bool got = cmd_getval(cmdmap, "number", number);
+  bool got = cmd_getval(g_ceph_context, cmdmap, "number", number);
   if (!got) {
     ss << "missing inode number";
     return;
@@ -3172,6 +3209,7 @@ void MDSRank::create_logger()
     mds_plb.add_u64_counter(l_mds_dir_commit, "dir_commit", "Directory commit");
     mds_plb.add_u64_counter(l_mds_dir_split, "dir_split", "Directory split");
     mds_plb.add_u64_counter(l_mds_dir_merge, "dir_merge", "Directory merge");
+    mds_plb.add_u64(l_mds_inode_max, "inode_max", "Max inodes, cache size");
     mds_plb.add_u64(l_mds_inodes_pinned, "inodes_pinned", "Inodes pinned");
     mds_plb.add_u64(l_mds_inodes_expired, "inodes_expired", "Inodes expired");
     mds_plb.add_u64(l_mds_inodes_with_caps, "inodes_with_caps",
@@ -3331,7 +3369,7 @@ bool MDSRank::evict_client(int64_t session_id,
     bool wait, bool blacklist, std::ostream& err_ss,
     Context *on_killed)
 {
-  ceph_assert(ceph_mutex_is_locked_by_me(mds_lock));
+  ceph_assert(mds_lock.is_locked_by_me());
 
   // Mutually exclusive args
   ceph_assert(!(wait && on_killed != nullptr));
@@ -3367,7 +3405,7 @@ bool MDSRank::evict_client(int64_t session_id,
   std::vector<std::string> cmd = {tmp};
 
   auto kill_client_session = [this, session_id, wait, on_killed](){
-    ceph_assert(ceph_mutex_is_locked_by_me(mds_lock));
+    ceph_assert(mds_lock.is_locked_by_me());
     Session *session = sessionmap.get_session(
         entity_name_t(CEPH_ENTITY_TYPE_CLIENT, session_id));
     if (session) {
@@ -3377,9 +3415,9 @@ bool MDSRank::evict_client(int64_t session_id,
         C_SaferCond on_safe;
         server->kill_session(session, &on_safe);
 
-        mds_lock.unlock();
+        mds_lock.Unlock();
         on_safe.wait();
-        mds_lock.lock();
+        mds_lock.Lock();
       }
     } else {
       dout(1) << "session " << session_id << " was removed while we waited "
@@ -3394,12 +3432,12 @@ bool MDSRank::evict_client(int64_t session_id,
   };
 
   auto apply_blacklist = [this, cmd](std::function<void ()> fn){
-    ceph_assert(ceph_mutex_is_locked_by_me(mds_lock));
+    ceph_assert(mds_lock.is_locked_by_me());
 
-    Context *on_blacklist_done = new LambdaContext([this, fn](int r) {
+    Context *on_blacklist_done = new FunctionContext([this, fn](int r) {
       objecter->wait_for_latest_osdmap(
        new C_OnFinisher(
-         new LambdaContext([this, fn](int r) {
+         new FunctionContext([this, fn](int r) {
               std::lock_guard l(mds_lock);
               auto epoch = objecter->with_osdmap([](const OSDMap &o){
                   return o.get_epoch();
@@ -3420,9 +3458,9 @@ bool MDSRank::evict_client(int64_t session_id,
     if (blacklist) {
       C_SaferCond inline_ctx;
       apply_blacklist([&inline_ctx](){inline_ctx.complete(0);});
-      mds_lock.unlock();
+      mds_lock.Unlock();
       inline_ctx.wait();
-      mds_lock.lock();
+      mds_lock.Lock();
     }
 
     // We dropped mds_lock, so check that session still exists
@@ -3453,28 +3491,159 @@ void MDSRank::bcast_mds_map()
   set<Session*> clients;
   sessionmap.get_client_session_set(clients);
   for (const auto &session : clients) {
-    auto m = make_message<MMDSMap>(monc->get_fsid(), *mdsmap);
+    auto m = MMDSMap::create(monc->get_fsid(), *mdsmap);
     session->get_connection()->send_message2(std::move(m));
   }
   last_client_mdsmap_bcast = mdsmap->get_epoch();
 }
 
+Context *MDSRank::create_async_exec_context(C_ExecAndReply *ctx) {
+  return new C_OnFinisher(new FunctionContext([ctx](int _) {
+        ctx->exec();
+      }), finisher);
+}
+
 MDSRankDispatcher::MDSRankDispatcher(
     mds_rank_t whoami_,
-    ceph::mutex &mds_lock_,
+    Mutex &mds_lock_,
     LogChannelRef &clog_,
     SafeTimer &timer_,
     Beacon &beacon_,
     std::unique_ptr<MDSMap> &mdsmap_,
     Messenger *msgr,
     MonClient *monc_,
-    MgrClient *mgrc,
     Context *respawn_hook_,
     Context *suicide_hook_)
   : MDSRank(whoami_, mds_lock_, clog_, timer_, beacon_, mdsmap_,
-            msgr, monc_, mgrc, respawn_hook_, suicide_hook_)
+      msgr, monc_, respawn_hook_, suicide_hook_)
 {
-    g_conf().add_observer(this);
+  g_conf().add_observer(this);
+}
+
+bool MDSRankDispatcher::handle_command(
+  const cmdmap_t &cmdmap,
+  const MCommand::const_ref &m,
+  int *r,
+  std::stringstream *ds,
+  std::stringstream *ss,
+  Context **run_later,
+  bool *need_reply)
+{
+  ceph_assert(r != nullptr);
+  ceph_assert(ds != nullptr);
+  ceph_assert(ss != nullptr);
+
+  *need_reply = true;
+
+  std::string prefix;
+  cmd_getval(g_ceph_context, cmdmap, "prefix", prefix);
+
+  if (prefix == "session ls" || prefix == "client ls") {
+    std::vector<std::string> filter_args;
+    cmd_getval(g_ceph_context, cmdmap, "filters", filter_args);
+
+    SessionFilter filter;
+    *r = filter.parse(filter_args, ss);
+    if (*r != 0) {
+      return true;
+    }
+
+    JSONFormatter f(true);
+    dump_sessions(filter, &f);
+    f.flush(*ds);
+    return true;
+  } else if (prefix == "session evict" || prefix == "client evict") {
+    std::vector<std::string> filter_args;
+    cmd_getval(g_ceph_context, cmdmap, "filters", filter_args);
+
+    SessionFilter filter;
+    *r = filter.parse(filter_args, ss);
+    if (*r != 0) {
+      return true;
+    }
+
+    evict_clients(filter, m);
+
+    *need_reply = false;
+    return true;
+  } else if (prefix == "session config" || prefix == "client config") {
+    int64_t client_id;
+    std::string option;
+    std::string value;
+
+    cmd_getval(g_ceph_context, cmdmap, "client_id", client_id);
+    cmd_getval(g_ceph_context, cmdmap, "option", option);
+    bool got_value = cmd_getval(g_ceph_context, cmdmap, "value", value);
+
+    *r = config_client(client_id, !got_value, option, value, *ss);
+    return true;
+  } else if (prefix == "damage ls") {
+    JSONFormatter f(true);
+    damage_table.dump(&f);
+    f.flush(*ds);
+    return true;
+  } else if (prefix == "damage rm") {
+    damage_entry_id_t id = 0;
+    bool got = cmd_getval(g_ceph_context, cmdmap, "damage_id", (int64_t&)id);
+    if (!got) {
+      *r = -EINVAL;
+      return true;
+    }
+
+    damage_table.erase(id);
+    return true;
+  } else if (prefix == "cache drop") {
+    int64_t timeout;
+    if (!cmd_getval(g_ceph_context, cmdmap, "timeout", timeout)) {
+      timeout = 0;
+    }
+
+    *need_reply = false;
+    *run_later = create_async_exec_context(new C_CacheDropExecAndReply
+                                           (this, m, (uint64_t)timeout));
+    return true;
+  } else if (prefix == "scrub start") {
+    string path;
+    string tag;
+    vector<string> scrubop_vec;
+    cmd_getval(g_ceph_context, cmdmap, "scrubops", scrubop_vec);
+    cmd_getval(g_ceph_context, cmdmap, "path", path);
+    cmd_getval(g_ceph_context, cmdmap, "tag", tag);
+
+    /* Multiple MDS scrub is not currently supported. See also: https://tracker.ceph.com/issues/12274 */
+    if (mdsmap->get_max_mds() > 1) {
+      *ss << "Scrub is not currently supported for multiple active MDS. Please reduce max_mds to 1 and then scrub.";
+      *r = ENOTSUP;
+      return true;
+    }
+
+    *need_reply = false;
+    *run_later = create_async_exec_context(new C_ScrubExecAndReply
+                                           (this, m, path, tag, scrubop_vec));
+    return true;
+  } else if (prefix == "scrub abort") {
+    *need_reply = false;
+    *run_later = create_async_exec_context(new C_ScrubControlExecAndReply
+                                           (this, m, "abort"));
+    return true;
+  } else if (prefix == "scrub pause") {
+    *need_reply = false;
+    *run_later = create_async_exec_context(new C_ScrubControlExecAndReply
+                                           (this, m, "pause"));
+    return true;
+  } else if (prefix == "scrub resume") {
+    JSONFormatter f(true);
+    command_scrub_resume(&f);
+    f.flush(*ds);
+    return true;
+  } else if (prefix == "scrub status") {
+    JSONFormatter f(true);
+    command_scrub_status(&f);
+    f.flush(*ds);
+    return true;
+  } else {
+    return false;
+  }
 }
 
 void MDSRank::command_cache_drop(uint64_t timeout, Formatter *f, Context *on_finish) {
@@ -3508,6 +3677,7 @@ const char** MDSRankDispatcher::get_tracked_conf_keys() const
     "mds_cache_memory_limit",
     "mds_cache_mid",
     "mds_cache_reservation",
+    "mds_cache_size",
     "mds_cache_trim_decay_rate",
     "mds_cap_revoke_eviction_timeout",
     "mds_dump_cache_threshold_file",
@@ -3518,10 +3688,8 @@ const char** MDSRankDispatcher::get_tracked_conf_keys() const
     "mds_log_pause",
     "mds_max_export_size",
     "mds_max_purge_files",
-    "mds_forward_all_requests_to_auth",
     "mds_max_purge_ops",
     "mds_max_purge_ops_per_pg",
-    "mds_max_snaps_per_dir",
     "mds_op_complaint_time",
     "mds_op_history_duration",
     "mds_op_history_size",
@@ -3561,7 +3729,7 @@ void MDSRankDispatcher::handle_conf_change(const ConfigProxy& conf, const std::s
     update_log_config();
   }
 
-  finisher->queue(new LambdaContext([this, changed](int) {
+  finisher->queue(new FunctionContext([this, changed](int r) {
     std::scoped_lock lock(mds_lock);
 
     if (changed.count("mds_log_pause") && !g_conf()->mds_log_pause) {
@@ -3572,37 +3740,4 @@ void MDSRankDispatcher::handle_conf_change(const ConfigProxy& conf, const std::s
     mdcache->handle_conf_change(changed, *mdsmap);
     purge_queue.handle_conf_change(changed, *mdsmap);
   }));
-}
-
-void MDSRank::get_task_status(std::map<std::string, std::string> *status) {
-  dout(20) << __func__ << dendl;
-
-  // scrub summary for now..
-  std::string_view scrub_summary = scrubstack->scrub_summary();
-  status->emplace(SCRUB_STATUS_KEY, std::move(scrub_summary));
-}
-
-void MDSRank::schedule_update_timer_task() {
-  dout(20) << __func__ << dendl;
-
-  timer.add_event_after(g_conf().get_val<double>("mds_task_status_update_interval"),
-                        new LambdaContext([this](int) {
-                            send_task_status();
-                          }));
-}
-
-void MDSRank::send_task_status() {
-  std::map<std::string, std::string> status;
-  get_task_status(&status);
-
-  if (!status.empty()) {
-    dout(20) << __func__ << ": updating " << status.size() << " status keys" << dendl;
-
-    int r = mgrc->service_daemon_update_task_status(std::move(status));
-    if (r < 0) {
-      derr << ": failed to update service daemon status: " << cpp_strerror(r) << dendl;
-    }
-  }
-
-  schedule_update_timer_task();
 }

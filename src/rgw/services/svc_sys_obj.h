@@ -1,15 +1,11 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+#ifndef CEPH_RGW_SERVICES_SYS_OBJ_H
+#define CEPH_RGW_SERVICES_SYS_OBJ_H
 
-#pragma once
-
-#include "common/static_ptr.h"
 
 #include "rgw/rgw_service.h"
 
 #include "svc_rados.h"
-#include "svc_sys_obj_types.h"
-#include "svc_sys_obj_core_types.h"
+#include "svc_sys_obj_core.h"
 
 
 class RGWSI_Zone;
@@ -50,7 +46,7 @@ public:
     struct ROp {
       Obj& source;
 
-      ceph::static_ptr<RGWSI_SysObj_Obj_GetObjState, sizeof(RGWSI_SysObj_Core_GetObjState)> state;
+      RGWSI_SysObj_Core::GetObjState state;
       
       RGWObjVersionTracker *objv_tracker{nullptr};
       map<string, bufferlist> *attrs{nullptr};
@@ -95,14 +91,14 @@ public:
         return *this;
       }
 
-      ROp(Obj& _source);
+      ROp(Obj& _source) : source(_source) {}
 
-      int stat(optional_yield y);
-      int read(int64_t ofs, int64_t end, bufferlist *pbl, optional_yield y);
-      int read(bufferlist *pbl, optional_yield y) {
-        return read(0, -1, pbl, y);
+      int stat();
+      int read(int64_t ofs, int64_t end, bufferlist *pbl);
+      int read(bufferlist *pbl) {
+        return read(0, -1, pbl);
       }
-      int get_attr(const char *name, bufferlist *dest, optional_yield y);
+      int get_attr(const char *name, bufferlist *dest);
     };
 
     struct WOp {
@@ -146,13 +142,12 @@ public:
 
       WOp(Obj& _source) : source(_source) {}
 
-      int remove(optional_yield y);
-      int write(bufferlist& bl, optional_yield y);
+      int remove();
+      int write(bufferlist& bl);
 
-      int write_data(bufferlist& bl, optional_yield y); /* write data only */
-      int write_attrs(optional_yield y); /* write attrs only */
-      int write_attr(const char *name, bufferlist& bl,
-                     optional_yield y); /* write attrs only */
+      int write_data(bufferlist& bl); /* write data only */
+      int write_attrs(); /* write attrs only */
+      int write_attr(const char *name, bufferlist& bl); /* write attrs only */
     };
 
     struct OmapOp {
@@ -167,13 +162,14 @@ public:
 
       OmapOp(Obj& _source) : source(_source) {}
 
-      int get_all(std::map<string, bufferlist> *m, optional_yield y);
-      int get_vals(const string& marker, uint64_t count,
-                   std::map<string, bufferlist> *m,
-                   bool *pmore, optional_yield y);
-      int set(const std::string& key, bufferlist& bl, optional_yield y);
-      int set(const map<std::string, bufferlist>& m, optional_yield y);
-      int del(const std::string& key, optional_yield y);
+      int get_all(std::map<string, bufferlist> *m);
+      int get_vals(const string& marker,
+                        uint64_t count,
+                        std::map<string, bufferlist> *m,
+                        bool *pmore);
+      int set(const std::string& key, bufferlist& bl);
+      int set(const map<std::string, bufferlist>& m);
+      int del(const std::string& key);
     };
 
     struct WNOp {
@@ -181,8 +177,9 @@ public:
 
       WNOp(Obj& _source) : source(_source) {}
 
-      int notify(bufferlist& bl, uint64_t timeout_ms, bufferlist *pbl,
-                 optional_yield y);
+      int notify(bufferlist& bl,
+		 uint64_t timeout_ms,
+		 bufferlist *pbl);
     };
     ROp rop() {
       return ROp(*this);
@@ -203,21 +200,16 @@ public:
 
   class Pool {
     friend class Op;
-    friend class RGWSI_SysObj_Core;
 
+    RGWSI_RADOS *rados_svc;
     RGWSI_SysObj_Core *core_svc;
     rgw_pool pool;
 
-  protected:
-    using ListImplInfo = RGWSI_SysObj_Pool_ListInfo;
-
-    struct ListCtx {
-      ceph::static_ptr<ListImplInfo, sizeof(RGWSI_SysObj_Core_PoolListImplInfo)> impl; /* update this if creating new backend types */
-    };
-
   public:
-    Pool(RGWSI_SysObj_Core *_core_svc,
-         const rgw_pool& _pool) : core_svc(_core_svc),
+    Pool(RGWSI_RADOS *_rados_svc,
+	 RGWSI_SysObj_Core *_core_svc,
+         const rgw_pool& _pool) : rados_svc(_rados_svc),
+                                  core_svc(_core_svc),
                                   pool(_pool) {}
 
     rgw_pool& get_pool() {
@@ -226,24 +218,11 @@ public:
 
     struct Op {
       Pool& source;
-      ListCtx ctx;
 
       Op(Pool& _source) : source(_source) {}
 
-      int init(const std::string& marker, const std::string& prefix);
-      int get_next(int max, std::vector<string> *oids, bool *is_truncated);
-      int get_marker(string *marker);
+      int list_prefixed_objs(const std::string& prefix, std::list<std::string> *result);
     };
-
-    int list_prefixed_objs(const std::string& prefix, std::function<void(const string&)> cb);
-
-    template <typename Container>
-    int list_prefixed_objs(const string& prefix,
-                           Container *result) {
-      return list_prefixed_objs(prefix, [&](const string& val) {
-        result->push_back(val);
-      });
-    }
 
     Op op() {
       return Op(*this);
@@ -273,7 +252,7 @@ public:
   Obj get_obj(RGWSysObjectCtx& obj_ctx, const rgw_raw_obj& obj);
 
   Pool get_pool(const rgw_pool& pool) {
-    return Pool(core_svc, pool);
+    return Pool(rados_svc, core_svc, pool);
   }
 
   RGWSI_Zone *get_zone_svc();
@@ -291,3 +270,6 @@ public:
     return sysobj_svc->get_obj(*this, obj);
   }
 };
+
+#endif
+

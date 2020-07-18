@@ -174,11 +174,6 @@ fdump(FILE *fp, const char *label, const uint8_t *buf, size_t len)
 		buf16[idx % 16] = isprint(buf[idx]) ? buf[idx] : '.';
 	}
 	for (; idx % 16 != 0; idx++) {
-		if (idx == 8) {
-			total += snprintf(tmpbuf + total, sizeof tmpbuf - total,
-					  " ");
-		}
-
 		total += snprintf(tmpbuf + total, sizeof tmpbuf - total, "   ");
 		buf16[idx % 16] = ' ';
 	}
@@ -188,7 +183,7 @@ fdump(FILE *fp, const char *label, const uint8_t *buf, size_t len)
 }
 
 void
-spdk_log_dump(FILE *fp, const char *label, const void *buf, size_t len)
+spdk_trace_dump(FILE *fp, const char *label, const void *buf, size_t len)
 {
 	fdump(fp, label, buf, len);
 }

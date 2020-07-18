@@ -42,7 +42,7 @@
 
 struct pidfh {
   int pf_fd;
-  string pf_path;
+  char pf_path[PATH_MAX + 1];
   dev_t pf_dev;
   ino_t pf_ino;
 
@@ -53,18 +53,18 @@ struct pidfh {
     remove();
   }
 
-  bool is_open() const {
-    return !pf_path.empty() && pf_fd != -1;
+  bool is_open() {
+    return pf_path[0] != '\0' && pf_fd != -1;
   }
   void reset() {
     pf_fd = -1;
-    pf_path.clear();
+    memset(pf_path, 0, sizeof(pf_path));
     pf_dev = 0;
     pf_ino = 0;
   }
   int verify();
   int remove();
-  int open(std::string_view pid_file);
+  int open(const ConfigProxy& conf);
   int write();
 };
 
@@ -75,7 +75,7 @@ int pidfh::verify() {
   if (pf_fd == -1)
     return -EINVAL;
   struct stat st;
-  if (stat(pf_path.c_str(), &st) == -1)
+  if (stat(pf_path, &st) == -1)
     return -errno;
   if (st.st_dev != pf_dev || st.st_ino != pf_ino)
     return -ESTALE;
@@ -84,7 +84,7 @@ int pidfh::verify() {
 
 int pidfh::remove()
 {
-  if (pf_path.empty())
+  if (!pf_path[0])
     return 0;
 
   int ret;
@@ -122,9 +122,9 @@ int pidfh::remove()
 	      << getpid() << std::endl;
     return -EDOM;
   }
-  ret = ::unlink(pf_path.c_str());
+  ret = ::unlink(pf_path);
   if (ret < 0) {
-    std::cerr << __func__ << " unlink " << pf_path.c_str() << " failed "
+    std::cerr << __func__ << " unlink " << pf_path << " failed "
 	      << cpp_strerror(errno) << std::endl;
     return -errno;
   }
@@ -132,12 +132,16 @@ int pidfh::remove()
   return 0;
 }
 
-int pidfh::open(std::string_view pid_file)
+int pidfh::open(const ConfigProxy& conf)
 {
-  pf_path = pid_file;
+  int len = snprintf(pf_path, sizeof(pf_path),
+		    "%s", conf->pid_file.c_str());
+
+  if (len >= (int)sizeof(pf_path))
+    return -ENAMETOOLONG;
 
   int fd;
-  fd = ::open(pf_path.c_str(), O_CREAT|O_RDWR|O_CLOEXEC, 0644);
+  fd = ::open(pf_path, O_CREAT|O_RDWR|O_CLOEXEC, 0644);
   if (fd < 0) {
     int err = errno;
     derr << __func__ << ": failed to open pid file '"
@@ -211,9 +215,9 @@ void pidfile_remove()
   pfh = nullptr;
 }
 
-int pidfile_write(std::string_view pid_file)
+int pidfile_write(const ConfigProxy& conf)
 {
-  if (pid_file.empty()) {
+  if (conf->pid_file.empty()) {
     dout(0) << __func__ << ": ignore empty --pid-file" << dendl;
     return 0;
   }
@@ -227,7 +231,7 @@ int pidfile_write(std::string_view pid_file)
     return -EINVAL;
   }
 
-  int r = pfh->open(pid_file);
+  int r = pfh->open(conf);
   if (r != 0) {
     pidfile_remove();
     return r;

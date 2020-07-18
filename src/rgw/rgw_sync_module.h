@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #ifndef CEPH_RGW_SYNC_MODULE_H
 #define CEPH_RGW_SYNC_MODULE_H
@@ -9,11 +9,9 @@
 
 class RGWBucketInfo;
 class RGWRemoteDataLog;
-struct RGWDataSyncCtx;
 struct RGWDataSyncEnv;
 struct rgw_bucket_entry_owner;
 struct rgw_obj_key;
-struct rgw_bucket_sync_pipe;
 
 
 class RGWDataSyncModule {
@@ -21,25 +19,24 @@ public:
   RGWDataSyncModule() {}
   virtual ~RGWDataSyncModule() {}
 
-  virtual void init(RGWDataSyncCtx *sync_env, uint64_t instance_id) {}
+  virtual void init(RGWDataSyncEnv *sync_env, uint64_t instance_id) {}
 
-  virtual RGWCoroutine *init_sync(RGWDataSyncCtx *sc) {
+  virtual RGWCoroutine *init_sync(RGWDataSyncEnv *sync_env) {
     return nullptr;
   }
 
-  virtual RGWCoroutine *start_sync(RGWDataSyncCtx *sc) {
+  virtual RGWCoroutine *start_sync(RGWDataSyncEnv *sync_env) {
     return nullptr;
   }
-  virtual RGWCoroutine *sync_object(RGWDataSyncCtx *sc, rgw_bucket_sync_pipe& sync_pipe, rgw_obj_key& key, std::optional<uint64_t> versioned_epoch, rgw_zone_set *zones_trace) = 0;
-  virtual RGWCoroutine *remove_object(RGWDataSyncCtx *sc, rgw_bucket_sync_pipe& bucket_info, rgw_obj_key& key, real_time& mtime,
+  virtual RGWCoroutine *sync_object(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, rgw_obj_key& key, std::optional<uint64_t> versioned_epoch, rgw_zone_set *zones_trace) = 0;
+  virtual RGWCoroutine *remove_object(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, rgw_obj_key& key, real_time& mtime,
                                       bool versioned, uint64_t versioned_epoch, rgw_zone_set *zones_trace) = 0;
-  virtual RGWCoroutine *create_delete_marker(RGWDataSyncCtx *sc, rgw_bucket_sync_pipe& bucket_info, rgw_obj_key& key, real_time& mtime,
+  virtual RGWCoroutine *create_delete_marker(RGWDataSyncEnv *sync_env, RGWBucketInfo& bucket_info, rgw_obj_key& key, real_time& mtime,
                                              rgw_bucket_entry_owner& owner, bool versioned, uint64_t versioned_epoch, rgw_zone_set *zones_trace) = 0;
 };
 
 class RGWRESTMgr;
 class RGWMetadataHandler;
-class RGWBucketInstanceMetadataHandlerBase;
 
 class RGWSyncModuleInstance {
 public:
@@ -53,7 +50,7 @@ public:
     return false;
   }
   virtual RGWMetadataHandler *alloc_bucket_meta_handler();
-  virtual RGWBucketInstanceMetadataHandlerBase *alloc_bucket_instance_meta_handler();
+  virtual RGWMetadataHandler *alloc_bucket_instance_meta_handler();
 
   // indication whether the sync module start with full sync (default behavior)
   // incremental sync would follow anyway
@@ -83,14 +80,14 @@ typedef std::shared_ptr<RGWSyncModule> RGWSyncModuleRef;
 
 
 class RGWSyncModulesManager {
-  ceph::mutex lock = ceph::make_mutex("RGWSyncModulesManager");
+  Mutex lock;
 
   map<string, RGWSyncModuleRef> modules;
 public:
-  RGWSyncModulesManager() = default;
+  RGWSyncModulesManager() : lock("RGWSyncModulesManager") {}
 
   void register_module(const string& name, RGWSyncModuleRef& module, bool is_default = false) {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     modules[name] = module;
     if (is_default) {
       modules[string()] = module;
@@ -98,7 +95,7 @@ public:
   }
 
   bool get_module(const string& name, RGWSyncModuleRef *module) {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     auto iter = modules.find(name);
     if (iter == modules.end()) {
       return false;
@@ -110,13 +107,13 @@ public:
   }
 
 
-  bool supports_data_export(const string& name) {
+  int supports_data_export(const string& name) {
     RGWSyncModuleRef module;
     if (!get_module(name, &module)) {
-      return false;
+      return -ENOENT;
     }
 
-    return module->supports_data_export();
+    return module.get()->supports_data_export();
   }
 
   int create_instance(CephContext *cct, const string& name, const JSONFormattable& config, RGWSyncModuleInstanceRef *instance) {
@@ -141,10 +138,9 @@ public:
 
 class RGWStatRemoteObjCBCR : public RGWCoroutine {
 protected:
-  RGWDataSyncCtx *sc;
   RGWDataSyncEnv *sync_env;
 
-  rgw_bucket src_bucket;
+  RGWBucketInfo bucket_info;
   rgw_obj_key key;
 
   ceph::real_time mtime;
@@ -153,8 +149,8 @@ protected:
   map<string, bufferlist> attrs;
   map<string, string> headers;
 public:
-  RGWStatRemoteObjCBCR(RGWDataSyncCtx *_sc,
-                       rgw_bucket& _src_bucket, rgw_obj_key& _key);
+  RGWStatRemoteObjCBCR(RGWDataSyncEnv *_sync_env,
+                       RGWBucketInfo& _bucket_info, rgw_obj_key& _key);
   ~RGWStatRemoteObjCBCR() override {}
 
   void set_result(ceph::real_time& _mtime,
@@ -178,15 +174,14 @@ class RGWCallStatRemoteObjCR : public RGWCoroutine {
   map<string, string> headers;
 
 protected:
-  RGWDataSyncCtx *sc;
   RGWDataSyncEnv *sync_env;
 
-  rgw_bucket src_bucket;
+  RGWBucketInfo bucket_info;
   rgw_obj_key key;
 
 public:
-  RGWCallStatRemoteObjCR(RGWDataSyncCtx *_sc,
-                     rgw_bucket& _src_bucket, rgw_obj_key& _key);
+  RGWCallStatRemoteObjCR(RGWDataSyncEnv *_sync_env,
+                     RGWBucketInfo& _bucket_info, rgw_obj_key& _key);
 
   ~RGWCallStatRemoteObjCR() override {}
 

@@ -115,7 +115,7 @@ int main(int ac, char** av) {
     auto qp = dnet->init_local_queue(opts, 0);
     vnet = qp.get();
     dnet->set_local_queue(std::move(qp));
-    future<> rx_done =
+    subscription<packet> rx =
         dnet->receive([vnet] (packet p) {
             return echo_packet(*vnet, std::move(p));
         });

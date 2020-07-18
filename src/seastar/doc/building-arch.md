@@ -7,6 +7,6 @@ sudo ./install-dependencies.sh
 
 To compile Seastar use:
 ```
-./configure.py --mode=release
+./cooking.sh -r dev -i c-ares -i fmt
 ninja -C build
 ```

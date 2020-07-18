@@ -4,6 +4,7 @@
 #include "SyncPointPruneRequest.h"
 #include "common/debug.h"
 #include "common/errno.h"
+#include "journal/Journaler.h"
 #include "librbd/ImageCtx.h"
 #include "librbd/ImageState.h"
 #include "librbd/Operations.h"
@@ -22,32 +23,30 @@ namespace image_sync {
 using librbd::util::create_context_callback;
 
 template <typename I>
-SyncPointPruneRequest<I>::SyncPointPruneRequest(
-    I *remote_image_ctx,
-    bool sync_complete,
-    SyncPointHandler* sync_point_handler,
-    Context *on_finish)
-  : m_remote_image_ctx(remote_image_ctx),
-    m_sync_complete(sync_complete),
-    m_sync_point_handler(sync_point_handler),
-    m_on_finish(on_finish) {
-  m_sync_points_copy = m_sync_point_handler->get_sync_points();
+SyncPointPruneRequest<I>::SyncPointPruneRequest(I *remote_image_ctx,
+                                                bool sync_complete,
+                                                Journaler *journaler,
+                                                MirrorPeerClientMeta *client_meta,
+                                                Context *on_finish)
+  : m_remote_image_ctx(remote_image_ctx), m_sync_complete(sync_complete),
+    m_journaler(journaler), m_client_meta(client_meta), m_on_finish(on_finish),
+    m_client_meta_copy(*client_meta) {
 }
 
 template <typename I>
 void SyncPointPruneRequest<I>::send() {
-  if (m_sync_points_copy.empty()) {
+  if (m_client_meta->sync_points.empty()) {
     send_remove_snap();
     return;
   }
 
   if (m_sync_complete) {
     // if sync is complete, we can remove the master sync point
-    auto it = m_sync_points_copy.begin();
-    auto& sync_point = *it;
+    auto it = m_client_meta_copy.sync_points.begin();
+    MirrorPeerSyncPoint &sync_point = *it;
 
     ++it;
-    if (it == m_sync_points_copy.end() ||
+    if (it == m_client_meta_copy.sync_points.end() ||
         it->from_snap_name != sync_point.snap_name) {
       m_snap_names.push_back(sync_point.snap_name);
     }
@@ -58,12 +57,12 @@ void SyncPointPruneRequest<I>::send() {
   } else {
     // if we have more than one sync point or invalid sync points,
     // trim them off
-    std::shared_lock image_locker{m_remote_image_ctx->image_lock};
+    RWLock::RLocker snap_locker(m_remote_image_ctx->snap_lock);
     std::set<std::string> snap_names;
-    for (auto it = m_sync_points_copy.rbegin();
-         it != m_sync_points_copy.rend(); ++it) {
-      auto& sync_point = *it;
-      if (&sync_point == &m_sync_points_copy.front()) {
+    for (auto it = m_client_meta_copy.sync_points.rbegin();
+         it != m_client_meta_copy.sync_points.rend(); ++it) {
+      MirrorPeerSyncPoint &sync_point = *it;
+      if (&sync_point == &m_client_meta_copy.sync_points.front()) {
         if (m_remote_image_ctx->get_snap_id(
 	      cls::rbd::UserSnapshotNamespace(), sync_point.snap_name) ==
               CEPH_NOSNAP) {
@@ -84,7 +83,8 @@ void SyncPointPruneRequest<I>::send() {
         m_snap_names.push_back(sync_point.snap_name);
       }
 
-      auto& front_sync_point = m_sync_points_copy.front();
+      MirrorPeerSyncPoint &front_sync_point =
+        m_client_meta_copy.sync_points.front();
       if (!sync_point.from_snap_name.empty() &&
           snap_names.count(sync_point.from_snap_name) == 0 &&
           sync_point.from_snap_name != front_sync_point.snap_name) {
@@ -157,35 +157,40 @@ void SyncPointPruneRequest<I>::handle_refresh_image(int r) {
     return;
   }
 
-  send_update_sync_points();
+  send_update_client();
 }
 
 template <typename I>
-void SyncPointPruneRequest<I>::send_update_sync_points() {
+void SyncPointPruneRequest<I>::send_update_client() {
   dout(20) << dendl;
 
   if (m_sync_complete) {
-    m_sync_points_copy.pop_front();
+    m_client_meta_copy.sync_points.pop_front();
+    if (m_client_meta_copy.sync_points.empty()) {
+      m_client_meta_copy.state = librbd::journal::MIRROR_PEER_STATE_REPLAYING;
+    }
   } else {
-    while (m_sync_points_copy.size() > 1) {
-      m_sync_points_copy.pop_back();
+    while (m_client_meta_copy.sync_points.size() > 1) {
+      m_client_meta_copy.sync_points.pop_back();
     }
     if (m_invalid_master_sync_point) {
       // all subsequent sync points would have been pruned
-      m_sync_points_copy.clear();
+      m_client_meta_copy.sync_points.clear();
     }
   }
 
-  auto ctx = create_context_callback<
-    SyncPointPruneRequest<I>,
-    &SyncPointPruneRequest<I>::handle_update_sync_points>(this);
-  m_sync_point_handler->update_sync_points(
-    m_sync_point_handler->get_snap_seqs(), m_sync_points_copy,
-    m_sync_complete, ctx);
+  bufferlist client_data_bl;
+  librbd::journal::ClientData client_data(m_client_meta_copy);
+  encode(client_data, client_data_bl);
+
+  Context *ctx = create_context_callback<
+    SyncPointPruneRequest<I>, &SyncPointPruneRequest<I>::handle_update_client>(
+      this);
+  m_journaler->update_client(client_data_bl, ctx);
 }
 
 template <typename I>
-void SyncPointPruneRequest<I>::handle_update_sync_points(int r) {
+void SyncPointPruneRequest<I>::handle_update_client(int r) {
   dout(20) << ": r=" << r << dendl;
 
   if (r < 0) {
@@ -195,6 +200,8 @@ void SyncPointPruneRequest<I>::handle_update_sync_points(int r) {
     return;
   }
 
+  // update provided meta structure to reflect reality
+  *m_client_meta = m_client_meta_copy;
   finish(0);
 }
 

@@ -25,7 +25,6 @@
 #include <seastar/util/eclipse.hh>
 #include <malloc.h>
 #include <algorithm>
-#include <cstddef>
 
 namespace seastar {
 
@@ -81,13 +80,11 @@ public:
         : _buffer(nullptr)
         , _size(0) {}
     temporary_buffer(const temporary_buffer&) = delete;
-
     /// Moves a \c temporary_buffer.
     temporary_buffer(temporary_buffer&& x) noexcept : _buffer(x._buffer), _size(x._size), _deleter(std::move(x._deleter)) {
         x._buffer = nullptr;
         x._size = 0;
     }
-
     /// Creates a \c temporary_buffer with a specific deleter.
     ///
     /// \param buf beginning of the buffer held by this \c temporary_buffer
@@ -200,8 +197,8 @@ public:
     /// Creates a \c temporary_buffer object with a specified size, with
     /// memory aligned to a specific boundary.
     ///
-    /// \param alignment Required alignment; must be a power of two and a multiple of sizeof(void *).
-    /// \param size Required size; must be a multiple of alignment.
+    /// \param alignment Required alignment; must be a power of two.
+    /// \param size Required size.
     /// \return a new \c temporary_buffer object.
     static temporary_buffer aligned(size_t alignment, size_t size) {
         void *ptr = nullptr;

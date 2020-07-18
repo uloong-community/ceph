@@ -122,13 +122,11 @@ int JournalingObjectStore::journal_replay(uint64_t fs_op_seq)
 
 uint64_t JournalingObjectStore::ApplyManager::op_apply_start(uint64_t op)
 {
-  std::unique_lock l{apply_lock};
-  blocked_cond.wait(l, [this] {
-    if (blocked) {
-      dout(10) << "op_apply_start blocked, waiting" << dendl;
-    }
-    return !blocked;
-  });
+  Mutex::Locker l(apply_lock);
+  while (blocked) {
+    dout(10) << "op_apply_start blocked, waiting" << dendl;
+    blocked_cond.Wait(apply_lock);
+  }
   dout(10) << "op_apply_start " << op << " open_ops " << open_ops << " -> "
 	   << (open_ops+1) << dendl;
   ceph_assert(!blocked);
@@ -139,7 +137,7 @@ uint64_t JournalingObjectStore::ApplyManager::op_apply_start(uint64_t op)
 
 void JournalingObjectStore::ApplyManager::op_apply_finish(uint64_t op)
 {
-  std::lock_guard l{apply_lock};
+  Mutex::Locker l(apply_lock);
   dout(10) << "op_apply_finish " << op << " open_ops " << open_ops << " -> "
 	   << (open_ops-1) << ", max_applied_seq " << max_applied_seq << " -> "
 	   << std::max(op, max_applied_seq) << dendl;
@@ -148,7 +146,7 @@ void JournalingObjectStore::ApplyManager::op_apply_finish(uint64_t op)
 
   // signal a blocked commit_start
   if (blocked) {
-    blocked_cond.notify_all();
+    blocked_cond.Signal();
   }
 
   // there can be multiple applies in flight; track the max value we
@@ -160,7 +158,7 @@ void JournalingObjectStore::ApplyManager::op_apply_finish(uint64_t op)
 
 uint64_t JournalingObjectStore::SubmitManager::op_submit_start()
 {
-  lock.lock();
+  lock.Lock();
   uint64_t op = ++op_seq;
   dout(10) << "op_submit_start " << op << dendl;
   return op;
@@ -175,7 +173,7 @@ void JournalingObjectStore::SubmitManager::op_submit_finish(uint64_t op)
     ceph_abort_msg("out of order op_submit_finish");
   }
   op_submitted = op;
-  lock.unlock();
+  lock.Unlock();
 }
 
 
@@ -183,7 +181,7 @@ void JournalingObjectStore::SubmitManager::op_submit_finish(uint64_t op)
 
 void JournalingObjectStore::ApplyManager::add_waiter(uint64_t op, Context *c)
 {
-  std::lock_guard l{com_lock};
+  Mutex::Locker l(com_lock);
   ceph_assert(c);
   commit_waiters[op].push_back(c);
 }
@@ -193,21 +191,19 @@ bool JournalingObjectStore::ApplyManager::commit_start()
   bool ret = false;
 
   {
-    std::unique_lock l{apply_lock};
+    Mutex::Locker l(apply_lock);
     dout(10) << "commit_start max_applied_seq " << max_applied_seq
 	     << ", open_ops " << open_ops << dendl;
     blocked = true;
-    blocked_cond.wait(l, [this] {
-      if (open_ops > 0) {
-        dout(10) << "commit_start waiting for " << open_ops
-		 << " open ops to drain" << dendl;
-      }
-      return open_ops == 0;
-    });
+    while (open_ops > 0) {
+      dout(10) << "commit_start waiting for " << open_ops
+	       << " open ops to drain" << dendl;
+      blocked_cond.Wait(apply_lock);
+    }
     ceph_assert(open_ops == 0);
     dout(10) << "commit_start blocked, all open_ops have completed" << dendl;
     {
-      std::lock_guard l{com_lock};
+      Mutex::Locker l(com_lock);
       if (max_applied_seq == committed_seq) {
 	dout(10) << "commit_start nothing to do" << dendl;
 	blocked = false;
@@ -231,17 +227,17 @@ bool JournalingObjectStore::ApplyManager::commit_start()
 
 void JournalingObjectStore::ApplyManager::commit_started()
 {
-  std::lock_guard l{apply_lock};
+  Mutex::Locker l(apply_lock);
   // allow new ops. (underlying fs should now be committing all prior ops)
   dout(10) << "commit_started committing " << committing_seq << ", unblocking"
 	   << dendl;
   blocked = false;
-  blocked_cond.notify_all();
+  blocked_cond.Signal();
 }
 
 void JournalingObjectStore::ApplyManager::commit_finish()
 {
-  std::lock_guard l{com_lock};
+  Mutex::Locker l(com_lock);
   dout(10) << "commit_finish thru " << committing_seq << dendl;
 
   if (journal)

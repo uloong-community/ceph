@@ -14,14 +14,14 @@ struct parse_status {
 	char parse_msg[256];
 };
 
-#define	APP_CHECK(exp, st, fmt, ...)					\
+#define	APP_CHECK(exp, status, fmt, ...)				\
 do {									\
 	if (!(exp)) {							\
-		sprintf((st)->parse_msg, fmt "\n",			\
+		sprintf(status->parse_msg, fmt "\n",			\
 			## __VA_ARGS__);				\
-		(st)->status = -1;					\
+		status->status = -1;					\
 	} else								\
-		(st)->status = 0;					\
+		status->status = 0;					\
 } while (0)
 
 #define APP_CHECK_PRESENCE(val, str, status)				\

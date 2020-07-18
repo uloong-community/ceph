@@ -4,7 +4,7 @@
 #ifndef __CEPH_OSDC_SNAP_SET_DIFF_H
 #define __CEPH_OSDC_SNAP_SET_DIFF_H
 
-#include "include/common_fwd.h"
+class CephContext;
 #include "include/rados/rados_types.hpp"
 #include "include/interval_set.h"
 

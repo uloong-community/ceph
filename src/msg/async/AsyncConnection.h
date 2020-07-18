@@ -51,6 +51,7 @@ static const int ASYNC_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
  * sequence, try to reconnect peer endpoint.
  */
 class AsyncConnection : public Connection {
+
   ssize_t read(unsigned len, char *buffer,
                std::function<void(char *, ssize_t)> callback);
   ssize_t read_until(unsigned needed, char *p);
@@ -105,13 +106,10 @@ class AsyncConnection : public Connection {
     void flush();
   } *delay_state;
 
-private:
-  FRIEND_MAKE_REF(AsyncConnection);
+ public:
   AsyncConnection(CephContext *cct, AsyncMessenger *m, DispatchQueue *q,
 		  Worker *w, bool is_msgr2, bool local);
   ~AsyncConnection() override;
-  bool unregistered = false;
-public:
   void maybe_start_delay_thread();
 
   ostream& _conn_prefix(std::ostream *_dout);
@@ -140,14 +138,6 @@ public:
 
   int get_con_mode() const override;
 
-  bool is_unregistered() const {
-    return unregistered;
-  }
-
-  void unregister() {
-    unregistered = true;
-  }
-
  private:
   enum {
     STATE_NONE,
@@ -175,14 +165,12 @@ public:
   int state;
   ConnectedSocket cs;
   int port;
-public:
   Messenger::Policy policy;
-private:
 
   DispatchQueue *dispatch_queue;
 
   // lockfree, only used in own thread
-  bufferlist outgoing_bl;
+  bufferlist outcoming_bl;
   bool open_write = false;
 
   std::mutex write_lock;
@@ -240,13 +228,11 @@ private:
     return logger;
   }
 
-  bool is_msgr2() const override;
-
   friend class Protocol;
   friend class ProtocolV1;
   friend class ProtocolV2;
 }; /* AsyncConnection */
 
-using AsyncConnectionRef = ceph::ref_t<AsyncConnection>;
+typedef boost::intrusive_ptr<AsyncConnection> AsyncConnectionRef;
 
 #endif

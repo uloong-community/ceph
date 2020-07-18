@@ -1,11 +1,10 @@
 import os
 import errno
 import logging
-import sys
 
-if sys.version_info >= (3, 2):
+try:
     import configparser
-else:
+except ImportError:
     import ConfigParser as configparser
 
 try:
@@ -32,10 +31,7 @@ class MetadataManager(object):
         self.fs = fs
         self.mode = mode
         self.config_path = config_path
-        if sys.version_info >= (3, 2):
-            self.config = configparser.ConfigParser()
-        else:
-            self.config = configparser.SafeConfigParser()
+        self.config = configparser.ConfigParser()
 
     def refresh(self):
         fd = None

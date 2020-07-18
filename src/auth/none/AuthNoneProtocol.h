@@ -16,7 +16,8 @@
 #define CEPH_AUTHNONEPROTOCOL_H
 
 #include "auth/Auth.h"
-#include "include/common_fwd.h"
+
+class CephContext;
 
 struct AuthNoneAuthorizer : public AuthAuthorizer {
   AuthNoneAuthorizer() : AuthAuthorizer(CEPH_AUTH_NONE) { }

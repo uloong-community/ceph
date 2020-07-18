@@ -1,9 +1,12 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 
 #pragma once
-#include "include/common_fwd.h"
 
-namespace TOPNSPC::common {
+#ifdef WITH_SEASTAR
+namespace ceph::common {
   class ConfigProxy;
 }
-using TOPNSPC::common::ConfigProxy;
+using ConfigProxy = ceph::common::ConfigProxy;
+#else
+class ConfigProxy;
+#endif

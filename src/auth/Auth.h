@@ -30,12 +30,13 @@ enum {
   AUTH_MODE_MON_MAX = 19,
 };
 
+class Cond;
 
 struct EntityAuth {
   CryptoKey key;
-  std::map<std::string, ceph::buffer::list> caps;
+  map<string, bufferlist> caps;
 
-  void encode(ceph::buffer::list& bl) const {
+  void encode(bufferlist& bl) const {
     __u8 struct_v = 2;
     using ceph::encode;
     encode(struct_v, bl);
@@ -43,7 +44,7 @@ struct EntityAuth {
     encode(key, bl);
     encode(caps, bl);
   }
-  void decode(ceph::buffer::list::const_iterator& bl) {
+  void decode(bufferlist::const_iterator& bl) {
     using ceph::decode;
     __u8 struct_v;
     decode(struct_v, bl);
@@ -57,17 +58,17 @@ struct EntityAuth {
 };
 WRITE_CLASS_ENCODER(EntityAuth)
 
-inline std::ostream& operator<<(std::ostream& out, const EntityAuth& a) {
+static inline ostream& operator<<(ostream& out, const EntityAuth& a) {
   return out << "auth(key=" << a.key << ")";
 }
 
 struct AuthCapsInfo {
   bool allow_all;
-  ceph::buffer::list caps;
+  bufferlist caps;
 
   AuthCapsInfo() : allow_all(false) {}
 
-  void encode(ceph::buffer::list& bl) const {
+  void encode(bufferlist& bl) const {
     using ceph::encode;
     __u8 struct_v = 1;
     encode(struct_v, bl);
@@ -75,7 +76,7 @@ struct AuthCapsInfo {
     encode(a, bl);
     encode(caps, bl);
   }
-  void decode(ceph::buffer::list::const_iterator& bl) {
+  void decode(bufferlist::const_iterator& bl) {
     using ceph::decode;
     __u8 struct_v;
     decode(struct_v, bl);
@@ -109,7 +110,7 @@ struct AuthTicket {
     renew_after += ttl / 2.0;
   }
 
-  void encode(ceph::buffer::list& bl) const {
+  void encode(bufferlist& bl) const {
     using ceph::encode;
     __u8 struct_v = 2;
     encode(struct_v, bl);
@@ -121,7 +122,7 @@ struct AuthTicket {
     encode(caps, bl);
     encode(flags, bl);
   }
-  void decode(ceph::buffer::list::const_iterator& bl) {
+  void decode(bufferlist::const_iterator& bl) {
     using ceph::decode;
     __u8 struct_v;
     decode(struct_v, bl);
@@ -145,15 +146,14 @@ WRITE_CLASS_ENCODER(AuthTicket)
  */
 struct AuthAuthorizer {
   __u32 protocol;
-  ceph::buffer::list bl;
+  bufferlist bl;
   CryptoKey session_key;
 
   explicit AuthAuthorizer(__u32 p) : protocol(p) {}
   virtual ~AuthAuthorizer() {}
-  virtual bool verify_reply(ceph::buffer::list::const_iterator& reply,
+  virtual bool verify_reply(bufferlist::const_iterator& reply,
 			    std::string *connection_secret) = 0;
-  virtual bool add_challenge(CephContext *cct,
-			     const ceph::buffer::list& challenge) = 0;
+  virtual bool add_challenge(CephContext *cct, const bufferlist& challenge) = 0;
 };
 
 struct AuthAuthorizerChallenge {
@@ -203,14 +203,14 @@ struct ExpiringCryptoKey {
   CryptoKey key;
   utime_t expiration;
 
-  void encode(ceph::buffer::list& bl) const {
+  void encode(bufferlist& bl) const {
     using ceph::encode;
     __u8 struct_v = 1;
     encode(struct_v, bl);
     encode(key, bl);
     encode(expiration, bl);
   }
-  void decode(ceph::buffer::list::const_iterator& bl) {
+  void decode(bufferlist::const_iterator& bl) {
     using ceph::decode;
     __u8 struct_v;
     decode(struct_v, bl);
@@ -220,25 +220,25 @@ struct ExpiringCryptoKey {
 };
 WRITE_CLASS_ENCODER(ExpiringCryptoKey)
 
-inline std::ostream& operator<<(std::ostream& out, const ExpiringCryptoKey& c)
+static inline ostream& operator<<(ostream& out, const ExpiringCryptoKey& c)
 {
   return out << c.key << " expires " << c.expiration;
 }
 
 struct RotatingSecrets {
-  std::map<uint64_t, ExpiringCryptoKey> secrets;
+  map<uint64_t, ExpiringCryptoKey> secrets;
   version_t max_ver;
-
+  
   RotatingSecrets() : max_ver(0) {}
-
-  void encode(ceph::buffer::list& bl) const {
+  
+  void encode(bufferlist& bl) const {
     using ceph::encode;
     __u8 struct_v = 1;
     encode(struct_v, bl);
     encode(secrets, bl);
     encode(max_ver, bl);
   }
-  void decode(ceph::buffer::list::const_iterator& bl) {
+  void decode(bufferlist::const_iterator& bl) {
     using ceph::decode;
     __u8 struct_v;
     decode(struct_v, bl);
@@ -256,7 +256,7 @@ struct RotatingSecrets {
   bool need_new_secrets() const {
     return secrets.size() < KEY_ROTATE_NUM;
   }
-  bool need_new_secrets(const utime_t& now) const {
+  bool need_new_secrets(utime_t now) const {
     return secrets.size() < KEY_ROTATE_NUM || current().expiration <= now;
   }
 
@@ -264,12 +264,12 @@ struct RotatingSecrets {
     return secrets.begin()->second;
   }
   ExpiringCryptoKey& current() {
-    auto p = secrets.begin();
+    map<uint64_t, ExpiringCryptoKey>::iterator p = secrets.begin();
     ++p;
     return p->second;
   }
   const ExpiringCryptoKey& current() const {
-    auto p = secrets.begin();
+    map<uint64_t, ExpiringCryptoKey>::const_iterator p = secrets.begin();
     ++p;
     return p->second;
   }

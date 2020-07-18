@@ -47,7 +47,7 @@ Example request::
        "input": {
            "method": "GET",
            "user_info": {
-               "user_id": "john",
+               "used_id": "john",
                "display_name": "John"  
            },
            "bucket_info": {

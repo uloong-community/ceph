@@ -15,8 +15,10 @@
 #ifndef CEPH_MTIMECHECK_H
 #define CEPH_MTIMECHECK_H
 
-class MTimeCheck : public Message {
+class MTimeCheck : public MessageInstance<MTimeCheck> {
 public:
+  friend factory;
+
   static constexpr int HEAD_VERSION = 1;
 
   enum {
@@ -33,14 +35,14 @@ public:
   map<entity_inst_t, double> skews;
   map<entity_inst_t, double> latencies;
 
-  MTimeCheck() : Message{MSG_TIMECHECK, HEAD_VERSION} {}
+  MTimeCheck() : MessageInstance(MSG_TIMECHECK, HEAD_VERSION) { }
   MTimeCheck(int op) :
-    Message{MSG_TIMECHECK, HEAD_VERSION},
+    MessageInstance(MSG_TIMECHECK, HEAD_VERSION),
     op(op)
-  {}
+  { }
 
 private:
-  ~MTimeCheck() override {}
+  ~MTimeCheck() override { }
 
 public:
   std::string_view get_type_name() const override { return "time_check"; }
@@ -83,9 +85,6 @@ public:
     encode(skews, payload, features);
     encode(latencies, payload, features);
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif /* CEPH_MTIMECHECK_H */

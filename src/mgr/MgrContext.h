@@ -24,7 +24,7 @@ class Command
 protected:
   C_SaferCond cond;
 public:
-  ceph::buffer::list outbl;
+  bufferlist outbl;
   std::string outs;
   int r;
 

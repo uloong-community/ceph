@@ -226,8 +226,9 @@ parse_args(int argc, char **argv, struct test_params *tp)
 			TEST_ASSERT(strlen(optarg) > 0,
 					"Config file name is null");
 
-			strlcpy(tp->test_vector_filename, optarg,
-				sizeof(tp->test_vector_filename));
+			snprintf(tp->test_vector_filename,
+					sizeof(tp->test_vector_filename),
+					"%s", optarg);
 			break;
 		case 'l':
 			TEST_ASSERT(strlen(optarg) > 0,
@@ -314,6 +315,8 @@ main(int argc, char **argv)
 		print_usage(argv[0]);
 		return 1;
 	}
+
+	rte_log_set_global_level(RTE_LOG_INFO);
 
 	/* If no argument provided - run all tests */
 	if (test_params.num_tests == 0)

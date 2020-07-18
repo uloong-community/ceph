@@ -13,14 +13,6 @@
  */
 
 #include "common/pick_address.h"
-
-#include <netdb.h>
-#include <string>
-#include <string.h>
-#include <vector>
-
-#include <fmt/format.h>
-
 #include "include/ipaddr.h"
 #include "include/str_list.h"
 #include "common/ceph_context.h"
@@ -31,6 +23,11 @@
 #include "common/debug.h"
 #include "common/errno.h"
 #include "common/numa.h"
+
+#include <netdb.h>
+#include <string>
+#include <string.h>
+#include <vector>
 
 #define dout_subsys ceph_subsys_
 
@@ -514,28 +511,29 @@ int get_iface_numa_node(
   const std::string& iface,
   int *node)
 {
-  enum class iface_t {
-    PHY_PORT,
-    BOND_PORT
-  } ifatype = iface_t::PHY_PORT;
-  string_view ifa{iface};
-  if (auto pos = ifa.find(":"); pos != ifa.npos) {
-    ifa.remove_suffix(ifa.size() - pos);
+  int ifatype = IFACE_DEFAULT;
+  string ifa = iface;
+  int pos = ifa.find(":");
+  if (pos != string::npos) {
+    ifa.erase(pos);
   }
-  string fn = fmt::format("/sys/class/net/{}/device/numa_node", ifa);
+  string fn = std::string("/sys/class/net/") + ifa + "/device/numa_node";
   int fd = ::open(fn.c_str(), O_RDONLY);
   if (fd < 0) {
-    fn = fmt::format("/sys/class/net/{}/bonding/slaves", ifa);
+    fn = std::string("/sys/class/net/") + ifa + "/bonding/slaves";
     fd = ::open(fn.c_str(), O_RDONLY);
     if (fd < 0) {
       return -errno;
     }
-    ifatype = iface_t::BOND_PORT;
+    ifatype = IFACE_BOND_PORT;
+  } else {
+    ifatype = IFACE_PHY_PORT;
   }
 
   int r = 0;
   char buf[1024];
   char *endptr = 0;
+  int bond_node = -1;
   r = safe_read(fd, &buf, sizeof(buf));
   if (r < 0) {
     goto out;
@@ -546,7 +544,7 @@ int get_iface_numa_node(
   }
 
   switch (ifatype) {
-  case iface_t::PHY_PORT:
+  case IFACE_PHY_PORT:
     *node = strtoll(buf, &endptr, 10);
     if (endptr != buf + strlen(buf)) {
       r = -EINVAL;
@@ -554,11 +552,13 @@ int get_iface_numa_node(
     }
     r = 0;
     break;
-  case iface_t::BOND_PORT:
-    int bond_node = -1;
+  case IFACE_BOND_PORT:
     std::vector<std::string> sv;
-    std::string ifacestr = buf;
-    get_str_vec(ifacestr, " ", sv);
+    char *q, *p = strtok_r(buf, " ", &q);
+    while (p != NULL) {
+      sv.push_back(p);
+      p = strtok_r(NULL, " ", &q);
+    }
     for (auto& iter : sv) {
       int bn = -1;
       r = get_iface_numa_node(iter, &bn);

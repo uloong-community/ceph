@@ -29,18 +29,18 @@ protected:
 
   class SubmitManager {
     CephContext* cct;
-    ceph::mutex lock = ceph::make_mutex("JOS::SubmitManager::lock");
+    Mutex lock;
     uint64_t op_seq;
     uint64_t op_submitted;
   public:
     SubmitManager(CephContext* cct) :
-      cct(cct),
+      cct(cct), lock("JOS::SubmitManager::lock", false, true, false),
       op_seq(0), op_submitted(0)
     {}
     uint64_t op_submit_start();
     void op_submit_finish(uint64_t op);
     void set_op_seq(uint64_t seq) {
-      std::lock_guard l{lock};
+      Mutex::Locker l(lock);
       op_submitted = op_seq = seq;
     }
     uint64_t get_op_seq() {
@@ -53,22 +53,24 @@ protected:
     Journal *&journal;
     Finisher &finisher;
 
-    ceph::mutex apply_lock = ceph::make_mutex("JOS::ApplyManager::apply_lock");
+    Mutex apply_lock;
     bool blocked;
-    ceph::condition_variable blocked_cond;
+    Cond blocked_cond;
     int open_ops;
     uint64_t max_applied_seq;
 
-    ceph::mutex com_lock = ceph::make_mutex("JOS::ApplyManager::com_lock");
+    Mutex com_lock;
     map<version_t, vector<Context*> > commit_waiters;
     uint64_t committing_seq, committed_seq;
 
   public:
     ApplyManager(CephContext* cct, Journal *&j, Finisher &f) :
       cct(cct), journal(j), finisher(f),
+      apply_lock("JOS::ApplyManager::apply_lock", false, true, false),
       blocked(false),
       open_ops(0),
       max_applied_seq(0),
+      com_lock("JOS::ApplyManager::com_lock", false, true, false),
       committing_seq(0), committed_seq(0) {}
     void reset() {
       ceph_assert(open_ops == 0);
@@ -84,25 +86,25 @@ protected:
     void commit_started();
     void commit_finish();
     bool is_committing() {
-      std::lock_guard l{com_lock};
+      Mutex::Locker l(com_lock);
       return committing_seq != committed_seq;
     }
     uint64_t get_committed_seq() {
-      std::lock_guard l{com_lock};
+      Mutex::Locker l(com_lock);
       return committed_seq;
     }
     uint64_t get_committing_seq() {
-      std::lock_guard l{com_lock};
+      Mutex::Locker l(com_lock);
       return committing_seq;
     }
     void init_seq(uint64_t fs_op_seq) {
       {
-	std::lock_guard l{com_lock};
+	Mutex::Locker l(com_lock);
 	committed_seq = fs_op_seq;
 	committing_seq = fs_op_seq;
       }
       {
-	std::lock_guard l{apply_lock};
+	Mutex::Locker l(apply_lock);
 	max_applied_seq = fs_op_seq;
       }
     }

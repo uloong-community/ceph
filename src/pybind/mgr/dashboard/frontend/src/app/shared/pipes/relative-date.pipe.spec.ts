@@ -10,7 +10,8 @@ describe('RelativeDatePipe', () => {
   });
 
   it('transforms without value', () => {
-    expect(pipe.transform(undefined)).toBe('unknown');
+    const value = undefined;
+    expect(pipe.transform(value)).toBe('unknown');
   });
 
   it('transforms "in 7 days"', () => {

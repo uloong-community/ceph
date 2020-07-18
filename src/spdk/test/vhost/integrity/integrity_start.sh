@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-testdir=$(readlink -f $(dirname $0))
-rootdir=$(readlink -f $testdir/../../..)
-source $rootdir/test/common/autotest_common.sh
-source $rootdir/test/vhost/common.sh
-
+INTEGRITY_BASE_DIR=$(readlink -f $(dirname $0))
 ctrl_type="spdk_vhost_scsi"
 vm_fs="ext4"
 
@@ -16,6 +12,7 @@ function usage()
 	echo "Usage: $(basename $1) [OPTIONS]"
 	echo
 	echo "-h, --help                Print help and exit"
+	echo "    --work-dir=WORK_DIR   Workspace for the test to run"
 	echo "    --ctrl-type=TYPE      Controller type to use for test:"
 	echo "                          spdk_vhost_scsi - use spdk vhost scsi"
 	echo "    --fs=FS_LIST          Filesystems to use for test in VM:"
@@ -50,10 +47,8 @@ while getopts 'xh-:' optchar; do
 	esac
 done
 
-vhosttestinit
-
-. $(readlink -e "$(dirname $0)/../common.sh") || exit 1
-rpc_py="$rootdir/scripts/rpc.py -s $(get_vhost_dir)/rpc.sock"
+. $(readlink -e "$(dirname $0)/../common/common.sh") || exit 1
+rpc_py="$SPDK_BUILD_DIR/scripts/rpc.py -s $(get_vhost_dir)/rpc.sock"
 
 trap 'error_exit "${FUNCNAME}" "${LINENO}"' SIGTERM SIGABRT ERR
 
@@ -61,7 +56,7 @@ trap 'error_exit "${FUNCNAME}" "${LINENO}"' SIGTERM SIGABRT ERR
 vm_kill_all
 
 notice "Starting SPDK vhost"
-vhost_run
+spdk_vhost_run
 notice "..."
 
 # Set up lvols and vhost controllers
@@ -85,10 +80,10 @@ $setup_cmd
 
 # Run VM
 vm_run 0
-vm_wait_for_boot 300 0
+vm_wait_for_boot 600 0
 
 # Run tests on VM
-vm_scp 0 $testdir/integrity_vm.sh root@127.0.0.1:/root/integrity_vm.sh
+vm_scp 0 $INTEGRITY_BASE_DIR/integrity_vm.sh root@127.0.0.1:/root/integrity_vm.sh
 vm_ssh 0 "~/integrity_vm.sh $ctrl_type \"$vm_fs\""
 
 notice "Shutting down virtual machine..."
@@ -99,6 +94,4 @@ clean_lvol_cfg
 $rpc_py delete_nvme_controller Nvme0
 
 notice "Shutting down SPDK vhost app..."
-vhost_kill
-
-vhosttestfini
+spdk_vhost_kill

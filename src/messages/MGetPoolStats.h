@@ -18,14 +18,16 @@
 
 #include "messages/PaxosServiceMessage.h"
 
-class MGetPoolStats : public PaxosServiceMessage {
+class MGetPoolStats : public MessageInstance<MGetPoolStats, PaxosServiceMessage> {
 public:
-  uuid_d fsid;
-  std::list<std::string> pools;
+  friend factory;
 
-  MGetPoolStats() : PaxosServiceMessage{MSG_GETPOOLSTATS, 0} {}
-  MGetPoolStats(const uuid_d& f, ceph_tid_t t, std::list<std::string>& ls, version_t l) :
-    PaxosServiceMessage{MSG_GETPOOLSTATS, l},
+  uuid_d fsid;
+  list<string> pools;
+
+  MGetPoolStats() : MessageInstance(MSG_GETPOOLSTATS, 0) {}
+  MGetPoolStats(const uuid_d& f, ceph_tid_t t, list<string>& ls, version_t l) :
+    MessageInstance(MSG_GETPOOLSTATS, l),
     fsid(f), pools(ls) {
     set_tid(t);
   }
@@ -35,7 +37,7 @@ private:
 
 public:
   std::string_view get_type_name() const override { return "getpoolstats"; }
-  void print(std::ostream& out) const override {
+  void print(ostream& out) const override {
     out << "getpoolstats(" << get_tid() << " " << pools << " v" << version << ")";
   }
 

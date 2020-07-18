@@ -18,9 +18,11 @@
 
 #include "msg/Message.h"
 
-class MPing : public Message {
+class MPing : public MessageInstance<MPing> {
 public:
-  MPing() : Message{CEPH_MSG_PING} {}
+  friend factory;
+
+  MPing() : MessageInstance(CEPH_MSG_PING) {}
 private:
   ~MPing() override {}
 

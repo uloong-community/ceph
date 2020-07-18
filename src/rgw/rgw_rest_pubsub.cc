@@ -19,7 +19,6 @@
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
 
-
 // command (AWS compliant): 
 // POST
 // Action=CreateTopic&Name=<topic-name>[&push-endpoint=<endpoint>[&<arg1>=<value1>]]
@@ -28,27 +27,21 @@ public:
   int get_params() override {
     topic_name = s->info.args.get("Name");
     if (topic_name.empty()) {
-      ldout(s->cct, 1) << "CreateTopic Action 'Name' argument is missing" << dendl;
-      return -EINVAL;
+        ldout(s->cct, 1) << "CreateTopic Action 'Name' argument is missing" << dendl;
+        return -EINVAL;
     }
-
-    opaque_data = s->info.args.get("OpaqueData");
 
     dest.push_endpoint = s->info.args.get("push-endpoint");
-
-    if (!validate_and_update_endpoint_secret(dest, s->cct, *(s->info.env))) {
-      return -EINVAL;
-    }
     for (const auto param : s->info.args.get_params()) {
-      if (param.first == "Action" || param.first == "Name" || param.first == "PayloadHash") {
-        continue;
-      }
-      dest.push_endpoint_args.append(param.first+"="+param.second+"&");
+        if (param.first == "Action" || param.first == "Name" || param.first == "PayloadHash") {
+            continue;
+        }
+        dest.push_endpoint_args.append(param.first+"="+param.second+"&");
     }
 
     if (!dest.push_endpoint_args.empty()) {
-      // remove last separator
-      dest.push_endpoint_args.pop_back();
+        // remove last separator
+        dest.push_endpoint_args.pop_back();
     }
     
     // dest object only stores endpoint info
@@ -58,8 +51,8 @@ public:
     dest.arn_topic = topic_name;
     // the topic ARN will be sent in the reply
     const rgw::ARN arn(rgw::Partition::aws, rgw::Service::sns, 
-        store->svc()->zone->get_zonegroup().get_name(),
-        s->user->get_tenant(), topic_name);
+        store->svc.zone->get_zonegroup().get_name(),
+        s->user->user_id.tenant, topic_name);
     topic_arn = arn.to_string();
     return 0;
   }
@@ -167,8 +160,8 @@ public:
     const auto topic_arn = rgw::ARN::parse((s->info.args.get("TopicArn")));
 
     if (!topic_arn || topic_arn->resource.empty()) {
-      ldout(s->cct, 1) << "DeleteTopic Action 'TopicArn' argument is missing or invalid" << dendl;
-      return -EINVAL;
+        ldout(s->cct, 1) << "DeleteTopic Action 'TopicArn' argument is missing or invalid" << dendl;
+        return -EINVAL;
     }
 
     topic_name = topic_arn->resource;
@@ -206,21 +199,21 @@ namespace {
 // ctor and set are done according to the "type" argument
 // if type is not "key" or "value" its a no-op
 class Attribute {
-  std::string key;
-  std::string value;
+    std::string key;
+    std::string value;
 public:
-  Attribute(const std::string& type, const std::string& key_or_value) {
-    set(type, key_or_value);
-  }
-  void set(const std::string& type, const std::string& key_or_value) {
-    if (type == "key") {
-      key = key_or_value;
-    } else if (type == "value") {
-      value = key_or_value;
+    Attribute(const std::string& type, const std::string& key_or_value) {
+        set(type, key_or_value);
     }
-  }
-  const std::string& get_key() const { return key; }
-  const std::string& get_value() const { return value; }
+    void set(const std::string& type, const std::string& key_or_value) {
+        if (type == "key") {
+            key = key_or_value;
+        } else if (type == "value") {
+            value = key_or_value;
+        }
+    }
+    const std::string& get_key() const { return key; }
+    const std::string& get_value() const { return value; }
 };
 
 using AttributeMap = std::map<unsigned, Attribute>;
@@ -435,14 +428,14 @@ void RGWPSCreateNotif_ObjStore_S3::execute() {
   std::string data_bucket_prefix = "";
   std::string data_oid_prefix = "";
   bool push_only = true;
-  if (store->getRados()->get_sync_module()) {
-    const auto psmodule = dynamic_cast<RGWPSSyncModuleInstance*>(store->getRados()->get_sync_module().get());
+  if (store->get_sync_module()) {
+    const auto psmodule = dynamic_cast<RGWPSSyncModuleInstance*>(store->get_sync_module().get());
     if (psmodule) {
-      const auto& conf = psmodule->get_effective_conf();
-      data_bucket_prefix = conf["data_bucket_prefix"];
-      data_oid_prefix = conf["data_oid_prefix"];
-      // TODO: allow "push-only" on PS zone as well
-      push_only = false;
+        const auto& conf = psmodule->get_effective_conf();
+        data_bucket_prefix = conf["data_bucket_prefix"];
+        data_oid_prefix = conf["data_oid_prefix"];
+        // TODO: allow "push-only" on PS zone as well
+        push_only = false;
     }
   }
 
@@ -491,7 +484,7 @@ void RGWPSCreateNotif_ObjStore_S3::execute() {
     // generate the internal topic. destination is stored here for the "push-only" case
     // when no subscription exists
     // ARN is cached to make the "GET" method faster
-    op_ret = ups->create_topic(unique_topic_name, topic_info.dest, topic_info.arn, topic_info.opaque_data);
+    op_ret = ups->create_topic(unique_topic_name, topic_info.dest, topic_info.arn);
     if (op_ret < 0) {
       ldout(s->cct, 1) << "failed to auto-generate unique topic '" << unique_topic_name << 
         "', ret=" << op_ret << dendl;

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import absolute_import
 
+import sys
 import cherrypy
 
 try:
@@ -36,7 +37,9 @@ class Saml2(BaseController):
     @staticmethod
     def _check_python_saml():
         if not python_saml_imported:
-            raise cherrypy.HTTPError(400, 'Required library not found: `python3-saml`')
+            python_saml_name = 'python3-saml' if sys.version_info >= (3, 0) else 'python-saml'
+            raise cherrypy.HTTPError(400,
+                                     'Required library not found: `{}`'.format(python_saml_name))
         try:
             OneLogin_Saml2_Settings(mgr.SSO_DB.saml2.onelogin_settings)
         except OneLogin_Saml2_Error:
@@ -71,12 +74,12 @@ class Saml2(BaseController):
             JwtManager.set_user(JwtManager.decode_token(token))
             token = token.decode('utf-8')
             raise cherrypy.HTTPRedirect("{}/#/login?access_token={}".format(url_prefix, token))
-
-        return {
-            'is_authenticated': auth.is_authenticated(),
-            'errors': errors,
-            'reason': auth.get_last_error_reason()
-        }
+        else:
+            return {
+                'is_authenticated': auth.is_authenticated(),
+                'errors': errors,
+                'reason': auth.get_last_error_reason()
+            }
 
     @Endpoint(xml=True)
     def metadata(self):

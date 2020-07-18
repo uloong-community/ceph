@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 
 import configparser
 import re
@@ -30,8 +30,8 @@ iscsi_dict["construct_target_node"] = []
 
 nvmf_dict = OrderedDict()
 nvmf_dict["set_nvmf_target_config"] = []
-nvmf_dict["set_nvmf_target_max_subsystems"] = []
-nvmf_dict["subsystems"] = []
+nvmf_dict["set_nvmf_target_options"] = []
+nvmf_dict["construct_nvmf_subsystem"] = []
 
 
 # dictionary with new config that will be written to new json config file
@@ -163,10 +163,8 @@ def get_aio_bdev_json(config, section):
     for option in config.options("AIO"):
         if option == "AIO":
             value = config.get("AIO", option).split("\n")
-    if value is None:
-        return aio_json
     for item in value:
-        items = re.findall(r"\S+", item)
+        items = re.findall("\S+", item)
         params = {}
         params['filename'] = items[0]
         params['name'] = items[1]
@@ -208,7 +206,6 @@ def get_nvme_bdev_json(config, section):
         ["TimeoutuSec", "timeout_us", int, 0],
         ["AdminPollRate", "nvme_adminq_poll_period_us", int, 1000000],
         ["ActionOnTimeout", "action_on_timeout", str, "none"],
-        ["IOPollRate", "nvme_ioq_poll_period_us", int, 0],
         ["HotplugEnable", "enable", bool, False],
         ["AdminPollRate", "period_us", int, 1000]
     ]
@@ -216,12 +213,12 @@ def get_nvme_bdev_json(config, section):
     for option in config.options("Nvme"):
         value = config.get("Nvme", option)
         if "TransportID" == option:
-            entry = re.findall(r"\S+", value)
+            entry = re.findall("\S+", value)
             nvme_name = entry[-1]
-            trtype = re.findall(r"trtype:\S+", value)
+            trtype = re.findall("trtype:\S+", value)
             if trtype:
                 trtype = trtype[0].replace("trtype:", "").replace("\"", "")
-            traddr = re.findall(r"traddr:\S+", value)
+            traddr = re.findall("traddr:\S+", value)
             if traddr:
                 traddr = traddr[0].replace("traddr:", "").replace("\"", "")
             nvme_json.append({
@@ -235,13 +232,13 @@ def get_nvme_bdev_json(config, section):
         else:
             set_param(params, option, value)
     params[3][3] = params[3][3].lower()
-    params[6][3] = params[6][3] * 100
+    params[5][3] = params[5][3] * 100
     nvme_json.append({
-        "params": to_json_params(params[5:7]),
+        "params": to_json_params(params[4:6]),
         "method": "set_bdev_nvme_hotplug"
     })
     nvme_json.append({
-        "params": to_json_params(params[0:5]),
+        "params": to_json_params(params[0:4]),
         "method": "set_bdev_nvme_options"
     })
     return nvme_json
@@ -252,7 +249,7 @@ def get_pmem_bdev_json(config, section):
     for option in config.options(section):
         if "Blk" == option:
             for value in config.get(section, option).split("\n"):
-                items = re.findall(r"\S+", value)
+                items = re.findall("\S+", value)
                 pmem_json.append({
                     "params": {
                         "name": items[1],
@@ -273,7 +270,7 @@ def get_split_bdev_json(config, section):
     if value and not isinstance(value, list):
         value = [value]
     for split in value:
-        items = re.findall(r"\S+", split)
+        items = re.findall("\S+", split)
         split_size_mb = 0
         base_bdev = items[0]
         split_count = int(items[1])
@@ -294,6 +291,11 @@ def get_split_bdev_json(config, section):
 def get_nvmf_options_json(config, section):
     params = [
         ["AcceptorPollRate", "acceptor_poll_rate", int, 10000],
+        ["MaxQueuesPerSession", "max_qpairs_per_ctrlr", int, 64],
+        ["MaxQueueDepth", "max_queue_depth", int, 128],
+        ["IncapsuleDataSize", "in_capsule_data_size", int, 4096],
+        ["MaxIOSize", "max_io_size", int, 131072],
+        ["IOUnitSize", "io_unit_size", int, 131072],
         ["MaxSubsystems", "max_subsystems", int, 1024]
     ]
     for option in config.options("Nvmf"):
@@ -305,21 +307,18 @@ def get_nvmf_options_json(config, section):
     })
     nvmf_json.append({
         "params": to_json_params(params[1:7]),
-        "method": "set_nvmf_target_max_subsystems"
+        "method": "set_nvmf_target_options"
     })
 
     return nvmf_json
 
 
 def get_nvmf_subsystem_json(config, section):
-    nvmf_subsystem_methods = []
     params = [
-        # Last items are default values if given entry is not set
-        ["Host", "hosts", list, []],
         ["NQN", "nqn", str, ""],
-        ["AllowAnyHost", "allow_any_host", bool, False],
-        ["SN", "serial_number", str, "00000000000000000000"],
-        ["MN", "model_number", str, "SPDK bdev Controller"],
+        ["Host", "hosts", list, []],
+        ["AllowAnyHost", "allow_any_host", bool, True],
+        ["SN", "serial_number", str, ""],
         ["MaxNamespaces", "max_namespaces", str, ""],
     ]
     listen_address = []
@@ -332,7 +331,7 @@ def get_nvmf_subsystem_json(config, section):
             set_param(params, option, value)
             continue
         if "Listen" == option:
-            items = re.findall(r"\S+", value)
+            items = re.findall("\S+", value)
             adrfam = "IPv4"
             if len(items[1].split(":")) > 2:
                 adrfam = "IPv6"
@@ -345,7 +344,7 @@ def get_nvmf_subsystem_json(config, section):
             })
         if "Namespace" == option:
             for item in value.split("\n"):
-                items = re.findall(r"\S+", item)
+                items = re.findall("\S+", item)
                 if len(items) == 2:
                     nsid = items[1]
                 else:
@@ -354,43 +353,18 @@ def get_nvmf_subsystem_json(config, section):
                     "nsid": int(nsid),
                     "bdev_name": items[0],
                 })
-    # Get parameters: nqn, allow_any_host, serial_number
-    # for nvmf_subsystem_create rpc method
-    parameters = to_json_params(params[1:5])
-    nvmf_subsystem_methods.append({
+    parameters = to_json_params(params[0:4])
+    parameters['listen_addresses'] = listen_address
+    parameters['namespaces'] = namespaces
+    nvmf_subsystem = {
         "params": parameters,
-        "method": "nvmf_subsystem_create"
-    })
-    for listen in listen_address:
-        nvmf_subsystem_methods.append({
-            "params": {
-                "listen_address": listen,
-                "nqn": parameters['nqn']
-            },
-            "method": "nvmf_subsystem_add_listener"
-        })
-    for host in to_json_params([params[0]])['hosts']:
-        nvmf_subsystem_methods.append({
-            "params": {
-                "host": host,
-                "nqn": parameters['nqn']
-            },
-            "method": "nvmf_subsystem_add_host"
-        })
-    for namespace in namespaces:
-        nvmf_subsystem_methods.append({
-            "params": {
-                "namespace": namespace,
-                "nqn": parameters['nqn']
-            },
-            "method": "nvmf_subsystem_add_ns"
-        })
+        "method": "construct_nvmf_subsystem"
+    }
 
-    # Define max_namespaces if it is set in old config
-    if params[5][3]:
-        nvmf_subsystem_methods[0]['params']['max_namespaces'] = int(params[5][3])
+    if params[4][3]:
+        nvmf_subsystem['params']['max_namespaces'] = int(params[4][3])
 
-    return nvmf_subsystem_methods
+    return [nvmf_subsystem]
 
 
 def get_vhost_scsi_json(config, section):
@@ -406,7 +380,7 @@ def get_vhost_scsi_json(config, section):
             set_param(params, option, value)
         if "Target" == option:
             for item in value.split("\n"):
-                items = re.findall(r"\S+", item)
+                items = re.findall("\S+", item)
                 targets.append({
                     "scsi_target_num": int(items[0]),
                     "ctrlr": params[0][3],
@@ -509,6 +483,7 @@ def get_iscsi_options_json(config, section):
         ['ImmediateData', 'immediate_data', bool, True],
         ['ErrorRecoveryLevel', 'error_recovery_level', int, 0],
         ['NopInInterval', 'nop_in_interval', int, 30],
+        ['MinConnectionsPerCore', 'min_connections_per_core', int, 4],
         ['DefaultTime2Wait', 'default_time2wait', int, 2],
         ['QueueDepth', 'max_queue_depth', int, 64],
         ['', 'first_burst_length', int, 8192]
@@ -524,7 +499,7 @@ def get_iscsi_portal_group_json(config, name):
     for option in config.options(name):
         if "Portal" == option:
             for value in config.get(name, option).split("\n"):
-                items = re.findall(r"\S+", value)
+                items = re.findall("\S+", value)
                 portal = {'host': items[1].rsplit(":", 1)[0]}
                 if "@" in items[1]:
                     portal['port'] =\
@@ -538,7 +513,7 @@ def get_iscsi_portal_group_json(config, name):
     portal_group_json.append({
         "params": {
             "portals": portals,
-            "tag": int(re.findall(r'\d+', name)[0])
+            "tag": int(re.findall('\d+', name)[0])
         },
         "method": "add_portal_group"
     })
@@ -558,7 +533,7 @@ def get_iscsi_initiator_group_json(config, name):
     initiator_group_json = {
         "params": {
             "initiators": initiators,
-            "tag": int(re.findall(r'\d+', name)[0]),
+            "tag": int(re.findall('\d+', name)[0]),
             "netmasks": netmasks
         },
         "method": "add_initiator_group"
@@ -587,13 +562,13 @@ def get_iscsi_target_node_json(config, section):
         if "TargetAlias" == option:
             alias_name = value.replace("\"", "")
         if "Mapping" == option:
-            items = re.findall(r"\S+", value)
+            items = re.findall("\S+", value)
             pg_ig_maps.append({
-                "ig_tag": int(re.findall(r'\d+', items[1])[0]),
-                "pg_tag": int(re.findall(r'\d+', items[0])[0])
+                "ig_tag": int(re.findall('\d+', items[1])[0]),
+                "pg_tag": int(re.findall('\d+', items[0])[0])
             })
         if "AuthMethod" == option:
-            items = re.findall(r"\S+", value)
+            items = re.findall("\S+", value)
             for item in items:
                 if "CHAP" == item:
                     require_chap = True
@@ -608,10 +583,10 @@ def get_iscsi_target_node_json(config, section):
                     require_chap = False
                     mutual_chap = False
         if "AuthGroup" == option:  # AuthGroup1
-            items = re.findall(r"\S+", value)
-            chap_group = int(re.findall(r'\d+', items[0])[0])
+            items = re.findall("\S+", value)
+            chap_group = int(re.findall('\d+', items[0])[0])
         if "UseDigest" == option:
-            items = re.findall(r"\S+", value)
+            items = re.findall("\S+", value)
             for item in items:
                 if "Header" == item:
                     header_digest = True
@@ -621,7 +596,7 @@ def get_iscsi_target_node_json(config, section):
                     header_digest = False
                     data_digest = False
 
-        if re.match(r"LUN\d+", option):
+        if re.match("LUN\d+", option):
             luns.append({"lun_id": len(luns),
                          "bdev_name": value})
         if "QueueDepth" == option:
@@ -664,10 +639,10 @@ if __name__ == "__main__":
             config.add_section(section)
 
     for section in config.sections():
-        match = re.match(r'(Bdev|Nvme|Malloc|VirtioUser\d+|Split|Pmem|AIO|'
-                         r'iSCSI|PortalGroup\d+|InitiatorGroup\d+|'
-                         r'TargetNode\d+|Nvmf|Subsystem\d+|VhostScsi\d+|'
-                         r'VhostBlk\d+|VhostNvme\d+)', section)
+        match = re.match("(Bdev|Nvme|Malloc|VirtioUser\d+|Split|Pmem|AIO|"
+                         "iSCSI|PortalGroup\d+|InitiatorGroup\d+|"
+                         "TargetNode\d+|Nvmf|Subsystem\d+|VhostScsi\d+|"
+                         "VhostBlk\d+|VhostNvme\d+)", section)
         if match:
             match_section = ''.join(letter for letter in match.group(0)
                                     if not letter.isdigit())
@@ -705,18 +680,15 @@ if __name__ == "__main__":
                 items = get_iscsi_target_node_json(config, section)
             for item in items:
                 if match_section == "VhostScsi":
-                    section_to_subsystem[match_section]["construct_vhost_scsi_controller"].append(item)
+                    section_to_subsystem[match_section][
+                        "construct_vhost_scsi_controller"].append(item)
                 elif match_section == "VhostNvme":
-                    section_to_subsystem[match_section]["construct_vhost_nvme_controller"].append(item)
-                elif match_section == "Subsystem":
-                    section_to_subsystem[match_section]["subsystems"].append(item)
+                    section_to_subsystem[match_section][
+                        "construct_vhost_nvme_controller"].append(item)
                 else:
                     section_to_subsystem[match_section][
                         item['method']].append(item)
         elif section == "Global":
-            pass
-        elif section == "Ioat":
-            # Ioat doesn't support JSON config yet.
             pass
         elif section == "VirtioPci":
             print("Please use spdk target flags.")

@@ -35,7 +35,6 @@ enum arch_type {
         ARCH_AVX,
         ARCH_AVX2,
         ARCH_AVX512,
-        ARCH_NO_AESNI,
         ARCH_NUMOF
 };
 
@@ -67,9 +66,9 @@ struct gcm_ctr_vector {
         {K##N, (KBITS(K##N)), IV##N, sizeof(IV##N), A##N, A##N##_len,   \
                         P##N, sizeof(P##N), C##N, T##N, sizeof(T##N)}
 
-struct MB_MGR;
+int gcm_test(const enum arch_type arch);
 
-extern int gcm_test(MB_MGR *p_mgr);
+struct MB_MGR;
 int ctr_test(const enum arch_type arch, struct MB_MGR *);
 
 #endif /* GCM_CTR_VECTORS_TEST_H_ */

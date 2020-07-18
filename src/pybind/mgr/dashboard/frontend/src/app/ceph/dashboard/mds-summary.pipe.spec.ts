@@ -46,7 +46,7 @@ describe('MdsSummaryPipe', () => {
   });
 
   it('transforms with 0 filesystems', () => {
-    const payload: Record<string, any> = {
+    const payload = {
       standbys: [0],
       filesystems: []
     };

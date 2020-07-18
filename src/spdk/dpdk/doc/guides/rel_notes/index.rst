@@ -8,9 +8,7 @@ Release Notes
     :maxdepth: 1
     :numbered:
 
-    release_19_05
-    release_19_02
-    release_18_11
+    rel_description
     release_18_08
     release_18_05
     release_18_02

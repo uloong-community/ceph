@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright(c) 2018 Advanced Micro Devices, Inc. All rights reserved.
 
-if not is_linux
+if host_machine.system() != 'linux'
         build = false
 endif
 dep = dependency('libcrypto', required: false)
@@ -18,3 +18,4 @@ sources = files('rte_ccp_pmd.c',
 		'ccp_pmd_ops.c')
 
 ext_deps += dep
+pkgconfig_extra_libs += '-lcrypto'

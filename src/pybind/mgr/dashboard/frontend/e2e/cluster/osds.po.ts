@@ -1,5 +1,7 @@
-import { PageHelper } from '../page-helper.po';
+import { browser } from 'protractor';
 
-export class OSDsPageHelper extends PageHelper {
-  pages = { index: '/#/osd' };
+export class OSDsPage {
+  navigateTo() {
+    return browser.get('/#/osd');
+  }
 }

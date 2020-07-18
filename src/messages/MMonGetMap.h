@@ -19,9 +19,11 @@
 
 #include "include/types.h"
 
-class MMonGetMap : public Message {
+class MMonGetMap : public MessageInstance<MMonGetMap> {
 public:
-  MMonGetMap() : Message{CEPH_MSG_MON_GET_MAP} { }
+  friend factory;
+
+  MMonGetMap() : MessageInstance(CEPH_MSG_MON_GET_MAP) { }
 private:
   ~MMonGetMap() override {}
 
@@ -30,10 +32,6 @@ public:
   
   void encode_payload(uint64_t features) override { }
   void decode_payload() override { }
-
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

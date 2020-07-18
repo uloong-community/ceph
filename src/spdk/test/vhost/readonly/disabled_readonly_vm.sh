@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 
 set -xe
-
-testdir=$(readlink -f $(dirname $0))
+BASE_DIR=$(readlink -f $(dirname $0))
 
 disk_name="vda"
 test_folder_name="readonly_test"
@@ -16,7 +15,7 @@ function error()
 	trap - ERR
 	set +e
 	umount "$test_folder_name"
-	rm -rf "$testdir/$test_folder_name"
+	rm -rf "$BASE_DIR/$test_folder_name"
 	exit 1
 }
 
@@ -45,4 +44,4 @@ mount /dev/$disk_name"1" $test_folder_name
 echo "INFO: Creating a test file $test_file_name"
 truncate -s "200M" $test_folder_name/$test_file_name
 umount "$test_folder_name"
-rm -rf "$testdir/$test_folder_name"
+rm -rf "$BASE_DIR/$test_folder_name"

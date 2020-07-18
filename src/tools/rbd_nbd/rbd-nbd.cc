@@ -18,7 +18,6 @@
 
 #include "include/int_types.h"
 
-#include <libgen.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -151,15 +150,16 @@ public:
   NBDServer(int _fd, librbd::Image& _image)
     : fd(_fd)
     , image(_image)
+    , disconnect_lock("NBDServer::DisconnectLocker")
+    , lock("NBDServer::Locker")
     , reader_thread(*this, &NBDServer::reader_entry)
     , writer_thread(*this, &NBDServer::writer_entry)
     , started(false)
   {}
 
 private:
-  ceph::mutex disconnect_lock =
-    ceph::make_mutex("NBDServer::DisconnectLocker");
-  ceph::condition_variable disconnect_cond;
+  Mutex disconnect_lock;
+  Cond disconnect_cond;
   std::atomic<bool> terminated = { false };
 
   void shutdown()
@@ -168,8 +168,8 @@ private:
     if (terminated.compare_exchange_strong(expected, true)) {
       ::shutdown(fd, SHUT_RDWR);
 
-      std::lock_guard l{lock};
-      cond.notify_all();
+      Mutex::Locker l(lock);
+      cond.Signal();
     }
   }
 
@@ -189,30 +189,31 @@ private:
 
   friend std::ostream &operator<<(std::ostream &os, const IOContext &ctx);
 
-  ceph::mutex lock = ceph::make_mutex("NBDServer::Locker");
-  ceph::condition_variable cond;
+  Mutex lock;
+  Cond cond;
   xlist<IOContext*> io_pending;
   xlist<IOContext*> io_finished;
 
   void io_start(IOContext *ctx)
   {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     io_pending.push_back(&ctx->item);
   }
 
   void io_finish(IOContext *ctx)
   {
-    std::lock_guard l{lock};
+    Mutex::Locker l(lock);
     ceph_assert(ctx->item.is_on_list());
     ctx->item.remove_myself();
     io_finished.push_back(&ctx->item);
-    cond.notify_all();
+    cond.Signal();
   }
 
   IOContext *wait_io_finish()
   {
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return !io_finished.empty() || terminated; });
+    Mutex::Locker l(lock);
+    while(io_finished.empty() && !terminated)
+      cond.Wait(lock);
 
     if (io_finished.empty())
       return NULL;
@@ -226,8 +227,9 @@ private:
   void wait_clean()
   {
     ceph_assert(!reader_thread.is_started());
-    std::unique_lock l{lock};
-    cond.wait(l, [this] { return io_pending.empty(); });
+    Mutex::Locker l(lock);
+    while(!io_pending.empty())
+      cond.Wait(lock);
 
     while(!io_finished.empty()) {
       std::unique_ptr<IOContext> free_ctx(io_finished.front());
@@ -345,8 +347,8 @@ private:
     dout(20) << __func__ << ": terminated" << dendl;
 
 signal:
-    std::lock_guard l{disconnect_lock};
-    disconnect_cond.notify_all();
+    Mutex::Locker l(disconnect_lock);
+    disconnect_cond.Signal();
   }
 
   void writer_entry()
@@ -420,8 +422,8 @@ public:
     if (!started)
       return;
 
-    std::unique_lock l{disconnect_lock};
-    disconnect_cond.wait(l);
+    Mutex::Locker l(disconnect_lock);
+    disconnect_cond.Wait(disconnect_lock);
   }
 
   ~NBDServer()
@@ -574,7 +576,7 @@ private:
     ifs >> cmdline;
 
     for (unsigned i = 0; i < cmdline.size(); i++) {
-      char *arg = &cmdline[i];
+      const char *arg = &cmdline[i];
       if (i == 0) {
         if (strcmp(basename(arg) , "rbd-nbd") != 0) {
           return -EINVAL;

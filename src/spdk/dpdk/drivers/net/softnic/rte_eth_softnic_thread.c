@@ -7,7 +7,6 @@
 #include <rte_common.h>
 #include <rte_cycles.h>
 #include <rte_lcore.h>
-#include <rte_service_component.h>
 #include <rte_ring.h>
 
 #include <rte_table_acl.h>
@@ -42,7 +41,7 @@ softnic_thread_init(struct pmd_internals *softnic)
 {
 	uint32_t i;
 
-	for (i = 0; i < RTE_MAX_LCORE; i++) {
+	RTE_LCORE_FOREACH_SLAVE(i) {
 		char ring_name[NAME_MAX];
 		struct rte_ring *msgq_req, *msgq_rsp;
 		struct softnic_thread *t = &softnic->thread[i];
@@ -81,7 +80,7 @@ softnic_thread_init(struct pmd_internals *softnic)
 		/* Master thread records */
 		t->msgq_req = msgq_req;
 		t->msgq_rsp = msgq_rsp;
-		t->service_id = UINT32_MAX;
+		t->enabled = 1;
 
 		/* Data plane thread records */
 		t_data->n_pipelines = 0;
@@ -97,106 +96,12 @@ softnic_thread_init(struct pmd_internals *softnic)
 }
 
 static inline int
-thread_is_valid(struct pmd_internals *softnic, uint32_t thread_id)
-{
-	struct rte_config *cfg = rte_eal_get_configuration();
-	enum rte_lcore_role_t role;
-
-	if ((thread_id >= RTE_MAX_LCORE) ||
-		(thread_id == cfg->master_lcore))
-		return 0; /* FALSE */
-
-	role = cfg->lcore_role[thread_id];
-
-	if ((softnic->params.sc && (role == ROLE_SERVICE)) ||
-		(!softnic->params.sc && (role == ROLE_RTE)))
-		return 1; /* TRUE */
-
-	return 0; /* FALSE */
-}
-
-static inline int
 thread_is_running(uint32_t thread_id)
 {
 	enum rte_lcore_state_t thread_state;
 
 	thread_state = rte_eal_get_lcore_state(thread_id);
 	return (thread_state == RUNNING)? 1 : 0;
-}
-
-static int32_t
-rte_pmd_softnic_run_internal(void *arg);
-
-static inline int
-thread_sc_service_up(struct pmd_internals *softnic, uint32_t thread_id)
-{
-	struct rte_service_spec service_params;
-	struct softnic_thread *t = &softnic->thread[thread_id];
-	struct rte_eth_dev *dev;
-	int status;
-	uint16_t port_id;
-
-	/* service params */
-	status = rte_eth_dev_get_port_by_name(softnic->params.name, &port_id);
-	if (status)
-		return status;
-
-	dev = &rte_eth_devices[port_id];
-	snprintf(service_params.name, sizeof(service_params.name), "%s_%u",
-		softnic->params.name,
-		thread_id);
-	service_params.callback = rte_pmd_softnic_run_internal;
-	service_params.callback_userdata = dev;
-	service_params.capabilities = 0;
-	service_params.socket_id = (int)softnic->params.cpu_id;
-
-	/* service register */
-	status = rte_service_component_register(&service_params, &t->service_id);
-	if (status)
-		return status;
-
-	status = rte_service_component_runstate_set(t->service_id, 1);
-	if (status) {
-		rte_service_component_unregister(t->service_id);
-		t->service_id = UINT32_MAX;
-		return status;
-	}
-
-	status = rte_service_runstate_set(t->service_id, 1);
-	if (status) {
-		rte_service_component_runstate_set(t->service_id, 0);
-		rte_service_component_unregister(t->service_id);
-		t->service_id = UINT32_MAX;
-		return status;
-	}
-
-	/* service map to thread */
-	status = rte_service_map_lcore_set(t->service_id, thread_id, 1);
-	if (status) {
-		rte_service_runstate_set(t->service_id, 0);
-		rte_service_component_runstate_set(t->service_id, 0);
-		rte_service_component_unregister(t->service_id);
-		t->service_id = UINT32_MAX;
-		return status;
-	}
-
-	return 0;
-}
-
-static inline void
-thread_sc_service_down(struct pmd_internals *softnic, uint32_t thread_id)
-{
-	struct softnic_thread *t = &softnic->thread[thread_id];
-
-	/* service unmap from thread */
-	rte_service_map_lcore_set(t->service_id, thread_id, 0);
-
-	/* service unregister */
-	rte_service_runstate_set(t->service_id, 0);
-	rte_service_component_runstate_set(t->service_id, 0);
-	rte_service_component_unregister(t->service_id);
-
-	t->service_id = UINT32_MAX;
 }
 
 /**
@@ -295,33 +200,31 @@ softnic_thread_pipeline_enable(struct pmd_internals *softnic,
 	const char *pipeline_name)
 {
 	struct pipeline *p = softnic_pipeline_find(softnic, pipeline_name);
+	struct softnic_thread *t;
 	struct thread_msg_req *req;
 	struct thread_msg_rsp *rsp;
-	uint32_t n_pipelines, i;
+	uint32_t i;
 	int status;
 
 	/* Check input params */
-	if (!thread_is_valid(softnic, thread_id) ||
+	if ((thread_id >= RTE_MAX_LCORE) ||
 		(p == NULL) ||
 		(p->n_ports_in == 0) ||
 		(p->n_ports_out == 0) ||
-		(p->n_tables == 0) ||
+		(p->n_tables == 0))
+		return -1;
+
+	t = &softnic->thread[thread_id];
+	if ((t->enabled == 0) ||
 		p->enabled)
 		return -1;
-
-	n_pipelines = softnic_pipeline_thread_count(softnic, thread_id);
-	if (n_pipelines >= THREAD_PIPELINES_MAX)
-		return -1;
-
-	if (softnic->params.sc && (n_pipelines == 0)) {
-		status = thread_sc_service_up(softnic, thread_id);
-		if (status)
-			return status;
-	}
 
 	if (!thread_is_running(thread_id)) {
 		struct softnic_thread_data *td = &softnic->thread_data[thread_id];
 		struct pipeline_data *tdp = &td->pipeline_data[td->n_pipelines];
+
+		if (td->n_pipelines >= THREAD_PIPELINES_MAX)
+			return -1;
 
 		/* Data plane thread */
 		td->p[td->n_pipelines] = p->p;
@@ -389,19 +292,25 @@ softnic_thread_pipeline_disable(struct pmd_internals *softnic,
 	const char *pipeline_name)
 {
 	struct pipeline *p = softnic_pipeline_find(softnic, pipeline_name);
+	struct softnic_thread *t;
 	struct thread_msg_req *req;
 	struct thread_msg_rsp *rsp;
-	uint32_t n_pipelines;
 	int status;
 
 	/* Check input params */
-	if (!thread_is_valid(softnic, thread_id) ||
-		(p == NULL) ||
-		(p->enabled && (p->thread_id != thread_id)))
+	if ((thread_id >= RTE_MAX_LCORE) ||
+		(p == NULL))
+		return -1;
+
+	t = &softnic->thread[thread_id];
+	if (t->enabled == 0)
 		return -1;
 
 	if (p->enabled == 0)
 		return 0;
+
+	if (p->thread_id != thread_id)
+		return -1;
 
 	if (!thread_is_running(thread_id)) {
 		struct softnic_thread_data *td = &softnic->thread_data[thread_id];
@@ -432,9 +341,6 @@ softnic_thread_pipeline_disable(struct pmd_internals *softnic,
 			break;
 		}
 
-		if (softnic->params.sc && (td->n_pipelines == 0))
-			thread_sc_service_down(softnic, thread_id);
-
 		return 0;
 	}
 
@@ -463,10 +369,6 @@ softnic_thread_pipeline_disable(struct pmd_internals *softnic,
 		return status;
 
 	p->enabled = 0;
-
-	n_pipelines = softnic_pipeline_thread_count(softnic, thread_id);
-	if (softnic->params.sc && (n_pipelines == 0))
-		thread_sc_service_down(softnic, thread_id);
 
 	return 0;
 }
@@ -507,6 +409,11 @@ thread_msg_handle_pipeline_enable(struct softnic_thread_data *t,
 	uint32_t i;
 
 	/* Request */
+	if (t->n_pipelines >= THREAD_PIPELINES_MAX) {
+		rsp->status = -1;
+		return rsp;
+	}
+
 	t->p[t->n_pipelines] = req->pipeline_enable.p;
 
 	p->p = req->pipeline_enable.p;
@@ -1773,8 +1680,6 @@ softnic_pipeline_table_mtr_profile_add(struct pmd_internals *softnic,
 	struct pipeline *p;
 	struct pipeline_msg_req *req;
 	struct pipeline_msg_rsp *rsp;
-	struct softnic_table *table;
-	struct softnic_table_meter_profile *mp;
 	int status;
 
 	/* Check input params */
@@ -1787,40 +1692,20 @@ softnic_pipeline_table_mtr_profile_add(struct pmd_internals *softnic,
 		table_id >= p->n_tables)
 		return -1;
 
-	table = &p->table[table_id];
-	mp = softnic_pipeline_table_meter_profile_find(table, meter_profile_id);
-	if (mp)
-		return -1;
-
-	/* Resource Allocation */
-	mp = calloc(1, sizeof(struct softnic_table_meter_profile));
-	if (mp == NULL)
-		return -1;
-
-	mp->meter_profile_id = meter_profile_id;
-	memcpy(&mp->profile, profile, sizeof(mp->profile));
-
 	if (!pipeline_is_running(p)) {
-		status = rte_table_action_meter_profile_add(table->a,
+		struct rte_table_action *a = p->table[table_id].a;
+
+		status = rte_table_action_meter_profile_add(a,
 			meter_profile_id,
 			profile);
-		if (status) {
-			free(mp);
-			return status;
-		}
-
-		/* Add profile to the table. */
-		TAILQ_INSERT_TAIL(&table->meter_profiles, mp, node);
 
 		return status;
 	}
 
 	/* Allocate request */
 	req = pipeline_msg_alloc();
-	if (req == NULL) {
-		free(mp);
+	if (req == NULL)
 		return -1;
-	}
 
 	/* Write request */
 	req->type = PIPELINE_REQ_TABLE_MTR_PROFILE_ADD;
@@ -1830,17 +1715,11 @@ softnic_pipeline_table_mtr_profile_add(struct pmd_internals *softnic,
 
 	/* Send request and wait for response */
 	rsp = pipeline_msg_send_recv(p, req);
-	if (rsp == NULL) {
-		free(mp);
+	if (rsp == NULL)
 		return -1;
-	}
 
 	/* Read response */
 	status = rsp->status;
-	if (status == 0)
-		TAILQ_INSERT_TAIL(&table->meter_profiles, mp, node);
-	else
-		free(mp);
 
 	/* Free response */
 	pipeline_msg_free(rsp);
@@ -1995,11 +1874,6 @@ softnic_pipeline_table_dscp_table_update(struct pmd_internals *softnic,
 				dscp_mask,
 				dscp_table);
 
-		/* Update table dscp table */
-		if (!status)
-			memcpy(&p->table[table_id].dscp_table, dscp_table,
-				sizeof(p->table[table_id].dscp_table));
-
 		return status;
 	}
 
@@ -2022,11 +1896,6 @@ softnic_pipeline_table_dscp_table_update(struct pmd_internals *softnic,
 
 	/* Read response */
 	status = rsp->status;
-
-	/* Update table dscp table */
-	if (!status)
-		memcpy(&p->table[table_id].dscp_table, dscp_table,
-			sizeof(p->table[table_id].dscp_table));
 
 	/* Free response */
 	pipeline_msg_free(rsp);
@@ -2333,37 +2202,29 @@ match_convert(struct softnic_table_rule_match *mh,
 				ml->acl_add.field_value[0].mask_range.u8 =
 					mh->match.acl.proto_mask;
 
-				ml->acl_add.field_value[1].value.u32 =
-					rte_be_to_cpu_32(sa32[0]);
+				ml->acl_add.field_value[1].value.u32 = sa32[0];
 				ml->acl_add.field_value[1].mask_range.u32 =
 					sa32_depth[0];
-				ml->acl_add.field_value[2].value.u32 =
-					rte_be_to_cpu_32(sa32[1]);
+				ml->acl_add.field_value[2].value.u32 = sa32[1];
 				ml->acl_add.field_value[2].mask_range.u32 =
 					sa32_depth[1];
-				ml->acl_add.field_value[3].value.u32 =
-					rte_be_to_cpu_32(sa32[2]);
+				ml->acl_add.field_value[3].value.u32 = sa32[2];
 				ml->acl_add.field_value[3].mask_range.u32 =
 					sa32_depth[2];
-				ml->acl_add.field_value[4].value.u32 =
-					rte_be_to_cpu_32(sa32[3]);
+				ml->acl_add.field_value[4].value.u32 = sa32[3];
 				ml->acl_add.field_value[4].mask_range.u32 =
 					sa32_depth[3];
 
-				ml->acl_add.field_value[5].value.u32 =
-					rte_be_to_cpu_32(da32[0]);
+				ml->acl_add.field_value[5].value.u32 = da32[0];
 				ml->acl_add.field_value[5].mask_range.u32 =
 					da32_depth[0];
-				ml->acl_add.field_value[6].value.u32 =
-					rte_be_to_cpu_32(da32[1]);
+				ml->acl_add.field_value[6].value.u32 = da32[1];
 				ml->acl_add.field_value[6].mask_range.u32 =
 					da32_depth[1];
-				ml->acl_add.field_value[7].value.u32 =
-					rte_be_to_cpu_32(da32[2]);
+				ml->acl_add.field_value[7].value.u32 = da32[2];
 				ml->acl_add.field_value[7].mask_range.u32 =
 					da32_depth[2];
-				ml->acl_add.field_value[8].value.u32 =
-					rte_be_to_cpu_32(da32[3]);
+				ml->acl_add.field_value[8].value.u32 = da32[3];
 				ml->acl_add.field_value[8].mask_range.u32 =
 					da32_depth[3];
 
@@ -2403,36 +2264,36 @@ match_convert(struct softnic_table_rule_match *mh,
 					mh->match.acl.proto_mask;
 
 				ml->acl_delete.field_value[1].value.u32 =
-					rte_be_to_cpu_32(sa32[0]);
+					sa32[0];
 				ml->acl_delete.field_value[1].mask_range.u32 =
 					sa32_depth[0];
 				ml->acl_delete.field_value[2].value.u32 =
-					rte_be_to_cpu_32(sa32[1]);
+					sa32[1];
 				ml->acl_delete.field_value[2].mask_range.u32 =
 					sa32_depth[1];
 				ml->acl_delete.field_value[3].value.u32 =
-					rte_be_to_cpu_32(sa32[2]);
+					sa32[2];
 				ml->acl_delete.field_value[3].mask_range.u32 =
 					sa32_depth[2];
 				ml->acl_delete.field_value[4].value.u32 =
-					rte_be_to_cpu_32(sa32[3]);
+					sa32[3];
 				ml->acl_delete.field_value[4].mask_range.u32 =
 					sa32_depth[3];
 
 				ml->acl_delete.field_value[5].value.u32 =
-					rte_be_to_cpu_32(da32[0]);
+					da32[0];
 				ml->acl_delete.field_value[5].mask_range.u32 =
 					da32_depth[0];
 				ml->acl_delete.field_value[6].value.u32 =
-					rte_be_to_cpu_32(da32[1]);
+					da32[1];
 				ml->acl_delete.field_value[6].mask_range.u32 =
 					da32_depth[1];
 				ml->acl_delete.field_value[7].value.u32 =
-					rte_be_to_cpu_32(da32[2]);
+					da32[2];
 				ml->acl_delete.field_value[7].mask_range.u32 =
 					da32_depth[2];
 				ml->acl_delete.field_value[8].value.u32 =
-					rte_be_to_cpu_32(da32[3]);
+					da32[3];
 				ml->acl_delete.field_value[8].mask_range.u32 =
 					da32_depth[3];
 
@@ -2566,36 +2427,6 @@ action_convert(struct rte_table_action *a,
 			data,
 			RTE_TABLE_ACTION_TIME,
 			&action->time);
-
-		if (status)
-			return status;
-	}
-
-	if (action->action_mask & (1LLU << RTE_TABLE_ACTION_TAG)) {
-		status = rte_table_action_apply(a,
-			data,
-			RTE_TABLE_ACTION_TAG,
-			&action->tag);
-
-		if (status)
-			return status;
-	}
-
-	if (action->action_mask & (1LLU << RTE_TABLE_ACTION_DECAP)) {
-		status = rte_table_action_apply(a,
-			data,
-			RTE_TABLE_ACTION_DECAP,
-			&action->decap);
-
-		if (status)
-			return status;
-	}
-
-	if (action->action_mask & (1LLU << RTE_TABLE_ACTION_SYM_CRYPTO)) {
-		status = rte_table_action_apply(a,
-			data,
-			RTE_TABLE_ACTION_SYM_CRYPTO,
-			&action->sym_crypto);
 
 		if (status)
 			return status;
@@ -3031,13 +2862,17 @@ pipeline_msg_handle(struct pipeline_data *p)
 /**
  * Data plane threads: main
  */
-static int32_t
-rte_pmd_softnic_run_internal(void *arg)
+int
+rte_pmd_softnic_run(uint16_t port_id)
 {
-	struct rte_eth_dev *dev = arg;
+	struct rte_eth_dev *dev = &rte_eth_devices[port_id];
 	struct pmd_internals *softnic;
 	struct softnic_thread_data *t;
 	uint32_t thread_id, j;
+
+#ifdef RTE_LIBRTE_ETHDEV_DEBUG
+	RTE_ETH_VALID_PORTID_OR_ERR_RET(port_id, 0);
+#endif
 
 	softnic = dev->data->dev_private;
 	thread_id = rte_lcore_id();
@@ -3091,16 +2926,4 @@ rte_pmd_softnic_run_internal(void *arg)
 	}
 
 	return 0;
-}
-
-int
-rte_pmd_softnic_run(uint16_t port_id)
-{
-	struct rte_eth_dev *dev = &rte_eth_devices[port_id];
-
-#ifdef RTE_LIBRTE_ETHDEV_DEBUG
-	RTE_ETH_VALID_PORTID_OR_ERR_RET(port_id, 0);
-#endif
-
-	return (int)rte_pmd_softnic_run_internal(dev);
 }

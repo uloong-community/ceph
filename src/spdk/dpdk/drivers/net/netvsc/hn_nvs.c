@@ -279,13 +279,14 @@ hn_nvs_conn_chim(struct hn_data *hv)
 			       NVS_TYPE_CHIM_CONNRESP);
 	if (error) {
 		PMD_DRV_LOG(ERR, "exec nvs chim conn failed");
-		return error;
+		goto cleanup;
 	}
 
 	if (resp.status != NVS_STATUS_OK) {
 		PMD_DRV_LOG(ERR, "nvs chim conn failed: %x",
 			    resp.status);
-		return -EIO;
+		error = -EIO;
+		goto cleanup;
 	}
 
 	sectsz = resp.sectsz;
@@ -294,8 +295,7 @@ hn_nvs_conn_chim(struct hn_data *hv)
 		PMD_DRV_LOG(NOTICE,
 			    "invalid chimney sending buffer section size: %u",
 			    sectsz);
-		error = -EINVAL;
-		goto cleanup;
+		return 0;
 	}
 
 	hv->chim_szmax = sectsz;
@@ -303,6 +303,11 @@ hn_nvs_conn_chim(struct hn_data *hv)
 
 	PMD_DRV_LOG(INFO, "send buffer %lu section size:%u, count:%u",
 		    len, hv->chim_szmax, hv->chim_cnt);
+
+	if (len % hv->chim_szmax != 0) {
+		PMD_DRV_LOG(NOTICE,
+			    "chimney sending sections are not properly aligned");
+	}
 
 	/* Done! */
 	return 0;
@@ -326,9 +331,9 @@ hn_nvs_conf_ndis(struct hn_data *hv, unsigned int mtu)
 	conf.mtu = mtu + ETHER_HDR_LEN;
 	conf.caps = NVS_NDIS_CONF_VLAN;
 
-	/* enable SRIOV */
-	if (hv->nvs_ver >= NVS_VERSION_5)
-		conf.caps |= NVS_NDIS_CONF_SRIOV;
+	/* TODO enable SRIOV */
+	//if (hv->nvs_ver >= NVS_VERSION_5)
+	//	conf.caps |= NVS_NDIS_CONF_SRIOV;
 
 	/* NOTE: No response. */
 	error = hn_nvs_req_send(hv, &conf, sizeof(conf));
@@ -532,19 +537,10 @@ void
 hn_nvs_set_datapath(struct hn_data *hv, uint32_t path)
 {
 	struct hn_nvs_datapath dp;
-	int error;
-
-	PMD_DRV_LOG(DEBUG, "set datapath %s",
-		    path ? "VF" : "Synthetic");
 
 	memset(&dp, 0, sizeof(dp));
 	dp.type = NVS_TYPE_SET_DATAPATH;
 	dp.active_path = path;
 
-	error = hn_nvs_req_send(hv, &dp, sizeof(dp));
-	if (error) {
-		PMD_DRV_LOG(ERR,
-			    "send set datapath failed: %d",
-			    error);
-	}
+	hn_nvs_req_send(hv, &dp, sizeof(dp));
 }

@@ -19,7 +19,8 @@
 #include "CephxProtocol.h"
 #include "CephxKeyServer.h"
 #include "common/ceph_mutex.h"
-#include "include/common_fwd.h"
+
+class CephContext;
 
 struct KeyServerData {
   version_t version;

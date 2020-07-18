@@ -4,7 +4,6 @@
 #ifndef CEPH_LIBRBD_DEEP_COPY_UTILS_H
 #define CEPH_LIBRBD_DEEP_COPY_UTILS_H
 
-#include "include/common_fwd.h"
 #include "include/rados/librados.hpp"
 #include "librbd/Types.h"
 #include "librbd/deep_copy/Types.h"
@@ -15,10 +14,8 @@ namespace librbd {
 namespace deep_copy {
 namespace util {
 
-void compute_snap_map(CephContext* cct,
-                      librados::snap_t src_snap_id_start,
-                      librados::snap_t src_snap_id_end,
-                      const SnapIds& dst_snap_ids,
+void compute_snap_map(librados::snap_t snap_id_start,
+                      librados::snap_t snap_id_end,
                       const SnapSeqs &snap_seqs,
                       SnapMap *snap_map);
 

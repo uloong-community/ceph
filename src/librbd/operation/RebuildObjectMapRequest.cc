@@ -24,8 +24,6 @@
 namespace librbd {
 namespace operation {
 
-using util::create_context_callback;
-
 template <typename I>
 void RebuildObjectMapRequest<I>::send() {
   send_resize_object_map();
@@ -36,7 +34,7 @@ bool RebuildObjectMapRequest<I>::should_complete(int r) {
   CephContext *cct = m_image_ctx.cct;
   ldout(cct, 5) << this << " should_complete: " << " r=" << r << dendl;
 
-  std::shared_lock owner_lock{m_image_ctx.owner_lock};
+  RWLock::RLocker owner_lock(m_image_ctx.owner_lock);
   switch (m_state) {
   case STATE_RESIZE_OBJECT_MAP:
     ldout(cct, 5) << "RESIZE_OBJECT_MAP" << dendl;
@@ -95,17 +93,17 @@ bool RebuildObjectMapRequest<I>::should_complete(int r) {
 
 template <typename I>
 void RebuildObjectMapRequest<I>::send_resize_object_map() {
-  ceph_assert(ceph_mutex_is_locked(m_image_ctx.owner_lock));
+  ceph_assert(m_image_ctx.owner_lock.is_locked());
   CephContext *cct = m_image_ctx.cct;
 
-  m_image_ctx.image_lock.lock_shared();
+  m_image_ctx.snap_lock.get_read();
   ceph_assert(m_image_ctx.object_map != nullptr);
 
   uint64_t size = get_image_size();
   uint64_t num_objects = Striper::get_num_objects(m_image_ctx.layout, size);
 
   if (m_image_ctx.object_map->size() == num_objects) {
-    m_image_ctx.image_lock.unlock_shared();
+    m_image_ctx.snap_lock.put_read();
     send_verify_objects();
     return;
   }
@@ -119,14 +117,14 @@ void RebuildObjectMapRequest<I>::send_resize_object_map() {
 
   m_image_ctx.object_map->aio_resize(size, OBJECT_NONEXISTENT,
                                      this->create_callback_context());
-  m_image_ctx.image_lock.unlock_shared();
+  m_image_ctx.snap_lock.put_read();
 }
 
 template <typename I>
 void RebuildObjectMapRequest<I>::send_trim_image() {
   CephContext *cct = m_image_ctx.cct;
 
-  std::shared_lock l{m_image_ctx.owner_lock};
+  RWLock::RLocker l(m_image_ctx.owner_lock);
 
   // should have been canceled prior to releasing lock
   ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
@@ -137,7 +135,7 @@ void RebuildObjectMapRequest<I>::send_trim_image() {
   uint64_t new_size;
   uint64_t orig_size;
   {
-    std::shared_lock l{m_image_ctx.image_lock};
+    RWLock::RLocker l(m_image_ctx.snap_lock);
     ceph_assert(m_image_ctx.object_map != nullptr);
 
     new_size = get_image_size();
@@ -156,26 +154,26 @@ bool update_object_map(I& image_ctx, uint64_t object_no, uint8_t current_state,
   CephContext *cct = image_ctx.cct;
   uint64_t snap_id = image_ctx.snap_id;
 
-  current_state = (*image_ctx.object_map)[object_no];
-  if (current_state == OBJECT_EXISTS && new_state == OBJECT_NONEXISTENT &&
+  uint8_t state = (*image_ctx.object_map)[object_no];
+  if (state == OBJECT_EXISTS && new_state == OBJECT_NONEXISTENT &&
       snap_id == CEPH_NOSNAP) {
     // might be writing object to OSD concurrently
-    new_state = current_state;
+    new_state = state;
   }
 
-  if (new_state != current_state) {
+  if (new_state != state) {
     ldout(cct, 15) << image_ctx.get_object_name(object_no)
-                   << " rebuild updating object map "
-                   << static_cast<uint32_t>(current_state) << "->"
-                   << static_cast<uint32_t>(new_state) << dendl;
-    image_ctx.object_map->set_state(object_no, new_state, current_state);
+      << " rebuild updating object map "
+      << static_cast<uint32_t>(state) << "->"
+      << static_cast<uint32_t>(new_state) << dendl;
+    (*image_ctx.object_map)[object_no] = new_state;
   }
   return false;
 }
 
 template <typename I>
 void RebuildObjectMapRequest<I>::send_verify_objects() {
-  ceph_assert(ceph_mutex_is_locked(m_image_ctx.owner_lock));
+  ceph_assert(m_image_ctx.owner_lock.is_locked());
   CephContext *cct = m_image_ctx.cct;
 
   m_state = STATE_VERIFY_OBJECTS;
@@ -191,7 +189,7 @@ void RebuildObjectMapRequest<I>::send_verify_objects() {
 
 template <typename I>
 void RebuildObjectMapRequest<I>::send_save_object_map() {
-  ceph_assert(ceph_mutex_is_locked(m_image_ctx.owner_lock));
+  ceph_assert(m_image_ctx.owner_lock.is_locked());
   CephContext *cct = m_image_ctx.cct;
 
   ldout(cct, 5) << this << " send_save_object_map" << dendl;
@@ -201,14 +199,14 @@ void RebuildObjectMapRequest<I>::send_save_object_map() {
   ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
               m_image_ctx.exclusive_lock->is_lock_owner());
 
-  std::shared_lock image_locker{m_image_ctx.image_lock};
+  RWLock::RLocker snap_locker(m_image_ctx.snap_lock);
   ceph_assert(m_image_ctx.object_map != nullptr);
   m_image_ctx.object_map->aio_save(this->create_callback_context());
 }
 
 template <typename I>
 void RebuildObjectMapRequest<I>::send_update_header() {
-  ceph_assert(ceph_mutex_is_locked(m_image_ctx.owner_lock));
+  ceph_assert(m_image_ctx.owner_lock.is_locked());
 
   // should have been canceled prior to releasing lock
   ceph_assert(m_image_ctx.exclusive_lock == nullptr ||
@@ -227,13 +225,13 @@ void RebuildObjectMapRequest<I>::send_update_header() {
   ceph_assert(r == 0);
   comp->release();
 
-  std::unique_lock image_locker{m_image_ctx.image_lock};
+  RWLock::WLocker snap_locker(m_image_ctx.snap_lock);
   m_image_ctx.update_flags(m_image_ctx.snap_id, flags, false);
 }
 
 template <typename I>
 uint64_t RebuildObjectMapRequest<I>::get_image_size() const {
-  ceph_assert(ceph_mutex_is_locked(m_image_ctx.image_lock));
+  ceph_assert(m_image_ctx.snap_lock.is_locked());
   if (m_image_ctx.snap_id == CEPH_NOSNAP) {
     if (!m_image_ctx.resize_reqs.empty()) {
       return m_image_ctx.resize_reqs.front()->get_image_size();

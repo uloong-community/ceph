@@ -17,7 +17,8 @@
 #include "common/debug.h"
 
 QueueStrategy::QueueStrategy(int _n_threads)
-  : n_threads(_n_threads),
+  : lock("QueueStrategy::lock"),
+    n_threads(_n_threads),
     stop(false),
     mqueue(),
     disp_threads()
@@ -30,34 +31,35 @@ void QueueStrategy::ds_dispatch(Message *m) {
     msgr->ms_fast_dispatch(m);
     return;
   }
-  std::lock_guard l{lock};
+  lock.Lock();
   mqueue.push_back(*m);
   if (disp_threads.size()) {
     if (! disp_threads.empty()) {
       QSThread *thrd = &disp_threads.front();
       disp_threads.pop_front();
-      thrd->cond.notify_all();
+      thrd->cond.Signal();
     }
   }
+  lock.Unlock();
 }
 
 void QueueStrategy::entry(QSThread *thrd)
 {
   for (;;) {
-    ref_t<Message> m;
-    std::unique_lock l{lock};
+    Message::ref m;
+    lock.Lock();
     for (;;) {
       if (! mqueue.empty()) {
-	m = ref_t<Message>(&mqueue.front(), false);
+	m = Message::ref(&mqueue.front(), false);
 	mqueue.pop_front();
 	break;
       }
       if (stop)
 	break;
       disp_threads.push_front(*thrd);
-      thrd->cond.wait(l);
+      thrd->cond.Wait(lock);
     }
-    l.unlock();
+    lock.Unlock();
     if (stop) {
 	if (!m) break;
 	continue;
@@ -69,39 +71,42 @@ void QueueStrategy::entry(QSThread *thrd)
 void QueueStrategy::shutdown()
 {
   QSThread *thrd;
-  std::lock_guard l{lock};
+  lock.Lock();
   stop = true;
   while (disp_threads.size()) {
     thrd = &(disp_threads.front());
     disp_threads.pop_front();
-    thrd->cond.notify_all();
+    thrd->cond.Signal();
   }
+  lock.Unlock();
 }
 
 void QueueStrategy::wait()
 {
-  std::unique_lock l{lock};
+  lock.Lock();
   ceph_assert(stop);
   for (auto& thread : threads) {
-    l.unlock();
+    lock.Unlock();
 
     // join outside of lock
     thread->join();
 
-    l.lock();
+    lock.Lock();
   }
+  lock.Unlock();
 }
 
 void QueueStrategy::start()
 {
   ceph_assert(!stop);
-  std::lock_guard l{lock};
+  lock.Lock();
   threads.reserve(n_threads);
   for (int ix = 0; ix < n_threads; ++ix) {
-    string thread_name = "ms_qs_";
+    string thread_name = "ms_xio_qs_";
     thread_name.append(std::to_string(ix));
     auto thrd = std::make_unique<QSThread>(this);
     thrd->create(thread_name.c_str());
     threads.emplace_back(std::move(thrd));
   }
+  lock.Unlock();
 }

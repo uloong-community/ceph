@@ -32,7 +32,7 @@ describe('PoolListComponent', () => {
   let fixture: ComponentFixture<PoolListComponent>;
   let poolService: PoolService;
 
-  const createPool = (name: string, id: number): Pool => {
+  const createPool = (name, id): Pool => {
     return _.merge(new Pool(name), {
       pool: id,
       pg_num: 256,
@@ -140,8 +140,10 @@ describe('PoolListComponent', () => {
   describe('pool deletion', () => {
     let taskWrapper: TaskWrapperService;
 
-    const setSelectedPool = (poolName: string) =>
-      (component.selection.selected = [{ pool_name: poolName }]);
+    const setSelectedPool = (poolName: string) => {
+      component.selection.selected = [{ pool_name: poolName }];
+      component.selection.update();
+    };
 
     const callDeletion = () => {
       component.deletePoolModal();
@@ -149,7 +151,7 @@ describe('PoolListComponent', () => {
       deletion.submitActionObservable();
     };
 
-    const testPoolDeletion = (poolName: string) => {
+    const testPoolDeletion = (poolName) => {
       setSelectedPool(poolName);
       callDeletion();
       expect(poolService.delete).toHaveBeenCalledWith(poolName);
@@ -243,7 +245,7 @@ describe('PoolListComponent', () => {
   });
 
   describe('getPgStatusCellClass', () => {
-    const testMethod = (value: string, expected: string) =>
+    const testMethod = (value, expected) =>
       expect(component.getPgStatusCellClass('', '', value)).toEqual({
         'text-right': true,
         [expected]: true
@@ -271,7 +273,7 @@ describe('PoolListComponent', () => {
 
   describe('custom row comparators', () => {
     const expectCorrectComparator = (statsAttribute: string) => {
-      const mockPool = (v: number) => ({ stats: { [statsAttribute]: { latest: v } } });
+      const mockPool = (v) => ({ stats: { [statsAttribute]: { latest: v } } });
       const columnDefinition = _.find(
         component.columns,
         (column) => column.prop === `stats.${statsAttribute}.rates`
@@ -292,7 +294,7 @@ describe('PoolListComponent', () => {
   describe('transformPoolsData', () => {
     let pool: Pool;
 
-    const getPoolData = (o: object) => [
+    const getPoolData = (o) => [
       _.merge(
         _.merge(createPool('a', 0), {
           cdIsBinary: true,
@@ -411,7 +413,7 @@ describe('PoolListComponent', () => {
     });
 
     it('returns empty string', () => {
-      const pgStatus: any = undefined;
+      const pgStatus = undefined;
       const expected = '';
 
       expect(component.transformPgStatus(pgStatus)).toEqual(expected);
@@ -420,7 +422,12 @@ describe('PoolListComponent', () => {
 
   describe('getSelectionTiers', () => {
     const setSelectionTiers = (tiers: number[]) => {
-      component.selection.selected = [{ tiers }];
+      component.selection.selected = [
+        {
+          tiers
+        }
+      ];
+      component.selection.update();
       component.getSelectionTiers();
     };
 

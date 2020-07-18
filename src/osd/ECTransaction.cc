@@ -105,8 +105,7 @@ void ECTransaction::generate_transactions(
   map<shard_id_t, ObjectStore::Transaction> *transactions,
   set<hobject_t> *temp_added,
   set<hobject_t> *temp_removed,
-  DoutPrefixProvider *dpp,
-  const ceph_release_t require_osd_release)
+  DoutPrefixProvider *dpp)
 {
   ceph_assert(written_map);
   ceph_assert(transactions);
@@ -185,7 +184,7 @@ void ECTransaction::generate_transactions(
 	entry->mod_desc.update_snaps(op.updated_snaps->first);
       }
 
-      map<string, std::optional<bufferlist> > xattr_rollback;
+      map<string, boost::optional<bufferlist> > xattr_rollback;
       ceph_assert(hinfo);
       bufferlist old_hinfo;
       encode(*hinfo, old_hinfo);
@@ -201,7 +200,7 @@ void ECTransaction::generate_transactions(
 	if (op.truncate->first != op.truncate->second) {
 	  op.truncate->first = op.truncate->second;
 	} else {
-	  op.truncate = std::nullopt;
+	  op.truncate = boost::none;
 	}
 
 	op.delete_first = true;
@@ -219,7 +218,7 @@ void ECTransaction::generate_transactions(
       }
 
       if (op.delete_first) {
-	/* We also want to remove the std::nullopt entries since
+	/* We also want to remove the boost::none entries since
 	   * the keys already won't exist */
 	for (auto j = op.attr_updates.begin();
 	     j != op.attr_updates.end();
@@ -265,15 +264,9 @@ void ECTransaction::generate_transactions(
 	[&](const PGTransaction::ObjectOperation::Init::None &) {},
 	[&](const PGTransaction::ObjectOperation::Init::Create &op) {
 	  for (auto &&st: *transactions) {
-	    if (require_osd_release >= ceph_release_t::octopus) {
-	      st.second.create(
-		coll_t(spg_t(pgid, st.first)),
-		ghobject_t(oid, ghobject_t::NO_GEN, st.first));
-	    } else {
-	      st.second.touch(
-		coll_t(spg_t(pgid, st.first)),
-		ghobject_t(oid, ghobject_t::NO_GEN, st.first));
-	    }
+	    st.second.touch(
+	      coll_t(spg_t(pgid, st.first)),
+	      ghobject_t(oid, ghobject_t::NO_GEN, st.first));
 	  }
 	},
 	[&](const PGTransaction::ObjectOperation::Init::Clone &op) {
@@ -339,13 +332,13 @@ void ECTransaction::generate_transactions(
 		xattr_rollback.insert(
 		  make_pair(
 		    j.first,
-		    std::optional<bufferlist>(citer->second)));
+		    boost::optional<bufferlist>(citer->second)));
 	      } else {
 		// won't overwrite anything we put in earlier
 		xattr_rollback.insert(
 		  make_pair(
 		    j.first,
-		    std::nullopt));
+		    boost::none));
 	      }
 	    }
 	    if (j.second) {

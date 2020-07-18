@@ -48,6 +48,12 @@ SPDK_LOG_REGISTER_COMPONENT("lvol", SPDK_LOG_LVOL)
 static TAILQ_HEAD(, spdk_lvol_store) g_lvol_stores = TAILQ_HEAD_INITIALIZER(g_lvol_stores);
 static pthread_mutex_t g_lvol_stores_mutex = PTHREAD_MUTEX_INITIALIZER;
 
+static inline uint64_t
+divide_round_up(uint64_t num, uint64_t divisor)
+{
+	return (num + divisor - 1) / divisor;
+}
+
 static int
 _spdk_add_lvs_to_list(struct spdk_lvol_store *lvs)
 {
@@ -73,18 +79,16 @@ _spdk_add_lvs_to_list(struct spdk_lvol_store *lvs)
 static void
 _spdk_lvs_free(struct spdk_lvol_store *lvs)
 {
-	pthread_mutex_lock(&g_lvol_stores_mutex);
 	if (lvs->on_list) {
 		TAILQ_REMOVE(&g_lvol_stores, lvs, link);
 	}
-	pthread_mutex_unlock(&g_lvol_stores_mutex);
-
 	free(lvs);
 }
 
 static void
 _spdk_lvol_free(struct spdk_lvol *lvol)
 {
+	free(lvol->unique_id);
 	free(lvol);
 }
 
@@ -110,7 +114,6 @@ void
 spdk_lvol_open(struct spdk_lvol *lvol, spdk_lvol_op_with_handle_complete cb_fn, void *cb_arg)
 {
 	struct spdk_lvol_with_handle_req *req;
-	struct spdk_blob_open_opts opts;
 
 	assert(cb_fn != NULL);
 
@@ -143,10 +146,7 @@ spdk_lvol_open(struct spdk_lvol *lvol, spdk_lvol_op_with_handle_complete cb_fn, 
 	req->cb_arg = cb_arg;
 	req->lvol = lvol;
 
-	spdk_blob_open_opts_init(&opts);
-	opts.clear_method = lvol->clear_method;
-
-	spdk_bs_open_blob_ext(lvol->lvol_store->blobstore, lvol->blob_id, &opts, _spdk_lvol_open_cb, req);
+	spdk_bs_open_blob(lvol->lvol_store->blobstore, lvol->blob_id, _spdk_lvol_open_cb, req);
 }
 
 static void
@@ -166,8 +166,8 @@ _spdk_load_next_lvol(void *cb_arg, struct spdk_blob *blob, int lvolerrno)
 	struct spdk_blob_store *bs = lvs->blobstore;
 	struct spdk_lvol *lvol, *tmp;
 	spdk_blob_id blob_id;
+	char uuid[SPDK_UUID_STRING_LEN];
 	const char *attr;
-	const enum blob_clear_method *clear_method;
 	size_t value_len;
 	int rc;
 
@@ -210,12 +210,16 @@ _spdk_load_next_lvol(void *cb_arg, struct spdk_blob *blob, int lvolerrno)
 	spdk_uuid_fmt_lower(lvol->uuid_str, sizeof(lvol->uuid_str), &lvol->uuid);
 
 	if (!spdk_mem_all_zero(&lvol->uuid, sizeof(lvol->uuid))) {
-		snprintf(lvol->unique_id, sizeof(lvol->unique_id), "%s", lvol->uuid_str);
+		lvol->unique_id = strdup(lvol->uuid_str);
 	} else {
-		spdk_uuid_fmt_lower(lvol->unique_id, sizeof(lvol->unique_id), &lvol->lvol_store->uuid);
-		value_len = strlen(lvol->unique_id);
-		snprintf(lvol->unique_id + value_len, sizeof(lvol->unique_id) - value_len, "_%"PRIu64,
-			 (uint64_t)blob_id);
+		spdk_uuid_fmt_lower(uuid, sizeof(uuid), &lvol->lvol_store->uuid);
+		lvol->unique_id = spdk_sprintf_alloc("%s_%"PRIu64, uuid, (uint64_t)blob_id);
+	}
+	if (!lvol->unique_id) {
+		SPDK_ERRLOG("Cannot assign lvol name\n");
+		free(lvol);
+		req->lvserrno = -ENOMEM;
+		goto invalid;
 	}
 
 	rc = spdk_blob_get_xattr_value(blob, "name", (const void **)&attr, &value_len);
@@ -224,13 +228,6 @@ _spdk_load_next_lvol(void *cb_arg, struct spdk_blob *blob, int lvolerrno)
 		_spdk_lvol_free(lvol);
 		req->lvserrno = -EINVAL;
 		goto invalid;
-	}
-
-	rc = spdk_blob_get_xattr_value(blob, "clear_method", (const void **)&clear_method, &value_len);
-	if (rc != 0) {
-		lvol->clear_method = BLOB_CLEAR_WITH_DEFAULT;
-	} else {
-		lvol->clear_method = *clear_method;
 	}
 
 	snprintf(lvol->name, sizeof(lvol->name), "%s", attr);
@@ -248,6 +245,7 @@ _spdk_load_next_lvol(void *cb_arg, struct spdk_blob *blob, int lvolerrno)
 invalid:
 	TAILQ_FOREACH_SAFE(lvol, &lvs->lvols, link, tmp) {
 		TAILQ_REMOVE(&lvs->lvols, lvol, link);
+		free(lvol->unique_id);
 		free(lvol);
 	}
 
@@ -556,7 +554,6 @@ void
 spdk_lvs_opts_init(struct spdk_lvs_opts *o)
 {
 	o->cluster_sz = SPDK_LVS_OPTS_CLUSTER_SZ;
-	o->clear_method = LVS_CLEAR_WITH_UNMAP;
 	memset(o->name, 0, sizeof(o->name));
 }
 
@@ -566,7 +563,6 @@ _spdk_setup_lvs_opts(struct spdk_bs_opts *bs_opts, struct spdk_lvs_opts *o)
 	assert(o != NULL);
 	spdk_lvs_bs_opts_init(bs_opts);
 	bs_opts->cluster_sz = o->cluster_sz;
-	bs_opts->clear_method = (enum bs_clear_method)o->clear_method;
 }
 
 int
@@ -716,16 +712,13 @@ spdk_lvs_rename(struct spdk_lvol_store *lvs, const char *new_name,
 	}
 
 	/* Check if new or new_name is already used in other lvs */
-	pthread_mutex_lock(&g_lvol_stores_mutex);
 	TAILQ_FOREACH(tmp, &g_lvol_stores, link) {
 		if (!strncmp(new_name, tmp->name, SPDK_LVS_NAME_MAX) ||
 		    !strncmp(new_name, tmp->new_name, SPDK_LVS_NAME_MAX)) {
-			pthread_mutex_unlock(&g_lvol_stores_mutex);
 			cb_fn(cb_arg, -EEXIST);
 			return;
 		}
 	}
-	pthread_mutex_unlock(&g_lvol_stores_mutex);
 
 	req = calloc(1, sizeof(*req));
 	if (!req) {
@@ -846,6 +839,7 @@ spdk_lvs_destroy(struct spdk_lvol_store *lvs, spdk_lvs_op_complete cb_fn,
 	}
 
 	TAILQ_FOREACH_SAFE(iter_lvol, &lvs->lvols, link, tmp) {
+		free(iter_lvol->unique_id);
 		free(iter_lvol);
 	}
 
@@ -902,15 +896,36 @@ _spdk_lvol_delete_blob_cb(void *cb_arg, int lvolerrno)
 	struct spdk_lvol *lvol = req->lvol;
 
 	if (lvolerrno < 0) {
-		SPDK_ERRLOG("Could not remove blob on lvol gracefully - forced removal\n");
-	} else {
-		SPDK_INFOLOG(SPDK_LOG_LVOL, "Lvol %s deleted\n", lvol->unique_id);
+		SPDK_ERRLOG("Could not delete blob on lvol\n");
+		goto end;
 	}
 
 	TAILQ_REMOVE(&lvol->lvol_store->lvols, lvol, link);
+	SPDK_INFOLOG(SPDK_LOG_LVOL, "Lvol %s deleted\n", lvol->unique_id);
+
+end:
 	_spdk_lvol_free(lvol);
 	req->cb_fn(req->cb_arg, lvolerrno);
 	free(req);
+}
+
+static void
+_spdk_lvol_destroy_cb(void *cb_arg, int lvolerrno)
+{
+	struct spdk_lvol_req *req = cb_arg;
+	struct spdk_lvol *lvol = req->lvol;
+	struct spdk_blob_store *bs = lvol->lvol_store->blobstore;
+
+	if (lvolerrno < 0) {
+		SPDK_ERRLOG("Could not close blob on lvol\n");
+		_spdk_lvol_free(lvol);
+		req->cb_fn(req->cb_arg, lvolerrno);
+		free(req);
+		return;
+	}
+	SPDK_INFOLOG(SPDK_LOG_LVOL, "Blob closed on lvol %s\n", lvol->unique_id);
+
+	spdk_bs_delete_blob(bs, lvol->blob_id, _spdk_lvol_delete_blob_cb, req);
 }
 
 static void
@@ -934,7 +949,13 @@ _spdk_lvol_create_open_cb(void *cb_arg, struct spdk_blob *blob, int lvolerrno)
 
 	TAILQ_INSERT_TAIL(&lvol->lvol_store->lvols, lvol, link);
 
-	snprintf(lvol->unique_id, sizeof(lvol->unique_id), "%s", lvol->uuid_str);
+	lvol->unique_id = strdup(lvol->uuid_str);
+	if (!lvol->unique_id) {
+		SPDK_ERRLOG("Cannot alloc memory for lvol name\n");
+		spdk_blob_close(blob, _spdk_lvol_destroy_cb, req);
+		return;
+	}
+
 	lvol->ref_count++;
 
 	assert(req->cb_fn != NULL);
@@ -947,7 +968,6 @@ _spdk_lvol_create_cb(void *cb_arg, spdk_blob_id blobid, int lvolerrno)
 {
 	struct spdk_lvol_with_handle_req *req = cb_arg;
 	struct spdk_blob_store *bs;
-	struct spdk_blob_open_opts opts;
 
 	if (lvolerrno < 0) {
 		TAILQ_REMOVE(&req->lvol->lvol_store->pending_lvols, req->lvol, link);
@@ -958,11 +978,9 @@ _spdk_lvol_create_cb(void *cb_arg, spdk_blob_id blobid, int lvolerrno)
 		return;
 	}
 
-	spdk_blob_open_opts_init(&opts);
-	opts.clear_method = req->lvol->clear_method;
 	bs = req->lvol->lvol_store->blobstore;
 
-	spdk_bs_open_blob_ext(bs, blobid, &opts, _spdk_lvol_create_open_cb, req);
+	spdk_bs_open_blob(bs, blobid, _spdk_lvol_create_open_cb, req);
 }
 
 static void
@@ -977,9 +995,6 @@ spdk_lvol_get_xattr_value(void *xattr_ctx, const char *name,
 	} else if (!strcmp("uuid", name)) {
 		*value = lvol->uuid_str;
 		*value_len = sizeof(lvol->uuid_str);
-	} else if (!strcmp("clear_method", name)) {
-		*value = &lvol->clear_method;
-		*value_len = sizeof(int);
 	}
 }
 
@@ -1017,15 +1032,14 @@ _spdk_lvs_verify_lvol_name(struct spdk_lvol_store *lvs, const char *name)
 
 int
 spdk_lvol_create(struct spdk_lvol_store *lvs, const char *name, uint64_t sz,
-		 bool thin_provision, enum lvol_clear_method clear_method, spdk_lvol_op_with_handle_complete cb_fn,
-		 void *cb_arg)
+		 bool thin_provision, spdk_lvol_op_with_handle_complete cb_fn, void *cb_arg)
 {
 	struct spdk_lvol_with_handle_req *req;
 	struct spdk_blob_store *bs;
 	struct spdk_lvol *lvol;
 	struct spdk_blob_opts opts;
 	uint64_t num_clusters;
-	char *xattr_names[] = {LVOL_NAME, "uuid", "clear_method"};
+	char *xattr_names[] = {LVOL_NAME, "uuid"};
 	int rc;
 
 	if (lvs == NULL) {
@@ -1055,9 +1069,8 @@ spdk_lvol_create(struct spdk_lvol_store *lvs, const char *name, uint64_t sz,
 		return -ENOMEM;
 	}
 	lvol->lvol_store = lvs;
-	num_clusters = spdk_divide_round_up(sz, spdk_bs_get_cluster_size(bs));
+	num_clusters = divide_round_up(sz, spdk_bs_get_cluster_size(bs));
 	lvol->thin_provision = thin_provision;
-	lvol->clear_method = (enum blob_clear_method)clear_method;
 	snprintf(lvol->name, sizeof(lvol->name), "%s", name);
 	TAILQ_INSERT_TAIL(&lvol->lvol_store->pending_lvols, lvol, link);
 	spdk_uuid_generate(&lvol->uuid);
@@ -1237,7 +1250,7 @@ spdk_lvol_resize(struct spdk_lvol *lvol, uint64_t sz,
 	struct spdk_blob *blob = lvol->blob;
 	struct spdk_lvol_store *lvs = lvol->lvol_store;
 	struct spdk_lvol_req *req;
-	uint64_t new_clusters = spdk_divide_round_up(sz, spdk_bs_get_cluster_size(lvs->blobstore));
+	uint64_t new_clusters = divide_round_up(sz, spdk_bs_get_cluster_size(lvs->blobstore));
 
 	req = calloc(1, sizeof(*req));
 	if (!req) {
@@ -1250,33 +1263,6 @@ spdk_lvol_resize(struct spdk_lvol *lvol, uint64_t sz,
 	req->lvol = lvol;
 
 	spdk_blob_resize(blob, new_clusters, _spdk_lvol_blob_resize_cb, req);
-}
-
-static void
-_spdk_lvol_set_read_only_cb(void *cb_arg, int lvolerrno)
-{
-	struct spdk_lvol_req *req = cb_arg;
-
-	req->cb_fn(req->cb_arg, lvolerrno);
-	free(req);
-}
-
-void
-spdk_lvol_set_read_only(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, void *cb_arg)
-{
-	struct spdk_lvol_req *req;
-
-	req = calloc(1, sizeof(*req));
-	if (!req) {
-		SPDK_ERRLOG("Cannot alloc memory for lvol request pointer\n");
-		cb_fn(cb_arg, -ENOMEM);
-		return;
-	}
-	req->cb_fn = cb_fn;
-	req->cb_arg = cb_arg;
-
-	spdk_blob_set_read_only(lvol->blob);
-	spdk_blob_sync_md(lvol->blob, _spdk_lvol_set_read_only_cb, req);
 }
 
 static void
@@ -1344,7 +1330,7 @@ void
 spdk_lvol_destroy(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, void *cb_arg)
 {
 	struct spdk_lvol_req *req;
-	struct spdk_blob_store *bs;
+	struct spdk_blob_store *bs = lvol->lvol_store->blobstore;
 
 	assert(cb_fn != NULL);
 
@@ -1372,7 +1358,6 @@ spdk_lvol_destroy(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, void *cb_
 	req->cb_fn = cb_fn;
 	req->cb_arg = cb_arg;
 	req->lvol = lvol;
-	bs = lvol->lvol_store->blobstore;
 
 	spdk_bs_delete_blob(bs, lvol->blob_id, _spdk_lvol_delete_blob_cb, req);
 }
@@ -1440,7 +1425,8 @@ void
 spdk_lvol_inflate(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, void *cb_arg)
 {
 	struct spdk_lvol_req *req;
-	spdk_blob_id blob_id;
+	struct spdk_blob *blob = lvol->blob;
+	spdk_blob_id blob_id = spdk_blob_get_id(blob);
 
 	assert(cb_fn != NULL);
 
@@ -1467,7 +1453,6 @@ spdk_lvol_inflate(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, void *cb_
 		return;
 	}
 
-	blob_id = spdk_blob_get_id(lvol->blob);
 	spdk_bs_inflate_blob(lvol->lvol_store->blobstore, req->channel, blob_id, _spdk_lvol_inflate_cb,
 			     req);
 }
@@ -1476,7 +1461,8 @@ void
 spdk_lvol_decouple_parent(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, void *cb_arg)
 {
 	struct spdk_lvol_req *req;
-	spdk_blob_id blob_id;
+	struct spdk_blob *blob = lvol->blob;
+	spdk_blob_id blob_id = spdk_blob_get_id(blob);
 
 	assert(cb_fn != NULL);
 
@@ -1503,7 +1489,6 @@ spdk_lvol_decouple_parent(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, v
 		return;
 	}
 
-	blob_id = spdk_blob_get_id(lvol->blob);
 	spdk_bs_blob_decouple_parent(lvol->lvol_store->blobstore, req->channel, blob_id,
 				     _spdk_lvol_inflate_cb, req);
 }

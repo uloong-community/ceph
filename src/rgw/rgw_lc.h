@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #ifndef CEPH_RGW_LC_H
 #define CEPH_RGW_LC_H
@@ -12,18 +12,17 @@
 
 #include "include/types.h"
 #include "include/rados/librados.hpp"
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "common/Cond.h"
 #include "common/iso_8601.h"
 #include "common/Thread.h"
 #include "rgw_common.h"
 #include "rgw_rados.h"
+#include "rgw_multi.h"
 #include "cls/rgw/cls_rgw_types.h"
 #include "rgw_tag.h"
-#include "rgw_sal.h"
 
 #include <atomic>
-#include <tuple>
 
 #define HASH_PRIME 7877
 #define MAX_ID_LEN 255
@@ -86,7 +85,7 @@ public:
   bool valid() const {
     if (!days.empty() && !date.empty()) {
       return false;
-    } else if (!days.empty() && get_days() <= 0) {
+    } else if (!days.empty() && get_days() < 0) {
       return false;
     }
     //We've checked date in xml parsing
@@ -130,7 +129,7 @@ public:
   bool valid() const {
     if (!days.empty() && !date.empty()) {
       return false;
-    } else if (!days.empty() && get_days() < 0) {
+    } else if (!days.empty() && get_days() <=0) {
       return false;
     }
     //We've checked date in xml parsing
@@ -211,6 +210,8 @@ class LCFilter
   void dump(Formatter *f) const;
 };
 WRITE_CLASS_ENCODER(LCFilter)
+
+
 
 class LCRule
 {
@@ -452,7 +453,7 @@ WRITE_CLASS_ENCODER(RGWLifecycleConfiguration)
 
 class RGWLC : public DoutPrefixProvider {
   CephContext *cct;
-  rgw::sal::RGWRadosStore *store;
+  RGWRados *store;
   int max_objs{0};
   string *obj_names{nullptr};
   std::atomic<bool> down_flag = { false };
@@ -462,11 +463,11 @@ class RGWLC : public DoutPrefixProvider {
     const DoutPrefixProvider *dpp;
     CephContext *cct;
     RGWLC *lc;
-    ceph::mutex lock = ceph::make_mutex("LCWorker");
-    ceph::condition_variable cond;
+    Mutex lock;
+    Cond cond;
 
   public:
-    LCWorker(const DoutPrefixProvider* _dpp, CephContext *_cct, RGWLC *_lc) : dpp(_dpp), cct(_cct), lc(_lc) {}
+    LCWorker(const DoutPrefixProvider* _dpp, CephContext *_cct, RGWLC *_lc) : dpp(_dpp), cct(_cct), lc(_lc), lock("LCWorker") {}
     void *entry() override;
     void stop();
     bool should_work(utime_t& now);
@@ -481,7 +482,7 @@ class RGWLC : public DoutPrefixProvider {
     finalize();
   }
 
-  void initialize(CephContext *_cct, rgw::sal::RGWRadosStore *_store);
+  void initialize(CephContext *_cct, RGWRados *_store);
   void finalize();
 
   int process();
@@ -512,15 +513,8 @@ class RGWLC : public DoutPrefixProvider {
 
 namespace rgw::lc {
 
-int fix_lc_shard_entry(rgw::sal::RGWRadosStore *store, const RGWBucketInfo& bucket_info,
+int fix_lc_shard_entry(RGWRados *store, const RGWBucketInfo& bucket_info,
 		       const map<std::string,bufferlist>& battrs);
-
-std::string s3_expiration_header(
-  DoutPrefixProvider* dpp,
-  const rgw_obj_key& obj_key,
-  const RGWObjTags& obj_tagset,
-  const ceph::real_time& mtime,
-  const std::map<std::string, buffer::list>& bucket_attrs);
 
 } // namespace rgw::lc
 

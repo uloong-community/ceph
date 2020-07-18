@@ -26,7 +26,6 @@
 #include <boost/thread/shared_mutex.hpp>
 
 #include "include/ceph_assert.h"
-#include "include/common_fwd.h"
 #include "include/buffer.h"
 #include "include/types.h"
 #include "include/rados/rados_types.hpp"
@@ -42,11 +41,12 @@
 
 #include "messages/MOSDOp.h"
 #include "msg/Dispatcher.h"
-
 #include "osd/OSDMap.h"
+
 
 class Context;
 class Messenger;
+class OSDMap;
 class MonClient;
 class Message;
 class Finisher;
@@ -58,17 +58,18 @@ class MStatfsReply;
 class MCommandReply;
 class MWatchNotify;
 
+class PerfCounters;
 
 // -----------------------------------------
 
 struct ObjectOperation {
-  std::vector<OSDOp> ops;
+  vector<OSDOp> ops;
   int flags;
   int priority;
 
-  std::vector<ceph::buffer::list*> out_bl;
-  std::vector<Context*> out_handler;
-  std::vector<int*> out_rval;
+  vector<bufferlist*> out_bl;
+  vector<Context*> out_handler;
+  vector<int*> out_rval;
 
   ObjectOperation() : flags(0), priority(0) {}
   ~ObjectOperation() {
@@ -106,21 +107,21 @@ struct ObjectOperation {
     out_rval[s] = NULL;
     return ops[s];
   }
-  void add_data(int op, uint64_t off, uint64_t len, ceph::buffer::list& bl) {
+  void add_data(int op, uint64_t off, uint64_t len, bufferlist& bl) {
     OSDOp& osd_op = add_op(op);
     osd_op.op.extent.offset = off;
     osd_op.op.extent.length = len;
     osd_op.indata.claim_append(bl);
   }
   void add_writesame(int op, uint64_t off, uint64_t write_len,
-		     ceph::buffer::list& bl) {
+		     bufferlist& bl) {
     OSDOp& osd_op = add_op(op);
     osd_op.op.writesame.offset = off;
     osd_op.op.writesame.length = write_len;
     osd_op.op.writesame.data_length = bl.length();
     osd_op.indata.claim_append(bl);
   }
-  void add_xattr(int op, const char *name, const ceph::buffer::list& data) {
+  void add_xattr(int op, const char *name, const bufferlist& data) {
     OSDOp& osd_op = add_op(op);
     osd_op.op.xattr.name_len = (name ? strlen(name) : 0);
     osd_op.op.xattr.value_len = data.length();
@@ -129,7 +130,7 @@ struct ObjectOperation {
     osd_op.indata.append(data);
   }
   void add_xattr_cmp(int op, const char *name, uint8_t cmp_op,
-		     uint8_t cmp_mode, const ceph::buffer::list& data) {
+		     uint8_t cmp_mode, const bufferlist& data) {
     OSDOp& osd_op = add_op(op);
     osd_op.op.xattr.name_len = (name ? strlen(name) : 0);
     osd_op.op.xattr.value_len = data.length();
@@ -140,8 +141,8 @@ struct ObjectOperation {
     osd_op.indata.append(data);
   }
   void add_call(int op, const char *cname, const char *method,
-		ceph::buffer::list &indata,
-		ceph::buffer::list *outbl, Context *ctx, int *prval) {
+		bufferlist &indata,
+		bufferlist *outbl, Context *ctx, int *prval) {
     OSDOp& osd_op = add_op(op);
 
     unsigned p = ops.size() - 1;
@@ -158,20 +159,18 @@ struct ObjectOperation {
   }
   void add_pgls(int op, uint64_t count, collection_list_handle_t cookie,
 		epoch_t start_epoch) {
-    using ceph::encode;
     OSDOp& osd_op = add_op(op);
     osd_op.op.pgls.count = count;
     osd_op.op.pgls.start_epoch = start_epoch;
     encode(cookie, osd_op.indata);
   }
-  void add_pgls_filter(int op, uint64_t count, const ceph::buffer::list& filter,
+  void add_pgls_filter(int op, uint64_t count, const bufferlist& filter,
 		       collection_list_handle_t cookie, epoch_t start_epoch) {
-    using ceph::encode;
     OSDOp& osd_op = add_op(op);
     osd_op.op.pgls.count = count;
     osd_op.op.pgls.start_epoch = start_epoch;
-    std::string cname = "pg";
-    std::string mname = "filter";
+    string cname = "pg";
+    string mname = "filter";
     encode(cname, osd_op.indata);
     encode(mname, osd_op.indata);
     osd_op.indata.append(filter);
@@ -189,7 +188,7 @@ struct ObjectOperation {
   // ------
 
   // pg
-  void pg_ls(uint64_t count, ceph::buffer::list& filter,
+  void pg_ls(uint64_t count, bufferlist& filter,
 	     collection_list_handle_t cookie, epoch_t start_epoch) {
     if (filter.length() == 0)
       add_pgls(CEPH_OSD_OP_PGLS, count, cookie, start_epoch);
@@ -199,7 +198,7 @@ struct ObjectOperation {
     flags |= CEPH_OSD_FLAG_PGOP;
   }
 
-  void pg_nls(uint64_t count, const ceph::buffer::list& filter,
+  void pg_nls(uint64_t count, const bufferlist& filter,
 	      collection_list_handle_t cookie, epoch_t start_epoch) {
     if (filter.length() == 0)
       add_pgls(CEPH_OSD_OP_PGNLS, count, cookie, start_epoch);
@@ -226,7 +225,7 @@ struct ObjectOperation {
   }
 
   struct C_ObjectOperation_stat : public Context {
-    ceph::buffer::list bl;
+    bufferlist bl;
     uint64_t *psize;
     ceph::real_time *pmtime;
     time_t *ptime;
@@ -236,7 +235,6 @@ struct ObjectOperation {
 			   int *prval)
       : psize(ps), pmtime(pm), ptime(pt), pts(_pts), prval(prval) {}
     void finish(int r) override {
-      using ceph::decode;
       if (r >= 0) {
 	auto p = bl.cbegin();
 	try {
@@ -252,7 +250,7 @@ struct ObjectOperation {
 	    *ptime = ceph::real_clock::to_time_t(mtime);
 	  if (pts)
 	    *pts = ceph::real_clock::to_timespec(mtime);
-	} catch (ceph::buffer::error& e) {
+	} catch (buffer::error& e) {
 	  if (prval)
 	    *prval = -EIO;
 	}
@@ -298,7 +296,7 @@ struct ObjectOperation {
     }
   };
 
-  void cmpext(uint64_t off, ceph::buffer::list& cmp_bl, int *prval) {
+  void cmpext(uint64_t off, bufferlist& cmp_bl, int *prval) {
     add_data(CEPH_OSD_OP_CMPEXT, off, cmp_bl.length(), cmp_bl);
     unsigned p = ops.size() - 1;
     C_ObjectOperation_cmpext *h = new C_ObjectOperation_cmpext(prval);
@@ -308,7 +306,7 @@ struct ObjectOperation {
 
   // Used by C API
   void cmpext(uint64_t off, uint64_t cmp_len, const char *cmp_buf, int *prval) {
-    ceph::buffer::list cmp_bl;
+    bufferlist cmp_bl;
     cmp_bl.append(cmp_buf, cmp_len);
     add_data(CEPH_OSD_OP_CMPEXT, off, cmp_len, cmp_bl);
     unsigned p = ops.size() - 1;
@@ -317,9 +315,9 @@ struct ObjectOperation {
     out_rval[p] = prval;
   }
 
-  void read(uint64_t off, uint64_t len, ceph::buffer::list *pbl, int *prval,
+  void read(uint64_t off, uint64_t len, bufferlist *pbl, int *prval,
 	    Context* ctx) {
-    ceph::buffer::list bl;
+    bufferlist bl;
     add_data(CEPH_OSD_OP_READ, off, len, bl);
     unsigned p = ops.size() - 1;
     out_bl[p] = pbl;
@@ -328,16 +326,15 @@ struct ObjectOperation {
   }
 
   struct C_ObjectOperation_sparse_read : public Context {
-    ceph::buffer::list bl;
-    ceph::buffer::list *data_bl;
+    bufferlist bl;
+    bufferlist *data_bl;
     std::map<uint64_t, uint64_t> *extents;
     int *prval;
-    C_ObjectOperation_sparse_read(ceph::buffer::list *data_bl,
+    C_ObjectOperation_sparse_read(bufferlist *data_bl,
 				  std::map<uint64_t, uint64_t> *extents,
 				  int *prval)
       : data_bl(data_bl), extents(extents), prval(prval) {}
     void finish(int r) override {
-      using ceph::decode;
       auto iter = bl.cbegin();
       if (r >= 0) {
         // NOTE: it's possible the sub-op has not been executed but the result
@@ -347,7 +344,7 @@ struct ObjectOperation {
 	  try {
 	    decode(*extents, iter);
 	    decode(*data_bl, iter);
-	  } catch (ceph::buffer::error& e) {
+	  } catch (buffer::error& e) {
 	    if (prval)
               *prval = -EIO;
 	  }
@@ -358,8 +355,8 @@ struct ObjectOperation {
     }
   };
   void sparse_read(uint64_t off, uint64_t len, std::map<uint64_t,uint64_t> *m,
-		   ceph::buffer::list *data_bl, int *prval) {
-    ceph::buffer::list bl;
+		   bufferlist *data_bl, int *prval) {
+    bufferlist bl;
     add_data(CEPH_OSD_OP_SPARSE_READ, off, len, bl);
     unsigned p = ops.size() - 1;
     C_ObjectOperation_sparse_read *h =
@@ -368,7 +365,7 @@ struct ObjectOperation {
     out_handler[p] = h;
     out_rval[p] = prval;
   }
-  void write(uint64_t off, ceph::buffer::list& bl,
+  void write(uint64_t off, bufferlist& bl,
 	     uint64_t truncate_size,
 	     uint32_t truncate_seq) {
     add_data(CEPH_OSD_OP_WRITE, off, bl.length(), bl);
@@ -376,42 +373,42 @@ struct ObjectOperation {
     o.op.extent.truncate_size = truncate_size;
     o.op.extent.truncate_seq = truncate_seq;
   }
-  void write(uint64_t off, ceph::buffer::list& bl) {
+  void write(uint64_t off, bufferlist& bl) {
     write(off, bl, 0, 0);
   }
-  void write_full(ceph::buffer::list& bl) {
+  void write_full(bufferlist& bl) {
     add_data(CEPH_OSD_OP_WRITEFULL, 0, bl.length(), bl);
   }
-  void writesame(uint64_t off, uint64_t write_len, ceph::buffer::list& bl) {
+  void writesame(uint64_t off, uint64_t write_len, bufferlist& bl) {
     add_writesame(CEPH_OSD_OP_WRITESAME, off, write_len, bl);
   }
-  void append(ceph::buffer::list& bl) {
+  void append(bufferlist& bl) {
     add_data(CEPH_OSD_OP_APPEND, 0, bl.length(), bl);
   }
   void zero(uint64_t off, uint64_t len) {
-    ceph::buffer::list bl;
+    bufferlist bl;
     add_data(CEPH_OSD_OP_ZERO, off, len, bl);
   }
   void truncate(uint64_t off) {
-    ceph::buffer::list bl;
+    bufferlist bl;
     add_data(CEPH_OSD_OP_TRUNCATE, off, 0, bl);
   }
   void remove() {
-    ceph::buffer::list bl;
+    bufferlist bl;
     add_data(CEPH_OSD_OP_DELETE, 0, 0, bl);
   }
   void mapext(uint64_t off, uint64_t len) {
-    ceph::buffer::list bl;
+    bufferlist bl;
     add_data(CEPH_OSD_OP_MAPEXT, off, len, bl);
   }
   void sparse_read(uint64_t off, uint64_t len) {
-    ceph::buffer::list bl;
+    bufferlist bl;
     add_data(CEPH_OSD_OP_SPARSE_READ, off, len, bl);
   }
 
-  void checksum(uint8_t type, const ceph::buffer::list &init_value_bl,
+  void checksum(uint8_t type, const bufferlist &init_value_bl,
 		uint64_t off, uint64_t len, size_t chunk_size,
-		ceph::buffer::list *pbl, int *prval, Context *ctx) {
+		bufferlist *pbl, int *prval, Context *ctx) {
     OSDOp& osd_op = add_op(CEPH_OSD_OP_CHECKSUM);
     osd_op.op.checksum.offset = off;
     osd_op.op.checksum.length = len;
@@ -426,8 +423,8 @@ struct ObjectOperation {
   }
 
   // object attrs
-  void getxattr(const char *name, ceph::buffer::list *pbl, int *prval) {
-    ceph::buffer::list bl;
+  void getxattr(const char *name, bufferlist *pbl, int *prval) {
+    bufferlist bl;
     add_xattr(CEPH_OSD_OP_GETXATTR, name, bl);
     unsigned p = ops.size() - 1;
     out_bl[p] = pbl;
@@ -435,11 +432,11 @@ struct ObjectOperation {
   }
   struct C_ObjectOperation_decodevals : public Context {
     uint64_t max_entries;
-    ceph::buffer::list bl;
-    std::map<std::string,ceph::buffer::list> *pattrs;
+    bufferlist bl;
+    std::map<std::string,bufferlist> *pattrs;
     bool *ptruncated;
     int *prval;
-    C_ObjectOperation_decodevals(uint64_t m, std::map<std::string,ceph::buffer::list> *pa,
+    C_ObjectOperation_decodevals(uint64_t m, std::map<std::string,bufferlist> *pa,
 				 bool *pt, int *pr)
       : max_entries(m), pattrs(pa), ptruncated(pt), prval(pr) {
       if (ptruncated) {
@@ -447,14 +444,13 @@ struct ObjectOperation {
       }
     }
     void finish(int r) override {
-      using ceph::decode;
       if (r >= 0) {
 	auto p = bl.cbegin();
 	try {
 	  if (pattrs)
 	    decode(*pattrs, p);
 	  if (ptruncated) {
-	    std::map<std::string,ceph::buffer::list> ignore;
+	    std::map<std::string,bufferlist> ignore;
 	    if (!pattrs) {
 	      decode(ignore, p);
 	      pattrs = &ignore;
@@ -469,7 +465,7 @@ struct ObjectOperation {
 	    }
 	  }
 	}
-	catch (ceph::buffer::error& e) {
+	catch (buffer::error& e) {
 	  if (prval)
 	    *prval = -EIO;
 	}
@@ -478,7 +474,7 @@ struct ObjectOperation {
   };
   struct C_ObjectOperation_decodekeys : public Context {
     uint64_t max_entries;
-    ceph::buffer::list bl;
+    bufferlist bl;
     std::set<std::string> *pattrs;
     bool *ptruncated;
     int *prval;
@@ -491,7 +487,6 @@ struct ObjectOperation {
     }
     void finish(int r) override {
       if (r >= 0) {
-	using ceph::decode;
 	auto p = bl.cbegin();
 	try {
 	  if (pattrs)
@@ -512,7 +507,7 @@ struct ObjectOperation {
 	    }
 	  }
 	}
-	catch (ceph::buffer::error& e) {
+	catch (buffer::error& e) {
 	  if (prval)
 	    *prval = -EIO;
 	}
@@ -520,32 +515,31 @@ struct ObjectOperation {
     }
   };
   struct C_ObjectOperation_decodewatchers : public Context {
-    ceph::buffer::list bl;
-    std::list<obj_watch_t> *pwatchers;
+    bufferlist bl;
+    list<obj_watch_t> *pwatchers;
     int *prval;
-    C_ObjectOperation_decodewatchers(std::list<obj_watch_t> *pw, int *pr)
+    C_ObjectOperation_decodewatchers(list<obj_watch_t> *pw, int *pr)
       : pwatchers(pw), prval(pr) {}
     void finish(int r) override {
-      using ceph::decode;
       if (r >= 0) {
 	auto p = bl.cbegin();
 	try {
 	  obj_list_watch_response_t resp;
 	  decode(resp, p);
 	  if (pwatchers) {
-	    for (const auto& watch_item : resp.entries) {
+	    for (list<watch_item_t>::iterator i = resp.entries.begin() ;
+		 i != resp.entries.end() ; ++i) {
 	      obj_watch_t ow;
-	      std::string sa = watch_item.addr.get_legacy_str();
-	      strncpy(ow.addr, sa.c_str(), sizeof(ow.addr) - 1);
-	      ow.addr[sizeof(ow.addr) - 1] = '\0';
-	      ow.watcher_id = watch_item.name.num();
-	      ow.cookie = watch_item.cookie;
-	      ow.timeout_seconds = watch_item.timeout_seconds;
-	      pwatchers->push_back(std::move(ow));
+	      string sa = i->addr.get_legacy_str();
+	      strncpy(ow.addr, sa.c_str(), 256);
+	      ow.watcher_id = i->name.num();
+	      ow.cookie = i->cookie;
+	      ow.timeout_seconds = i->timeout_seconds;
+	      pwatchers->push_back(ow);
 	    }
 	  }
 	}
-	catch (ceph::buffer::error& e) {
+	catch (buffer::error& e) {
 	  if (prval)
 	    *prval = -EIO;
 	}
@@ -553,21 +547,22 @@ struct ObjectOperation {
     }
   };
   struct C_ObjectOperation_decodesnaps : public Context {
-    ceph::buffer::list bl;
+    bufferlist bl;
     librados::snap_set_t *psnaps;
     int *prval;
     C_ObjectOperation_decodesnaps(librados::snap_set_t *ps, int *pr)
       : psnaps(ps), prval(pr) {}
     void finish(int r) override {
       if (r >= 0) {
-	using ceph::decode;
 	auto p = bl.cbegin();
 	try {
 	  obj_list_snap_response_t resp;
 	  decode(resp, p);
 	  if (psnaps) {
 	    psnaps->clones.clear();
-	    for (auto ci = resp.clones.begin(); ci != resp.clones.end(); ++ci) {
+	    for (vector<clone_info>::iterator ci = resp.clones.begin();
+		 ci != resp.clones.end();
+		 ++ci) {
 	      librados::clone_info_t clone;
 
 	      clone.cloneid = ci->cloneid;
@@ -581,14 +576,14 @@ struct ObjectOperation {
 	    }
 	    psnaps->seq = resp.seq;
 	  }
-	} catch (ceph::buffer::error& e) {
+	} catch (buffer::error& e) {
 	  if (prval)
 	    *prval = -EIO;
 	}
       }
     }
   };
-  void getxattrs(std::map<std::string,ceph::buffer::list> *pattrs, int *prval) {
+  void getxattrs(std::map<std::string,bufferlist> *pattrs, int *prval) {
     add_op(CEPH_OSD_OP_GETXATTRS);
     if (pattrs || prval) {
       unsigned p = ops.size() - 1;
@@ -599,49 +594,46 @@ struct ObjectOperation {
       out_rval[p] = prval;
     }
   }
-  void setxattr(const char *name, const ceph::buffer::list& bl) {
+  void setxattr(const char *name, const bufferlist& bl) {
     add_xattr(CEPH_OSD_OP_SETXATTR, name, bl);
   }
-  void setxattr(const char *name, const std::string& s) {
-    ceph::buffer::list bl;
+  void setxattr(const char *name, const string& s) {
+    bufferlist bl;
     bl.append(s);
     add_xattr(CEPH_OSD_OP_SETXATTR, name, bl);
   }
   void cmpxattr(const char *name, uint8_t cmp_op, uint8_t cmp_mode,
-		const ceph::buffer::list& bl) {
+		const bufferlist& bl) {
     add_xattr_cmp(CEPH_OSD_OP_CMPXATTR, name, cmp_op, cmp_mode, bl);
   }
   void rmxattr(const char *name) {
-    ceph::buffer::list bl;
+    bufferlist bl;
     add_xattr(CEPH_OSD_OP_RMXATTR, name, bl);
   }
-  void setxattrs(std::map<std::string, ceph::buffer::list>& attrs) {
-    using ceph::encode;
-    ceph::buffer::list bl;
+  void setxattrs(map<string, bufferlist>& attrs) {
+    bufferlist bl;
     encode(attrs, bl);
     add_xattr(CEPH_OSD_OP_RESETXATTRS, 0, bl.length());
   }
-  void resetxattrs(const char *prefix, std::map<std::string, ceph::buffer::list>& attrs) {
-    using ceph::encode;
-    ceph::buffer::list bl;
+  void resetxattrs(const char *prefix, map<string, bufferlist>& attrs) {
+    bufferlist bl;
     encode(attrs, bl);
     add_xattr(CEPH_OSD_OP_RESETXATTRS, prefix, bl);
   }
 
   // trivialmap
-  void tmap_update(ceph::buffer::list& bl) {
+  void tmap_update(bufferlist& bl) {
     add_data(CEPH_OSD_OP_TMAPUP, 0, 0, bl);
   }
 
   // objectmap
-  void omap_get_keys(const std::string &start_after,
+  void omap_get_keys(const string &start_after,
 		     uint64_t max_to_get,
 		     std::set<std::string> *out_set,
 		     bool *ptruncated,
 		     int *prval) {
-    using ceph::encode;
     OSDOp &op = add_op(CEPH_OSD_OP_OMAPGETKEYS);
-    ceph::buffer::list bl;
+    bufferlist bl;
     encode(start_after, bl);
     encode(max_to_get, bl);
     op.op.extent.offset = 0;
@@ -657,15 +649,14 @@ struct ObjectOperation {
     }
   }
 
-  void omap_get_vals(const std::string &start_after,
-		     const std::string &filter_prefix,
+  void omap_get_vals(const string &start_after,
+		     const string &filter_prefix,
 		     uint64_t max_to_get,
-		     std::map<std::string, ceph::buffer::list> *out_set,
+		     std::map<std::string, bufferlist> *out_set,
 		     bool *ptruncated,
 		     int *prval) {
-    using ceph::encode;
     OSDOp &op = add_op(CEPH_OSD_OP_OMAPGETVALS);
-    ceph::buffer::list bl;
+    bufferlist bl;
     encode(start_after, bl);
     encode(max_to_get, bl);
     encode(filter_prefix, bl);
@@ -683,11 +674,10 @@ struct ObjectOperation {
   }
 
   void omap_get_vals_by_keys(const std::set<std::string> &to_get,
-			    std::map<std::string, ceph::buffer::list> *out_set,
+			    std::map<std::string, bufferlist> *out_set,
 			    int *prval) {
-    using ceph::encode;
     OSDOp &op = add_op(CEPH_OSD_OP_OMAPGETVALSBYKEYS);
-    ceph::buffer::list bl;
+    bufferlist bl;
     encode(to_get, bl);
     op.op.extent.offset = 0;
     op.op.extent.length = bl.length();
@@ -702,11 +692,10 @@ struct ObjectOperation {
     }
   }
 
-  void omap_cmp(const std::map<std::string, std::pair<ceph::buffer::list,int> > &assertions,
+  void omap_cmp(const std::map<std::string, pair<bufferlist,int> > &assertions,
 		int *prval) {
-    using ceph::encode;
     OSDOp &op = add_op(CEPH_OSD_OP_OMAP_CMP);
-    ceph::buffer::list bl;
+    bufferlist bl;
     encode(assertions, bl);
     op.op.extent.offset = 0;
     op.op.extent.length = bl.length();
@@ -718,18 +707,18 @@ struct ObjectOperation {
   }
 
   struct C_ObjectOperation_copyget : public Context {
-    ceph::buffer::list bl;
+    bufferlist bl;
     object_copy_cursor_t *cursor;
     uint64_t *out_size;
     ceph::real_time *out_mtime;
-    std::map<std::string,ceph::buffer::list> *out_attrs;
-    ceph::buffer::list *out_data, *out_omap_header, *out_omap_data;
-    std::vector<snapid_t> *out_snaps;
+    std::map<std::string,bufferlist> *out_attrs;
+    bufferlist *out_data, *out_omap_header, *out_omap_data;
+    vector<snapid_t> *out_snaps;
     snapid_t *out_snap_seq;
     uint32_t *out_flags;
     uint32_t *out_data_digest;
     uint32_t *out_omap_digest;
-    mempool::osd_pglog::vector<std::pair<osd_reqid_t, version_t> > *out_reqids;
+    mempool::osd_pglog::vector<pair<osd_reqid_t, version_t> > *out_reqids;
     mempool::osd_pglog::map<uint32_t, int> *out_reqid_return_codes;
     uint64_t *out_truncate_seq;
     uint64_t *out_truncate_size;
@@ -737,15 +726,15 @@ struct ObjectOperation {
     C_ObjectOperation_copyget(object_copy_cursor_t *c,
 			      uint64_t *s,
 			      ceph::real_time *m,
-			      std::map<std::string,ceph::buffer::list> *a,
-			      ceph::buffer::list *d, ceph::buffer::list *oh,
-			      ceph::buffer::list *o,
+			      std::map<std::string,bufferlist> *a,
+			      bufferlist *d, bufferlist *oh,
+			      bufferlist *o,
 			      std::vector<snapid_t> *osnaps,
 			      snapid_t *osnap_seq,
 			      uint32_t *flags,
 			      uint32_t *dd,
 			      uint32_t *od,
-			      mempool::osd_pglog::vector<std::pair<osd_reqid_t, version_t> > *oreqids,
+			      mempool::osd_pglog::vector<pair<osd_reqid_t, version_t> > *oreqids,
 			      mempool::osd_pglog::map<uint32_t, int> *oreqid_return_codes,
 			      uint64_t *otseq,
 			      uint64_t *otsize,
@@ -761,7 +750,6 @@ struct ObjectOperation {
 	out_truncate_size(otsize),
 	prval(r) {}
     void finish(int r) override {
-      using ceph::decode;
       // reqids are copied on ENOENT
       if (r < 0 && r != -ENOENT)
 	return;
@@ -805,7 +793,7 @@ struct ObjectOperation {
 	if (out_truncate_size)
 	  *out_truncate_size = copy_reply.truncate_size;
 	*cursor = copy_reply.cursor;
-      } catch (ceph::buffer::error& e) {
+      } catch (buffer::error& e) {
 	if (prval)
 	  *prval = -EIO;
       }
@@ -816,21 +804,20 @@ struct ObjectOperation {
 		uint64_t max,
 		uint64_t *out_size,
 		ceph::real_time *out_mtime,
-		std::map<std::string,ceph::buffer::list> *out_attrs,
-		ceph::buffer::list *out_data,
-		ceph::buffer::list *out_omap_header,
-		ceph::buffer::list *out_omap_data,
-		std::vector<snapid_t> *out_snaps,
+		std::map<std::string,bufferlist> *out_attrs,
+		bufferlist *out_data,
+		bufferlist *out_omap_header,
+		bufferlist *out_omap_data,
+		vector<snapid_t> *out_snaps,
 		snapid_t *out_snap_seq,
 		uint32_t *out_flags,
 		uint32_t *out_data_digest,
 		uint32_t *out_omap_digest,
-		mempool::osd_pglog::vector<std::pair<osd_reqid_t, version_t> > *out_reqids,
+		mempool::osd_pglog::vector<pair<osd_reqid_t, version_t> > *out_reqids,
 		mempool::osd_pglog::map<uint32_t, int> *out_reqid_return_codes,
 		uint64_t *truncate_seq,
 		uint64_t *truncate_size,
 		int *prval) {
-    using ceph::encode;
     OSDOp& osd_op = add_op(CEPH_OSD_OP_COPY_GET);
     osd_op.op.copy_get.max = max;
     encode(*cursor, osd_op.indata);
@@ -854,13 +841,12 @@ struct ObjectOperation {
   }
 
   struct C_ObjectOperation_isdirty : public Context {
-    ceph::buffer::list bl;
+    bufferlist bl;
     bool *pisdirty;
     int *prval;
     C_ObjectOperation_isdirty(bool *p, int *r)
       : pisdirty(p), prval(r) {}
     void finish(int r) override {
-      using ceph::decode;
       if (r < 0)
 	return;
       try {
@@ -869,7 +855,7 @@ struct ObjectOperation {
 	decode(isdirty, p);
 	if (pisdirty)
 	  *pisdirty = isdirty;
-      } catch (ceph::buffer::error& e) {
+      } catch (buffer::error& e) {
 	if (prval)
 	  *prval = -EIO;
       }
@@ -887,7 +873,7 @@ struct ObjectOperation {
   }
 
   struct C_ObjectOperation_hit_set_ls : public Context {
-    ceph::buffer::list bl;
+    bufferlist bl;
     std::list< std::pair<time_t, time_t> > *ptls;
     std::list< std::pair<ceph::real_time, ceph::real_time> > *putls;
     int *prval;
@@ -897,7 +883,6 @@ struct ObjectOperation {
 				 int *r)
       : ptls(t), putls(ut), prval(r) {}
     void finish(int r) override {
-      using ceph::decode;
       if (r < 0)
 	return;
       try {
@@ -910,7 +895,7 @@ struct ObjectOperation {
 	    // round initial timestamp up to the next full second to
 	    // keep this a valid interval.
 	    ptls->push_back(
-	      std::make_pair(ceph::real_clock::to_time_t(
+	      make_pair(ceph::real_clock::to_time_t(
 			  ceph::ceil(p->first,
 				     // Sadly, no time literals until C++14.
 				     std::chrono::seconds(1))),
@@ -918,7 +903,7 @@ struct ObjectOperation {
 	}
 	if (putls)
 	  putls->swap(ls);
-      } catch (ceph::buffer::error& e) {
+      } catch (buffer::error& e) {
 	r = -EIO;
       }
       if (prval)
@@ -927,13 +912,13 @@ struct ObjectOperation {
   };
 
   /**
-   * std::list available HitSets.
+   * list available HitSets.
    *
-   * We will get back a std::list of time intervals.  Note that the most
+   * We will get back a list of time intervals.  Note that the most
    * recent range may have an empty end timestamp if it is still
    * accumulating.
    *
-   * @param pls [out] std::list of time intervals
+   * @param pls [out] list of time intervals
    * @param prval [out] return value
    */
   void hit_set_ls(std::list< std::pair<time_t, time_t> > *pls, int *prval) {
@@ -966,7 +951,7 @@ struct ObjectOperation {
    * @param pbl [out] target buffer for encoded HitSet
    * @param prval [out] return value
    */
-  void hit_set_get(ceph::real_time stamp, ceph::buffer::list *pbl, int *prval) {
+  void hit_set_get(ceph::real_time stamp, bufferlist *pbl, int *prval) {
     OSDOp& op = add_op(CEPH_OSD_OP_PG_HITSET_GET);
     op.op.hit_set_get.stamp = ceph::real_clock::to_ceph_timespec(stamp);
     unsigned p = ops.size() - 1;
@@ -974,21 +959,20 @@ struct ObjectOperation {
     out_bl[p] = pbl;
   }
 
-  void omap_get_header(ceph::buffer::list *bl, int *prval) {
+  void omap_get_header(bufferlist *bl, int *prval) {
     add_op(CEPH_OSD_OP_OMAPGETHEADER);
     unsigned p = ops.size() - 1;
     out_bl[p] = bl;
     out_rval[p] = prval;
   }
 
-  void omap_set(const std::map<std::string, ceph::buffer::list>& map) {
-    using ceph::encode;
-    ceph::buffer::list bl;
+  void omap_set(const map<string, bufferlist> &map) {
+    bufferlist bl;
     encode(map, bl);
     add_data(CEPH_OSD_OP_OMAPSETVALS, 0, bl.length(), bl);
   }
 
-  void omap_set_header(ceph::buffer::list &bl) {
+  void omap_set_header(bufferlist &bl) {
     add_data(CEPH_OSD_OP_OMAPSETHEADER, 0, bl.length(), bl);
   }
 
@@ -997,26 +981,18 @@ struct ObjectOperation {
   }
 
   void omap_rm_keys(const std::set<std::string> &to_remove) {
-    using ceph::encode;
-    ceph::buffer::list bl;
+    bufferlist bl;
     encode(to_remove, bl);
     add_data(CEPH_OSD_OP_OMAPRMKEYS, 0, bl.length(), bl);
   }
 
-  void omap_rm_range(std::string_view key_begin, std::string_view key_end) {
-    bufferlist bl;
-    encode(key_begin, bl);
-    encode(key_end, bl);
-    add_data(CEPH_OSD_OP_OMAPRMKEYRANGE, 0, bl.length(), bl);
-  }
-
   // object classes
-  void call(const char *cname, const char *method, ceph::buffer::list &indata) {
+  void call(const char *cname, const char *method, bufferlist &indata) {
     add_call(CEPH_OSD_OP_CALL, cname, method, indata, NULL, NULL, NULL);
   }
 
-  void call(const char *cname, const char *method, ceph::buffer::list &indata,
-	    ceph::buffer::list *outdata, Context *ctx, int *prval) {
+  void call(const char *cname, const char *method, bufferlist &indata,
+	    bufferlist *outdata, Context *ctx, int *prval) {
     add_call(CEPH_OSD_OP_CALL, cname, method, indata, outdata, ctx, prval);
   }
 
@@ -1029,8 +1005,7 @@ struct ObjectOperation {
   }
 
   void notify(uint64_t cookie, uint32_t prot_ver, uint32_t timeout,
-              ceph::buffer::list &bl, ceph::buffer::list *inbl) {
-    using ceph::encode;
+              bufferlist &bl, bufferlist *inbl) {
     OSDOp& osd_op = add_op(CEPH_OSD_OP_NOTIFY);
     osd_op.op.notify.cookie = cookie;
     encode(prot_ver, *inbl);
@@ -1040,17 +1015,16 @@ struct ObjectOperation {
   }
 
   void notify_ack(uint64_t notify_id, uint64_t cookie,
-		  ceph::buffer::list& reply_bl) {
-    using ceph::encode;
+		  bufferlist& reply_bl) {
     OSDOp& osd_op = add_op(CEPH_OSD_OP_NOTIFY_ACK);
-    ceph::buffer::list bl;
+    bufferlist bl;
     encode(notify_id, bl);
     encode(cookie, bl);
     encode(reply_bl, bl);
     osd_op.indata.append(bl);
   }
 
-  void list_watchers(std::list<obj_watch_t> *out,
+  void list_watchers(list<obj_watch_t> *out,
 		     int *prval) {
     (void)add_op(CEPH_OSD_OP_LIST_WATCHERS);
     if (prval || out) {
@@ -1080,7 +1054,7 @@ struct ObjectOperation {
     osd_op.op.assert_ver.ver = ver;
   }
 
-  void cmpxattr(const char *name, const ceph::buffer::list& val,
+  void cmpxattr(const char *name, const bufferlist& val,
 		int op, int mode) {
     add_xattr(CEPH_OSD_OP_CMPXATTR, name, val);
     OSDOp& o = *ops.rbegin();
@@ -1096,7 +1070,6 @@ struct ObjectOperation {
   void copy_from(object_t src, snapid_t snapid, object_locator_t src_oloc,
 		 version_t src_version, unsigned flags,
 		 unsigned src_fadvise_flags) {
-    using ceph::encode;
     OSDOp& osd_op = add_op(CEPH_OSD_OP_COPY_FROM);
     osd_op.op.copy_from.snapid = snapid;
     osd_op.op.copy_from.src_version = src_version;
@@ -1104,21 +1077,6 @@ struct ObjectOperation {
     osd_op.op.copy_from.src_fadvise_flags = src_fadvise_flags;
     encode(src, osd_op.indata);
     encode(src_oloc, osd_op.indata);
-  }
-  void copy_from2(object_t src, snapid_t snapid, object_locator_t src_oloc,
-		 version_t src_version, unsigned flags,
-		 uint32_t truncate_seq, uint64_t truncate_size,
-		 unsigned src_fadvise_flags) {
-    using ceph::encode;
-    OSDOp& osd_op = add_op(CEPH_OSD_OP_COPY_FROM2);
-    osd_op.op.copy_from.snapid = snapid;
-    osd_op.op.copy_from.src_version = src_version;
-    osd_op.op.copy_from.flags = flags;
-    osd_op.op.copy_from.src_fadvise_flags = src_fadvise_flags;
-    encode(src, osd_op.indata);
-    encode(src_oloc, osd_op.indata);
-    encode(truncate_seq, osd_op.indata);
-    encode(truncate_size, osd_op.indata);
   }
 
   /**
@@ -1167,7 +1125,6 @@ struct ObjectOperation {
    */
   void set_redirect(object_t tgt, snapid_t snapid, object_locator_t tgt_oloc, 
 		    version_t tgt_version, int flag) {
-    using ceph::encode;
     OSDOp& osd_op = add_op(CEPH_OSD_OP_SET_REDIRECT);
     osd_op.op.copy_from.snapid = snapid;
     osd_op.op.copy_from.src_version = tgt_version;
@@ -1178,7 +1135,6 @@ struct ObjectOperation {
 
   void set_chunk(uint64_t src_offset, uint64_t src_length, object_locator_t tgt_oloc,
 		 object_t tgt_oid, uint64_t tgt_offset, int flag) {
-    using ceph::encode;
     OSDOp& osd_op = add_op(CEPH_OSD_OP_SET_CHUNK);
     encode(src_offset, osd_op.indata);
     encode(src_length, osd_op.indata);
@@ -1196,10 +1152,6 @@ struct ObjectOperation {
     add_op(CEPH_OSD_OP_UNSET_MANIFEST);
   }
 
-  void tier_flush() {
-    add_op(CEPH_OSD_OP_TIER_FLUSH);
-  }
-
   void set_alloc_hint(uint64_t expected_object_size,
                       uint64_t expected_write_size,
 		      uint32_t flags) {
@@ -1212,7 +1164,7 @@ struct ObjectOperation {
     set_last_op_flags(CEPH_OSD_OP_FLAG_FAILOK);
   }
 
-  void dup(std::vector<OSDOp>& sops) {
+  void dup(vector<OSDOp>& sops) {
     ops = sops;
     out_bl.resize(sops.size());
     out_handler.resize(sops.size());
@@ -1253,10 +1205,10 @@ public:
   Finisher *finisher;
   ZTracer::Endpoint trace_endpoint;
 private:
-  std::unique_ptr<OSDMap> osdmap;
+  OSDMap    *osdmap;
 public:
   using Dispatcher::cct;
-  std::multimap<std::string,std::string> crush_location;
+  std::multimap<string,string> crush_location;
 
   std::atomic<bool> initialized{false};
 
@@ -1264,73 +1216,17 @@ private:
   std::atomic<uint64_t> last_tid{0};
   std::atomic<unsigned> inflight_ops{0};
   std::atomic<int> client_inc{-1};
-  uint64_t max_linger_id{0};
+  uint64_t max_linger_id;
   std::atomic<unsigned> num_in_flight{0};
   std::atomic<int> global_op_flags{0}; // flags which are applied to each IO op
-  bool keep_balanced_budget = false;
-  bool honor_pool_full = true;
-  bool pool_full_try = false;
+  bool keep_balanced_budget;
+  bool honor_osdmap_full;
+  bool osdmap_full_try;
 
   // If this is true, accumulate a set of blacklisted entities
   // to be drained by consume_blacklist_events.
-  bool blacklist_events_enabled = false;
+  bool blacklist_events_enabled;
   std::set<entity_addr_t> blacklist_events;
-  struct pg_mapping_t {
-    epoch_t epoch = 0;
-    std::vector<int> up;
-    int up_primary = -1;
-    std::vector<int> acting;
-    int acting_primary = -1;
-
-    pg_mapping_t() {}
-    pg_mapping_t(epoch_t epoch, std::vector<int> up, int up_primary,
-                 std::vector<int> acting, int acting_primary)
-               : epoch(epoch), up(up), up_primary(up_primary),
-                 acting(acting), acting_primary(acting_primary) {}
-  };
-  std::shared_mutex pg_mapping_lock;
-  // pool -> pg mapping
-  std::map<int64_t, std::vector<pg_mapping_t>> pg_mappings;
-
-  // convenient accessors
-  bool lookup_pg_mapping(const pg_t& pg, pg_mapping_t* pg_mapping) {
-    std::shared_lock l{pg_mapping_lock};
-    auto it = pg_mappings.find(pg.pool());
-    if (it == pg_mappings.end())
-      return false;
-    auto& mapping_array = it->second;
-    if (pg.ps() >= mapping_array.size())
-      return false;
-    if (mapping_array[pg.ps()].epoch != pg_mapping->epoch) // stale
-      return false;
-    *pg_mapping = mapping_array[pg.ps()];
-    return true;
-  }
-  void update_pg_mapping(const pg_t& pg, pg_mapping_t&& pg_mapping) {
-    std::lock_guard l{pg_mapping_lock};
-    auto& mapping_array = pg_mappings[pg.pool()];
-    ceph_assert(pg.ps() < mapping_array.size());
-    mapping_array[pg.ps()] = std::move(pg_mapping);
-  }
-  void prune_pg_mapping(const mempool::osdmap::map<int64_t,pg_pool_t>& pools) {
-    std::lock_guard l{pg_mapping_lock};
-    for (auto& pool : pools) {
-      auto& mapping_array = pg_mappings[pool.first];
-      size_t pg_num = pool.second.get_pg_num();
-      if (mapping_array.size() != pg_num) {
-        // catch both pg_num increasing & decreasing
-        mapping_array.resize(pg_num);
-      }
-    }
-    for (auto it = pg_mappings.begin(); it != pg_mappings.end(); ) {
-      if (!pools.count(it->first)) {
-        // pool is gone
-        pg_mappings.erase(it++);
-        continue;
-      }
-      it++;
-    }
-  }
 
 public:
   void maybe_request_map();
@@ -1340,8 +1236,8 @@ private:
 
   void _maybe_request_map();
 
-  version_t last_seen_osdmap_version = 0;
-  version_t last_seen_pgmap_version = 0;
+  version_t last_seen_osdmap_version;
+  version_t last_seen_pgmap_version;
 
   mutable std::shared_mutex rwlock;
   using lock_guard = std::lock_guard<decltype(rwlock)>;
@@ -1350,9 +1246,9 @@ private:
   using shunique_lock = ceph::shunique_lock<decltype(rwlock)>;
   ceph::timer<ceph::coarse_mono_clock> timer;
 
-  PerfCounters *logger = nullptr;
+  PerfCounters *logger;
 
-  uint64_t tick_event = 0;
+  uint64_t tick_event;
 
   void start_tick();
   void tick();
@@ -1360,7 +1256,7 @@ private:
 
   class RequestStateHook;
 
-  RequestStateHook *m_request_state_hook = nullptr;
+  RequestStateHook *m_request_state_hook;
 
 public:
   /*** track pending operations ***/
@@ -1392,8 +1288,8 @@ public:
     unsigned pg_num = 0; ///< last pg_num we mapped to
     unsigned pg_num_mask = 0; ///< last pg_num_mask we mapped to
     unsigned pg_num_pending = 0; ///< last pg_num we mapped to
-    std::vector<int> up; ///< set of up osds for last pg we mapped to
-    std::vector<int> acting; ///< set of acting osds for last pg we mapped to
+    vector<int> up; ///< set of up osds for last pg we mapped to
+    vector<int> acting; ///< set of acting osds for last pg we mapped to
     int up_primary = -1; ///< last up_primary we mapped to
     int acting_primary = -1;  ///< last acting_primary we mapped to
     int size = -1; ///< the size of the pool when were were last mapped
@@ -1437,13 +1333,7 @@ public:
       return r == 0 || (r > 0 && h < end);
     }
 
-    bool respects_full() const {
-      return
-	(flags & (CEPH_OSD_FLAG_WRITE | CEPH_OSD_FLAG_RWORDERED)) &&
-	!(flags & (CEPH_OSD_FLAG_FULL_TRY | CEPH_OSD_FLAG_FULL_FORCE));
-    }
-
-    void dump(ceph::Formatter *f) const;
+    void dump(Formatter *f) const;
   };
 
   struct Op : public RefCountedObject {
@@ -1455,16 +1345,16 @@ public:
     ConnectionRef con;  // for rx buffer only
     uint64_t features;  // explicitly specified op features
 
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
 
     snapid_t snapid;
     SnapContext snapc;
     ceph::real_time mtime;
 
-    ceph::buffer::list *outbl;
-    std::vector<ceph::buffer::list*> out_bl;
-    std::vector<Context*> out_handler;
-    std::vector<int*> out_rval;
+    bufferlist *outbl;
+    vector<bufferlist*> out_bl;
+    vector<Context*> out_handler;
+    vector<int*> out_rval;
 
     int priority;
     Context *onfinish;
@@ -1496,7 +1386,7 @@ public:
     osd_reqid_t reqid; // explicitly setting reqid
     ZTracer::Trace trace;
 
-    Op(const object_t& o, const object_locator_t& ol, std::vector<OSDOp>& op,
+    Op(const object_t& o, const object_locator_t& ol, vector<OSDOp>& op,
        int f, Context *fin, version_t *ov, int *offset = NULL,
        ZTracer::Trace *parent_trace = nullptr) :
       session(NULL), incarnation(0),
@@ -1519,7 +1409,7 @@ public:
       data_offset(offset) {
       ops.swap(op);
 
-      /* initialize out_* to match op std::vector */
+      /* initialize out_* to match op vector */
       out_bl.resize(ops.size());
       out_rval.resize(ops.size());
       out_handler.resize(ops.size());
@@ -1540,6 +1430,12 @@ public:
 
     bool operator<(const Op& other) const {
       return tid < other.tid;
+    }
+
+    bool respects_full() const {
+      return
+	(target.flags & (CEPH_OSD_FLAG_WRITE | CEPH_OSD_FLAG_RWORDERED)) &&
+	!(target.flags & (CEPH_OSD_FLAG_FULL_TRY | CEPH_OSD_FLAG_FULL_FORCE));
     }
 
   private:
@@ -1571,14 +1467,13 @@ public:
   };
 
   struct C_Stat : public Context {
-    ceph::buffer::list bl;
+    bufferlist bl;
     uint64_t *psize;
     ceph::real_time *pmtime;
     Context *fin;
     C_Stat(uint64_t *ps, ceph::real_time *pm, Context *c) :
       psize(ps), pmtime(pm), fin(c) {}
     void finish(int r) override {
-      using ceph::decode;
       if (r >= 0) {
 	auto p = bl.cbegin();
 	uint64_t s;
@@ -1595,13 +1490,12 @@ public:
   };
 
   struct C_GetAttrs : public Context {
-    ceph::buffer::list bl;
-    std::map<std::string,ceph::buffer::list>& attrset;
+    bufferlist bl;
+    map<string,bufferlist>& attrset;
     Context *fin;
-    C_GetAttrs(std::map<std::string, ceph::buffer::list>& set, Context *c) : attrset(set),
+    C_GetAttrs(map<string, bufferlist>& set, Context *c) : attrset(set),
 							   fin(c) {}
     void finish(int r) override {
-      using ceph::decode;
       if (r >= 0) {
 	auto p = bl.cbegin();
 	decode(attrset, p);
@@ -1625,12 +1519,14 @@ public:
     int64_t pool_id = -1;
     int pool_snap_seq = 0;
     uint64_t max_entries = 0;
-    std::string nspace;
+    string nspace;
 
-    ceph::buffer::list bl;   // raw data read to here
+    bufferlist bl;   // raw data read to here
     std::list<librados::ListObjectImpl> list;
 
-    ceph::buffer::list filter;
+    bufferlist filter;
+
+    bufferlist extra_info;
 
     // The budget associated with this context, once it is set (>= 0),
     // the budget is not get/released on OP basis, instead the budget
@@ -1665,9 +1561,9 @@ public:
 
   struct PoolStatOp {
     ceph_tid_t tid;
-    std::list<std::string> pools;
+    list<string> pools;
 
-    std::map<std::string,pool_stat_t> *pool_stats;
+    map<string,pool_stat_t> *pool_stats;
     bool *per_pool;
     Context *onfinish;
     uint64_t ontimeout;
@@ -1688,13 +1584,13 @@ public:
   struct PoolOp {
     ceph_tid_t tid;
     int64_t pool;
-    std::string name;
+    string name;
     Context *onfinish;
     uint64_t ontimeout;
     int pool_op;
     int16_t crush_rule;
     snapid_t snapid;
-    ceph::buffer::list *blp;
+    bufferlist *blp;
 
     ceph::coarse_mono_time last_submit;
     PoolOp() : tid(0), pool(0), onfinish(NULL), ontimeout(0), pool_op(0),
@@ -1705,10 +1601,10 @@ public:
   struct CommandOp : public RefCountedObject {
     OSDSession *session = nullptr;
     ceph_tid_t tid = 0;
-    std::vector<std::string> cmd;
-    ceph::buffer::list inbl;
-    ceph::buffer::list *poutbl = nullptr;
-    std::string *prs = nullptr;
+    vector<string> cmd;
+    bufferlist inbl;
+    bufferlist *poutbl = nullptr;
+    string *prs = nullptr;
 
     // target_osd == -1 means target_pg is valid
     const int target_osd = -1;
@@ -1717,7 +1613,7 @@ public:
     op_target_t target;
 
     epoch_t map_dne_bound = 0;
-    int map_check_error = 0; // error to return if std::map check fails
+    int map_check_error = 0; // error to return if map check fails
     const char *map_check_error_str = nullptr;
 
     Context *onfinish = nullptr;
@@ -1726,10 +1622,10 @@ public:
 
     CommandOp(
       int target_osd,
-      const std::vector<std::string> &cmd,
-      ceph::buffer::list inbl,
-      ceph::buffer::list *poutbl,
-      std::string *prs,
+      const vector<string> &cmd,
+      bufferlist inbl,
+      bufferlist *poutbl,
+      string *prs,
       Context *onfinish)
       : cmd(cmd),
 	inbl(inbl),
@@ -1740,10 +1636,10 @@ public:
 
     CommandOp(
       pg_t pgid,
-      const std::vector<std::string> &cmd,
-      ceph::buffer::list inbl,
-      ceph::buffer::list *poutbl,
-      std::string *prs,
+      const vector<string> &cmd,
+      bufferlist inbl,
+      bufferlist *poutbl,
+      string *prs,
       Context *onfinish)
       : cmd(cmd),
 	inbl(inbl),
@@ -1760,7 +1656,7 @@ public:
   void _assign_command_session(CommandOp *c, shunique_lock &sul);
   void _send_command(CommandOp *c);
   int command_op_cancel(OSDSession *s, ceph_tid_t tid, int r);
-  void _finish_command(CommandOp *c, int r, std::string rs);
+  void _finish_command(CommandOp *c, int r, string rs);
   void handle_command_reply(MCommandReply *m);
 
 
@@ -1771,7 +1667,7 @@ public:
     virtual void handle_notify(uint64_t notify_id,
 			       uint64_t cookie,
 			       uint64_t notifier_id,
-			       ceph::buffer::list& bl) = 0;
+			       bufferlist& bl) = 0;
     virtual void handle_error(uint64_t cookie, int err) = 0;
     virtual ~WatchContext() {}
   };
@@ -1785,9 +1681,9 @@ public:
     SnapContext snapc;
     ceph::real_time mtime;
 
-    std::vector<OSDOp> ops;
-    ceph::buffer::list inbl;
-    ceph::buffer::list *poutbl;
+    vector<OSDOp> ops;
+    bufferlist inbl;
+    bufferlist *poutbl;
     version_t *pobjver;
 
     bool is_watch;
@@ -1801,7 +1697,7 @@ public:
 
     // queue of pending async operations, with the timestamp of
     // when they were queued.
-    std::list<ceph::coarse_mono_time> watch_pending_async;
+    list<ceph::coarse_mono_time> watch_pending_async;
 
     uint32_t register_gen;
     bool registered;
@@ -1810,7 +1706,7 @@ public:
 
     // we trigger these from an async finisher
     Context *on_notify_finish;
-    ceph::buffer::list *notify_result_bl;
+    bufferlist *notify_result_bl;
     uint64_t notify_id;
 
     WatchContext *watch_context;
@@ -1868,7 +1764,7 @@ public:
   struct C_Linger_Commit : public Context {
     Objecter *objecter;
     LingerOp *info;
-    ceph::buffer::list outbl;  // used for notify only
+    bufferlist outbl;  // used for notify only
     C_Linger_Commit(Objecter *o, LingerOp *l) : objecter(o), info(l) {
       info->get();
     }
@@ -1935,13 +1831,13 @@ public:
     using shunique_lock = ceph::shunique_lock<decltype(lock)>;
 
     // pending ops
-    std::map<ceph_tid_t,Op*> ops;
-    std::map<uint64_t, LingerOp*> linger_ops;
-    std::map<ceph_tid_t,CommandOp*> command_ops;
+    map<ceph_tid_t,Op*> ops;
+    map<uint64_t, LingerOp*> linger_ops;
+    map<ceph_tid_t,CommandOp*> command_ops;
 
     // backoffs
-    std::map<spg_t,std::map<hobject_t,OSDBackoff>> backoffs;
-    std::map<uint64_t,OSDBackoff*> backoffs_by_id;
+    map<spg_t,map<hobject_t,OSDBackoff>> backoffs;
+    map<uint64_t,OSDBackoff*> backoffs_by_id;
 
     int osd;
     int incarnation;
@@ -1963,11 +1859,10 @@ public:
 
     unique_completion_lock get_lock(object_t& oid);
   };
-  std::map<int,OSDSession*> osd_sessions;
+  map<int,OSDSession*> osd_sessions;
 
   bool osdmap_full_flag() const;
   bool osdmap_pool_full(const int64_t pool_id) const;
-
 
  private:
 
@@ -1978,29 +1873,27 @@ public:
    *         the global full flag is set, else false
    */
   bool _osdmap_pool_full(const int64_t pool_id) const;
-  bool _osdmap_pool_full(const pg_pool_t &p) const {
-    return p.has_flag(pg_pool_t::FLAG_FULL) && honor_pool_full;
-  }
-  void update_pool_full_map(std::map<int64_t, bool>& pool_full_map);
+  bool _osdmap_pool_full(const pg_pool_t &p) const;
+  void update_pool_full_map(map<int64_t, bool>& pool_full_map);
 
-  std::map<uint64_t, LingerOp*> linger_ops;
+  map<uint64_t, LingerOp*> linger_ops;
   // we use this just to confirm a cookie is valid before dereferencing the ptr
-  std::set<LingerOp*> linger_ops_set;
+  set<LingerOp*> linger_ops_set;
 
-  std::map<ceph_tid_t,PoolStatOp*> poolstat_ops;
-  std::map<ceph_tid_t,StatfsOp*> statfs_ops;
-  std::map<ceph_tid_t,PoolOp*> pool_ops;
+  map<ceph_tid_t,PoolStatOp*> poolstat_ops;
+  map<ceph_tid_t,StatfsOp*> statfs_ops;
+  map<ceph_tid_t,PoolOp*> pool_ops;
   std::atomic<unsigned> num_homeless_ops{0};
 
   OSDSession *homeless_session;
 
   // ops waiting for an osdmap with a new pool or confirmation that
   // the pool does not exist (may be expanded to other uses later)
-  std::map<uint64_t, LingerOp*> check_latest_map_lingers;
-  std::map<ceph_tid_t, Op*> check_latest_map_ops;
-  std::map<ceph_tid_t, CommandOp*> check_latest_map_commands;
+  map<uint64_t, LingerOp*> check_latest_map_lingers;
+  map<ceph_tid_t, Op*> check_latest_map_ops;
+  map<ceph_tid_t, CommandOp*> check_latest_map_commands;
 
-  std::map<epoch_t,std::list< std::pair<Context*, int> > > waiting_for_map;
+  map<epoch_t,list< pair<Context*, int> > > waiting_for_map;
 
   ceph::timespan mon_timeout;
   ceph::timespan osd_timeout;
@@ -2012,9 +1905,9 @@ public:
   void _finish_op(Op *op, int r);
   static bool is_pg_changed(
     int oldprimary,
-    const std::vector<int>& oldacting,
+    const vector<int>& oldacting,
     int newprimary,
-    const std::vector<int>& newacting,
+    const vector<int>& newacting,
     bool any_change=false);
   enum recalc_op_target_result {
     RECALC_OP_TARGET_NO_ACTION = 0,
@@ -2026,7 +1919,7 @@ public:
   bool _osdmap_full_flag() const;
   bool _osdmap_has_pool_full() const;
   void _prune_snapc(
-    const mempool::osdmap::map<int64_t, snap_interval_set_t>& new_removed_snaps,
+    const mempool::osdmap::map<int64_t, OSDMap::snap_interval_set_t>& new_removed_snaps,
     Op *op);
 
   bool target_should_be_paused(op_target_t *op);
@@ -2049,7 +1942,7 @@ public:
 
   void _linger_submit(LingerOp *info, shunique_lock& sul);
   void _send_linger(LingerOp *info, shunique_lock& sul);
-  void _linger_commit(LingerOp *info, int r, ceph::buffer::list& outbl);
+  void _linger_commit(LingerOp *info, int r, bufferlist& outbl);
   void _linger_reconnect(LingerOp *info, int r);
   void _send_linger_ping(LingerOp *info);
   void _linger_ping(LingerOp *info, int r, ceph::coarse_mono_time sent,
@@ -2073,8 +1966,8 @@ private:
   void _send_command_map_check(CommandOp *op);
   void _command_cancel_map_check(CommandOp *op);
 
-  void _kick_requests(OSDSession *session, std::map<uint64_t, LingerOp *>& lresend);
-  void _linger_ops_resend(std::map<uint64_t, LingerOp *>& lresend, unique_lock& ul);
+  void _kick_requests(OSDSession *session, map<uint64_t, LingerOp *>& lresend);
+  void _linger_ops_resend(map<uint64_t, LingerOp *>& lresend, unique_lock& ul);
 
   int _get_session(int osd, OSDSession **session, shunique_lock& sul);
   void put_session(OSDSession *s);
@@ -2089,11 +1982,11 @@ private:
 
   /**
    * handle a budget for in-flight ops
-   * budget is taken whenever an op goes into the ops std::map
-   * and returned whenever an op is removed from the std::map
+   * budget is taken whenever an op goes into the ops map
+   * and returned whenever an op is removed from the map
    * If throttle_op needs to throttle it will unlock client_lock.
    */
-  int calc_op_budget(const std::vector<OSDOp>& ops);
+  int calc_op_budget(const vector<OSDOp>& ops);
   void _throttle_op(Op *op, shunique_lock& sul, int op_size = 0);
   int _take_op_budget(Op *op, shunique_lock& sul) {
     ceph_assert(sul && sul.mutex() == &rwlock);
@@ -2121,7 +2014,24 @@ private:
   Objecter(CephContext *cct_, Messenger *m, MonClient *mc,
 	   Finisher *fin,
 	   double mon_timeout,
-	   double osd_timeout);
+	   double osd_timeout) :
+    Dispatcher(cct_), messenger(m), monc(mc), finisher(fin),
+    trace_endpoint("0.0.0.0", 0, "Objecter"),
+    osdmap(new OSDMap),
+    max_linger_id(0),
+    keep_balanced_budget(false), honor_osdmap_full(true), osdmap_full_try(false),
+    blacklist_events_enabled(false),
+    last_seen_osdmap_version(0), last_seen_pgmap_version(0),
+    logger(NULL), tick_event(0), m_request_state_hook(NULL),
+    homeless_session(new OSDSession(cct, -1)),
+    mon_timeout(ceph::make_timespan(mon_timeout)),
+    osd_timeout(ceph::make_timespan(osd_timeout)),
+    op_throttle_bytes(cct, "objecter_bytes",
+		      cct->_conf->objecter_inflight_op_bytes),
+    op_throttle_ops(cct, "objecter_ops", cct->_conf->objecter_inflight_ops),
+    epoch_barrier(0),
+    retry_writes_after_first_reply(cct->_conf->objecter_retry_writes_after_first_reply)
+  { }
   ~Objecter() override;
 
   void init();
@@ -2141,7 +2051,8 @@ private:
   // here or you will have great woe and misery.
 
   template<typename Callback, typename...Args>
-  decltype(auto) with_osdmap(Callback&& cb, Args&&... args) {
+  auto with_osdmap(Callback&& cb, Args&&... args) const ->
+    decltype(cb(*osdmap, std::forward<Args>(args)...)) {
     shared_lock l(rwlock);
     return std::forward<Callback>(cb)(*osdmap, std::forward<Args>(args)...);
   }
@@ -2157,26 +2068,27 @@ private:
   void set_balanced_budget() { keep_balanced_budget = true; }
   void unset_balanced_budget() { keep_balanced_budget = false; }
 
-  void set_honor_pool_full() { honor_pool_full = true; }
-  void unset_honor_pool_full() { honor_pool_full = false; }
+  void set_honor_osdmap_full() { honor_osdmap_full = true; }
+  void unset_honor_osdmap_full() { honor_osdmap_full = false; }
 
-  void set_pool_full_try() { pool_full_try = true; }
-  void unset_pool_full_try() { pool_full_try = false; }
+  void set_osdmap_full_try() { osdmap_full_try = true; }
+  void unset_osdmap_full_try() { osdmap_full_try = false; }
 
   void _scan_requests(
     OSDSession *s,
     bool skipped_map,
     bool cluster_full,
-    std::map<int64_t, bool> *pool_full_map,
-    std::map<ceph_tid_t, Op*>& need_resend,
-    std::list<LingerOp*>& need_resend_linger,
-    std::map<ceph_tid_t, CommandOp*>& need_resend_command,
-    shunique_lock& sul);
+    map<int64_t, bool> *pool_full_map,
+    map<ceph_tid_t, Op*>& need_resend,
+    list<LingerOp*>& need_resend_linger,
+    map<ceph_tid_t, CommandOp*>& need_resend_command,
+    shunique_lock& sul,
+    const mempool::osdmap::map<int64_t,OSDMap::snap_interval_set_t> *gap_removed_snaps);
 
-  int64_t get_object_hash_position(int64_t pool, const std::string& key,
-				   const std::string& ns);
-  int64_t get_object_pg_hash_position(int64_t pool, const std::string& key,
-				      const std::string& ns);
+  int64_t get_object_hash_position(int64_t pool, const string& key,
+				   const string& ns);
+  int64_t get_object_pg_hash_position(int64_t pool, const string& key,
+				      const string& ns);
 
   // messages
  public:
@@ -2203,14 +2115,14 @@ private:
   void handle_osd_backoff(class MOSDBackoff *m);
   void handle_watch_notify(class MWatchNotify *m);
   void handle_osd_map(class MOSDMap *m);
-  void wait_for_osd_map(epoch_t e=0);
+  void wait_for_osd_map();
 
   /**
-   * Get std::list of entities blacklisted since this was last called,
-   * and reset the std::list.
+   * Get list of entities blacklisted since this was last called,
+   * and reset the list.
    *
    * Uses a std::set because typical use case is to compare some
-   * other std::list of clients to see which overlap with the blacklisted
+   * other list of clients to see which overlap with the blacklisted
    * addrs.
    *
    */
@@ -2221,7 +2133,7 @@ private:
 			snapid_t *snap) const;
   int pool_snap_get_info(int64_t poolid, snapid_t snap,
 			 pool_snap_info_t *info) const;
-  int pool_snap_list(int64_t poolid, std::vector<uint64_t> *snaps);
+  int pool_snap_list(int64_t poolid, vector<uint64_t> *snaps);
 private:
 
   void emit_blacklist_events(const OSDMap::Incremental &inc);
@@ -2248,16 +2160,16 @@ public:
   void _dump_active(OSDSession *s);
   void _dump_active();
   void dump_active();
-  void dump_requests(ceph::Formatter *fmt);
-  void _dump_ops(const OSDSession *s, ceph::Formatter *fmt);
-  void dump_ops(ceph::Formatter *fmt);
-  void _dump_linger_ops(const OSDSession *s, ceph::Formatter *fmt);
-  void dump_linger_ops(ceph::Formatter *fmt);
-  void _dump_command_ops(const OSDSession *s, ceph::Formatter *fmt);
-  void dump_command_ops(ceph::Formatter *fmt);
-  void dump_pool_ops(ceph::Formatter *fmt) const;
-  void dump_pool_stat_ops(ceph::Formatter *fmt) const;
-  void dump_statfs_ops(ceph::Formatter *fmt) const;
+  void dump_requests(Formatter *fmt);
+  void _dump_ops(const OSDSession *s, Formatter *fmt);
+  void dump_ops(Formatter *fmt);
+  void _dump_linger_ops(const OSDSession *s, Formatter *fmt);
+  void dump_linger_ops(Formatter *fmt);
+  void _dump_command_ops(const OSDSession *s, Formatter *fmt);
+  void dump_command_ops(Formatter *fmt);
+  void dump_pool_ops(Formatter *fmt) const;
+  void dump_pool_stat_ops(Formatter *fmt) const;
+  void dump_statfs_ops(Formatter *fmt) const;
 
   int get_client_incarnation() const { return client_inc; }
   void set_client_incarnation(int inc) { client_inc = inc; }
@@ -2286,7 +2198,7 @@ private:
   int _op_cancel(ceph_tid_t tid, int r);
 public:
   int op_cancel(ceph_tid_t tid, int r);
-  int op_cancel(const std::vector<ceph_tid_t>& tidls, int r);
+  int op_cancel(const vector<ceph_tid_t>& tidls, int r);
 
   /**
    * Any write op which is in progress at the start of this call shall no
@@ -2299,9 +2211,9 @@ public:
   epoch_t op_cancel_writes(int r, int64_t pool=-1);
 
   // commands
-  void osd_command(int osd, const std::vector<std::string>& cmd,
-		  const ceph::buffer::list& inbl, ceph_tid_t *ptid,
-		  ceph::buffer::list *poutbl, std::string *prs, Context *onfinish) {
+  void osd_command(int osd, const std::vector<string>& cmd,
+		  const bufferlist& inbl, ceph_tid_t *ptid,
+		  bufferlist *poutbl, string *prs, Context *onfinish) {
     ceph_assert(osd >= 0);
     CommandOp *c = new CommandOp(
       osd,
@@ -2312,9 +2224,9 @@ public:
       onfinish);
     submit_command(c, ptid);
   }
-  void pg_command(pg_t pgid, const std::vector<std::string>& cmd,
-		 const ceph::buffer::list& inbl, ceph_tid_t *ptid,
-		 ceph::buffer::list *poutbl, std::string *prs, Context *onfinish) {
+  void pg_command(pg_t pgid, const vector<string>& cmd,
+		 const bufferlist& inbl, ceph_tid_t *ptid,
+		 bufferlist *poutbl, string *prs, Context *onfinish) {
     CommandOp *c = new CommandOp(
       pgid,
       cmd,
@@ -2339,8 +2251,6 @@ public:
     o->mtime = mtime;
     o->snapc = snapc;
     o->out_rval.swap(op.out_rval);
-    o->out_bl.swap(op.out_bl);
-    o->out_handler.swap(op.out_handler);
     o->reqid = reqid;
     return o;
   }
@@ -2359,7 +2269,7 @@ public:
   Op *prepare_read_op(
     const object_t& oid, const object_locator_t& oloc,
     ObjectOperation& op,
-    snapid_t snapid, ceph::buffer::list *pbl, int flags,
+    snapid_t snapid, bufferlist *pbl, int flags,
     Context *onack, version_t *objver = NULL,
     int *data_offset = NULL,
     uint64_t features = 0,
@@ -2379,7 +2289,7 @@ public:
   ceph_tid_t read(
     const object_t& oid, const object_locator_t& oloc,
     ObjectOperation& op,
-    snapid_t snapid, ceph::buffer::list *pbl, int flags,
+    snapid_t snapid, bufferlist *pbl, int flags,
     Context *onack, version_t *objver = NULL,
     int *data_offset = NULL,
     uint64_t features = 0) {
@@ -2393,7 +2303,7 @@ public:
   }
   Op *prepare_pg_read_op(
     uint32_t hash, object_locator_t oloc,
-    ObjectOperation& op, ceph::buffer::list *pbl, int flags,
+    ObjectOperation& op, bufferlist *pbl, int flags,
     Context *onack, epoch_t *reply_epoch,
     int *ctx_budget) {
     Op *o = new Op(object_t(), oloc,
@@ -2418,7 +2328,7 @@ public:
   }
   ceph_tid_t pg_read(
     uint32_t hash, object_locator_t oloc,
-    ObjectOperation& op, ceph::buffer::list *pbl, int flags,
+    ObjectOperation& op, bufferlist *pbl, int flags,
     Context *onack, epoch_t *reply_epoch,
     int *ctx_budget) {
     Op *o = prepare_pg_read_op(hash, oloc, op, pbl, flags,
@@ -2434,13 +2344,13 @@ public:
   ceph_tid_t linger_watch(LingerOp *info,
 			  ObjectOperation& op,
 			  const SnapContext& snapc, ceph::real_time mtime,
-			  ceph::buffer::list& inbl,
+			  bufferlist& inbl,
 			  Context *onfinish,
 			  version_t *objver);
   ceph_tid_t linger_notify(LingerOp *info,
 			   ObjectOperation& op,
-			   snapid_t snap, ceph::buffer::list& inbl,
-			   ceph::buffer::list *poutbl,
+			   snapid_t snap, bufferlist& inbl,
+			   bufferlist *poutbl,
 			   Context *onack,
 			   version_t *objver);
   int linger_check(LingerOp *info);
@@ -2450,16 +2360,16 @@ public:
   void _do_watch_notify(LingerOp *info, MWatchNotify *m);
 
   /**
-   * set up initial ops in the op std::vector, and allocate a final op slot.
+   * set up initial ops in the op vector, and allocate a final op slot.
    *
    * The caller is responsible for filling in the final ops_count ops.
    *
-   * @param ops op std::vector
+   * @param ops op vector
    * @param ops_count number of final ops the caller will fill in
    * @param extra_ops pointer to [array of] initial op[s]
    * @return index of final op (for caller to fill in)
    */
-  int init_ops(std::vector<OSDOp>& ops, int ops_count, ObjectOperation *extra_ops) {
+  int init_ops(vector<OSDOp>& ops, int ops_count, ObjectOperation *extra_ops) {
     int i;
     int extra = 0;
 
@@ -2482,7 +2392,7 @@ public:
     snapid_t snap, uint64_t *psize, ceph::real_time *pmtime,
     int flags, Context *onfinish, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_STAT;
     C_Stat *fin = new C_Stat(psize, pmtime, onfinish);
@@ -2506,11 +2416,11 @@ public:
 
   Op *prepare_read_op(
     const object_t& oid, const object_locator_t& oloc,
-    uint64_t off, uint64_t len, snapid_t snap, ceph::buffer::list *pbl,
+    uint64_t off, uint64_t len, snapid_t snap, bufferlist *pbl,
     int flags, Context *onfinish, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0,
     ZTracer::Trace *parent_trace = nullptr) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_READ;
     ops[i].op.extent.offset = off;
@@ -2526,7 +2436,7 @@ public:
   }
   ceph_tid_t read(
     const object_t& oid, const object_locator_t& oloc,
-    uint64_t off, uint64_t len, snapid_t snap, ceph::buffer::list *pbl,
+    uint64_t off, uint64_t len, snapid_t snap, bufferlist *pbl,
     int flags, Context *onfinish, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
     Op *o = prepare_read_op(oid, oloc, off, len, snap, pbl, flags,
@@ -2538,10 +2448,10 @@ public:
 
   Op *prepare_cmpext_op(
     const object_t& oid, const object_locator_t& oloc,
-    uint64_t off, ceph::buffer::list &cmp_bl,
+    uint64_t off, bufferlist &cmp_bl,
     snapid_t snap, int flags, Context *onfinish, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_CMPEXT;
     ops[i].op.extent.offset = off;
@@ -2558,7 +2468,7 @@ public:
 
   ceph_tid_t cmpext(
     const object_t& oid, const object_locator_t& oloc,
-    uint64_t off, ceph::buffer::list &cmp_bl,
+    uint64_t off, bufferlist &cmp_bl,
     snapid_t snap, int flags, Context *onfinish, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
     Op *o = prepare_cmpext_op(oid, oloc, off, cmp_bl, snap,
@@ -2570,11 +2480,11 @@ public:
 
   ceph_tid_t read_trunc(const object_t& oid, const object_locator_t& oloc,
 			uint64_t off, uint64_t len, snapid_t snap,
-			ceph::buffer::list *pbl, int flags, uint64_t trunc_size,
+			bufferlist *pbl, int flags, uint64_t trunc_size,
 			__u32 trunc_seq, Context *onfinish,
 			version_t *objver = NULL,
 			ObjectOperation *extra_ops = NULL, int op_flags = 0) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_READ;
     ops[i].op.extent.offset = off;
@@ -2591,10 +2501,10 @@ public:
     return tid;
   }
   ceph_tid_t mapext(const object_t& oid, const object_locator_t& oloc,
-		    uint64_t off, uint64_t len, snapid_t snap, ceph::buffer::list *pbl,
+		    uint64_t off, uint64_t len, snapid_t snap, bufferlist *pbl,
 		    int flags, Context *onfinish, version_t *objver = NULL,
 		    ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_MAPEXT;
     ops[i].op.extent.offset = off;
@@ -2610,10 +2520,10 @@ public:
     return tid;
   }
   ceph_tid_t getxattr(const object_t& oid, const object_locator_t& oloc,
-	     const char *name, snapid_t snap, ceph::buffer::list *pbl, int flags,
+	     const char *name, snapid_t snap, bufferlist *pbl, int flags,
 	     Context *onfinish,
 	     version_t *objver = NULL, ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_GETXATTR;
     ops[i].op.xattr.name_len = (name ? strlen(name) : 0);
@@ -2630,10 +2540,10 @@ public:
   }
 
   ceph_tid_t getxattrs(const object_t& oid, const object_locator_t& oloc,
-		       snapid_t snap, std::map<std::string,ceph::buffer::list>& attrset,
+		       snapid_t snap, map<string,bufferlist>& attrset,
 		       int flags, Context *onfinish, version_t *objver = NULL,
 		       ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_GETXATTRS;
     C_GetAttrs *fin = new C_GetAttrs(attrset, onfinish);
@@ -2647,7 +2557,7 @@ public:
   }
 
   ceph_tid_t read_full(const object_t& oid, const object_locator_t& oloc,
-		       snapid_t snap, ceph::buffer::list *pbl, int flags,
+		       snapid_t snap, bufferlist *pbl, int flags,
 		       Context *onfinish, version_t *objver = NULL,
 		       ObjectOperation *extra_ops = NULL) {
     return read(oid, oloc, 0, 0, snap, pbl, flags | global_op_flags |
@@ -2657,7 +2567,7 @@ public:
 
   // writes
   ceph_tid_t _modify(const object_t& oid, const object_locator_t& oloc,
-		     std::vector<OSDOp>& ops, ceph::real_time mtime,
+		     vector<OSDOp>& ops, ceph::real_time mtime,
 		     const SnapContext& snapc, int flags,
 		     Context *oncommit,
 		     version_t *objver = NULL) {
@@ -2672,11 +2582,11 @@ public:
   Op *prepare_write_op(
     const object_t& oid, const object_locator_t& oloc,
     uint64_t off, uint64_t len, const SnapContext& snapc,
-    const ceph::buffer::list &bl, ceph::real_time mtime, int flags,
+    const bufferlist &bl, ceph::real_time mtime, int flags,
     Context *oncommit, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0,
     ZTracer::Trace *parent_trace = nullptr) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_WRITE;
     ops[i].op.extent.offset = off;
@@ -2695,7 +2605,7 @@ public:
   ceph_tid_t write(
     const object_t& oid, const object_locator_t& oloc,
     uint64_t off, uint64_t len, const SnapContext& snapc,
-    const ceph::buffer::list &bl, ceph::real_time mtime, int flags,
+    const bufferlist &bl, ceph::real_time mtime, int flags,
     Context *oncommit, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
     Op *o = prepare_write_op(oid, oloc, off, len, snapc, bl, mtime, flags,
@@ -2707,11 +2617,11 @@ public:
   Op *prepare_append_op(
     const object_t& oid, const object_locator_t& oloc,
     uint64_t len, const SnapContext& snapc,
-    const ceph::buffer::list &bl, ceph::real_time mtime, int flags,
+    const bufferlist &bl, ceph::real_time mtime, int flags,
     Context *oncommit,
     version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_APPEND;
     ops[i].op.extent.offset = 0;
@@ -2728,7 +2638,7 @@ public:
   ceph_tid_t append(
     const object_t& oid, const object_locator_t& oloc,
     uint64_t len, const SnapContext& snapc,
-    const ceph::buffer::list &bl, ceph::real_time mtime, int flags,
+    const bufferlist &bl, ceph::real_time mtime, int flags,
     Context *oncommit,
     version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL) {
@@ -2740,12 +2650,12 @@ public:
   }
   ceph_tid_t write_trunc(const object_t& oid, const object_locator_t& oloc,
 			 uint64_t off, uint64_t len, const SnapContext& snapc,
-			 const ceph::buffer::list &bl, ceph::real_time mtime, int flags,
+			 const bufferlist &bl, ceph::real_time mtime, int flags,
 			 uint64_t trunc_size, __u32 trunc_seq,
 			 Context *oncommit,
 			 version_t *objver = NULL,
 			 ObjectOperation *extra_ops = NULL, int op_flags = 0) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_WRITE;
     ops[i].op.extent.offset = off;
@@ -2764,11 +2674,11 @@ public:
   }
   Op *prepare_write_full_op(
     const object_t& oid, const object_locator_t& oloc,
-    const SnapContext& snapc, const ceph::buffer::list &bl,
+    const SnapContext& snapc, const bufferlist &bl,
     ceph::real_time mtime, int flags,
     Context *oncommit, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_WRITEFULL;
     ops[i].op.extent.offset = 0;
@@ -2783,7 +2693,7 @@ public:
   }
   ceph_tid_t write_full(
     const object_t& oid, const object_locator_t& oloc,
-    const SnapContext& snapc, const ceph::buffer::list &bl,
+    const SnapContext& snapc, const bufferlist &bl,
     ceph::real_time mtime, int flags,
     Context *oncommit, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
@@ -2796,12 +2706,12 @@ public:
   Op *prepare_writesame_op(
     const object_t& oid, const object_locator_t& oloc,
     uint64_t write_len, uint64_t off,
-    const SnapContext& snapc, const ceph::buffer::list &bl,
+    const SnapContext& snapc, const bufferlist &bl,
     ceph::real_time mtime, int flags,
     Context *oncommit, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
 
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_WRITESAME;
     ops[i].op.writesame.offset = off;
@@ -2818,7 +2728,7 @@ public:
   ceph_tid_t writesame(
     const object_t& oid, const object_locator_t& oloc,
     uint64_t write_len, uint64_t off,
-    const SnapContext& snapc, const ceph::buffer::list &bl,
+    const SnapContext& snapc, const bufferlist &bl,
     ceph::real_time mtime, int flags,
     Context *oncommit, version_t *objver = NULL,
     ObjectOperation *extra_ops = NULL, int op_flags = 0) {
@@ -2836,7 +2746,7 @@ public:
 		   uint64_t trunc_size, __u32 trunc_seq,
 		   Context *oncommit, version_t *objver = NULL,
 		   ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_TRUNCATE;
     ops[i].op.extent.offset = trunc_size;
@@ -2854,7 +2764,7 @@ public:
 		  uint64_t off, uint64_t len, const SnapContext& snapc,
 		  ceph::real_time mtime, int flags, Context *oncommit,
 	     version_t *objver = NULL, ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_ZERO;
     ops[i].op.extent.offset = off;
@@ -2872,7 +2782,7 @@ public:
 			     ceph::real_time mtime, Context *oncommit,
 			     version_t *objver = NULL,
 			     ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_ROLLBACK;
     ops[i].op.snap.snapid = snapid;
@@ -2888,7 +2798,7 @@ public:
 		    int create_flags, Context *oncommit,
 		    version_t *objver = NULL,
 		    ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_CREATE;
     ops[i].op.flags = create_flags;
@@ -2905,7 +2815,7 @@ public:
     const SnapContext& snapc, ceph::real_time mtime, int flags,
     Context *oncommit,
     version_t *objver = NULL, ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_DELETE;
     Op *o = new Op(oid, oloc, ops, flags | global_op_flags |
@@ -2927,11 +2837,11 @@ public:
   }
 
   ceph_tid_t setxattr(const object_t& oid, const object_locator_t& oloc,
-	      const char *name, const SnapContext& snapc, const ceph::buffer::list &bl,
+	      const char *name, const SnapContext& snapc, const bufferlist &bl,
 	      ceph::real_time mtime, int flags,
 	      Context *oncommit,
 	      version_t *objver = NULL, ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_SETXATTR;
     ops[i].op.xattr.name_len = (name ? strlen(name) : 0);
@@ -2952,7 +2862,7 @@ public:
 	      ceph::real_time mtime, int flags,
 	      Context *oncommit,
 	      version_t *objver = NULL, ObjectOperation *extra_ops = NULL) {
-    std::vector<OSDOp> ops;
+    vector<OSDOp> ops;
     int i = init_ops(ops, 1, extra_ops);
     ops[i].op.op = CEPH_OSD_OP_RMXATTR;
     ops[i].op.xattr.name_len = (name ? strlen(name) : 0);
@@ -2982,13 +2892,13 @@ public:
     const hobject_t &start,
     const hobject_t &end,
     const uint32_t max,
-    const ceph::buffer::list &filter_bl,
+    const bufferlist &filter_bl,
     std::list<librados::ListObjectImpl> *result, 
     hobject_t *next,
     Context *on_finish);
 
   void _enumerate_reply(
-      ceph::buffer::list &bl,
+      bufferlist &bl,
       int r,
       const hobject_t &end,
       const int64_t pool_id,
@@ -3007,16 +2917,16 @@ private:
   void _finish_pool_op(PoolOp *op, int r);
   void _do_delete_pool(int64_t pool, Context *onfinish);
 public:
-  int create_pool_snap(int64_t pool, std::string& snapName, Context *onfinish);
+  int create_pool_snap(int64_t pool, string& snapName, Context *onfinish);
   int allocate_selfmanaged_snap(int64_t pool, snapid_t *psnapid,
 				Context *onfinish);
-  int delete_pool_snap(int64_t pool, std::string& snapName, Context *onfinish);
+  int delete_pool_snap(int64_t pool, string& snapName, Context *onfinish);
   int delete_selfmanaged_snap(int64_t pool, snapid_t snap, Context *onfinish);
 
-  int create_pool(std::string& name, Context *onfinish,
+  int create_pool(string& name, Context *onfinish,
 		  int crush_rule=-1);
   int delete_pool(int64_t pool, Context *onfinish);
-  int delete_pool(const std::string& name, Context *onfinish);
+  int delete_pool(const string& name, Context *onfinish);
 
   void handle_pool_op_reply(MPoolOpReply *m);
   int pool_op_cancel(ceph_tid_t tid, int r);
@@ -3027,8 +2937,7 @@ private:
   void _poolstat_submit(PoolStatOp *op);
 public:
   void handle_get_pool_stats_reply(MGetPoolStatsReply *m);
-  void get_pool_stats(std::list<std::string>& pools,
-		      std::map<std::string,pool_stat_t> *result,
+  void get_pool_stats(list<string>& pools, map<string,pool_stat_t> *result,
 		      bool *per_pool,
 		      Context *onfinish);
   int pool_stat_op_cancel(ceph_tid_t tid, int r);
@@ -3048,18 +2957,18 @@ public:
   // ---------------------------
   // some scatter/gather hackery
 
-  void _sg_read_finish(std::vector<ObjectExtent>& extents,
-		       std::vector<ceph::buffer::list>& resultbl,
-		       ceph::buffer::list *bl, Context *onfinish);
+  void _sg_read_finish(vector<ObjectExtent>& extents,
+		       vector<bufferlist>& resultbl,
+		       bufferlist *bl, Context *onfinish);
 
   struct C_SGRead : public Context {
     Objecter *objecter;
-    std::vector<ObjectExtent> extents;
-    std::vector<ceph::buffer::list> resultbl;
-    ceph::buffer::list *bl;
+    vector<ObjectExtent> extents;
+    vector<bufferlist> resultbl;
+    bufferlist *bl;
     Context *onfinish;
     C_SGRead(Objecter *ob,
-	     std::vector<ObjectExtent>& e, std::vector<ceph::buffer::list>& r, ceph::buffer::list *b,
+	     vector<ObjectExtent>& e, vector<bufferlist>& r, bufferlist *b,
 	     Context *c) :
       objecter(ob), bl(b), onfinish(c) {
       extents.swap(e);
@@ -3070,8 +2979,8 @@ public:
     }
   };
 
-  void sg_read_trunc(std::vector<ObjectExtent>& extents, snapid_t snap,
-		     ceph::buffer::list *bl, int flags, uint64_t trunc_size,
+  void sg_read_trunc(vector<ObjectExtent>& extents, snapid_t snap,
+		     bufferlist *bl, int flags, uint64_t trunc_size,
 		     __u32 trunc_seq, Context *onfinish, int op_flags = 0) {
     if (extents.size() == 1) {
       read_trunc(extents[0].oid, extents[0].oloc, extents[0].offset,
@@ -3079,9 +2988,11 @@ public:
 		 trunc_seq, onfinish, 0, 0, op_flags);
     } else {
       C_GatherBuilder gather(cct);
-      std::vector<ceph::buffer::list> resultbl(extents.size());
+      vector<bufferlist> resultbl(extents.size());
       int i=0;
-      for (auto p = extents.begin(); p != extents.end(); ++p) {
+      for (vector<ObjectExtent>::iterator p = extents.begin();
+	   p != extents.end();
+	   ++p) {
 	read_trunc(p->oid, p->oloc, p->offset, p->length, snap, &resultbl[i++],
 		   flags, p->truncate_size, trunc_seq, gather.new_sub(),
 		   0, 0, op_flags);
@@ -3091,13 +3002,13 @@ public:
     }
   }
 
-  void sg_read(std::vector<ObjectExtent>& extents, snapid_t snap, ceph::buffer::list *bl,
+  void sg_read(vector<ObjectExtent>& extents, snapid_t snap, bufferlist *bl,
 	       int flags, Context *onfinish, int op_flags = 0) {
     sg_read_trunc(extents, snap, bl, flags, 0, 0, onfinish, op_flags);
   }
 
-  void sg_write_trunc(std::vector<ObjectExtent>& extents, const SnapContext& snapc,
-		      const ceph::buffer::list& bl, ceph::real_time mtime, int flags,
+  void sg_write_trunc(vector<ObjectExtent>& extents, const SnapContext& snapc,
+		      const bufferlist& bl, ceph::real_time mtime, int flags,
 		      uint64_t trunc_size, __u32 trunc_seq,
 		      Context *oncommit, int op_flags = 0) {
     if (extents.size() == 1) {
@@ -3107,17 +3018,15 @@ public:
 		  0, 0, op_flags);
     } else {
       C_GatherBuilder gcom(cct, oncommit);
-      auto it = bl.cbegin();
-      for (auto p = extents.begin(); p != extents.end(); ++p) {
-	ceph::buffer::list cur;
-	for (auto bit = p->buffer_extents.begin();
+      for (vector<ObjectExtent>::iterator p = extents.begin();
+	   p != extents.end();
+	   ++p) {
+	bufferlist cur;
+	for (vector<pair<uint64_t,uint64_t> >::iterator bit
+	       = p->buffer_extents.begin();
 	     bit != p->buffer_extents.end();
-	     ++bit) {
-	  if (it.get_off() != bit->first) {
-	    it.seek(bit->first);
-	  }
-	  it.copy(bit->second, cur);
-	}
+	     ++bit)
+	  bl.copy(bit->first, bit->second, cur);
 	ceph_assert(cur.length() == p->length);
 	write_trunc(p->oid, p->oloc, p->offset, p->length,
 	      snapc, cur, mtime, flags, p->truncate_size, trunc_seq,
@@ -3128,8 +3037,8 @@ public:
     }
   }
 
-  void sg_write(std::vector<ObjectExtent>& extents, const SnapContext& snapc,
-		const ceph::buffer::list& bl, ceph::real_time mtime, int flags,
+  void sg_write(vector<ObjectExtent>& extents, const SnapContext& snapc,
+		const bufferlist& bl, ceph::real_time mtime, int flags,
 		Context *oncommit, int op_flags = 0) {
     sg_write_trunc(extents, snapc, bl, mtime, flags, 0, 0, oncommit,
 		   op_flags);
@@ -3139,11 +3048,13 @@ public:
   bool ms_handle_reset(Connection *con) override;
   void ms_handle_remote_reset(Connection *con) override;
   bool ms_handle_refused(Connection *con) override;
+  bool ms_get_authorizer(int dest_type,
+			 AuthAuthorizer **authorizer) override;
 
   void blacklist_self(bool set);
 
 private:
-  epoch_t epoch_barrier = 0;
+  epoch_t epoch_barrier;
   bool retry_writes_after_first_reply;
 public:
   void set_epoch_barrier(epoch_t epoch);

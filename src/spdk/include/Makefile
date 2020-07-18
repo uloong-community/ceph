@@ -37,14 +37,8 @@ include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
 HEADERS := $(wildcard $(SPDK_ROOT_DIR)/include/spdk/*.h)
 INSTALLED_HEADERS := $(patsubst $(SPDK_ROOT_DIR)/include%,$(DESTDIR)$(includedir)%,$(HEADERS))
 
-$(INSTALLED_HEADERS):
-ifeq ($(MAKECMDGOALS),install)
+$(DESTDIR)$(includedir)%.h:
 	$(INSTALL_HEADER)
-else
-	$(UNINSTALL_HEADER)
-endif
-
-.PHONY: $(INSTALLED_HEADERS)
 
 all:
 	@:
@@ -53,7 +47,5 @@ clean:
 	@:
 
 install: $(INSTALLED_HEADERS)
-
-uninstall: $(INSTALLED_HEADERS)
 
 include $(SPDK_ROOT_DIR)/mk/spdk.deps.mk

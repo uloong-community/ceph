@@ -12,9 +12,9 @@ import { ChartTooltip } from '../../../shared/models/chart-tooltip';
   styleUrls: ['./cephfs-chart.component.scss']
 })
 export class CephfsChartComponent implements OnChanges, OnInit {
-  @ViewChild('chartCanvas', { static: true })
+  @ViewChild('chartCanvas')
   chartCanvas: ElementRef;
-  @ViewChild('chartTooltip', { static: true })
+  @ViewChild('chartTooltip')
   chartTooltip: ElementRef;
 
   @Input()
@@ -123,8 +123,8 @@ export class CephfsChartComponent implements OnChanges, OnInit {
     const chartTooltip = new ChartTooltip(
       this.chartCanvas,
       this.chartTooltip,
-      (tooltip: any) => tooltip.caretX + 'px',
-      (tooltip: any) => tooltip.caretY - tooltip.height - 23 + 'px'
+      (tooltip) => tooltip.caretX + 'px',
+      (tooltip) => tooltip.caretY - tooltip.height - 23 + 'px'
     );
     chartTooltip.getTitle = (ts) => moment(ts, 'x').format('LTS');
     chartTooltip.checkOffset = true;
@@ -160,8 +160,8 @@ export class CephfsChartComponent implements OnChanges, OnInit {
    * can handle (list of objects with millisecs-since-epoch
    * timestamps)
    */
-  private convertTimeSeries(sourceSeries: any) {
-    const data: any[] = [];
+  private convertTimeSeries(sourceSeries) {
+    const data = [];
     _.each(sourceSeries, (dp) => {
       data.push({
         x: dp[0] * 1000,
@@ -179,16 +179,19 @@ export class CephfsChartComponent implements OnChanges, OnInit {
     return data;
   }
 
-  private deltaTimeSeries(sourceSeries: any) {
+  private deltaTimeSeries(sourceSeries) {
     let i;
     let prev = sourceSeries[0];
     const result = [];
     for (i = 1; i < sourceSeries.length; i++) {
       const cur = sourceSeries[i];
+      const tdelta = cur[0] - prev[0];
+      const vdelta = cur[1] - prev[1];
+      const rate = vdelta / tdelta;
 
       result.push({
         x: cur[0] * 1000,
-        y: cur[1] - prev[1]
+        y: rate
       });
 
       prev = cur;

@@ -148,8 +148,7 @@ struct spdk_blob {
 	TAILQ_ENTRY(spdk_blob) link;
 
 	uint32_t frozen_refcnt;
-	bool locked_operation_in_progress;
-	enum blob_clear_method clear_method;
+	bool resize_in_progress;
 };
 
 struct spdk_blob_store {
@@ -215,7 +214,6 @@ enum spdk_blob_op_type {
 
 #define BLOB_SNAPSHOT "SNAP"
 #define SNAPSHOT_IN_PROGRESS "SNAPTMP"
-#define SNAPSHOT_PENDING_REMOVAL "SNAPRM"
 
 struct spdk_blob_bs_dev {
 	struct spdk_bs_dev bs_dev;

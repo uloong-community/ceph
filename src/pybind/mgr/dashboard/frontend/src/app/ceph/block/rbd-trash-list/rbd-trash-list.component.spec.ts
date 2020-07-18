@@ -2,7 +2,6 @@ import { HttpClientTestingModule } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { RouterTestingModule } from '@angular/router/testing';
 
-import { TabsModule } from 'ngx-bootstrap/tabs';
 import { ToastrModule } from 'ngx-toastr';
 import { of } from 'rxjs';
 
@@ -18,7 +17,6 @@ import { ExecutingTask } from '../../../shared/models/executing-task';
 import { SummaryService } from '../../../shared/services/summary.service';
 import { TaskListService } from '../../../shared/services/task-list.service';
 import { SharedModule } from '../../../shared/shared.module';
-import { RbdTabsComponent } from '../rbd-tabs/rbd-tabs.component';
 import { RbdTrashListComponent } from './rbd-trash-list.component';
 
 describe('RbdTrashListComponent', () => {
@@ -28,14 +26,8 @@ describe('RbdTrashListComponent', () => {
   let rbdService: RbdService;
 
   configureTestBed({
-    declarations: [RbdTrashListComponent, RbdTabsComponent],
-    imports: [
-      HttpClientTestingModule,
-      RouterTestingModule,
-      SharedModule,
-      TabsModule.forRoot(),
-      ToastrModule.forRoot()
-    ],
+    declarations: [RbdTrashListComponent],
+    imports: [SharedModule, HttpClientTestingModule, RouterTestingModule, ToastrModule.forRoot()],
     providers: [TaskListService, i18nProviders]
   });
 
@@ -59,18 +51,21 @@ describe('RbdTrashListComponent', () => {
   });
 
   it('should call updateSelection', () => {
+    const selection = new CdTableSelection();
+    selection.selected = ['foo'];
+    selection.update();
+
     expect(component.selection.hasSelection).toBeFalsy();
-    component.updateSelection(new CdTableSelection(['foo']));
+    component.updateSelection(selection);
     expect(component.selection.hasSelection).toBeTruthy();
   });
 
   describe('handling of executing tasks', () => {
     let images: any[];
 
-    const addImage = (id: string) => {
+    const addImage = (id) => {
       images.push({
-        id: id,
-        pool_name: 'pl'
+        id: id
       });
     };
 
@@ -78,7 +73,7 @@ describe('RbdTrashListComponent', () => {
       const task = new ExecutingTask();
       task.name = name;
       task.metadata = {
-        image_id_spec: `pl/${image_id}`
+        image_id: image_id
       };
       summaryService.addRunningTask(task);
     };
@@ -90,16 +85,14 @@ describe('RbdTrashListComponent', () => {
       component.images = images;
       summaryService['summaryDataSource'].next({ executingTasks: [] });
       spyOn(rbdService, 'listTrash').and.callFake(() =>
-        of([{ pool_name: 'rbd', status: 1, value: images }])
+        of([{ poool_name: 'rbd', status: 1, value: images }])
       );
       fixture.detectChanges();
     });
 
     it('should gets all images without tasks', () => {
       expect(component.images.length).toBe(2);
-      expect(
-        component.images.every((image: Record<string, any>) => !image.cdExecuting)
-      ).toBeTruthy();
+      expect(component.images.every((image) => !image.cdExecuting)).toBeTruthy();
     });
 
     it('should show when an existing image is being modified', () => {
@@ -112,34 +105,7 @@ describe('RbdTrashListComponent', () => {
   });
 
   describe('display purge button', () => {
-    let images: any[];
-    const addImage = (id: string) => {
-      images.push({
-        id: id,
-        pool_name: 'pl',
-        deferment_end_time: 'abc'
-      });
-    };
-
-    beforeEach(() => {
-      summaryService['summaryDataSource'].next({ executingTasks: [] });
-      spyOn(rbdService, 'listTrash').and.callFake(() => {
-        of([{ pool_name: 'rbd', status: 1, value: images }]);
-      });
-      fixture.detectChanges();
-    });
-
-    it('should show button disabled when no image is in trash', () => {
-      expect(component.disablePurgeBtn).toBeTruthy();
-    });
-
-    it('should show button enabled when an existing image is in trash', () => {
-      images = [];
-      addImage('1');
-      const payload = [{ pool_name: 'rbd', status: 1, value: images }];
-      component.prepareResponse(payload);
-      expect(component.disablePurgeBtn).toBeFalsy();
-    });
+    beforeEach(() => {});
 
     it('should show button with delete permission', () => {
       component.permission = {

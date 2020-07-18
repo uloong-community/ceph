@@ -17,25 +17,27 @@
 
 #include "common/errno.h"
 
-class MPoolOpReply : public PaxosServiceMessage {
+class MPoolOpReply : public MessageInstance<MPoolOpReply, PaxosServiceMessage> {
 public:
+  friend factory;
+
   uuid_d fsid;
   __u32 replyCode = 0;
   epoch_t epoch = 0;
-  ceph::buffer::list response_data;
+  bufferlist response_data;
 
-  MPoolOpReply() : PaxosServiceMessage{CEPH_MSG_POOLOP_REPLY, 0}
+  MPoolOpReply() : MessageInstance(CEPH_MSG_POOLOP_REPLY, 0)
   {}
   MPoolOpReply( uuid_d& f, ceph_tid_t t, int rc, int e, version_t v) :
-    PaxosServiceMessage{CEPH_MSG_POOLOP_REPLY, v},
+    MessageInstance(CEPH_MSG_POOLOP_REPLY, v),
     fsid(f),
     replyCode(rc),
     epoch(e) {
     set_tid(t);
   }
-  MPoolOpReply(uuid_d& f, ceph_tid_t t, int rc, int e, version_t v,
-	       ceph::buffer::list *blp) :
-    PaxosServiceMessage{CEPH_MSG_POOLOP_REPLY, v},
+  MPoolOpReply( uuid_d& f, ceph_tid_t t, int rc, int e, version_t v,
+		bufferlist *blp) :
+    MessageInstance(CEPH_MSG_POOLOP_REPLY, v),
     fsid(f),
     replyCode(rc),
     epoch(e) {
@@ -46,7 +48,7 @@ public:
 
   std::string_view get_type_name() const override { return "poolopreply"; }
 
-  void print(std::ostream& out) const override {
+  void print(ostream& out) const override {
     out << "pool_op_reply(tid " << get_tid()
 	<< " " << cpp_strerror(-replyCode)
 	<< " v" << version << ")";
@@ -65,7 +67,6 @@ public:
       encode(false, payload);
   }
   void decode_payload() override {
-    using ceph::decode;
     auto p = payload.cbegin();
     paxos_decode(p);
     decode(fsid, p);
@@ -77,9 +78,6 @@ public:
       decode(response_data, p);
     }
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

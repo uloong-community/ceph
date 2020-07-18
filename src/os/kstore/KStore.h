@@ -136,8 +136,7 @@ public:
   struct Collection : public CollectionImpl {
     KStore *store;
     kstore_cnode_t cnode;
-    ceph::shared_mutex lock =
-      ceph::make_shared_mutex("KStore::Collection::lock", true, false);
+    RWLock lock;
 
     OpSequencerRef osr;
 
@@ -161,11 +160,9 @@ public:
     void flush() override;
     bool flush_commit(Context *c) override;
 
-  private:
-    FRIEND_MAKE_REF(Collection);
     Collection(KStore *ns, coll_t c);
   };
-  using CollectionRef = ceph::ref_t<Collection>;
+  typedef boost::intrusive_ptr<Collection> CollectionRef;
 
   class OmapIteratorImpl : public ObjectMap::ObjectMapIteratorImpl {
     CollectionRef c;
@@ -318,8 +315,7 @@ private:
   int fsid_fd;  ///< open handle (locked) to $path/fsid
   bool mounted;
 
-  /// rwlock to protect coll_map
-  ceph::shared_mutex coll_lock = ceph::make_shared_mutex("KStore::coll_lock");
+  RWLock coll_lock;    ///< rwlock to protect coll_map
   ceph::unordered_map<coll_t, CollectionRef> coll_map;
   map<coll_t,CollectionRef> new_coll_map;
 
@@ -392,7 +388,7 @@ private:
     kv_stop = false;
   }
 
-  void _do_read_stripe(OnodeRef o, uint64_t offset, bufferlist *pbl, bool do_cache);
+  void _do_read_stripe(OnodeRef o, uint64_t offset, bufferlist *pbl);
   void _do_write_stripe(TransContext *txc, OnodeRef o,
 			uint64_t offset, bufferlist& bl);
   void _do_remove_stripe(TransContext *txc, OnodeRef o, uint64_t offset);
@@ -445,8 +441,7 @@ public:
   }
   int statfs(struct store_statfs_t *buf,
              osd_alert_list_t* alerts = nullptr) override;
-  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf,
-		  bool *per_pool_omap) override;
+  int pool_statfs(uint64_t pool_id, struct store_statfs_t *buf) override;
 
   CollectionHandle open_collection(const coll_t& c) override;
   CollectionHandle create_new_collection(const coll_t& c) override;
@@ -478,7 +473,6 @@ public:
     uint64_t offset,
     size_t len,
     bufferlist& bl,
-    bool do_cache,
     uint32_t op_flags = 0);
 
   using ObjectStore::fiemap;

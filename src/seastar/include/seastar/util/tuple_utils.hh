@@ -31,7 +31,7 @@ namespace internal {
 
 template<typename Tuple>
 Tuple untuple(Tuple t) {
-    return t;
+    return std::move(t);
 }
 
 template<typename T>

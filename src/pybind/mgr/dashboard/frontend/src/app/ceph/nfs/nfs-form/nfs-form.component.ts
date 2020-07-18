@@ -12,7 +12,6 @@ import { RgwUserService } from '../../../shared/api/rgw-user.service';
 import { SelectMessages } from '../../../shared/components/select/select-messages.model';
 import { SelectOption } from '../../../shared/components/select/select-option.model';
 import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
-import { Icons } from '../../../shared/enum/icons.enum';
 import { CdFormBuilder } from '../../../shared/forms/cd-form-builder';
 import { CdFormGroup } from '../../../shared/forms/cd-form-group';
 import { CdValidators } from '../../../shared/forms/cd-validators';
@@ -30,15 +29,15 @@ import { NfsFormClientComponent } from '../nfs-form-client/nfs-form-client.compo
   styleUrls: ['./nfs-form.component.scss']
 })
 export class NfsFormComponent implements OnInit {
-  @ViewChild('nfsClients', { static: true })
+  @ViewChild('nfsClients')
   nfsClients: NfsFormClientComponent;
 
   permission: Permission;
   nfsForm: CdFormGroup;
   isEdit = false;
 
-  cluster_id: string = null;
-  export_id: string = null;
+  cluster_id = null;
+  export_id = null;
 
   isNewDirectory = false;
   isNewBucket = false;
@@ -46,7 +45,6 @@ export class NfsFormComponent implements OnInit {
 
   allClusters: string[] = null;
   allDaemons = {};
-  icons = Icons;
 
   allFsals: any[] = [];
   allRgwUsers: any[] = [];
@@ -98,7 +96,7 @@ export class NfsFormComponent implements OnInit {
   }
 
   ngOnInit() {
-    const promises: Observable<any>[] = [
+    const promises: any[] = [
       this.nfsService.daemon(),
       this.nfsService.fsals(),
       this.nfsService.clients(),
@@ -128,7 +126,7 @@ export class NfsFormComponent implements OnInit {
     this.docsUrl = `http://docs.ceph.com/docs/${releaseName}/radosgw/nfs/`;
   }
 
-  getData(promises: Observable<any>[]) {
+  getData(promises) {
     forkJoin(promises).subscribe((data: any[]) => {
       this.resolveDaemons(data[0]);
       this.resolvefsals(data[1]);
@@ -175,14 +173,14 @@ export class NfsFormComponent implements OnInit {
       path: new FormControl(''),
       protocolNfsv3: new FormControl(true, {
         validators: [
-          CdValidators.requiredIf({ protocolNfsv4: false }, (value: boolean) => {
+          CdValidators.requiredIf({ protocolNfsv4: false }, (value) => {
             return !value;
           })
         ]
       }),
       protocolNfsv4: new FormControl(true, {
         validators: [
-          CdValidators.requiredIf({ protocolNfsv3: false }, (value: boolean) => {
+          CdValidators.requiredIf({ protocolNfsv3: false }, (value) => {
             return !value;
           })
         ]
@@ -202,14 +200,14 @@ export class NfsFormComponent implements OnInit {
       }),
       transportUDP: new FormControl(true, {
         validators: [
-          CdValidators.requiredIf({ transportTCP: false }, (value: boolean) => {
+          CdValidators.requiredIf({ transportTCP: false }, (value) => {
             return !value;
           })
         ]
       }),
       transportTCP: new FormControl(true, {
         validators: [
-          CdValidators.requiredIf({ transportUDP: false }, (value: boolean) => {
+          CdValidators.requiredIf({ transportUDP: false }, (value) => {
             return !value;
           })
         ]
@@ -223,7 +221,7 @@ export class NfsFormComponent implements OnInit {
     });
   }
 
-  resolveModel(res: any) {
+  resolveModel(res) {
     if (res.fsal.name === 'CEPH') {
       res.sec_label_xattr = res.fsal.sec_label_xattr;
     }
@@ -242,9 +240,9 @@ export class NfsFormComponent implements OnInit {
     res.transportUDP = res.transports.indexOf('UDP') !== -1;
     delete res.transports;
 
-    res.clients.forEach((client: any) => {
+    res.clients.forEach((client) => {
       let addressStr = '';
-      client.addresses.forEach((address: string) => {
+      client.addresses.forEach((address) => {
         addressStr += address + ', ';
       });
       if (addressStr.length >= 2) {
@@ -258,7 +256,7 @@ export class NfsFormComponent implements OnInit {
     this.nfsClients.resolveModel(res.clients);
   }
 
-  resolveDaemons(daemons: Record<string, any>) {
+  resolveDaemons(daemons) {
     daemons = _.sortBy(daemons, ['daemon_id']);
 
     this.allClusters = _(daemons)
@@ -294,7 +292,7 @@ export class NfsFormComponent implements OnInit {
         this.allFsals.push(fsalItem);
         if (fsalItem.value === 'RGW') {
           this.rgwUserService.list().subscribe((result: any) => {
-            result.forEach((user: Record<string, any>) => {
+            result.forEach((user) => {
               if (user.suspended === 0 && user.keys.length > 0) {
                 this.allRgwUsers.push(user.user_id);
               }
@@ -311,11 +309,11 @@ export class NfsFormComponent implements OnInit {
     }
   }
 
-  resolveClients(clients: any[]) {
+  resolveClients(clients) {
     this.allCephxClients = clients;
   }
 
-  resolveFilesystems(filesystems: any[]) {
+  resolveFilesystems(filesystems) {
     this.allFsNames = filesystems;
     if (filesystems.length === 1) {
       this.nfsForm.patchValue({
@@ -362,7 +360,7 @@ export class NfsFormComponent implements OnInit {
     });
   }
 
-  getAccessTypeHelp(accessType: string) {
+  getAccessTypeHelp(accessType) {
     const accessTypeItem = this.nfsAccessType.find((currentAccessTypeItem) => {
       if (accessType === currentAccessTypeItem.value) {
         return currentAccessTypeItem;
@@ -381,7 +379,7 @@ export class NfsFormComponent implements OnInit {
     return '';
   }
 
-  getPathTypeahead(path: any) {
+  getPathTypeahead(path) {
     if (!_.isString(path) || path === '/') {
       return of([]);
     }
@@ -475,7 +473,7 @@ export class NfsFormComponent implements OnInit {
     this.nfsForm.patchValue({ daemons: [] });
   }
 
-  removeDaemon(index: number, daemon: string) {
+  removeDaemon(index, daemon) {
     this.daemonsSelections.forEach((value) => {
       if (value.name === daemon) {
         value.selected = false;
@@ -566,7 +564,7 @@ export class NfsFormComponent implements OnInit {
     }
     delete requestModel.transportUDP;
 
-    requestModel.clients.forEach((client: any) => {
+    requestModel.clients.forEach((client) => {
       if (_.isString(client.addresses)) {
         client.addresses = _(client.addresses)
           .split(/[ ,]+/)

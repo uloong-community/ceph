@@ -20,11 +20,11 @@
 
 #include "msg/Message.h"
 
-class MDentryUnlink : public SafeMessage {
+class MDentryUnlink : public MessageInstance<MDentryUnlink> {
+public:
+  friend factory;
 private:
-  static const int HEAD_VERSION = 1;
-  static const int COMPAT_VERSION = 1;
-  
+
   dirfrag_t dirfrag;
   string dn;
 
@@ -37,9 +37,9 @@ private:
 
 protected:
   MDentryUnlink() :
-    SafeMessage(MSG_MDS_DENTRYUNLINK, HEAD_VERSION, COMPAT_VERSION) { }
+    MessageInstance(MSG_MDS_DENTRYUNLINK) { }
   MDentryUnlink(dirfrag_t df, std::string_view n) :
-    SafeMessage(MSG_MDS_DENTRYUNLINK, HEAD_VERSION, COMPAT_VERSION),
+    MessageInstance(MSG_MDS_DENTRYUNLINK),
     dirfrag(df),
     dn(n) {}
   ~MDentryUnlink() override {}
@@ -62,9 +62,6 @@ public:
     encode(dn, payload);
     encode(straybl, payload);
   }
-private:
-  template<class T, typename... Args>
-  friend boost::intrusive_ptr<T> ceph::make_message(Args&&... args);
 };
 
 #endif

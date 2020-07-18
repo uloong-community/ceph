@@ -1,9 +1,6 @@
 import json
 import socket
 import time
-import os
-import logging
-import copy
 
 
 def print_dict(d):
@@ -16,144 +13,86 @@ class JSONRPCException(Exception):
 
 
 class JSONRPCClient(object):
-    def __init__(self, addr, port=None, timeout=60.0, **kwargs):
-        self.sock = None
-        ch = logging.StreamHandler()
-        ch.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))
-        ch.setLevel(logging.DEBUG)
-        self._logger = logging.getLogger("JSONRPCClient(%s)" % addr)
-        self._logger.addHandler(ch)
-        self.set_log_level(kwargs.get('log_level', logging.ERROR))
-
+    def __init__(self, addr, port=None, verbose=False, timeout=60.0):
+        self.verbose = verbose
         self.timeout = timeout
-        self._request_id = 0
-        self._recv_buf = ""
-        self._reqs = []
         try:
-            if os.path.exists(addr):
-                self._logger.debug("Trying to connect to UNIX socket: %s", addr)
+            if addr.startswith('/'):
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.sock.connect(addr)
             elif ':' in addr:
-                self._logger.debug("Trying to connect to IPv6 address addr:%s, port:%i", addr, port)
                 for res in socket.getaddrinfo(addr, port, socket.AF_INET6, socket.SOCK_STREAM, socket.SOL_TCP):
                     af, socktype, proto, canonname, sa = res
                 self.sock = socket.socket(af, socktype, proto)
                 self.sock.connect(sa)
             else:
-                self._logger.debug("Trying to connect to IPv4 address addr:%s, port:%i'", addr, port)
                 self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self.sock.connect((addr, port))
         except socket.error as ex:
             raise JSONRPCException("Error while connecting to %s\n"
                                    "Error details: %s" % (addr, ex))
 
-    def __enter__(self):
-        return self
+    def __del__(self):
+        self.sock.close()
 
-    def __exit__(self, exception_type, exception_value, traceback):
-        self.close()
+    def call(self, method, params={}, verbose=False):
+        req = {}
+        req['jsonrpc'] = '2.0'
+        req['method'] = method
+        req['id'] = 1
+        if (params):
+            req['params'] = params
+        reqstr = json.dumps(req)
 
-    def get_logger(self):
-        return self._logger
+        verbose = verbose or self.verbose
 
-    """Set logging level
+        if verbose:
+            print("request:")
+            print(json.dumps(req, indent=2))
 
-    Args:
-        lvl: Log level to set as accepted by logger.setLevel
-    """
-    def set_log_level(self, lvl):
-        self._logger.info("Setting log level to %s", lvl)
-        self._logger.setLevel(lvl)
-        self._logger.info("Log level set to %s", lvl)
-
-    def close(self):
-        if getattr(self, "sock", None):
-            self.sock.shutdown(socket.SHUT_RDWR)
-            self.sock.close()
-            self.sock = None
-
-    def add_request(self, method, params):
-        self._request_id += 1
-        req = {
-            'jsonrpc': '2.0',
-            'method': method,
-            'id': self._request_id
-        }
-
-        if params:
-            req['params'] = copy.deepcopy(params)
-
-        self._logger.debug("append request:\n%s\n", json.dumps(req))
-        self._reqs.append(req)
-        return self._request_id
-
-    def flush(self):
-        self._logger.debug("Flushing buffer")
-        # TODO: We can drop indent parameter
-        reqstr = "\n".join(json.dumps(req, indent=2) for req in self._reqs)
-        self._reqs = []
-        self._logger.info("Requests:\n%s\n", reqstr)
         self.sock.sendall(reqstr.encode("utf-8"))
-
-    def send(self, method, params=None):
-        id = self.add_request(method, params)
-        self.flush()
-        return id
-
-    def decode_one_response(self):
-        try:
-            self._logger.debug("Trying to decode response '%s'", self._recv_buf)
-            buf = self._recv_buf.lstrip()
-            obj, idx = json.JSONDecoder().raw_decode(buf)
-            self._recv_buf = buf[idx:]
-            return obj
-        except ValueError:
-            self._logger.debug("Partial response")
-            return None
-
-    def recv(self):
+        buf = ''
+        closed = False
+        response = {}
         start_time = time.clock()
-        response = self.decode_one_response()
-        while not response:
+
+        while not closed:
             try:
                 timeout = self.timeout - (time.clock() - start_time)
+                if timeout <= 0.0:
+                    break
+
                 self.sock.settimeout(timeout)
                 newdata = self.sock.recv(4096)
-                if not newdata:
-                    self.sock.close()
-                    self.sock = None
-                    raise JSONRPCException("Connection closed with partial response:\n%s\n" % self._recv_buf)
-                self._recv_buf += newdata.decode("utf-8")
-                response = self.decode_one_response()
+                if (newdata == b''):
+                    closed = True
+
+                buf += newdata.decode("utf-8")
+                response = json.loads(buf)
             except socket.timeout:
-                break  # throw exception after loop to avoid Python freaking out about nested exceptions
+                break
             except ValueError:
                 continue  # incomplete response; keep buffering
+            break
 
         if not response:
-            raise JSONRPCException("Timeout while waiting for response:\n%s\n" % self._recv_buf)
-
-        self._logger.info("response:\n%s\n", json.dumps(response, indent=2))
-        return response
-
-    def call(self, method, params=None):
-        self._logger.debug("call('%s')" % method)
-        req_id = self.send(method, params)
-        try:
-            response = self.recv()
-        except JSONRPCException as e:
-            """ Don't expect response to kill """
-            if not self.sock and method == "kill_instance":
-                self._logger.info("Connection terminated but ignoring since method is '%s'" % method)
+            if method == "kill_instance":
                 return {}
+            if closed:
+                msg = "Connection closed with partial response:"
             else:
-                raise e
+                msg = "Timeout while waiting for response:"
+            msg = "\n".join([msg, buf])
+            raise JSONRPCException(msg)
+
+        if verbose:
+            print("response:")
+            print(json.dumps(response, indent=2))
 
         if 'error' in response:
-            msg = "\n".join(["request:", "%s" % json.dumps({**{"method": method, "req_id": req_id},
-                                                            **params}, indent=2),
-                             "Got JSON-RPC error response",
+            msg = "\n".join(["Got JSON-RPC error response",
+                             "request:",
+                             json.dumps(req, indent=2),
                              "response:",
                              json.dumps(response['error'], indent=2)])
             raise JSONRPCException(msg)

@@ -20,16 +20,15 @@ namespace journal {
 namespace {
 
 struct C_Flush : public Context {
-  ceph::ref_t<JournalMetadata> journal_metadata;
+  JournalMetadataPtr journal_metadata;
   Context *on_finish;
-  std::atomic<int64_t> pending_flushes{0};
-  int ret_val = 0;
+  std::atomic<int64_t> pending_flushes = { 0 };
+  int ret_val;
 
-  C_Flush(ceph::ref_t<JournalMetadata> _journal_metadata, Context *_on_finish,
+  C_Flush(JournalMetadataPtr _journal_metadata, Context *_on_finish,
           size_t _pending_flushes)
-    : journal_metadata(std::move(_journal_metadata)),
-      on_finish(_on_finish),
-      pending_flushes(_pending_flushes) {
+    : journal_metadata(_journal_metadata), on_finish(_on_finish),
+      pending_flushes(_pending_flushes), ret_val(0) {
   }
 
   void complete(int r) override {
@@ -49,31 +48,29 @@ struct C_Flush : public Context {
 } // anonymous namespace
 
 JournalRecorder::JournalRecorder(librados::IoCtx &ioctx,
-                                 std::string_view object_oid_prefix,
-                                 ceph::ref_t<JournalMetadata> journal_metadata,
+                                 const std::string &object_oid_prefix,
+                                 const JournalMetadataPtr& journal_metadata,
                                  uint64_t max_in_flight_appends)
-  : m_object_oid_prefix(object_oid_prefix),
-    m_journal_metadata(std::move(journal_metadata)),
-    m_max_in_flight_appends(max_in_flight_appends),
-    m_listener(this),
-    m_object_handler(this),
-    m_current_set(m_journal_metadata->get_active_set()),
-    m_object_locks{ceph::make_lock_container<ceph::mutex>(
-      m_journal_metadata->get_splay_width(), [](const size_t splay_offset) {
-      return ceph::make_mutex("ObjectRecorder::m_lock::" +
-			      std::to_string(splay_offset));
-    })}
-{
-  std::lock_guard locker{m_lock};
+  : m_cct(NULL), m_object_oid_prefix(object_oid_prefix),
+    m_journal_metadata(journal_metadata),
+    m_max_in_flight_appends(max_in_flight_appends), m_listener(this),
+    m_object_handler(this), m_lock("JournalerRecorder::m_lock"),
+    m_current_set(m_journal_metadata->get_active_set()) {
+
+  Mutex::Locker locker(m_lock);
   m_ioctx.dup(ioctx);
   m_cct = reinterpret_cast<CephContext*>(m_ioctx.cct());
 
   uint8_t splay_width = m_journal_metadata->get_splay_width();
   for (uint8_t splay_offset = 0; splay_offset < splay_width; ++splay_offset) {
+    shared_ptr<Mutex> object_lock(new Mutex(
+      "ObjectRecorder::m_lock::" + std::to_string(splay_offset)));
+    m_object_locks.push_back(object_lock);
+
     uint64_t object_number = splay_offset + (m_current_set * splay_width);
-    std::lock_guard locker{m_object_locks[splay_offset]};
+    Mutex::Locker locker(*object_lock);
     m_object_ptrs[splay_offset] = create_object_recorder(
-      object_number, &m_object_locks[splay_offset]);
+      object_number, m_object_locks[splay_offset]);
   }
 
   m_journal_metadata->add_listener(&m_listener);
@@ -82,20 +79,20 @@ JournalRecorder::JournalRecorder(librados::IoCtx &ioctx,
 JournalRecorder::~JournalRecorder() {
   m_journal_metadata->remove_listener(&m_listener);
 
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
   ceph_assert(m_in_flight_advance_sets == 0);
   ceph_assert(m_in_flight_object_closes == 0);
 }
 
 void JournalRecorder::shut_down(Context *on_safe) {
-  on_safe = new LambdaContext(
+  on_safe = new FunctionContext(
     [this, on_safe](int r) {
       Context *ctx = nullptr;
       {
-	std::lock_guard locker{m_lock};
+        Mutex::Locker locker(m_lock);
         if (m_in_flight_advance_sets != 0) {
           ceph_assert(m_on_object_set_advanced == nullptr);
-          m_on_object_set_advanced = new LambdaContext(
+          m_on_object_set_advanced = new FunctionContext(
             [on_safe, r](int) {
               on_safe->complete(r);
             });
@@ -117,14 +114,14 @@ void JournalRecorder::set_append_batch_options(int flush_interval,
                   << "flush_bytes=" << flush_bytes << ", "
                   << "flush_age=" << flush_age << dendl;
 
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
   m_flush_interval = flush_interval;
   m_flush_bytes = flush_bytes;
   m_flush_age = flush_age;
 
   uint8_t splay_width = m_journal_metadata->get_splay_width();
   for (uint8_t splay_offset = 0; splay_offset < splay_width; ++splay_offset) {
-    std::lock_guard object_locker{m_object_locks[splay_offset]};
+    Mutex::Locker object_locker(*m_object_locks[splay_offset]);
     auto object_recorder = get_object(splay_offset);
     object_recorder->set_append_batch_options(flush_interval, flush_bytes,
                                               flush_age);
@@ -135,21 +132,21 @@ Future JournalRecorder::append(uint64_t tag_tid,
                                const bufferlist &payload_bl) {
   ldout(m_cct, 20) << "tag_tid=" << tag_tid << dendl;
 
-  m_lock.lock();
+  m_lock.Lock();
 
   uint64_t entry_tid = m_journal_metadata->allocate_entry_tid(tag_tid);
   uint8_t splay_width = m_journal_metadata->get_splay_width();
   uint8_t splay_offset = entry_tid % splay_width;
 
-  auto object_ptr = get_object(splay_offset);
+  ObjectRecorderPtr object_ptr = get_object(splay_offset);
   uint64_t commit_tid = m_journal_metadata->allocate_commit_tid(
     object_ptr->get_object_number(), tag_tid, entry_tid);
-  auto future = ceph::make_ref<FutureImpl>(tag_tid, entry_tid, commit_tid);
+  FutureImplPtr future(new FutureImpl(tag_tid, entry_tid, commit_tid));
   future->init(m_prev_future);
   m_prev_future = future;
 
-  m_object_locks[splay_offset].lock();
-  m_lock.unlock();
+  m_object_locks[splay_offset]->Lock();
+  m_lock.Unlock();
 
   bufferlist entry_bl;
   encode(Entry(future->get_tag_tid(), future->get_entry_tid(), payload_bl),
@@ -157,12 +154,12 @@ Future JournalRecorder::append(uint64_t tag_tid,
   ceph_assert(entry_bl.length() <= m_journal_metadata->get_object_size());
 
   bool object_full = object_ptr->append({{future, entry_bl}});
-  m_object_locks[splay_offset].unlock();
+  m_object_locks[splay_offset]->Unlock();
 
   if (object_full) {
     ldout(m_cct, 10) << "object " << object_ptr->get_oid() << " now full"
                      << dendl;
-    std::lock_guard l{m_lock};
+    Mutex::Locker l(m_lock);
     close_and_advance_object_set(object_ptr->get_object_number() / splay_width);
   }
   return Future(future);
@@ -173,11 +170,12 @@ void JournalRecorder::flush(Context *on_safe) {
 
   C_Flush *ctx;
   {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
 
     ctx = new C_Flush(m_journal_metadata, on_safe, m_object_ptrs.size() + 1);
-    for (const auto& p : m_object_ptrs) {
-      p.second->flush(ctx);
+    for (ObjectRecorderPtrs::iterator it = m_object_ptrs.begin();
+         it != m_object_ptrs.end(); ++it) {
+      it->second->flush(ctx);
     }
 
   }
@@ -186,16 +184,16 @@ void JournalRecorder::flush(Context *on_safe) {
   ctx->complete(0);
 }
 
-ceph::ref_t<ObjectRecorder> JournalRecorder::get_object(uint8_t splay_offset) {
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+ObjectRecorderPtr JournalRecorder::get_object(uint8_t splay_offset) {
+  ceph_assert(m_lock.is_locked());
 
-  const auto& object_recoder = m_object_ptrs.at(splay_offset);
-  ceph_assert(object_recoder);
+  ObjectRecorderPtr object_recoder = m_object_ptrs[splay_offset];
+  ceph_assert(object_recoder != NULL);
   return object_recoder;
 }
 
 void JournalRecorder::close_and_advance_object_set(uint64_t object_set) {
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+  ceph_assert(m_lock.is_locked());
 
   // entry overflow from open object
   if (m_current_set != object_set) {
@@ -220,7 +218,7 @@ void JournalRecorder::close_and_advance_object_set(uint64_t object_set) {
 }
 
 void JournalRecorder::advance_object_set() {
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+  ceph_assert(m_lock.is_locked());
 
   ceph_assert(m_in_flight_object_closes == 0);
   ldout(m_cct, 10) << "advance to object set " << m_current_set << dendl;
@@ -231,7 +229,7 @@ void JournalRecorder::advance_object_set() {
 void JournalRecorder::handle_advance_object_set(int r) {
   Context *on_object_set_advanced = nullptr;
   {
-    std::lock_guard locker{m_lock};
+    Mutex::Locker locker(m_lock);
     ldout(m_cct, 20) << __func__ << ": r=" << r << dendl;
 
     ceph_assert(m_in_flight_advance_sets > 0);
@@ -253,88 +251,80 @@ void JournalRecorder::handle_advance_object_set(int r) {
 }
 
 void JournalRecorder::open_object_set() {
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+  ceph_assert(m_lock.is_locked());
 
   ldout(m_cct, 10) << "opening object set " << m_current_set << dendl;
 
   uint8_t splay_width = m_journal_metadata->get_splay_width();
-  bool overflowed = false;
 
-  auto lockers{lock_object_recorders()};
-  for (const auto& p : m_object_ptrs) {
-    const auto& object_recorder = p.second;
+  lock_object_recorders();
+  for (ObjectRecorderPtrs::iterator it = m_object_ptrs.begin();
+       it != m_object_ptrs.end(); ++it) {
+    ObjectRecorderPtr object_recorder = it->second;
     uint64_t object_number = object_recorder->get_object_number();
     if (object_number / splay_width != m_current_set) {
       ceph_assert(object_recorder->is_closed());
 
       // ready to close object and open object in active set
-      if (create_next_object_recorder(object_recorder)) {
-        overflowed = true;
-      }
+      create_next_object_recorder(object_recorder);
     }
   }
-  lockers.clear();
-
-  if (overflowed) {
-    ldout(m_cct, 10) << "object set " << m_current_set << " now full" << dendl;
-    ldout(m_cct, 10) << "" << dendl;
-    close_and_advance_object_set(m_current_set);
-  }
+  unlock_object_recorders();
 }
 
 bool JournalRecorder::close_object_set(uint64_t active_set) {
   ldout(m_cct, 10) << "active_set=" << active_set << dendl;
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+  ceph_assert(m_lock.is_locked());
 
   // object recorders will invoke overflow handler as they complete
   // closing the object to ensure correct order of future appends
   uint8_t splay_width = m_journal_metadata->get_splay_width();
-  auto lockers{lock_object_recorders()};
-  for (const auto& p : m_object_ptrs) {
-    const auto& object_recorder = p.second;
+  lock_object_recorders();
+  for (ObjectRecorderPtrs::iterator it = m_object_ptrs.begin();
+       it != m_object_ptrs.end(); ++it) {
+    ObjectRecorderPtr object_recorder = it->second;
     if (object_recorder->get_object_number() / splay_width != active_set) {
       ldout(m_cct, 10) << "closing object " << object_recorder->get_oid()
                        << dendl;
       // flush out all queued appends and hold future appends
       if (!object_recorder->close()) {
         ++m_in_flight_object_closes;
-        ldout(m_cct, 10) << "object " << object_recorder->get_oid() << " "
-                         << "close in-progress" << dendl;
       } else {
         ldout(m_cct, 10) << "object " << object_recorder->get_oid() << " closed"
                          << dendl;
       }
     }
   }
+  unlock_object_recorders();
   return (m_in_flight_object_closes == 0);
 }
 
-ceph::ref_t<ObjectRecorder> JournalRecorder::create_object_recorder(
-    uint64_t object_number, ceph::mutex* lock) {
+ObjectRecorderPtr JournalRecorder::create_object_recorder(
+    uint64_t object_number, shared_ptr<Mutex> lock) {
   ldout(m_cct, 10) << "object_number=" << object_number << dendl;
-  auto object_recorder = ceph::make_ref<ObjectRecorder>(
+  ObjectRecorderPtr object_recorder(new ObjectRecorder(
     m_ioctx, utils::get_object_name(m_object_oid_prefix, object_number),
     object_number, lock, m_journal_metadata->get_work_queue(),
     &m_object_handler, m_journal_metadata->get_order(),
-    m_max_in_flight_appends);
+    m_max_in_flight_appends));
   object_recorder->set_append_batch_options(m_flush_interval, m_flush_bytes,
                                             m_flush_age);
   return object_recorder;
 }
 
-bool JournalRecorder::create_next_object_recorder(
-    ceph::ref_t<ObjectRecorder> object_recorder) {
-  ceph_assert(ceph_mutex_is_locked(m_lock));
+void JournalRecorder::create_next_object_recorder(
+    ObjectRecorderPtr object_recorder) {
+  ceph_assert(m_lock.is_locked());
 
   uint64_t object_number = object_recorder->get_object_number();
   uint8_t splay_width = m_journal_metadata->get_splay_width();
   uint8_t splay_offset = object_number % splay_width;
   ldout(m_cct, 10) << "object_number=" << object_number << dendl;
 
-  ceph_assert(ceph_mutex_is_locked(m_object_locks[splay_offset]));
+  ceph_assert(m_object_locks[splay_offset]->is_locked());
 
-  auto new_object_recorder = create_object_recorder(
-     (m_current_set * splay_width) + splay_offset, &m_object_locks[splay_offset]);
+  ObjectRecorderPtr new_object_recorder = create_object_recorder(
+     (m_current_set * splay_width) + splay_offset, m_object_locks[splay_offset]);
 
   ldout(m_cct, 10) << "old oid=" << object_recorder->get_oid() << ", "
                    << "new oid=" << new_object_recorder->get_oid() << dendl;
@@ -348,18 +338,12 @@ bool JournalRecorder::create_next_object_recorder(
       new_object_recorder->get_object_number());
   }
 
-  bool object_full = new_object_recorder->append(std::move(append_buffers));
-  if (object_full) {
-    ldout(m_cct, 10) << "object " << new_object_recorder->get_oid() << " "
-                     << "now full" << dendl;
-  }
-
-  m_object_ptrs[splay_offset] = std::move(new_object_recorder);
-  return object_full;
+  new_object_recorder->append(std::move(append_buffers));
+  m_object_ptrs[splay_offset] = new_object_recorder;
 }
 
 void JournalRecorder::handle_update() {
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
 
   uint64_t active_set = m_journal_metadata->get_active_set();
   if (m_current_set < active_set) {
@@ -381,12 +365,12 @@ void JournalRecorder::handle_update() {
 void JournalRecorder::handle_closed(ObjectRecorder *object_recorder) {
   ldout(m_cct, 10) << object_recorder->get_oid() << dendl;
 
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
 
   uint64_t object_number = object_recorder->get_object_number();
   uint8_t splay_width = m_journal_metadata->get_splay_width();
   uint8_t splay_offset = object_number % splay_width;
-  auto& active_object_recorder = m_object_ptrs.at(splay_offset);
+  ObjectRecorderPtr active_object_recorder = m_object_ptrs[splay_offset];
   ceph_assert(active_object_recorder->get_object_number() == object_number);
 
   ceph_assert(m_in_flight_object_closes > 0);
@@ -409,26 +393,17 @@ void JournalRecorder::handle_closed(ObjectRecorder *object_recorder) {
 void JournalRecorder::handle_overflow(ObjectRecorder *object_recorder) {
   ldout(m_cct, 10) << object_recorder->get_oid() << dendl;
 
-  std::lock_guard locker{m_lock};
+  Mutex::Locker locker(m_lock);
 
   uint64_t object_number = object_recorder->get_object_number();
   uint8_t splay_width = m_journal_metadata->get_splay_width();
   uint8_t splay_offset = object_number % splay_width;
-  auto& active_object_recorder = m_object_ptrs.at(splay_offset);
+  ObjectRecorderPtr active_object_recorder = m_object_ptrs[splay_offset];
   ceph_assert(active_object_recorder->get_object_number() == object_number);
 
   ldout(m_cct, 10) << "object " << active_object_recorder->get_oid()
                    << " overflowed" << dendl;
   close_and_advance_object_set(object_number / splay_width);
-}
-
-JournalRecorder::Lockers JournalRecorder::lock_object_recorders() {
-  Lockers lockers;
-  lockers.reserve(m_object_ptrs.size());
-  for (auto& lock : m_object_locks) {
-    lockers.emplace_back(lock);
-  }
-  return lockers;
 }
 
 } // namespace journal

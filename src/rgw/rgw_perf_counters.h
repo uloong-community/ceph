@@ -1,8 +1,10 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*- 
-// vim: ts=8 sw=2 smarttab ft=cpp
+// vim: ts=8 sw=2 smarttab
 
 #pragma once
-#include "include/common_fwd.h"
+
+class CephContext;
+class PerfCounters;
 
 extern PerfCounters *perfcounter;
 

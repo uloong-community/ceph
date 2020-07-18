@@ -4,10 +4,7 @@ from __future__ import absolute_import
 import re
 import json
 import cherrypy
-try:
-    import mock
-except ImportError:
-    import unittest.mock as mock
+import mock
 
 from . import ControllerTestCase, KVStoreMockMixin
 from ..controllers import RESTController, Controller

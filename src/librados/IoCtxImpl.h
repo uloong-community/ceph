@@ -18,7 +18,7 @@
 #include <atomic>
 
 #include "common/Cond.h"
-#include "common/ceph_mutex.h"
+#include "common/Mutex.h"
 #include "common/snap_types.h"
 #include "common/zipkin_trace.h"
 #include "include/types.h"
@@ -32,23 +32,22 @@ class RadosClient;
 
 struct librados::IoCtxImpl {
   std::atomic<uint64_t> ref_cnt = { 0 };
-  RadosClient *client = nullptr;
-  int64_t poolid = 0;
+  RadosClient *client;
+  int64_t poolid;
   snapid_t snap_seq;
   ::SnapContext snapc;
-  uint64_t assert_ver = 0;
-  version_t last_objver = 0;
-  uint32_t notify_timeout = 30;
+  uint64_t assert_ver;
+  version_t last_objver;
+  uint32_t notify_timeout;
   object_locator_t oloc;
 
-  ceph::mutex aio_write_list_lock =
-    ceph::make_mutex("librados::IoCtxImpl::aio_write_list_lock");
-  ceph_tid_t aio_write_seq = 0;
-  ceph::condition_variable aio_write_cond;
+  Mutex aio_write_list_lock;
+  ceph_tid_t aio_write_seq;
+  Cond aio_write_cond;
   xlist<AioCompletionImpl*> aio_write_list;
   map<ceph_tid_t, std::list<AioCompletionImpl*> > aio_write_waiters;
 
-  Objecter *objecter = nullptr;
+  Objecter *objecter;
 
   IoCtxImpl();
   IoCtxImpl(RadosClient *c, Objecter *objecter,
@@ -177,7 +176,7 @@ struct librados::IoCtxImpl {
   };
 
   struct C_aio_Complete : public Context {
-#if defined(WITH_EVENTTRACE)
+#if defined(WITH_LTTNG) && defined(WITH_EVENTTRACE)
     object_t oid;
 #endif
     AioCompletionImpl *c;

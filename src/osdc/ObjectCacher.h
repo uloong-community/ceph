@@ -7,7 +7,6 @@
 #include "include/lru.h"
 #include "include/Context.h"
 #include "include/xlist.h"
-#include "include/common_fwd.h"
 
 #include "common/Cond.h"
 #include "common/Finisher.h"
@@ -17,7 +16,9 @@
 #include "Objecter.h"
 #include "Striper.h"
 
+class CephContext;
 class WritebackHandler;
+class PerfCounters;
 
 enum {
   l_objectcacher_first = 25000,
@@ -399,7 +400,7 @@ class ObjectCacher {
   bool scattered_write;
 
   string name;
-  ceph::mutex& lock;
+  Mutex& lock;
 
   uint64_t max_dirty, target_dirty, max_size, max_objects;
   ceph::timespan max_dirty_age;
@@ -421,7 +422,7 @@ class ObjectCacher {
   LRU   bh_lru_dirty, bh_lru_rest;
   LRU   ob_lru;
 
-  ceph::condition_variable flusher_cond;
+  Cond flusher_cond;
   bool flusher_stop;
   void flusher_entry();
   class FlusherThread : public Thread {
@@ -451,7 +452,7 @@ class ObjectCacher {
   void close_object(Object *ob);
 
   // bh stats
-  ceph::condition_variable  stat_cond;
+  Cond  stat_cond;
 
   loff_t stat_clean;
   loff_t stat_zero;
@@ -553,7 +554,7 @@ class ObjectCacher {
   void purge(Object *o);
 
   int64_t reads_outstanding;
-  ceph::condition_variable read_cond;
+  Cond read_cond;
 
   int _readx(OSDRead *rd, ObjectSet *oset, Context *onfinish,
 	     bool external_call, ZTracer::Trace *trace);
@@ -576,7 +577,7 @@ class ObjectCacher {
 
 
 
-  ObjectCacher(CephContext *cct_, string name, WritebackHandler& wb, ceph::mutex& l,
+  ObjectCacher(CephContext *cct_, string name, WritebackHandler& wb, Mutex& l,
 	       flush_set_callback_t flush_callback,
 	       void *flush_callback_arg,
 	       uint64_t max_bytes, uint64_t max_objects,
@@ -589,10 +590,10 @@ class ObjectCacher {
   }
   void stop() {
     ceph_assert(flusher_thread.is_started());
-    lock.lock();  // hmm.. watch out for deadlock!
+    lock.Lock();  // hmm.. watch out for deadlock!
     flusher_stop = true;
-    flusher_cond.notify_all();
-    lock.unlock();
+    flusher_cond.Signal();
+    lock.Unlock();
     flusher_thread.join();
   }
 
@@ -617,7 +618,7 @@ private:
   // write blocking
   int _wait_for_write(OSDWrite *wr, uint64_t len, ObjectSet *oset,
                       ZTracer::Trace *trace, Context *onfreespace);
-  void _maybe_wait_for_writeback(uint64_t len, ZTracer::Trace *trace);
+  void maybe_wait_for_writeback(uint64_t len, ZTracer::Trace *trace);
   bool _flush_set_finish(C_GatherBuilder *gather, Context *onfinish);
 
   void _discard(ObjectSet *oset, const vector<ObjectExtent>& exls,
@@ -697,7 +698,7 @@ public:
     OSDWrite *wr = prepare_write(snapc, bl, mtime, flags, 0);
     Striper::file_to_extents(cct, oset->ino, layout, offset, len,
 			     oset->truncate_size, wr->extents);
-    return writex(wr, oset, nullptr);
+    return writex(wr, oset, NULL);
   }
 
   bool file_flush(ObjectSet *oset, file_layout_t *layout,

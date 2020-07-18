@@ -53,7 +53,7 @@ struct MetaSession {
   xlist<MetaRequest*> unsafe_requests;
   std::set<ceph_tid_t> flushing_caps_tids;
 
-  ceph::ref_t<MClientCapRelease> release;
+  MClientCapRelease::ref release;
 
   MetaSession(mds_rank_t mds_num, ConnectionRef con,
 	      const entity_addrvec_t& addrs)

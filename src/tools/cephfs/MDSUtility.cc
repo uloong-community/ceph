@@ -21,6 +21,7 @@
 MDSUtility::MDSUtility() :
   Dispatcher(g_ceph_context),
   objecter(NULL),
+  lock("MDSUtility::lock"),
   finisher(g_ceph_context, "MDSUtility", "fn_mds_utility"),
   waiting_for_mds_map(NULL),
   inited(false)
@@ -90,22 +91,22 @@ int MDSUtility::init()
   objecter->wait_for_osd_map();
 
   // Prepare to receive MDS map and request it
-  ceph::mutex init_lock = ceph::make_mutex("MDSUtility:init");
-  ceph::condition_variable cond;
+  Mutex init_lock("MDSUtility:init");
+  Cond cond;
   bool done = false;
   ceph_assert(!fsmap->get_epoch());
-  lock.lock();
-  waiting_for_mds_map = new C_SafeCond(init_lock, cond, &done, NULL);
-  lock.unlock();
+  lock.Lock();
+  waiting_for_mds_map = new C_SafeCond(&init_lock, &cond, &done, NULL);
+  lock.Unlock();
   monc->sub_want("fsmap", 0, CEPH_SUBSCRIBE_ONETIME);
   monc->renew_subs();
 
   // Wait for MDS map
   dout(4) << "waiting for MDS map..." << dendl;
-  {
-    std::unique_lock locker{init_lock};
-    cond.wait(locker, [&done] { return done; });
-  }
+  init_lock.Lock();
+  while (!done)
+    cond.Wait(init_lock);
+  init_lock.Unlock();
   dout(4) << "Got MDS map " << fsmap->get_epoch() << dendl;
 
   finisher.start();
@@ -119,9 +120,9 @@ void MDSUtility::shutdown()
 {
   finisher.stop();
 
-  lock.lock();
+  lock.Lock();
   objecter->shutdown();
-  lock.unlock();
+  lock.Unlock();
   monc->shutdown();
   messenger->shutdown();
   messenger->wait();
@@ -130,7 +131,7 @@ void MDSUtility::shutdown()
 
 bool MDSUtility::ms_dispatch(Message *m)
 {
-  std::lock_guard locker{lock};
+   Mutex::Locker locker(lock);
    switch (m->get_type()) {
    case CEPH_MSG_FS_MAP:
      handle_fs_map((MFSMap*)m);
@@ -155,3 +156,11 @@ void MDSUtility::handle_fs_map(MFSMap* m)
 }
 
 
+bool MDSUtility::ms_get_authorizer(int dest_type, AuthAuthorizer **authorizer)
+{
+  if (dest_type == CEPH_ENTITY_TYPE_MON)
+    return true;
+
+  *authorizer = monc->build_authorizer(dest_type);
+  return *authorizer != NULL;
+}

@@ -1,23 +1,24 @@
-import { FilesystemsPageHelper } from './filesystems.po';
+import { Helper } from '../helper.po';
+import { FilesystemsPage } from './filesystems.po';
 
 describe('Filesystems page', () => {
-  let filesystems: FilesystemsPageHelper;
+  let page: FilesystemsPage;
 
   beforeAll(() => {
-    filesystems = new FilesystemsPageHelper();
+    page = new FilesystemsPage();
   });
 
-  afterEach(async () => {
-    await FilesystemsPageHelper.checkConsole();
+  afterEach(() => {
+    Helper.checkConsole();
   });
 
   describe('breadcrumb test', () => {
-    beforeAll(async () => {
-      await filesystems.navigateTo();
+    beforeAll(() => {
+      page.navigateTo();
     });
 
-    it('should open and show breadcrumb', async () => {
-      await filesystems.waitTextToBePresent(filesystems.getBreadcrumb(), 'Filesystems');
+    it('should open and show breadcrumb', () => {
+      Helper.waitTextToBePresent(Helper.getBreadcrumb(), 'Filesystems');
     });
   });
 });
