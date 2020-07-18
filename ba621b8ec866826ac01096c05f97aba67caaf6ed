@@ -1,0 +1,4 @@
+  * New upstream version (LP: #1585660):
+    - d/ceph.install: Drop install of 60-ceph-partuuid-workaround.rules
+      as no longer part of upstream codebase.
+  * d/control: Bumped Standards-Version to 3.9.8, no changes.
