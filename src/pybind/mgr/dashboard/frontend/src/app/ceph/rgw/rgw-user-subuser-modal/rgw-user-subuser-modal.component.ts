@@ -1,17 +1,14 @@
 import { Component, EventEmitter, Output } from '@angular/core';
-import {
-  AbstractControl,
-  FormBuilder,
-  FormGroup,
-  ValidationErrors,
-  ValidatorFn,
-  Validators
-} from '@angular/forms';
+import { AbstractControl, ValidationErrors, ValidatorFn, Validators } from '@angular/forms';
 
 import * as _ from 'lodash';
-import { BsModalRef } from 'ngx-bootstrap/modal/bs-modal-ref.service';
+import { BsModalRef } from 'ngx-bootstrap/modal';
 
-import { CdValidators, isEmptyInputValue } from '../../../shared/validators/cd-validators';
+import { I18n } from '@ngx-translate/i18n-polyfill';
+import { ActionLabelsI18n } from '../../../shared/constants/app.constants';
+import { CdFormBuilder } from '../../../shared/forms/cd-form-builder';
+import { CdFormGroup } from '../../../shared/forms/cd-form-group';
+import { CdValidators, isEmptyInputValue } from '../../../shared/forms/cd-validators';
 import { RgwUserSubuser } from '../models/rgw-user-subuser';
 
 @Component({
@@ -20,58 +17,37 @@ import { RgwUserSubuser } from '../models/rgw-user-subuser';
   styleUrls: ['./rgw-user-subuser-modal.component.scss']
 })
 export class RgwUserSubuserModalComponent {
-
   /**
    * The event that is triggered when the 'Add' or 'Update' button
    * has been pressed.
    */
-  @Output() submitAction = new EventEmitter();
+  @Output()
+  submitAction = new EventEmitter();
 
-  formGroup: FormGroup;
+  formGroup: CdFormGroup;
   editing = true;
   subusers: RgwUserSubuser[] = [];
+  resource: string;
+  action: string;
 
-  constructor(private formBuilder: FormBuilder,
-              public bsModalRef: BsModalRef) {
+  constructor(
+    private formBuilder: CdFormBuilder,
+    public bsModalRef: BsModalRef,
+    private i18n: I18n,
+    private actionLabels: ActionLabelsI18n
+  ) {
+    this.resource = this.i18n('Subuser');
     this.createForm();
-    this.listenToChanges();
   }
 
   createForm() {
     this.formGroup = this.formBuilder.group({
-      'uid': [
-        null
-      ],
-      'subuid': [
-        null,
-        [
-          Validators.required,
-          this.subuserValidator()
-        ]
-      ],
-      'perm': [
-        null,
-        [Validators.required]
-      ],
+      uid: [null],
+      subuid: [null, [Validators.required, this.subuserValidator()]],
+      perm: [null, [Validators.required]],
       // Swift key
-      'generate_secret': [
-        true
-      ],
-      'secret_key': [
-        null,
-        [CdValidators.requiredIf({'generate_secret': false})]
-      ]
-    });
-  }
-
-  listenToChanges() {
-    // Reset the validation status of various controls, especially those that are using
-    // the 'requiredIf' validator. This is necessary because the controls itself are not
-    // validated again if the status of their prerequisites have been changed.
-    this.formGroup.get('generate_secret').valueChanges.subscribe(() => {
-      ['secret_key'].forEach((path) => {
-        this.formGroup.get(path).updateValueAndValidity({onlySelf: true});
-      });
+      generate_secret: [true],
+      secret_key: [null, [CdValidators.requiredIf({ generate_secret: false })]]
     });
   }
 
@@ -90,7 +66,7 @@ export class RgwUserSubuserModalComponent {
       const found = self.subusers.some((subuser) => {
         return _.isEqual(self.getSubuserName(subuser.id), control.value);
       });
-      return found ? {'subuserIdExists': true} : null;
+      return found ? { subuserIdExists: true } : null;
     };
   }
 
@@ -118,6 +94,7 @@ export class RgwUserSubuserModalComponent {
    */
   setEditing(editing: boolean = true) {
     this.editing = editing;
+    this.action = this.editing ? this.actionLabels.EDIT : this.actionLabels.CREATE;
   }
 
   /**
@@ -125,11 +102,11 @@ export class RgwUserSubuserModalComponent {
    */
   setValues(uid: string, subuser: string = '', permissions: string = '') {
     this.formGroup.setValue({
-      'uid': uid,
-      'subuid': this.getSubuserName(subuser),
-      'perm': permissions,
-      'generate_secret': true,
-      'secret_key': null
+      uid: uid,
+      subuid: this.getSubuserName(subuser),
+      perm: permissions,
+      generate_secret: true,
+      secret_key: null
     });
   }
 
@@ -144,7 +121,7 @@ export class RgwUserSubuserModalComponent {
     // Get the values from the form and create an object that is sent
     // by the triggered submit action event.
     const values = this.formGroup.value;
-    const subuser = new RgwUserSubuser;
+    const subuser = new RgwUserSubuser();
     subuser.id = `${values.uid}:${values.subuid}`;
     subuser.permissions = values.perm;
     subuser.generate_secret = values.generate_secret;

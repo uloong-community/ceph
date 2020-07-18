@@ -36,30 +36,41 @@
 #include "common/lib/test_env.c"
 #include "unit/lib/json_mock.c"
 
+#include "spdk/config.h"
 /* HACK: disable VTune integration so the unit test doesn't need VTune headers and libs to build */
 #undef SPDK_CONFIG_VTUNE
 
 #include "bdev/bdev.c"
 #include "bdev/part.c"
 
-/* Return NULL to test hardcoded defaults. */
-struct spdk_conf_section *
-spdk_conf_find_section(struct spdk_conf *cp, const char *name)
-{
-	return NULL;
-}
+DEFINE_STUB(spdk_conf_find_section, struct spdk_conf_section *, (struct spdk_conf *cp,
+		const char *name), NULL);
+DEFINE_STUB(spdk_conf_section_get_nmval, char *,
+	    (struct spdk_conf_section *sp, const char *key, int idx1, int idx2), NULL);
+DEFINE_STUB(spdk_conf_section_get_intval, int, (struct spdk_conf_section *sp, const char *key), -1);
 
-/* Return NULL to test hardcoded defaults. */
-char *
-spdk_conf_section_get_nmval(struct spdk_conf_section *sp, const char *key, int idx1, int idx2)
-{
-	return NULL;
-}
+struct spdk_trace_histories *g_trace_histories;
+DEFINE_STUB_V(spdk_trace_add_register_fn, (struct spdk_trace_register_fn *reg_fn));
+DEFINE_STUB_V(spdk_trace_register_owner, (uint8_t type, char id_prefix));
+DEFINE_STUB_V(spdk_trace_register_object, (uint8_t type, char id_prefix));
+DEFINE_STUB_V(spdk_trace_register_description, (const char *name, const char *short_name,
+		uint16_t tpoint_id, uint8_t owner_type,
+		uint8_t object_type, uint8_t new_object,
+		uint8_t arg1_is_ptr, const char *arg1_name));
+DEFINE_STUB_V(_spdk_trace_record, (uint64_t tsc, uint16_t tpoint_id, uint16_t poller_id,
+				   uint32_t size, uint64_t object_id, uint64_t arg1));
 
 static void
 _part_send_msg(spdk_thread_fn fn, void *ctx, void *thread_ctx)
 {
 	fn(ctx);
+}
+
+static void
+_part_cleanup(struct spdk_bdev_part *part)
+{
+	free(part->internal.bdev.name);
+	free(part->internal.bdev.product_name);
 }
 
 void
@@ -76,7 +87,7 @@ static void vbdev_ut_examine(struct spdk_bdev *bdev);
 
 struct spdk_bdev_module vbdev_ut_if = {
 	.name = "vbdev_ut",
-	.examine = vbdev_ut_examine,
+	.examine_config = vbdev_ut_examine,
 };
 
 SPDK_BDEV_MODULE_REGISTER(&bdev_ut_if)
@@ -102,12 +113,6 @@ static struct spdk_bdev_fn_table part_fn_table = {
 };
 
 static void
-__base_free(struct spdk_bdev_part_base *base)
-{
-	free(base);
-}
-
-static void
 part_test(void)
 {
 	struct spdk_bdev_part_base	*base;
@@ -117,29 +122,27 @@ part_test(void)
 	SPDK_BDEV_PART_TAILQ		tailq = TAILQ_HEAD_INITIALIZER(tailq);
 	int rc;
 
-	base = calloc(1, sizeof(*base));
-	SPDK_CU_ASSERT_FATAL(base != NULL);
-
 	bdev_base.name = "base";
 	bdev_base.fn_table = &base_fn_table;
 	bdev_base.module = &bdev_ut_if;
 	rc = spdk_bdev_register(&bdev_base);
 	CU_ASSERT(rc == 0);
-	spdk_bdev_part_base_construct(base, &bdev_base, NULL, &vbdev_ut_if,
-				      &part_fn_table, &tailq, __base_free, 0, NULL, NULL);
+	base = spdk_bdev_part_base_construct(&bdev_base, NULL, &vbdev_ut_if,
+					     &part_fn_table, &tailq, NULL,
+					     NULL, 0, NULL, NULL);
 
-	spdk_bdev_part_construct(&part1, base, "test1", 0, 100, "test");
-	spdk_bdev_part_construct(&part2, base, "test2", 100, 100, "test");
+	SPDK_CU_ASSERT_FATAL(base != NULL);
+
+	rc = spdk_bdev_part_construct(&part1, base, "test1", 0, 100, "test");
+	SPDK_CU_ASSERT_FATAL(rc == 0);
+	rc = spdk_bdev_part_construct(&part2, base, "test2", 100, 100, "test");
+	SPDK_CU_ASSERT_FATAL(rc == 0);
 
 	spdk_bdev_part_base_hotremove(&bdev_base, &tailq);
 
-	/*
-	 * The base device was removed - ensure that the partition vbdevs were
-	 *  removed from the base's vbdev list.
-	 */
-	CU_ASSERT(bdev_base.vbdevs_cnt == 0);
-
 	spdk_bdev_part_base_free(base);
+	_part_cleanup(&part1);
+	_part_cleanup(&part2);
 	spdk_bdev_unregister(&bdev_base, NULL, NULL);
 }
 

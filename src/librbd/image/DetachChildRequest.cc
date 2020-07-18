@@ -25,7 +25,7 @@ using util::create_rados_callback;
 
 template <typename I>
 DetachChildRequest<I>::~DetachChildRequest() {
-  assert(m_parent_image_ctx == nullptr);
+  ceph_assert(m_parent_image_ctx == nullptr);
 }
 
 template <typename I>
@@ -63,11 +63,17 @@ void DetachChildRequest<I>::clone_v2_child_detach() {
 
   librados::ObjectWriteOperation op;
   cls_client::child_detach(&op, m_parent_spec.snap_id,
-                           {m_image_ctx.md_ctx.get_id(), m_image_ctx.id});
+                           {m_image_ctx.md_ctx.get_id(),
+                            m_image_ctx.md_ctx.get_namespace(),
+                            m_image_ctx.id});
 
-  librados::Rados rados(m_image_ctx.md_ctx);
-  int r = rados.ioctx_create2(m_parent_spec.pool_id, m_parent_io_ctx);
-  assert(r == 0);
+  int r = util::create_ioctx(m_image_ctx.md_ctx, "parent image",
+                             m_parent_spec.pool_id,
+                             m_parent_spec.pool_namespace, &m_parent_io_ctx);
+  if (r < 0) {
+    finish(r);
+    return;
+  }
 
   m_parent_header_name = util::header_name(m_parent_spec.image_id);
 
@@ -75,7 +81,7 @@ void DetachChildRequest<I>::clone_v2_child_detach() {
     DetachChildRequest<I>,
     &DetachChildRequest<I>::handle_clone_v2_child_detach>(this);
   r = m_parent_io_ctx.aio_operate(m_parent_header_name, aio_comp, &op);
-  assert(r == 0);
+  ceph_assert(r == 0);
   aio_comp->release();
 }
 
@@ -100,7 +106,7 @@ void DetachChildRequest<I>::clone_v2_get_snapshot() {
   ldout(cct, 5) << dendl;
 
   librados::ObjectReadOperation op;
-  cls_client::snapshot_info_get_start(&op, m_parent_spec.snap_id);
+  cls_client::snapshot_get_start(&op, m_parent_spec.snap_id);
 
   m_out_bl.clear();
   auto aio_comp = create_rados_callback<
@@ -108,7 +114,7 @@ void DetachChildRequest<I>::clone_v2_get_snapshot() {
     &DetachChildRequest<I>::handle_clone_v2_get_snapshot>(this);
   int r = m_parent_io_ctx.aio_operate(m_parent_header_name, aio_comp, &op,
                                       &m_out_bl);
-  assert(r == 0);
+  ceph_assert(r == 0);
   aio_comp->release();
 }
 
@@ -120,8 +126,8 @@ void DetachChildRequest<I>::handle_clone_v2_get_snapshot(int r) {
   bool remove_snapshot = false;
   if (r == 0) {
     cls::rbd::SnapshotInfo snap_info;
-    auto it = m_out_bl.begin();
-    r = cls_client::snapshot_info_get_finish(&it, &snap_info);
+    auto it = m_out_bl.cbegin();
+    r = cls_client::snapshot_get_finish(&it, &snap_info);
     if (r == 0) {
       m_parent_snap_namespace = snap_info.snapshot_namespace;
       m_parent_snap_name = snap_info.name;
@@ -159,7 +165,7 @@ void DetachChildRequest<I>::clone_v2_open_parent() {
   auto ctx = create_context_callback<
     DetachChildRequest<I>,
     &DetachChildRequest<I>::handle_clone_v2_open_parent>(this);
-  m_parent_image_ctx->state->open(true, ctx);
+  m_parent_image_ctx->state->open(OPEN_FLAG_SKIP_OPEN_PARENT, ctx);
 }
 
 template<typename I>
@@ -242,7 +248,7 @@ void DetachChildRequest<I>::clone_v1_remove_child() {
     DetachChildRequest<I>,
     &DetachChildRequest<I>::handle_clone_v1_remove_child>(this);
   int r = m_image_ctx.md_ctx.aio_operate(RBD_CHILDREN, aio_comp, &op);
-  assert(r == 0);
+  ceph_assert(r == 0);
   aio_comp->release();
 }
 

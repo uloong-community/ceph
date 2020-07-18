@@ -1,8 +1,9 @@
-import { async, ComponentFixture, TestBed } from '@angular/core/testing';
+import { HttpClientTestingModule } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { TabsModule } from 'ngx-bootstrap/tabs';
 
-import { RgwDaemonService } from '../../../shared/api/rgw-daemon.service';
+import { configureTestBed } from '../../../../testing/unit-test-helper';
 import { CdTableSelection } from '../../../shared/models/cd-table-selection';
 import { SharedModule } from '../../../shared/shared.module';
 import { PerformanceCounterModule } from '../../performance-counter/performance-counter.module';
@@ -12,25 +13,10 @@ describe('RgwDaemonDetailsComponent', () => {
   let component: RgwDaemonDetailsComponent;
   let fixture: ComponentFixture<RgwDaemonDetailsComponent>;
 
-  const fakeRgwDaemonService = {
-    get: (id: string) => {
-      return new Promise(function(resolve) {
-        resolve([]);
-      });
-    }
-  };
-
-  beforeEach(async(() => {
-    TestBed.configureTestingModule({
-      declarations: [ RgwDaemonDetailsComponent ],
-      imports: [
-        SharedModule,
-        PerformanceCounterModule,
-        TabsModule.forRoot()
-      ],
-      providers: [{ provide: RgwDaemonService, useValue: fakeRgwDaemonService }]
-    });
-  }));
+  configureTestBed({
+    declarations: [RgwDaemonDetailsComponent],
+    imports: [SharedModule, PerformanceCounterModule, TabsModule.forRoot(), HttpClientTestingModule]
+  });
 
   beforeEach(() => {
     fixture = TestBed.createComponent(RgwDaemonDetailsComponent);

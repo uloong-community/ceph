@@ -109,6 +109,9 @@ spdk_rpc_create_virtio_user_scsi_bdev(struct spdk_jsonrpc_request *request,
 	struct rpc_construct_virtio_scsi_dev *req;
 	int rc;
 
+	SPDK_WARNLOG("construct_virtio_user_scsi_bdev command has been deprecated and will be removed "
+		     "in the subsequent release. Please use construct_virtio_dev instead.\n");
+
 	req = calloc(1, sizeof(*req));
 	if (!req) {
 		rc = -ENOMEM;
@@ -140,7 +143,8 @@ invalid:
 					 spdk_strerror(-rc));
 	free_rpc_construct_virtio_scsi_dev(req);
 }
-SPDK_RPC_REGISTER("construct_virtio_user_scsi_bdev", spdk_rpc_create_virtio_user_scsi_bdev);
+SPDK_RPC_REGISTER("construct_virtio_user_scsi_bdev", spdk_rpc_create_virtio_user_scsi_bdev,
+		  SPDK_RPC_RUNTIME);
 
 static const struct spdk_json_object_decoder rpc_construct_virtio_pci_scsi_dev[] = {
 	{"pci_address", offsetof(struct rpc_construct_virtio_scsi_dev, pci_address), spdk_json_decode_string },
@@ -154,6 +158,9 @@ spdk_rpc_construct_virtio_pci_scsi_dev(struct spdk_jsonrpc_request *request,
 	struct rpc_construct_virtio_scsi_dev *req;
 	struct spdk_pci_addr pci_addr;
 	int rc;
+
+	SPDK_WARNLOG("construct_virtio_pci_scsi_bdev command has been deprecated and will be removed "
+		     "in the subsequent release. Please use construct_virtio_dev instead.\n");
 
 	req = calloc(1, sizeof(*req));
 	if (!req) {
@@ -190,36 +197,22 @@ invalid:
 					 spdk_strerror(-rc));
 	free_rpc_construct_virtio_scsi_dev(req);
 }
-SPDK_RPC_REGISTER("construct_virtio_pci_scsi_bdev", spdk_rpc_construct_virtio_pci_scsi_dev);
+SPDK_RPC_REGISTER("construct_virtio_pci_scsi_bdev", spdk_rpc_construct_virtio_pci_scsi_dev,
+		  SPDK_RPC_RUNTIME);
 
-struct rpc_remove_virtio_scsi_dev {
+struct rpc_remove_virtio_dev {
 	char *name;
-	struct spdk_jsonrpc_request *request;
 };
 
-static const struct spdk_json_object_decoder rpc_remove_virtio_scsi_dev[] = {
-	{"name", offsetof(struct rpc_remove_virtio_scsi_dev, name), spdk_json_decode_string },
+static const struct spdk_json_object_decoder rpc_remove_virtio_dev[] = {
+	{"name", offsetof(struct rpc_remove_virtio_dev, name), spdk_json_decode_string },
 };
-
-static void
-free_rpc_remove_virtio_scsi_dev(struct rpc_remove_virtio_scsi_dev *req)
-{
-	if (!req) {
-		return;
-	}
-
-	free(req->name);
-	free(req);
-}
 
 static void
 spdk_rpc_remove_virtio_scsi_bdev_cb(void *ctx, int errnum)
 {
-	struct rpc_remove_virtio_scsi_dev *req = ctx;
-	struct spdk_jsonrpc_request *request = req->request;
+	struct spdk_jsonrpc_request *request = ctx;
 	struct spdk_json_write_ctx *w;
-
-	free_rpc_remove_virtio_scsi_dev(req);
 
 	if (errnum != 0) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
@@ -240,33 +233,89 @@ static void
 spdk_rpc_remove_virtio_scsi_bdev(struct spdk_jsonrpc_request *request,
 				 const struct spdk_json_val *params)
 {
-	struct rpc_remove_virtio_scsi_dev *req;
+	struct rpc_remove_virtio_dev req = {NULL};
 	int rc;
 
-	req = calloc(1, sizeof(*req));
-	if (!req) {
-		rc = -ENOMEM;
-		goto invalid;
-	}
+	SPDK_WARNLOG("remove_virtio_scsi_bdev command has been deprecated and will be removed "
+		     "in the subsequent release. Please use remove_virtio_bdev instead.\n");
 
-	if (spdk_json_decode_object(params, rpc_remove_virtio_scsi_dev,
-				    SPDK_COUNTOF(rpc_remove_virtio_scsi_dev),
-				    req)) {
+	if (spdk_json_decode_object(params, rpc_remove_virtio_dev,
+				    SPDK_COUNTOF(rpc_remove_virtio_dev),
+				    &req)) {
 		rc = -EINVAL;
 		goto invalid;
 	}
 
-	req->request = request;
-	bdev_virtio_scsi_dev_remove(req->name, spdk_rpc_remove_virtio_scsi_bdev_cb, req);
+	rc = bdev_virtio_scsi_dev_remove(req.name, spdk_rpc_remove_virtio_scsi_bdev_cb, request);
+	if (rc != 0) {
+		goto invalid;
+	}
+
+	free(req.name);
 
 	return;
 
 invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 					 spdk_strerror(-rc));
-	free_rpc_remove_virtio_scsi_dev(req);
+	free(req.name);
 }
-SPDK_RPC_REGISTER("remove_virtio_scsi_bdev", spdk_rpc_remove_virtio_scsi_bdev);
+SPDK_RPC_REGISTER("remove_virtio_scsi_bdev", spdk_rpc_remove_virtio_scsi_bdev, SPDK_RPC_RUNTIME);
+
+static void
+spdk_rpc_remove_virtio_bdev_cb(void *ctx, int errnum)
+{
+	struct spdk_jsonrpc_request *request = ctx;
+	struct spdk_json_write_ctx *w;
+
+	if (errnum != 0) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 spdk_strerror(-errnum));
+		return;
+	}
+
+	w = spdk_jsonrpc_begin_result(request);
+	if (w == NULL) {
+		return;
+	}
+
+	spdk_json_write_bool(w, true);
+	spdk_jsonrpc_end_result(request, w);
+}
+
+static void
+spdk_rpc_remove_virtio_bdev(struct spdk_jsonrpc_request *request,
+			    const struct spdk_json_val *params)
+{
+	struct rpc_remove_virtio_dev req = {NULL};
+	int rc;
+
+	if (spdk_json_decode_object(params, rpc_remove_virtio_dev,
+				    SPDK_COUNTOF(rpc_remove_virtio_dev),
+				    &req)) {
+		rc = -EINVAL;
+		goto invalid;
+	}
+
+	rc = bdev_virtio_blk_dev_remove(req.name, spdk_rpc_remove_virtio_bdev_cb, request);
+	if (rc == -ENODEV) {
+		rc = bdev_virtio_scsi_dev_remove(req.name, spdk_rpc_remove_virtio_bdev_cb, request);
+	}
+
+	if (rc != 0) {
+		goto invalid;
+	}
+
+	free(req.name);
+
+	return;
+
+invalid:
+	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+					 spdk_strerror(-rc));
+	free(req.name);
+}
+SPDK_RPC_REGISTER("remove_virtio_bdev", spdk_rpc_remove_virtio_bdev, SPDK_RPC_RUNTIME);
 
 static void
 spdk_rpc_get_virtio_scsi_devs(struct spdk_jsonrpc_request *request,
@@ -288,7 +337,7 @@ spdk_rpc_get_virtio_scsi_devs(struct spdk_jsonrpc_request *request,
 	bdev_virtio_scsi_dev_list(w);
 	spdk_jsonrpc_end_result(request, w);
 }
-SPDK_RPC_REGISTER("get_virtio_scsi_devs", spdk_rpc_get_virtio_scsi_devs)
+SPDK_RPC_REGISTER("get_virtio_scsi_devs", spdk_rpc_get_virtio_scsi_devs, SPDK_RPC_RUNTIME)
 
 struct rpc_construct_virtio_blk_dev {
 	char *path;
@@ -326,14 +375,19 @@ spdk_rpc_create_virtio_user_blk_bdev(struct spdk_jsonrpc_request *request,
 	req.vq_count = SPDK_VIRTIO_USER_DEFAULT_VQ_COUNT;
 	req.vq_size = SPDK_VIRTIO_USER_DEFAULT_QUEUE_SIZE;
 
+	SPDK_WARNLOG("construct_virtio_user_blk_bdev command has been deprecated and will be removed "
+		     "in the subsequent release. Please use construct_virtio_dev instead.\n");
+
 	if (spdk_json_decode_object(params, rpc_construct_virtio_user_blk_dev,
 				    SPDK_COUNTOF(rpc_construct_virtio_user_blk_dev),
 				    &req)) {
+		free_rpc_construct_virtio_blk_dev(&req);
 		rc = -EINVAL;
 		goto invalid;
 	}
 
 	bdev = bdev_virtio_user_blk_dev_create(req.name, req.path, req.vq_count, req.vq_size);
+	free_rpc_construct_virtio_blk_dev(&req);
 	if (bdev == NULL) {
 		rc = -EINVAL;
 		goto invalid;
@@ -344,18 +398,16 @@ spdk_rpc_create_virtio_user_blk_bdev(struct spdk_jsonrpc_request *request,
 		return;
 	}
 
-	spdk_json_write_array_begin(w);
 	spdk_json_write_string(w, spdk_bdev_get_name(bdev));
-	spdk_json_write_array_end(w);
 	spdk_jsonrpc_end_result(request, w);
 	return;
 
 invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 					 spdk_strerror(-rc));
-	free_rpc_construct_virtio_blk_dev(&req);
 }
-SPDK_RPC_REGISTER("construct_virtio_user_blk_bdev", spdk_rpc_create_virtio_user_blk_bdev);
+SPDK_RPC_REGISTER("construct_virtio_user_blk_bdev", spdk_rpc_create_virtio_user_blk_bdev,
+		  SPDK_RPC_RUNTIME);
 
 static const struct spdk_json_object_decoder rpc_construct_virtio_pci_blk_dev[] = {
 	{"pci_address", offsetof(struct rpc_construct_virtio_blk_dev, pci_address), spdk_json_decode_string },
@@ -374,20 +426,26 @@ spdk_rpc_create_virtio_pci_blk_bdev(struct spdk_jsonrpc_request *request,
 
 	req.pci_address = NULL;
 
+	SPDK_WARNLOG("construct_virtio_pci_blk_bdev command has been deprecated and will be removed "
+		     "in the subsequent release. Please use construct_virtio_dev instead.\n");
+
 	if (spdk_json_decode_object(params, rpc_construct_virtio_pci_blk_dev,
 				    SPDK_COUNTOF(rpc_construct_virtio_pci_blk_dev),
 				    &req)) {
+		free_rpc_construct_virtio_blk_dev(&req);
 		rc = -EINVAL;
 		goto invalid;
 	}
 
 	if (spdk_pci_addr_parse(&pci_addr, req.pci_address) != 0) {
 		SPDK_ERRLOG("Invalid PCI address '%s'\n", req.pci_address);
+		free_rpc_construct_virtio_blk_dev(&req);
 		rc = -EINVAL;
 		goto invalid;
 	}
 
 	bdev = bdev_virtio_pci_blk_dev_create(req.name, &pci_addr);
+	free_rpc_construct_virtio_blk_dev(&req);
 	if (bdev == NULL) {
 		rc = -EINVAL;
 		goto invalid;
@@ -398,18 +456,16 @@ spdk_rpc_create_virtio_pci_blk_bdev(struct spdk_jsonrpc_request *request,
 		return;
 	}
 
-	spdk_json_write_array_begin(w);
 	spdk_json_write_string(w, spdk_bdev_get_name(bdev));
-	spdk_json_write_array_end(w);
 	spdk_jsonrpc_end_result(request, w);
 	return;
 
 invalid:
 	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 					 spdk_strerror(-rc));
-	free_rpc_construct_virtio_blk_dev(&req);
 }
-SPDK_RPC_REGISTER("construct_virtio_pci_blk_bdev", spdk_rpc_create_virtio_pci_blk_bdev);
+SPDK_RPC_REGISTER("construct_virtio_pci_blk_bdev", spdk_rpc_create_virtio_pci_blk_bdev,
+		  SPDK_RPC_RUNTIME);
 
 struct rpc_construct_virtio_dev {
 	char *name;
@@ -554,4 +610,4 @@ spdk_rpc_create_virtio_dev(struct spdk_jsonrpc_request *request,
 invalid:
 	free_rpc_construct_virtio_dev(req);
 }
-SPDK_RPC_REGISTER("construct_virtio_dev", spdk_rpc_create_virtio_dev);
+SPDK_RPC_REGISTER("construct_virtio_dev", spdk_rpc_create_virtio_dev, SPDK_RPC_RUNTIME);

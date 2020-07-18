@@ -79,8 +79,10 @@ class Module(MgrModule):
 
     def do_ls(self, cmd, inbuf):
         keys = []
-        for key in self.get_store_prefix('crash/').iterkeys():
-            keys.append(key.replace('crash/', ''))
+        for k, meta in self.timestamp_filter(lambda ts: True):
+            entity_name = meta.get('entity_name', 'unknown')
+            keys.append("%s %s" % (k.replace('crash/', ''), entity_name))
+        keys.sort()
         return 0, '\n'.join(keys), ''
 
     def do_rm(self, cmd, inbuf):
@@ -131,7 +133,7 @@ class Module(MgrModule):
                 'idlist': list()
             }
 
-        for key, meta in self.get_store_prefix('crash/').iteritems():
+        for key, meta in six.iteritems(self.get_store_prefix('crash/')):
             total += 1
             meta = json.loads(meta)
             stamp = self.time_from_string(meta['timestamp'])
@@ -160,27 +162,19 @@ class Module(MgrModule):
         report = defaultdict(lambda: 0)
         cutoff = datetime.datetime.utcnow() - datetime.timedelta(hours=hours)
         for _, meta in self.timestamp_filter(lambda ts: ts >= cutoff):
-            try:
-                etype = meta["entity_name"]
-                etype, _ = etype.split(".")
-                etype = "unknown" if not etype else etype
-            except KeyError:
-                etype = "unknown"
-            except (ValueError, AttributeError):
-                etype = str(etype)
-                pass
-            report[etype] += 1
+            pname = meta.get("process_name", "unknown")
+            if not pname:
+                pname = "unknown"
+            report[pname] += 1
 
         return 0, '', json.dumps(report)
 
-    def do_self_test(self, cmd, inbuf):
+    def self_test(self):
         # test time conversion
         timestr = '2018-06-22 20:35:38.058818Z'
         dt = self.time_from_string(timestr)
         if dt != datetime.datetime(2018, 6, 22, 20, 35, 38, 58818):
-            return errno.EINVAL, '', 'time_from_string() failed'
-
-        return 0, '', 'self-test succeeded'
+            raise RuntimeError('time_from_string() failed')
 
     COMMANDS = [
         {
@@ -212,12 +206,6 @@ class Module(MgrModule):
             'desc': 'Remove a saved crash <id>',
             'perm': 'rw',
             'handler': do_rm,
-        },
-        {
-            'cmd': 'crash self-test',
-            'desc': 'Run a self test of the crash module',
-            'perm': 'r',
-            'handler': do_self_test,
         },
         {
             'cmd': 'crash stat',

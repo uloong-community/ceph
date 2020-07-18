@@ -83,7 +83,7 @@ int JournalingObjectStore::journal_replay(uint64_t fs_op_seq)
     ceph_assert(op_seq == seq-1);
 
     dout(3) << "journal_replay: applying op seq " << seq << dendl;
-    bufferlist::iterator p = bl.begin();
+    auto p = bl.cbegin();
     vector<ObjectStore::Transaction> tls;
     while (!p.end()) {
       tls.emplace_back(Transaction(p));
@@ -170,7 +170,7 @@ void JournalingObjectStore::SubmitManager::op_submit_finish(uint64_t op)
   if (op != op_submitted + 1) {
     dout(0) << "op_submit_finish " << op << " expected " << (op_submitted + 1)
 	    << ", OUT OF ORDER" << dendl;
-    ceph_assert(0 == "out of order op_submit_finish");
+    ceph_abort_msg("out of order op_submit_finish");
   }
   op_submitted = op;
   lock.Unlock();

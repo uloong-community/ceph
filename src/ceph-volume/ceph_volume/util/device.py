@@ -62,7 +62,6 @@ class Device(object):
         'available',
         'path',
         'sys_api',
-        'device_id',
     ]
     pretty_report_sys_fields = [
         'human_readable_size',
@@ -107,6 +106,9 @@ class Device(object):
 
     def __eq__(self, other):
         return self.path == other.path
+
+    def __hash__(self):
+        return hash(self.path)
 
     def _parse(self):
         if not sys_info.devices:
@@ -198,9 +200,11 @@ class Device(object):
         Please keep this implementation in sync with get_device_id() in
         src/common/blkdev.cc
         """
-        props = ['ID_VENDOR','ID_MODEL','ID_SERIAL_SHORT', 'ID_SERIAL',
+        props = ['ID_VENDOR', 'ID_MODEL', 'ID_MODEL_ENC', 'ID_SERIAL_SHORT', 'ID_SERIAL',
                  'ID_SCSI_SERIAL']
         p = disk.udevadm_property(self.abspath, props)
+        if p.get('ID_MODEL','').startswith('LVM PV '):
+            p['ID_MODEL'] = p.get('ID_MODEL_ENC', '').replace('\\x20', ' ').strip()
         if 'ID_VENDOR' in p and 'ID_MODEL' in p and 'ID_SCSI_SERIAL' in p:
             dev_id = '_'.join([p['ID_VENDOR'], p['ID_MODEL'],
                               p['ID_SCSI_SERIAL']])
@@ -228,7 +232,8 @@ class Device(object):
             for path in self._get_pv_paths():
                 # check if there was a pv created with the
                 # name of device
-                pvs = lvm.PVolumes().filter(pv_name=path)
+                pvs = lvm.PVolumes()
+                pvs.filter(pv_name=path)
                 has_vgs = [pv.vg_name for pv in pvs if pv.vg_name]
                 if has_vgs:
                     self.vgs = list(set(has_vgs))

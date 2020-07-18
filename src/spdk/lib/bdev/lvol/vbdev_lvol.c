@@ -33,7 +33,7 @@
 
 #include "spdk/blob_bdev.h"
 #include "spdk/rpc.h"
-#include "spdk_internal/bdev.h"
+#include "spdk/bdev_module.h"
 #include "spdk_internal/log.h"
 #include "spdk/string.h"
 #include "spdk/uuid.h"
@@ -50,7 +50,7 @@ static void vbdev_lvs_examine(struct spdk_bdev *bdev);
 static struct spdk_bdev_module g_lvol_if = {
 	.name = "lvol",
 	.module_init = vbdev_lvs_init,
-	.examine = vbdev_lvs_examine,
+	.examine_disk = vbdev_lvs_examine,
 	.get_ctx_size = vbdev_lvs_get_ctx_size,
 
 };
@@ -331,6 +331,56 @@ _vbdev_lvs_remove_cb(void *cb_arg, int lvserrno)
 }
 
 static void
+_vbdev_lvs_remove_lvol_cb(void *cb_arg, int lvolerrno)
+{
+	struct lvol_store_bdev *lvs_bdev = cb_arg;
+	struct spdk_lvol_store *lvs = lvs_bdev->lvs;
+	struct spdk_lvol *lvol;
+
+	if (lvolerrno != 0) {
+		SPDK_DEBUGLOG(SPDK_LOG_VBDEV_LVOL, "Lvol removed with errno %d\n", lvolerrno);
+	}
+
+	if (TAILQ_EMPTY(&lvs->lvols)) {
+		spdk_lvs_destroy(lvs, _vbdev_lvs_remove_cb, lvs_bdev);
+		return;
+	}
+
+	lvol = TAILQ_FIRST(&lvs->lvols);
+	while (lvol != NULL) {
+		if (spdk_lvol_deletable(lvol)) {
+			vbdev_lvol_destroy(lvol, _vbdev_lvs_remove_lvol_cb, lvs_bdev);
+			return;
+		}
+		lvol = TAILQ_NEXT(lvol, link);
+	}
+
+	/* If no lvol is deletable, that means there is circular dependency. */
+	SPDK_ERRLOG("Lvols left in lvs, but unable to delete.\n");
+	assert(false);
+}
+
+static void
+_vbdev_lvs_remove_bdev_unregistered_cb(void *cb_arg, int bdeverrno)
+{
+	struct lvol_store_bdev *lvs_bdev = cb_arg;
+	struct spdk_lvol_store *lvs = lvs_bdev->lvs;
+	struct spdk_lvol *lvol, *tmp;
+
+	if (bdeverrno != 0) {
+		SPDK_DEBUGLOG(SPDK_LOG_VBDEV_LVOL, "Lvol unregistered with errno %d\n", bdeverrno);
+	}
+
+	TAILQ_FOREACH_SAFE(lvol, &lvs->lvols, link, tmp) {
+		if (lvol->ref_count != 0) {
+			/* An lvol is still open, don't unload whole lvol store. */
+			return;
+		}
+	}
+	spdk_lvs_unload(lvs, _vbdev_lvs_remove_cb, lvs_bdev);
+}
+
+static void
 _vbdev_lvs_remove(struct spdk_lvol_store *lvs, spdk_lvs_op_complete cb_fn, void *cb_arg,
 		  bool destroy)
 {
@@ -374,18 +424,13 @@ _vbdev_lvs_remove(struct spdk_lvol_store *lvs, spdk_lvs_op_complete cb_fn, void 
 			spdk_lvs_unload(lvs, _vbdev_lvs_remove_cb, lvs_bdev);
 		}
 	} else {
-		lvs->destruct_req = calloc(1, sizeof(*lvs->destruct_req));
-		if (!lvs->destruct_req) {
-			SPDK_ERRLOG("Cannot alloc memory for vbdev lvol store request pointer\n");
-			_vbdev_lvs_remove_cb(lvs_bdev, -ENOMEM);
-			return;
-		}
-		lvs->destruct_req->cb_fn = _vbdev_lvs_remove_cb;
-		lvs->destruct_req->cb_arg = lvs_bdev;
 		lvs->destruct = destroy;
-		TAILQ_FOREACH_SAFE(lvol, &lvs->lvols, link, tmp) {
-			lvol->close_only = !destroy;
-			spdk_bdev_unregister(lvol->bdev, NULL, NULL);
+		if (destroy) {
+			_vbdev_lvs_remove_lvol_cb(lvs_bdev, 0);
+		} else {
+			TAILQ_FOREACH_SAFE(lvol, &lvs->lvols, link, tmp) {
+				spdk_bdev_unregister(lvol->bdev, _vbdev_lvs_remove_bdev_unregistered_cb, lvs_bdev);
+			}
 		}
 	}
 }
@@ -477,84 +522,30 @@ vbdev_get_lvol_store_by_name(const char *name)
 	return NULL;
 }
 
-static void
-_vbdev_lvol_close_cb(void *cb_arg, int lvserrno)
-{
-	struct spdk_lvol_store *lvs;
-
-	if (cb_arg == NULL) {
-		/*
-		 * This close cb is from unload/destruct - so do not continue to check
-		 *  the lvol open counts.
-		 */
-		return;
-	}
-
-	lvs = cb_arg;
-
-	if (lvs->lvols_opened >= lvs->lvol_count) {
-		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Opening lvols finished\n");
-		spdk_bdev_module_examine_done(&g_lvol_if);
-	}
-}
+struct vbdev_lvol_destroy_ctx {
+	struct spdk_lvol *lvol;
+	spdk_lvol_op_complete cb_fn;
+	void *cb_arg;
+};
 
 static void
-_vbdev_lvol_destroy_cb(void *cb_arg, int lvserrno)
+_vbdev_lvol_unregister_cb(void *ctx, int lvolerrno)
 {
-	struct spdk_bdev *bdev = cb_arg;
+	struct spdk_bdev *bdev = ctx;
 
-	if (lvserrno == -EBUSY) {
-		/* TODO: Handle reporting error to spdk_bdev_unregister */
-	}
-
-	SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Lvol destroyed\n");
-
-	spdk_bdev_destruct_done(bdev, lvserrno);
-	free(bdev->name);
+	spdk_bdev_destruct_done(bdev, lvolerrno);
 	free(bdev);
 }
 
-static void
-_vbdev_lvol_destroy_after_close_cb(void *cb_arg, int lvserrno)
-{
-	struct spdk_lvol *lvol = cb_arg;
-	struct spdk_bdev *bdev = lvol->bdev;
-
-	if (lvserrno != 0) {
-		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Could not close Lvol %s\n", lvol->unique_id);
-		spdk_bdev_destruct_done(bdev, lvserrno);
-		free(bdev->name);
-		free(bdev);
-		return;
-	}
-
-	SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Lvol %s closed, begin destroying\n", lvol->unique_id);
-	spdk_lvol_destroy(lvol, _vbdev_lvol_destroy_cb, bdev);
-}
-
 static int
-vbdev_lvol_destruct(void *ctx)
+vbdev_lvol_unregister(void *ctx)
 {
 	struct spdk_lvol *lvol = ctx;
-	char *alias;
 
 	assert(lvol != NULL);
 
-	alias = spdk_sprintf_alloc("%s/%s", lvol->lvol_store->name, lvol->name);
-	if (alias != NULL) {
-		spdk_bdev_alias_del(lvol->bdev, alias);
-		free(alias);
-	} else {
-		SPDK_ERRLOG("Cannot alloc memory for alias\n");
-	}
-
-	if (lvol->close_only) {
-		free(lvol->bdev->name);
-		free(lvol->bdev);
-		spdk_lvol_close(lvol, _vbdev_lvol_close_cb, NULL);
-	} else {
-		spdk_lvol_close(lvol, _vbdev_lvol_destroy_after_close_cb, lvol);
-	}
+	spdk_bdev_alias_del_all(lvol->bdev);
+	spdk_lvol_close(lvol, _vbdev_lvol_unregister_cb, lvol->bdev);
 
 	/* return 1 to indicate we have an operation that must finish asynchronously before the
 	 *  lvol is closed
@@ -562,14 +553,51 @@ vbdev_lvol_destruct(void *ctx)
 	return 1;
 }
 
+static void
+_vbdev_lvol_destroy_cb(void *cb_arg, int bdeverrno)
+{
+	struct vbdev_lvol_destroy_ctx *ctx = cb_arg;
+	struct spdk_lvol *lvol = ctx->lvol;
+
+	if (bdeverrno < 0) {
+		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Could not unregister bdev during lvol (%s) destroy\n",
+			     lvol->unique_id);
+		ctx->cb_fn(ctx->cb_arg, bdeverrno);
+		free(ctx);
+		return;
+	}
+
+	spdk_lvol_destroy(lvol, ctx->cb_fn, ctx->cb_arg);
+	free(ctx);
+}
+
 void
 vbdev_lvol_destroy(struct spdk_lvol *lvol, spdk_lvol_op_complete cb_fn, void *cb_arg)
 {
-	/*
-	 * TODO: This should call spdk_lvol_destroy() directly, and the bdev unregister path
-	 * should be changed so that it does not destroy the lvol.
-	 */
-	spdk_bdev_unregister(lvol->bdev, cb_fn, cb_arg);
+	struct vbdev_lvol_destroy_ctx *ctx;
+
+	assert(lvol != NULL);
+	assert(cb_fn != NULL);
+
+	/* Check if it is possible to delete lvol */
+	if (spdk_lvol_deletable(lvol) == false) {
+		/* throw an error */
+		SPDK_ERRLOG("Cannot delete lvol\n");
+		cb_fn(cb_arg, -EPERM);
+		return;
+	}
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		cb_fn(cb_arg, -ENOMEM);
+		return;
+	}
+
+	ctx->lvol = lvol;
+	ctx->cb_fn = cb_fn;
+	ctx->cb_arg = cb_arg;
+
+	spdk_bdev_unregister(lvol->bdev, _vbdev_lvol_destroy_cb, ctx);
 }
 
 static char *
@@ -853,7 +881,7 @@ vbdev_lvol_submit_request(struct spdk_io_channel *ch, struct spdk_bdev_io *bdev_
 }
 
 static struct spdk_bdev_fn_table vbdev_lvol_fn_table = {
-	.destruct		= vbdev_lvol_destruct,
+	.destruct		= vbdev_lvol_unregister,
 	.io_type_supported	= vbdev_lvol_io_type_supported,
 	.submit_request		= vbdev_lvol_submit_request,
 	.get_io_channel		= vbdev_lvol_get_io_channel,
@@ -861,8 +889,43 @@ static struct spdk_bdev_fn_table vbdev_lvol_fn_table = {
 	.write_config_json	= vbdev_lvol_write_config_json,
 };
 
-static struct spdk_bdev *
-_create_lvol_disk(struct spdk_lvol *lvol)
+static void
+_spdk_lvol_destroy_cb(void *cb_arg, int bdeverrno)
+{
+}
+
+static void
+_create_lvol_disk_destroy_cb(void *cb_arg, int bdeverrno)
+{
+	struct spdk_lvol *lvol = cb_arg;
+
+	if (bdeverrno < 0) {
+		SPDK_ERRLOG("Could not unregister bdev for lvol %s\n",
+			    lvol->unique_id);
+		return;
+	}
+
+	spdk_lvol_destroy(lvol, _spdk_lvol_destroy_cb, NULL);
+}
+
+static void
+_create_lvol_disk_unload_cb(void *cb_arg, int bdeverrno)
+{
+	struct spdk_lvol *lvol = cb_arg;
+
+	if (bdeverrno < 0) {
+		SPDK_ERRLOG("Could not unregister bdev for lvol %s\n",
+			    lvol->unique_id);
+		return;
+	}
+
+	TAILQ_REMOVE(&lvol->lvol_store->lvols, lvol, link);
+	free(lvol->unique_id);
+	free(lvol);
+}
+
+static int
+_create_lvol_disk(struct spdk_lvol *lvol, bool destroy)
 {
 	struct spdk_bdev *bdev;
 	struct lvol_store_bdev *lvs_bdev;
@@ -871,34 +934,32 @@ _create_lvol_disk(struct spdk_lvol *lvol)
 	int rc;
 
 	if (!lvol->unique_id) {
-		return NULL;
+		return -EINVAL;
 	}
 
 	lvs_bdev = vbdev_get_lvs_bdev_by_lvs(lvol->lvol_store);
 	if (lvs_bdev == NULL) {
 		SPDK_ERRLOG("No spdk lvs-bdev pair found for lvol %s\n", lvol->unique_id);
-		return NULL;
+		return -ENODEV;
 	}
 
 	bdev = calloc(1, sizeof(struct spdk_bdev));
 	if (!bdev) {
 		SPDK_ERRLOG("Cannot alloc memory for lvol bdev\n");
-		return NULL;
+		return -ENOMEM;
 	}
 
-	bdev->name = strdup(lvol->unique_id);
-	if (!bdev->name) {
-		SPDK_ERRLOG("Cannot alloc memory for bdev name\n");
-		free(bdev);
-		return NULL;
-	}
+	bdev->name = lvol->unique_id;
 	bdev->product_name = "Logical Volume";
-	bdev->blocklen = spdk_bs_get_page_size(lvol->lvol_store->blobstore);
+	bdev->blocklen = spdk_bs_get_io_unit_size(lvol->lvol_store->blobstore);
 	total_size = spdk_blob_get_num_clusters(lvol->blob) *
 		     spdk_bs_get_cluster_size(lvol->lvol_store->blobstore);
 	assert((total_size % bdev->blocklen) == 0);
 	bdev->blockcnt = total_size / bdev->blocklen;
 	bdev->uuid = lvol->uuid;
+	bdev->need_aligned_buffer = lvs_bdev->bdev->need_aligned_buffer;
+	bdev->split_on_optimal_io_boundary = true;
+	bdev->optimal_io_boundary = spdk_bs_get_cluster_size(lvol->lvol_store->blobstore) / bdev->blocklen;
 
 	bdev->ctxt = lvol;
 	bdev->fn_table = &vbdev_lvol_fn_table;
@@ -906,48 +967,40 @@ _create_lvol_disk(struct spdk_lvol *lvol)
 
 	rc = spdk_vbdev_register(bdev, &lvs_bdev->bdev, 1);
 	if (rc) {
-		free(bdev->name);
 		free(bdev);
-		return NULL;
+		return rc;
 	}
+	lvol->bdev = bdev;
 
 	alias = spdk_sprintf_alloc("%s/%s", lvs_bdev->lvs->name, lvol->name);
 	if (alias == NULL) {
 		SPDK_ERRLOG("Cannot alloc memory for alias\n");
-		free(bdev->name);
-		free(bdev);
-		return NULL;
+		spdk_bdev_unregister(lvol->bdev, (destroy ? _create_lvol_disk_destroy_cb :
+						  _create_lvol_disk_unload_cb), lvol);
+		return -ENOMEM;
 	}
 
 	rc = spdk_bdev_alias_add(bdev, alias);
 	if (rc != 0) {
 		SPDK_ERRLOG("Cannot add alias to lvol bdev\n");
-		free(bdev->name);
-		free(bdev);
-		free(alias);
-		return NULL;
+		spdk_bdev_unregister(lvol->bdev, (destroy ? _create_lvol_disk_destroy_cb :
+						  _create_lvol_disk_unload_cb), lvol);
 	}
 	free(alias);
 
-	return bdev;
+	return rc;
 }
 
 static void
 _vbdev_lvol_create_cb(void *cb_arg, struct spdk_lvol *lvol, int lvolerrno)
 {
 	struct spdk_lvol_with_handle_req *req = cb_arg;
-	struct spdk_bdev *bdev = NULL;
 
 	if (lvolerrno < 0) {
 		goto end;
 	}
 
-	bdev = _create_lvol_disk(lvol);
-	if (bdev == NULL) {
-		lvolerrno = -ENODEV;
-		goto end;
-	}
-	lvol->bdev = bdev;
+	lvolerrno = _create_lvol_disk(lvol, true);
 
 end:
 	req->cb_fn(req->cb_arg, lvol, lvolerrno);
@@ -1118,10 +1171,24 @@ vbdev_lvs_get_ctx_size(void)
 }
 
 static void
+_vbdev_lvs_examine_failed(void *cb_arg, int lvserrno)
+{
+	spdk_bdev_module_examine_done(&g_lvol_if);
+}
+
+static void
+_vbdev_lvol_examine_close_cb(struct spdk_lvol_store *lvs)
+{
+	if (lvs->lvols_opened >= lvs->lvol_count) {
+		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Opening lvols finished\n");
+		spdk_bdev_module_examine_done(&g_lvol_if);
+	}
+}
+
+static void
 _vbdev_lvs_examine_finish(void *cb_arg, struct spdk_lvol *lvol, int lvolerrno)
 {
 	struct spdk_lvol_store *lvs = cb_arg;
-	struct spdk_bdev *bdev;
 
 	if (lvolerrno != 0) {
 		SPDK_ERRLOG("Error opening lvol %s\n", lvol->unique_id);
@@ -1132,19 +1199,14 @@ _vbdev_lvs_examine_finish(void *cb_arg, struct spdk_lvol *lvol, int lvolerrno)
 		goto end;
 	}
 
-	bdev = _create_lvol_disk(lvol);
-	if (bdev == NULL) {
+	if (_create_lvol_disk(lvol, false)) {
 		SPDK_ERRLOG("Cannot create bdev for lvol %s\n", lvol->unique_id);
-		TAILQ_REMOVE(&lvs->lvols, lvol, link);
 		lvs->lvol_count--;
-		spdk_blob_close(lvol->blob, _vbdev_lvol_close_cb, lvs);
+		_vbdev_lvol_examine_close_cb(lvs);
 		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Opening lvol %s failed\n", lvol->unique_id);
-		free(lvol->unique_id);
-		free(lvol);
 		return;
 	}
 
-	lvol->bdev = bdev;
 	lvs->lvols_opened++;
 	SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Opening lvol %s succeeded\n", lvol->unique_id);
 
@@ -1167,10 +1229,12 @@ _vbdev_lvs_examine_cb(void *arg, struct spdk_lvol_store *lvol_store, int lvserrn
 		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL,
 			     "Name for lvolstore on device %s conflicts with name for already loaded lvs\n",
 			     req->base_bdev->name);
+		/* On error blobstore destroys bs_dev itself */
 		spdk_bdev_module_examine_done(&g_lvol_if);
 		goto end;
 	} else if (lvserrno != 0) {
 		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Lvol store not found on %s\n", req->base_bdev->name);
+		/* On error blobstore destroys bs_dev itself */
 		spdk_bdev_module_examine_done(&g_lvol_if);
 		goto end;
 	}
@@ -1178,15 +1242,14 @@ _vbdev_lvs_examine_cb(void *arg, struct spdk_lvol_store *lvol_store, int lvserrn
 	lvserrno = spdk_bs_bdev_claim(lvol_store->bs_dev, &g_lvol_if);
 	if (lvserrno != 0) {
 		SPDK_INFOLOG(SPDK_LOG_VBDEV_LVOL, "Lvol store base bdev already claimed by another bdev\n");
-		lvol_store->bs_dev->destroy(lvol_store->bs_dev);
-		spdk_bdev_module_examine_done(&g_lvol_if);
+		spdk_lvs_unload(lvol_store, _vbdev_lvs_examine_failed, NULL);
 		goto end;
 	}
 
 	lvs_bdev = calloc(1, sizeof(*lvs_bdev));
 	if (!lvs_bdev) {
 		SPDK_ERRLOG("Cannot alloc memory for lvs_bdev\n");
-		spdk_bdev_module_examine_done(&g_lvol_if);
+		spdk_lvs_unload(lvol_store, _vbdev_lvs_examine_failed, NULL);
 		goto end;
 	}
 

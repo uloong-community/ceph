@@ -40,7 +40,7 @@
 #include "spdk/blobfs.h"
 #include "spdk/bdev.h"
 #include "spdk/event.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 #include "spdk/blob_bdev.h"
 #include "spdk/log.h"
 
@@ -143,7 +143,11 @@ spdk_fuse_truncate(const char *path, off_t size, struct fuse_file_info *fi)
 		return -rc;
 	}
 
-	spdk_file_truncate(file, g_channel, size);
+	rc = spdk_file_truncate(file, g_channel, size);
+	if (rc != 0) {
+		return -rc;
+	}
+
 	spdk_file_close(file, g_channel);
 
 	return 0;

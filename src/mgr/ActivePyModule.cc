@@ -25,7 +25,7 @@
 
 int ActivePyModule::load(ActivePyModules *py_modules)
 {
-  assert(py_modules);
+  ceph_assert(py_modules);
   Gil gil(py_module->pMyThreadState, true);
 
   // We tell the module how we name it, so that it can be consistent
@@ -51,7 +51,7 @@ int ActivePyModule::load(ActivePyModules *py_modules)
 
 void ActivePyModule::notify(const std::string &notify_type, const std::string &notify_id)
 {
-  assert(pClassInstance != nullptr);
+  ceph_assert(pClassInstance != nullptr);
 
   Gil gil(py_module->pMyThreadState, true);
 
@@ -74,7 +74,7 @@ void ActivePyModule::notify(const std::string &notify_type, const std::string &n
 
 void ActivePyModule::notify_clog(const LogEntry &log_entry)
 {
-  assert(pClassInstance != nullptr);
+  ceph_assert(pClassInstance != nullptr);
 
   Gil gil(py_module->pMyThreadState, true);
 
@@ -119,7 +119,7 @@ PyObject *ActivePyModule::dispatch_remote(
     PyObject *kwargs,
     std::string *err)
 {
-  assert(err != nullptr);
+  ceph_assert(err != nullptr);
 
   // Rather than serializing arguments, pass the CPython objects.
   // Works because we happen to know that the subinterpreter
@@ -134,7 +134,7 @@ PyObject *ActivePyModule::dispatch_remote(
   auto boundMethod = PyObject_GetAttrString(pClassInstance, method.c_str());
 
   // Caller should have done method_exists check first!
-  assert(boundMethod != nullptr);
+  ceph_assert(boundMethod != nullptr);
 
   dout(20) << "Calling " << py_module->get_name()
            << "." << method << "..." << dendl;
@@ -155,7 +155,18 @@ PyObject *ActivePyModule::dispatch_remote(
   return remoteResult;
 }
 
-
+void ActivePyModule::config_notify()
+{
+  Gil gil(py_module->pMyThreadState, true);
+  dout(20) << "Calling " << py_module->get_name() << ".config_notify..."
+	   << dendl;
+  auto remoteResult = PyObject_CallMethod(pClassInstance,
+					  const_cast<char*>("config_notify"),
+					  (char*)NULL);
+  if (remoteResult != nullptr) {
+    Py_DECREF(remoteResult);
+  }
+}
 
 int ActivePyModule::handle_command(
   const cmdmap_t &cmdmap,
@@ -163,8 +174,8 @@ int ActivePyModule::handle_command(
   std::stringstream *ds,
   std::stringstream *ss)
 {
-  assert(ss != nullptr);
-  assert(ds != nullptr);
+  ceph_assert(ss != nullptr);
+  ceph_assert(ds != nullptr);
 
   if (pClassInstance == nullptr) {
     // Not the friendliest error string, but we could only
@@ -182,7 +193,7 @@ int ActivePyModule::handle_command(
   inbuf.copy(0, inbuf.length(), instr);
 
   auto pResult = PyObject_CallMethod(pClassInstance,
-      const_cast<char*>("handle_command"), const_cast<char*>("s#O"),
+      const_cast<char*>("_handle_command"), const_cast<char*>("s#O"),
       instr.c_str(), instr.length(), py_cmd);
 
   Py_DECREF(py_cmd);
@@ -190,6 +201,8 @@ int ActivePyModule::handle_command(
   int r = 0;
   if (pResult != NULL) {
     if (PyTuple_Size(pResult) != 3) {
+      derr << "module '" << py_module->get_name() << "' command handler "
+              "returned wrong type!" << dendl;
       r = -EINVAL;
     } else {
       r = PyInt_AsLong(PyTuple_GetItem(pResult, 0));
@@ -199,6 +212,8 @@ int ActivePyModule::handle_command(
 
     Py_DECREF(pResult);
   } else {
+    derr << "module '" << py_module->get_name() << "' command handler "
+            "threw exception: " << peek_pyerror() << dendl;
     *ds << "";
     *ss << handle_pyerror();
     r = -EINVAL;

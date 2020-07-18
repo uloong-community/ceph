@@ -24,7 +24,7 @@
 #include "rocksdb/slice.h"
 
 #include "port/port.h"
-#include "port/dirent.h"
+#include "port/port_dirent.h"
 #include "port/win/win_logger.h"
 #include "port/win/io_win.h"
 
@@ -48,7 +48,8 @@ ThreadStatusUpdater* CreateThreadStatusUpdater() {
 
 namespace {
 
-static const size_t kSectorSize = 512; // Sector size used when physical sector size could not be obtained from device.
+// Sector size used when physical sector size cannot be obtained from device.
+static const size_t kSectorSize = 512;
 
 // RAII helpers for HANDLEs
 const auto CloseHandleFunc = [](HANDLE h) { ::CloseHandle(h); };
@@ -69,10 +70,11 @@ void WinthreadCall(const char* label, std::error_code result) {
 namespace port {
 
 WinEnvIO::WinEnvIO(Env* hosted_env)
-  :   hosted_env_(hosted_env),
+    : hosted_env_(hosted_env),
       page_size_(4 * 1024),
       allocation_granularity_(page_size_),
       perf_counter_frequency_(0),
+      nano_seconds_per_period_(0),
       GetSystemTimePreciseAsFileTime_(NULL) {
 
   SYSTEM_INFO sinfo;
@@ -87,12 +89,17 @@ WinEnvIO::WinEnvIO(Env* hosted_env)
     ret = QueryPerformanceFrequency(&qpf);
     assert(ret == TRUE);
     perf_counter_frequency_ = qpf.QuadPart;
+
+    if (std::nano::den % perf_counter_frequency_ == 0) {
+      nano_seconds_per_period_ = std::nano::den / perf_counter_frequency_;
+    }
   }
 
   HMODULE module = GetModuleHandle("kernel32.dll");
   if (module != NULL) {
-    GetSystemTimePreciseAsFileTime_ = (FnGetSystemTimePreciseAsFileTime)GetProcAddress(
-      module, "GetSystemTimePreciseAsFileTime");
+    GetSystemTimePreciseAsFileTime_ =
+      (FnGetSystemTimePreciseAsFileTime)GetProcAddress(
+          module, "GetSystemTimePreciseAsFileTime");
   }
 }
 
@@ -102,14 +109,24 @@ WinEnvIO::~WinEnvIO() {
 Status WinEnvIO::DeleteFile(const std::string& fname) {
   Status result;
 
-  BOOL ret = DeleteFileA(fname.c_str());
+  BOOL ret = RX_DeleteFile(RX_FN(fname).c_str());
+
   if(!ret) {
     auto lastError = GetLastError();
     result = IOErrorFromWindowsError("Failed to delete: " + fname,
-      lastError);
+                                     lastError);
   }
 
   return result;
+}
+
+Status WinEnvIO::Truncate(const std::string& fname, size_t size) {
+  Status s;
+  int result = rocksdb::port::Truncate(fname, size);
+  if (result != 0) {
+    s = IOError("Failed to truncate: " + fname, errno);
+  }
+  return s;
 }
 
 Status WinEnvIO::GetCurrentTime(int64_t* unix_time) {
@@ -123,8 +140,8 @@ Status WinEnvIO::GetCurrentTime(int64_t* unix_time) {
 }
 
 Status WinEnvIO::NewSequentialFile(const std::string& fname,
-  std::unique_ptr<SequentialFile>* result,
-  const EnvOptions& options) {
+                                   std::unique_ptr<SequentialFile>* result,
+                                   const EnvOptions& options) {
   Status s;
 
   result->reset();
@@ -142,17 +159,17 @@ Status WinEnvIO::NewSequentialFile(const std::string& fname,
 
   {
     IOSTATS_TIMER_GUARD(open_nanos);
-    hFile = CreateFileA(
-      fname.c_str(), GENERIC_READ,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-      OPEN_EXISTING,  // Original fopen mode is "rb"
-      fileFlags, NULL);
+    hFile = RX_CreateFile(
+        RX_FN(fname).c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING,  // Original fopen mode is "rb"
+        fileFlags, NULL);
   }
 
   if (INVALID_HANDLE_VALUE == hFile) {
     auto lastError = GetLastError();
     s = IOErrorFromWindowsError("Failed to open NewSequentialFile" + fname,
-      lastError);
+                                lastError);
   } else {
     result->reset(new WinSequentialFile(fname, hFile, options));
   }
@@ -160,8 +177,8 @@ Status WinEnvIO::NewSequentialFile(const std::string& fname,
 }
 
 Status WinEnvIO::NewRandomAccessFile(const std::string& fname,
-  std::unique_ptr<RandomAccessFile>* result,
-  const EnvOptions& options) {
+                                     std::unique_ptr<RandomAccessFile>* result,
+                                     const EnvOptions& options) {
   result->reset();
   Status s;
 
@@ -180,16 +197,16 @@ Status WinEnvIO::NewRandomAccessFile(const std::string& fname,
   HANDLE hFile = 0;
   {
     IOSTATS_TIMER_GUARD(open_nanos);
-    hFile =
-      CreateFileA(fname.c_str(), GENERIC_READ,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-      NULL, OPEN_EXISTING, fileFlags, NULL);
+    hFile = RX_CreateFile(
+        RX_FN(fname).c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, fileFlags, NULL);
   }
 
   if (INVALID_HANDLE_VALUE == hFile) {
     auto lastError = GetLastError();
     return IOErrorFromWindowsError(
-      "NewRandomAccessFile failed to Create/Open: " + fname, lastError);
+        "NewRandomAccessFile failed to Create/Open: " + fname, lastError);
   }
 
   UniqueCloseHandlePtr fileGuard(hFile, CloseHandleFunc);
@@ -205,55 +222,57 @@ Status WinEnvIO::NewRandomAccessFile(const std::string& fname,
       // Will not map empty files
       if (fileSize == 0) {
         return IOError(
-          "NewRandomAccessFile failed to map empty file: " + fname, EINVAL);
+            "NewRandomAccessFile failed to map empty file: " + fname, EINVAL);
       }
 
-      HANDLE hMap = CreateFileMappingA(hFile, NULL, PAGE_READONLY,
-        0,  // Whole file at its present length
-        0,
-        NULL);  // Mapping name
+      HANDLE hMap = RX_CreateFileMapping(hFile, NULL, PAGE_READONLY,
+                                         0,  // At its present length
+                                         0,
+                                         NULL);  // Mapping name
 
       if (!hMap) {
         auto lastError = GetLastError();
         return IOErrorFromWindowsError(
-          "Failed to create file mapping for NewRandomAccessFile: " + fname,
-          lastError);
+            "Failed to create file mapping for NewRandomAccessFile: " + fname,
+            lastError);
       }
 
       UniqueCloseHandlePtr mapGuard(hMap, CloseHandleFunc);
 
       const void* mapped_region =
         MapViewOfFileEx(hMap, FILE_MAP_READ,
-        0,  // High DWORD of access start
-        0,  // Low DWORD
-        fileSize,
-        NULL);  // Let the OS choose the mapping
+                        0,  // High DWORD of access start
+                        0,  // Low DWORD
+                        static_cast<SIZE_T>(fileSize),
+                        NULL);  // Let the OS choose the mapping
 
       if (!mapped_region) {
         auto lastError = GetLastError();
         return IOErrorFromWindowsError(
-          "Failed to MapViewOfFile for NewRandomAccessFile: " + fname,
-          lastError);
+            "Failed to MapViewOfFile for NewRandomAccessFile: " + fname,
+            lastError);
       }
 
       result->reset(new WinMmapReadableFile(fname, hFile, hMap, mapped_region,
-        fileSize));
+                                            static_cast<size_t>(fileSize)));
 
       mapGuard.release();
       fileGuard.release();
     }
   } else {
-    result->reset(new WinRandomAccessFile(fname, hFile, 
-      std::max(GetSectorSize(fname), page_size_), options));
+    result->reset(new WinRandomAccessFile(fname, hFile,
+                                          std::max(GetSectorSize(fname),
+                                                   page_size_),
+                                          options));
     fileGuard.release();
   }
   return s;
 }
 
 Status WinEnvIO::OpenWritableFile(const std::string& fname,
-  std::unique_ptr<WritableFile>* result,
-  const EnvOptions& options,
-  bool reopen) {
+                                  std::unique_ptr<WritableFile>* result,
+                                  const EnvOptions& options,
+                                  bool reopen) {
 
   const size_t c_BufferCapacity = 64 * 1024;
 
@@ -293,20 +312,21 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
   HANDLE hFile = 0;
   {
     IOSTATS_TIMER_GUARD(open_nanos);
-    hFile = CreateFileA(
-      fname.c_str(),
-      desired_access,  // Access desired
-      shared_mode,
-      NULL,           // Security attributes
-      creation_disposition,  // Posix env says (reopen) ? (O_CREATE | O_APPEND) : O_CREAT | O_TRUNC
-      fileFlags,      // Flags
-      NULL);          // Template File
+    hFile = RX_CreateFile(
+        RX_FN(fname).c_str(),
+        desired_access,  // Access desired
+        shared_mode,
+        NULL,           // Security attributes
+        // Posix env says (reopen) ? (O_CREATE | O_APPEND) : O_CREAT | O_TRUNC
+        creation_disposition,
+        fileFlags,      // Flags
+        NULL);          // Template File
   }
 
   if (INVALID_HANDLE_VALUE == hFile) {
     auto lastError = GetLastError();
     return IOErrorFromWindowsError(
-      "Failed to create a NewWriteableFile: " + fname, lastError);
+        "Failed to create a NewWriteableFile: " + fname, lastError);
   }
 
   // We will start writing at the end, appending
@@ -317,7 +337,8 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
     if (!ret) {
       auto lastError = GetLastError();
       return IOErrorFromWindowsError(
-        "Failed to create a ReopenWritableFile move to the end: " + fname, lastError);
+          "Failed to create a ReopenWritableFile move to the end: " + fname,
+          lastError);
     }
   }
 
@@ -325,18 +346,21 @@ Status WinEnvIO::OpenWritableFile(const std::string& fname,
     // We usually do not use mmmapping on SSD and thus we pass memory
     // page_size
     result->reset(new WinMmapFile(fname, hFile, page_size_,
-      allocation_granularity_, local_options));
+                                  allocation_granularity_, local_options));
   } else {
     // Here we want the buffer allocation to be aligned by the SSD page size
     // and to be a multiple of it
-    result->reset(new WinWritableFile(fname, hFile, std::max(GetSectorSize(fname), GetPageSize()),
-      c_BufferCapacity, local_options));
+    result->reset(new WinWritableFile(fname, hFile,
+                                      std::max(GetSectorSize(fname),
+                                               GetPageSize()),
+                                      c_BufferCapacity, local_options));
   }
   return s;
 }
 
 Status WinEnvIO::NewRandomRWFile(const std::string & fname,
-  std::unique_ptr<RandomRWFile>* result, const EnvOptions & options) {
+                                 std::unique_ptr<RandomRWFile>* result,
+                                 const EnvOptions & options) {
 
   Status s;
 
@@ -344,7 +368,7 @@ Status WinEnvIO::NewRandomRWFile(const std::string & fname,
   // Random access is to disable read-ahead as the system reads too much data
   DWORD desired_access = GENERIC_READ | GENERIC_WRITE;
   DWORD shared_mode = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-  DWORD creation_disposition = OPEN_ALWAYS; // Create if necessary or open existing
+  DWORD creation_disposition = OPEN_EXISTING; // Fail if file does not exist
   DWORD file_flags = FILE_FLAG_RANDOM_ACCESS;
 
   if (options.use_direct_reads && options.use_direct_writes) {
@@ -357,13 +381,13 @@ Status WinEnvIO::NewRandomRWFile(const std::string & fname,
   {
     IOSTATS_TIMER_GUARD(open_nanos);
     hFile =
-      CreateFileA(fname.c_str(),
-        desired_access,
-        shared_mode,
-        NULL, // Security attributes
-        creation_disposition,
-        file_flags,
-        NULL);
+      RX_CreateFile(RX_FN(fname).c_str(),
+                    desired_access,
+                    shared_mode,
+                    NULL, // Security attributes
+                    creation_disposition,
+                    file_flags,
+                    NULL);
   }
 
   if (INVALID_HANDLE_VALUE == hFile) {
@@ -373,22 +397,104 @@ Status WinEnvIO::NewRandomRWFile(const std::string & fname,
   }
 
   UniqueCloseHandlePtr fileGuard(hFile, CloseHandleFunc);
-  result->reset(new WinRandomRWFile(fname, hFile, std::max(GetSectorSize(fname), GetPageSize()),
-   options));
+  result->reset(new WinRandomRWFile(fname, hFile,
+                                    std::max(GetSectorSize(fname),
+                                             GetPageSize()),
+                                    options));
+  fileGuard.release();
+
+  return s;
+}
+
+Status WinEnvIO::NewMemoryMappedFileBuffer(
+    const std::string & fname,
+    std::unique_ptr<MemoryMappedFileBuffer>* result) {
+  Status s;
+  result->reset();
+
+  DWORD fileFlags = FILE_ATTRIBUTE_READONLY;
+
+  HANDLE hFile = INVALID_HANDLE_VALUE;
+  {
+    IOSTATS_TIMER_GUARD(open_nanos);
+    hFile = RX_CreateFile(
+        RX_FN(fname).c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        OPEN_EXISTING,  // Open only if it exists
+        fileFlags,
+        NULL);
+  }
+
+  if (INVALID_HANDLE_VALUE == hFile) {
+    auto lastError = GetLastError();
+    s = IOErrorFromWindowsError(
+        "Failed to open NewMemoryMappedFileBuffer: " + fname, lastError);
+    return s;
+  }
+  UniqueCloseHandlePtr fileGuard(hFile, CloseHandleFunc);
+
+  uint64_t fileSize = 0;
+  s = GetFileSize(fname, &fileSize);
+  if (!s.ok()) {
+    return s;
+  }
+  // Will not map empty files
+  if (fileSize == 0) {
+    return Status::NotSupported(
+        "NewMemoryMappedFileBuffer can not map zero length files: " + fname);
+  }
+
+  // size_t is 32-bit with 32-bit builds
+  if (fileSize > std::numeric_limits<size_t>::max()) {
+    return Status::NotSupported(
+        "The specified file size does not fit into 32-bit memory addressing: "
+         + fname);
+  }
+
+  HANDLE hMap = RX_CreateFileMapping(hFile, NULL, PAGE_READWRITE,
+                                     0,  // Whole file at its present length
+                                     0,
+                                     NULL);  // Mapping name
+
+  if (!hMap) {
+    auto lastError = GetLastError();
+    return IOErrorFromWindowsError(
+        "Failed to create file mapping for: " + fname, lastError);
+  }
+  UniqueCloseHandlePtr mapGuard(hMap, CloseHandleFunc);
+
+  void* base = MapViewOfFileEx(hMap, FILE_MAP_WRITE,
+                               0,  // High DWORD of access start
+                               0,  // Low DWORD
+                               static_cast<SIZE_T>(fileSize),
+                               NULL);  // Let the OS choose the mapping
+
+  if (!base) {
+    auto lastError = GetLastError();
+    return IOErrorFromWindowsError(
+        "Failed to MapViewOfFile for NewMemoryMappedFileBuffer: " + fname,
+        lastError);
+  }
+
+  result->reset(new WinMemoryMappedBuffer(hFile, hMap, base,
+                                          static_cast<size_t>(fileSize)));
+
+  mapGuard.release();
   fileGuard.release();
 
   return s;
 }
 
 Status WinEnvIO::NewDirectory(const std::string& name,
-  std::unique_ptr<Directory>* result) {
+                              std::unique_ptr<Directory>* result) {
   Status s;
   // Must be nullptr on failure
   result->reset();
 
   if (!DirExists(name)) {
     s = IOErrorFromWindowsError(
-      "open folder: " + name, ERROR_DIRECTORY);
+        "open folder: " + name, ERROR_DIRECTORY);
     return s;
   }
 
@@ -396,18 +502,18 @@ Status WinEnvIO::NewDirectory(const std::string& name,
   // 0 - for access means read metadata
   {
     IOSTATS_TIMER_GUARD(open_nanos);
-    handle = ::CreateFileA(name.c_str(), 0,
-      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-      NULL,
-      OPEN_EXISTING,
-      FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
-      NULL);
+    handle = RX_CreateFile(
+        RX_FN(name).c_str(), 0,
+        FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
+        NULL);
   }
 
   if (INVALID_HANDLE_VALUE == handle) {
     auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "open folder: " + name, lastError);
+    s = IOErrorFromWindowsError("open folder: " + name, lastError);
     return s;
   }
 
@@ -422,8 +528,8 @@ Status WinEnvIO::FileExists(const std::string& fname) {
   // which is consistent with _access() impl on windows
   // but can be added
   WIN32_FILE_ATTRIBUTE_DATA attrs;
-  if (FALSE == GetFileAttributesExA(fname.c_str(), GetFileExInfoStandard,
-    &attrs)) {
+  if (FALSE == RX_GetFileAttributesEx(RX_FN(fname).c_str(),
+                                      GetFileExInfoStandard, &attrs)) {
     auto lastError = GetLastError();
     switch (lastError) {
     case ERROR_ACCESS_DENIED:
@@ -434,7 +540,7 @@ Status WinEnvIO::FileExists(const std::string& fname) {
       break;
     default:
       s = IOErrorFromWindowsError("Unexpected error for: " + fname,
-        lastError);
+                                  lastError);
       break;
     }
   }
@@ -442,22 +548,24 @@ Status WinEnvIO::FileExists(const std::string& fname) {
 }
 
 Status WinEnvIO::GetChildren(const std::string& dir,
-  std::vector<std::string>* result) {
+                             std::vector<std::string>* result) {
 
   Status status;
   result->clear();
   std::vector<std::string> output;
 
-  WIN32_FIND_DATA data;
+  RX_WIN32_FIND_DATA data;
+  memset(&data, 0, sizeof(data));
   std::string pattern(dir);
   pattern.append("\\").append("*");
 
-  HANDLE handle = ::FindFirstFileExA(pattern.c_str(),
-    FindExInfoBasic, // Do not want alternative name
-    &data,
-    FindExSearchNameMatch,
-    NULL, // lpSearchFilter
-    0);
+  HANDLE handle = RX_FindFirstFileEx(RX_FN(pattern).c_str(),
+                                     // Do not want alternative name
+                                     FindExInfoBasic,
+                                     &data,
+                                     FindExSearchNameMatch,
+                                     NULL,  // lpSearchFilter
+                                     0);
 
   if (handle == INVALID_HANDLE_VALUE) {
     auto lastError = GetLastError();
@@ -470,7 +578,7 @@ Status WinEnvIO::GetChildren(const std::string& dir,
       break;
     default:
       status = IOErrorFromWindowsError(
-        "Failed to GetChhildren for: " + dir, lastError);
+          "Failed to GetChhildren for: " + dir, lastError);
     }
     return status;
   }
@@ -485,8 +593,9 @@ Status WinEnvIO::GetChildren(const std::string& dir,
   data.cFileName[MAX_PATH - 1] = 0;
 
   while (true) {
-    output.emplace_back(data.cFileName);
-    BOOL ret =- ::FindNextFileA(handle, &data);
+    auto x = RX_FILESTRING(data.cFileName, RX_FNLEN(data.cFileName));
+    output.emplace_back(FN_TO_RX(x));
+    BOOL ret =- RX_FindNextFile(handle, &data);
     // If the function fails the return value is zero
     // and non-zero otherwise. Not TRUE or FALSE.
     if (ret == FALSE) {
@@ -501,8 +610,7 @@ Status WinEnvIO::GetChildren(const std::string& dir,
 
 Status WinEnvIO::CreateDir(const std::string& name) {
   Status result;
-
-  BOOL ret = CreateDirectoryA(name.c_str(), NULL);
+  BOOL ret = RX_CreateDirectory(RX_FN(name).c_str(), NULL);
   if (!ret) {
     auto lastError = GetLastError();
     result = IOErrorFromWindowsError(
@@ -515,15 +623,19 @@ Status WinEnvIO::CreateDir(const std::string& name) {
 Status  WinEnvIO::CreateDirIfMissing(const std::string& name) {
   Status result;
 
-  BOOL ret = CreateDirectoryA(name.c_str(), NULL);
+  if (DirExists(name)) {
+    return result;
+  }
+
+  BOOL ret = RX_CreateDirectory(RX_FN(name).c_str(), NULL);
   if (!ret) {
     auto lastError = GetLastError();
     if (lastError != ERROR_ALREADY_EXISTS) {
       result = IOErrorFromWindowsError(
-        "Failed to create a directory: " + name, lastError);
-    } else if (!DirExists(name)) {
+          "Failed to create a directory: " + name, lastError);
+    } else {
       result =
-        Status::IOError("`" + name + "' exists but is not a directory");
+          Status::IOError(name + ": exists but is not a directory");
     }
   }
   return result;
@@ -531,10 +643,11 @@ Status  WinEnvIO::CreateDirIfMissing(const std::string& name) {
 
 Status WinEnvIO::DeleteDir(const std::string& name) {
   Status result;
-  BOOL ret = RemoveDirectoryA(name.c_str());
+  BOOL ret = RX_RemoveDirectory(RX_FN(name).c_str());
   if (!ret) {
     auto lastError = GetLastError();
-    result = IOErrorFromWindowsError("Failed to remove dir: " + name, lastError);
+    result = IOErrorFromWindowsError("Failed to remove dir: " + name,
+                                     lastError);
   }
   return result;
 }
@@ -544,7 +657,8 @@ Status WinEnvIO::GetFileSize(const std::string& fname,
   Status s;
 
   WIN32_FILE_ATTRIBUTE_DATA attrs;
-  if (GetFileAttributesExA(fname.c_str(), GetFileExInfoStandard, &attrs)) {
+  if (RX_GetFileAttributesEx(RX_FN(fname).c_str(), GetFileExInfoStandard,
+                             &attrs)) {
     ULARGE_INTEGER file_size;
     file_size.HighPart = attrs.nFileSizeHigh;
     file_size.LowPart = attrs.nFileSizeLow;
@@ -579,7 +693,8 @@ Status WinEnvIO::GetFileModificationTime(const std::string& fname,
   Status s;
 
   WIN32_FILE_ATTRIBUTE_DATA attrs;
-  if (GetFileAttributesExA(fname.c_str(), GetFileExInfoStandard, &attrs)) {
+  if (RX_GetFileAttributesEx(RX_FN(fname).c_str(), GetFileExInfoStandard,
+                            &attrs)) {
     *file_mtime = FileTimeToUnixTime(attrs.ftLastWriteTime);
   } else {
     auto lastError = GetLastError();
@@ -597,7 +712,8 @@ Status WinEnvIO::RenameFile(const std::string& src,
 
   // rename() is not capable of replacing the existing file as on Linux
   // so use OS API directly
-  if (!MoveFileExA(src.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+  if (!RX_MoveFileEx(RX_FN(src).c_str(), RX_FN(target).c_str(),
+                     MOVEFILE_REPLACE_EXISTING)) {
     DWORD lastError = GetLastError();
 
     std::string text("Failed to rename: ");
@@ -613,8 +729,11 @@ Status WinEnvIO::LinkFile(const std::string& src,
   const std::string& target) {
   Status result;
 
-  if (!CreateHardLinkA(target.c_str(), src.c_str(), NULL)) {
+  if (!RX_CreateHardLink(RX_FN(target).c_str(), RX_FN(src).c_str(),  NULL)) {
     DWORD lastError = GetLastError();
+    if (lastError == ERROR_NOT_SAME_DEVICE) {
+      return Status::NotSupported("No cross FS links allowed");
+    }
 
     std::string text("Failed to link: ");
     text.append(src).append(" to: ").append(target);
@@ -623,6 +742,32 @@ Status WinEnvIO::LinkFile(const std::string& src,
   }
 
   return result;
+}
+
+Status WinEnvIO::NumFileLinks(const std::string& fname, uint64_t* count) {
+  Status s;
+  HANDLE handle = RX_CreateFile(
+      RX_FN(fname).c_str(), 0,
+      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+      NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+
+  if (INVALID_HANDLE_VALUE == handle) {
+    auto lastError = GetLastError();
+    s = IOErrorFromWindowsError("NumFileLinks: " + fname, lastError);
+    return s;
+  }
+  UniqueCloseHandlePtr handle_guard(handle, CloseHandleFunc);
+  FILE_STANDARD_INFO standard_info;
+  if (0 != GetFileInformationByHandleEx(handle, FileStandardInfo,
+                                        &standard_info,
+                                        sizeof(standard_info))) {
+    *count = standard_info.NumberOfLinks;
+  } else {
+    auto lastError = GetLastError();
+    s = IOErrorFromWindowsError("GetFileInformationByHandleEx: " + fname,
+                                lastError);
+  }
+  return s;
 }
 
 Status WinEnvIO::AreFilesSame(const std::string& first,
@@ -639,60 +784,59 @@ Status WinEnvIO::AreFilesSame(const std::string& first,
   }
 
   // 0 - for access means read metadata
-  HANDLE file_1 = ::CreateFileA(first.c_str(), 0, 
-                      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-                      NULL, 
-                      OPEN_EXISTING,
-                      FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
-                      NULL);
+  HANDLE file_1 = RX_CreateFile(
+      RX_FN(first).c_str(), 0,
+      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+      NULL,
+      OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
+      NULL);
 
   if (INVALID_HANDLE_VALUE == file_1) {
     auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "open file: " + first, lastError);
+    s = IOErrorFromWindowsError("open file: " + first, lastError);
     return s;
   }
   UniqueCloseHandlePtr g_1(file_1, CloseHandleFunc);
 
-  HANDLE file_2 = ::CreateFileA(second.c_str(), 0,
-                     FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
-                     NULL, OPEN_EXISTING,
-                     FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
-                     NULL);
+  HANDLE file_2 = RX_CreateFile(
+      RX_FN(second).c_str(), 0,
+      FILE_SHARE_DELETE | FILE_SHARE_READ | FILE_SHARE_WRITE,
+      NULL, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, // make opening folders possible
+      NULL);
 
   if (INVALID_HANDLE_VALUE == file_2) {
     auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "open file: " + second, lastError);
+    s = IOErrorFromWindowsError("open file: " + second, lastError);
     return s;
   }
   UniqueCloseHandlePtr g_2(file_2, CloseHandleFunc);
 
   FILE_ID_INFO FileInfo_1;
   BOOL result = GetFileInformationByHandleEx(file_1, FileIdInfo, &FileInfo_1,
-    sizeof(FileInfo_1));
+                                             sizeof(FileInfo_1));
 
   if (!result) {
     auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "stat file: " + first, lastError);
+    s = IOErrorFromWindowsError("stat file: " + first, lastError);
     return s;
   }
 
    FILE_ID_INFO FileInfo_2;
    result = GetFileInformationByHandleEx(file_2, FileIdInfo, &FileInfo_2,
-    sizeof(FileInfo_2));
+                                         sizeof(FileInfo_2));
 
   if (!result) {
     auto lastError = GetLastError();
-    s = IOErrorFromWindowsError(
-      "stat file: " + second, lastError);
+    s = IOErrorFromWindowsError("stat file: " + second, lastError);
     return s;
   }
 
   if (FileInfo_1.VolumeSerialNumber == FileInfo_2.VolumeSerialNumber) {
-    *res = (0 == memcmp(FileInfo_1.FileId.Identifier, FileInfo_2.FileId.Identifier, 
-      sizeof(FileInfo_1.FileId.Identifier)));
+    *res = (0 == memcmp(FileInfo_1.FileId.Identifier,
+                        FileInfo_2.FileId.Identifier,
+                        sizeof(FileInfo_1.FileId.Identifier)));
   } else {
     *res = false;
   }
@@ -701,7 +845,7 @@ Status WinEnvIO::AreFilesSame(const std::string& first,
 }
 
 Status  WinEnvIO::LockFile(const std::string& lockFname,
-  FileLock** lock) {
+                           FileLock** lock) {
   assert(lock != nullptr);
 
   *lock = NULL;
@@ -716,15 +860,16 @@ Status  WinEnvIO::LockFile(const std::string& lockFname,
   HANDLE hFile = 0;
   {
     IOSTATS_TIMER_GUARD(open_nanos);
-    hFile = CreateFileA(lockFname.c_str(), (GENERIC_READ | GENERIC_WRITE),
-      ExclusiveAccessON, NULL, CREATE_ALWAYS,
-      FILE_ATTRIBUTE_NORMAL, NULL);
+    hFile = RX_CreateFile(RX_FN(lockFname).c_str(),
+                          (GENERIC_READ | GENERIC_WRITE),
+                          ExclusiveAccessON, NULL, CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_NORMAL, NULL);
   }
 
   if (INVALID_HANDLE_VALUE == hFile) {
     auto lastError = GetLastError();
     result = IOErrorFromWindowsError(
-      "Failed to create lock file: " + lockFname, lastError);
+        "Failed to create lock file: " + lockFname, lastError);
   } else {
     *lock = new WinFileLock(hFile);
   }
@@ -771,7 +916,7 @@ Status WinEnvIO::GetTestDirectory(std::string* result) {
 }
 
 Status WinEnvIO::NewLogger(const std::string& fname,
-  std::shared_ptr<Logger>* result) {
+                           std::shared_ptr<Logger>* result) {
   Status s;
 
   result->reset();
@@ -779,15 +924,15 @@ Status WinEnvIO::NewLogger(const std::string& fname,
   HANDLE hFile = 0;
   {
     IOSTATS_TIMER_GUARD(open_nanos);
-    hFile = CreateFileA(
-      fname.c_str(), GENERIC_WRITE,
-      FILE_SHARE_READ | FILE_SHARE_DELETE,  // In RocksDb log files are
-      // renamed and deleted before
-      // they are closed. This enables
-      // doing so.
-      NULL,
-      CREATE_ALWAYS,  // Original fopen mode is "w"
-      FILE_ATTRIBUTE_NORMAL, NULL);
+    hFile = RX_CreateFile(
+        RX_FN(fname).c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_DELETE,  // In RocksDb log files are
+        // renamed and deleted before
+        // they are closed. This enables
+        // doing so.
+        NULL,
+        CREATE_ALWAYS,  // Original fopen mode is "w"
+        FILE_ATTRIBUTE_NORMAL, NULL);
   }
 
   if (INVALID_HANDLE_VALUE == hFile) {
@@ -834,21 +979,29 @@ uint64_t WinEnvIO::NowMicros() {
     return li.QuadPart;
   }
   using namespace std::chrono;
-  return duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
+  return duration_cast<microseconds>(
+      high_resolution_clock::now().time_since_epoch()).count();
 }
 
 uint64_t WinEnvIO::NowNanos() {
-  // all std::chrono clocks on windows have the same resolution that is only
-  // good enough for microseconds but not nanoseconds
-  // On Windows 8 and Windows 2012 Server
-  // GetSystemTimePreciseAsFileTime(&current_time) can be used
-  LARGE_INTEGER li;
-  QueryPerformanceCounter(&li);
-  // Convert to nanoseconds first to avoid loss of precision
-  // and divide by frequency
-  li.QuadPart *= std::nano::den;
-  li.QuadPart /= perf_counter_frequency_;
-  return li.QuadPart;
+  if (nano_seconds_per_period_ != 0) {
+    // all std::chrono clocks on windows have the same resolution that is only
+    // good enough for microseconds but not nanoseconds
+    // On Windows 8 and Windows 2012 Server
+    // GetSystemTimePreciseAsFileTime(&current_time) can be used
+    LARGE_INTEGER li;
+    QueryPerformanceCounter(&li);
+    // Convert performance counter to nanoseconds by precomputed ratio.
+    // Directly multiply nano::den with li.QuadPart causes overflow.
+    // Only do this when nano::den is divisible by perf_counter_frequency_,
+    // which most likely is the case in reality. If it's not, fall back to
+    // high_resolution_clock, which may be less precise under old compilers.
+    li.QuadPart *= nano_seconds_per_period_;
+    return li.QuadPart;
+  }
+  using namespace std::chrono;
+  return duration_cast<nanoseconds>(
+      high_resolution_clock::now().time_since_epoch()).count();
 }
 
 Status WinEnvIO::GetHostName(char* name, uint64_t len) {
@@ -867,32 +1020,32 @@ Status WinEnvIO::GetHostName(char* name, uint64_t len) {
 }
 
 Status WinEnvIO::GetAbsolutePath(const std::string& db_path,
-  std::string* output_path) {
-
+                                 std::string* output_path) {
   // Check if we already have an absolute path
   // For test compatibility we will consider starting slash as an
   // absolute path
   if ((!db_path.empty() && (db_path[0] == '\\' || db_path[0] == '/')) ||
-    !PathIsRelativeA(db_path.c_str())) {
+    !RX_PathIsRelative(RX_FN(db_path).c_str())) {
     *output_path = db_path;
     return Status::OK();
   }
 
-  std::string result;
+  RX_FILESTRING result;
   result.resize(MAX_PATH);
 
   // Hopefully no changes the current directory while we do this
   // however _getcwd also suffers from the same limitation
-  DWORD len = GetCurrentDirectoryA(MAX_PATH, &result[0]);
+  DWORD len = RX_GetCurrentDirectory(MAX_PATH, &result[0]);
   if (len == 0) {
     auto lastError = GetLastError();
     return IOErrorFromWindowsError("Failed to get current working directory",
-      lastError);
+                                   lastError);
   }
 
   result.resize(len);
+  std::string res = FN_TO_RX(result);
 
-  result.swap(*output_path);
+  res.swap(*output_path);
   return Status::OK();
 }
 
@@ -912,8 +1065,8 @@ std::string WinEnvIO::TimeToString(uint64_t secondsSince1970) {
     char* p = &result[0];
 
     int len = snprintf(p, maxsize, "%04d/%02d/%02d-%02d:%02d:%02d ",
-      t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
-      t.tm_min, t.tm_sec);
+                       t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour,
+                       t.tm_min, t.tm_sec);
     assert(len > 0);
 
     result.resize(len);
@@ -923,35 +1076,42 @@ std::string WinEnvIO::TimeToString(uint64_t secondsSince1970) {
 }
 
 EnvOptions WinEnvIO::OptimizeForLogWrite(const EnvOptions& env_options,
-  const DBOptions& db_options) const {
-  EnvOptions optimized = env_options;
+                                         const DBOptions& db_options) const {
+  EnvOptions optimized(env_options);
+  // These two the same as default optimizations
   optimized.bytes_per_sync = db_options.wal_bytes_per_sync;
-  optimized.use_mmap_writes = false;
-  // This is because we flush only whole pages on unbuffered io and
-  // the last records are not guaranteed to be flushed.
-  optimized.use_direct_writes = false;
-  // TODO(icanadi) it's faster if fallocate_with_keep_size is false, but it
-  // breaks TransactionLogIteratorStallAtLastRecord unit test. Fix the unit
-  // test and make this false
-  optimized.fallocate_with_keep_size = true;
   optimized.writable_file_max_buffer_size =
       db_options.writable_file_max_buffer_size;
+
+  // This adversely affects %999 on windows
+  optimized.use_mmap_writes = false;
+  // Direct writes will produce a huge perf impact on
+  // Windows. Pre-allocate space for WAL.
+  optimized.use_direct_writes = false;
   return optimized;
 }
 
 EnvOptions WinEnvIO::OptimizeForManifestWrite(
-  const EnvOptions& env_options) const {
-  EnvOptions optimized = env_options;
+    const EnvOptions& env_options) const {
+  EnvOptions optimized(env_options);
   optimized.use_mmap_writes = false;
-  optimized.use_direct_writes = false;
-  optimized.fallocate_with_keep_size = true;
+  optimized.use_direct_reads = false;
+  return optimized;
+}
+
+EnvOptions WinEnvIO::OptimizeForManifestRead(
+    const EnvOptions& env_options) const {
+  EnvOptions optimized(env_options);
+  optimized.use_mmap_writes = false;
+  optimized.use_direct_reads = false;
   return optimized;
 }
 
 // Returns true iff the named directory exists and is a directory.
 bool WinEnvIO::DirExists(const std::string& dname) {
   WIN32_FILE_ATTRIBUTE_DATA attrs;
-  if (GetFileAttributesExA(dname.c_str(), GetFileExInfoStandard, &attrs)) {
+  if (RX_GetFileAttributesEx(RX_FN(dname).c_str(),
+                             GetFileExInfoStandard, &attrs)) {
     return 0 != (attrs.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
   }
   return false;
@@ -960,7 +1120,7 @@ bool WinEnvIO::DirExists(const std::string& dname) {
 size_t WinEnvIO::GetSectorSize(const std::string& fname) {
   size_t sector_size = kSectorSize;
 
-  if (PathIsRelativeA(fname.c_str())) {
+  if (RX_PathIsRelative(RX_FN(fname).c_str())) {
     return sector_size;
   }
 
@@ -973,9 +1133,8 @@ size_t WinEnvIO::GetSectorSize(const std::string& fname) {
     return sector_size;
   }
 
-  HANDLE hDevice = CreateFile(devicename, 0, 0,
-                    nullptr, OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE hDevice = CreateFile(devicename, 0, 0, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
 
   if (hDevice == INVALID_HANDLE_VALUE) {
     return sector_size;
@@ -989,8 +1148,10 @@ size_t WinEnvIO::GetSectorSize(const std::string& fname) {
   DWORD output_bytes = 0;
 
   BOOL ret = DeviceIoControl(hDevice, IOCTL_STORAGE_QUERY_PROPERTY,
-              &spropertyquery, sizeof(spropertyquery), output_buffer,
-              sizeof(STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR), &output_bytes, nullptr);
+                             &spropertyquery, sizeof(spropertyquery),
+                             output_buffer,
+                             sizeof(STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR),
+                             &output_bytes, nullptr);
 
   if (ret) {
     sector_size = ((STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR *)output_buffer)->BytesPerLogicalSector;
@@ -1000,7 +1161,7 @@ size_t WinEnvIO::GetSectorSize(const std::string& fname) {
 
     DISK_GEOMETRY_EX geometry = { 0 };
     ret = DeviceIoControl(hDevice, IOCTL_DISK_GET_DRIVE_GEOMETRY,
-           nullptr, 0, &geometry, sizeof(geometry), nullptr, nullptr);
+           nullptr, 0, &geometry, sizeof(geometry), &output_bytes, nullptr);
     if (ret) {
       sector_size = geometry.Geometry.BytesPerSector;
     }
@@ -1016,7 +1177,8 @@ size_t WinEnvIO::GetSectorSize(const std::string& fname) {
 ////////////////////////////////////////////////////////////////////////
 // WinEnvThreads
 
-WinEnvThreads::WinEnvThreads(Env* hosted_env) : hosted_env_(hosted_env), thread_pools_(Env::Priority::TOTAL) {
+WinEnvThreads::WinEnvThreads(Env* hosted_env)
+    : hosted_env_(hosted_env), thread_pools_(Env::Priority::TOTAL) {
 
   for (int pool_id = 0; pool_id < Env::Priority::TOTAL; ++pool_id) {
     thread_pools_[pool_id].SetThreadPriority(
@@ -1035,8 +1197,9 @@ WinEnvThreads::~WinEnvThreads() {
   }
 }
 
-void WinEnvThreads::Schedule(void(*function)(void*), void* arg, Env::Priority pri,
-  void* tag, void(*unschedFunction)(void* arg)) {
+void WinEnvThreads::Schedule(void(*function)(void*), void* arg,
+                             Env::Priority pri, void* tag,
+                             void(*unschedFunction)(void* arg)) {
   assert(pri >= Env::Priority::BOTTOM && pri <= Env::Priority::HIGH);
   thread_pools_[pri].Schedule(function, arg, tag, unschedFunction);
 }
@@ -1131,8 +1294,7 @@ WinEnv::~WinEnv() {
   delete thread_status_updater_;
 }
 
-Status WinEnv::GetThreadList(
-  std::vector<ThreadStatus>* thread_list) {
+Status WinEnv::GetThreadList(std::vector<ThreadStatus>* thread_list) {
   assert(thread_status_updater_);
   return thread_status_updater_->GetThreadList(thread_list);
 }
@@ -1141,19 +1303,23 @@ Status WinEnv::DeleteFile(const std::string& fname) {
   return winenv_io_.DeleteFile(fname);
 }
 
+Status WinEnv::Truncate(const std::string& fname, size_t size) {
+  return winenv_io_.Truncate(fname, size);
+}
+
 Status WinEnv::GetCurrentTime(int64_t* unix_time) {
   return winenv_io_.GetCurrentTime(unix_time);
 }
 
 Status  WinEnv::NewSequentialFile(const std::string& fname,
-  std::unique_ptr<SequentialFile>* result,
-  const EnvOptions& options) {
+                                  std::unique_ptr<SequentialFile>* result,
+                                  const EnvOptions& options) {
   return winenv_io_.NewSequentialFile(fname, result, options);
 }
 
 Status WinEnv::NewRandomAccessFile(const std::string& fname,
-  std::unique_ptr<RandomAccessFile>* result,
-  const EnvOptions& options) {
+                                   std::unique_ptr<RandomAccessFile>* result,
+                                   const EnvOptions& options) {
   return winenv_io_.NewRandomAccessFile(fname, result, options);
 }
 
@@ -1164,17 +1330,25 @@ Status WinEnv::NewWritableFile(const std::string& fname,
 }
 
 Status WinEnv::ReopenWritableFile(const std::string& fname,
-    std::unique_ptr<WritableFile>* result, const EnvOptions& options) {
+                                  std::unique_ptr<WritableFile>* result,
+                                  const EnvOptions& options) {
   return winenv_io_.OpenWritableFile(fname, result, options, true);
 }
 
 Status WinEnv::NewRandomRWFile(const std::string & fname,
-  unique_ptr<RandomRWFile>* result, const EnvOptions & options) {
+                               std::unique_ptr<RandomRWFile>* result,
+                               const EnvOptions & options) {
   return winenv_io_.NewRandomRWFile(fname, result, options);
 }
 
+Status WinEnv::NewMemoryMappedFileBuffer(
+    const std::string& fname,
+    std::unique_ptr<MemoryMappedFileBuffer>* result) {
+  return winenv_io_.NewMemoryMappedFileBuffer(fname, result);
+}
+
 Status WinEnv::NewDirectory(const std::string& name,
-  std::unique_ptr<Directory>* result) {
+                            std::unique_ptr<Directory>* result) {
   return winenv_io_.NewDirectory(name, result);
 }
 
@@ -1183,7 +1357,7 @@ Status WinEnv::FileExists(const std::string& fname) {
 }
 
 Status WinEnv::GetChildren(const std::string& dir,
-  std::vector<std::string>* result) {
+                           std::vector<std::string>* result) {
   return winenv_io_.GetChildren(dir, result);
 }
 
@@ -1200,27 +1374,31 @@ Status WinEnv::DeleteDir(const std::string& name) {
 }
 
 Status WinEnv::GetFileSize(const std::string& fname,
-  uint64_t* size) {
+                           uint64_t* size) {
   return winenv_io_.GetFileSize(fname, size);
 }
 
 Status  WinEnv::GetFileModificationTime(const std::string& fname,
-  uint64_t* file_mtime) {
+                                        uint64_t* file_mtime) {
   return winenv_io_.GetFileModificationTime(fname, file_mtime);
 }
 
 Status WinEnv::RenameFile(const std::string& src,
-  const std::string& target) {
+                          const std::string& target) {
   return winenv_io_.RenameFile(src, target);
 }
 
 Status WinEnv::LinkFile(const std::string& src,
-  const std::string& target) {
+                        const std::string& target) {
   return winenv_io_.LinkFile(src, target);
 }
 
+Status WinEnv::NumFileLinks(const std::string& fname, uint64_t* count) {
+  return winenv_io_.NumFileLinks(fname, count);
+}
+
 Status WinEnv::AreFilesSame(const std::string& first,
-  const std::string& second, bool* res) {
+                            const std::string& second, bool* res) {
   return winenv_io_.AreFilesSame(first, second, res);
 }
 
@@ -1238,7 +1416,7 @@ Status  WinEnv::GetTestDirectory(std::string* result) {
 }
 
 Status WinEnv::NewLogger(const std::string& fname,
-  std::shared_ptr<Logger>* result) {
+                         std::shared_ptr<Logger>* result) {
   return winenv_io_.NewLogger(fname, result);
 }
 
@@ -1264,8 +1442,8 @@ std::string WinEnv::TimeToString(uint64_t secondsSince1970) {
 }
 
 void  WinEnv::Schedule(void(*function)(void*), void* arg, Env::Priority pri,
-  void* tag,
-  void(*unschedFunction)(void* arg)) {
+                       void* tag,
+                       void(*unschedFunction)(void* arg)) {
   return winenv_threads_.Schedule(function, arg, pri, tag, unschedFunction);
 }
 
@@ -1306,13 +1484,18 @@ void  WinEnv::IncBackgroundThreadsIfNeeded(int num, Env::Priority pri) {
   return winenv_threads_.IncBackgroundThreadsIfNeeded(num, pri);
 }
 
+EnvOptions WinEnv::OptimizeForManifestRead(
+    const EnvOptions& env_options) const {
+  return winenv_io_.OptimizeForManifestRead(env_options);
+}
+
 EnvOptions WinEnv::OptimizeForLogWrite(const EnvOptions& env_options,
-  const DBOptions& db_options) const {
+                                       const DBOptions& db_options) const {
   return winenv_io_.OptimizeForLogWrite(env_options, db_options);
 }
 
 EnvOptions WinEnv::OptimizeForManifestWrite(
-  const EnvOptions& env_options) const {
+    const EnvOptions& env_options) const {
   return winenv_io_.OptimizeForManifestWrite(env_options);
 }
 

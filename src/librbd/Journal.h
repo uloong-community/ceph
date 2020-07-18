@@ -7,6 +7,7 @@
 #include "include/int_types.h"
 #include "include/Context.h"
 #include "include/interval_set.h"
+#include "include/rados/librados_fwd.hpp"
 #include "common/Cond.h"
 #include "common/Mutex.h"
 #include "common/Cond.h"
@@ -28,9 +29,6 @@
 class SafeTimer;
 namespace journal {
 class Journaler;
-}
-namespace librados {
-  class IoCtx;
 }
 
 namespace librbd {
@@ -132,6 +130,8 @@ public:
 
   void flush_commit_position(Context *on_finish);
 
+  void user_flushed();
+
   uint64_t append_write_event(uint64_t offset, size_t length,
                               const bufferlist &bl,
                               bool flush_entry);
@@ -152,7 +152,7 @@ public:
 
   uint64_t allocate_op_tid() {
     uint64_t op_tid = ++m_op_tid;
-    assert(op_tid != 0);
+    ceph_assert(op_tid != 0);
     return op_tid;
   }
 
@@ -292,6 +292,8 @@ private:
   Mutex m_event_lock;
   uint64_t m_event_tid;
   Events m_events;
+
+  std::atomic<bool> m_user_flushed = false;
 
   std::atomic<uint64_t> m_op_tid = { 0 };
   TidToFutures m_op_futures;

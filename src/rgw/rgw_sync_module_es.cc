@@ -12,6 +12,9 @@
 #include "rgw_cr_rest.h"
 #include "rgw_op.h"
 #include "rgw_es_query.h"
+#include "rgw_zone.h"
+
+#include "services/svc_zone.h"
 
 #include "include/str_list.h"
 
@@ -190,7 +193,7 @@ struct ElasticConfig {
 
   }
 
-  void init_instance(RGWRealm& realm, uint64_t instance_id) {
+  void init_instance(const RGWRealm& realm, uint64_t instance_id) {
     sync_instance = instance_id;
 
     if (!override_index_path.empty()) {
@@ -461,10 +464,6 @@ struct es_obj_metadata {
         continue;
       }
 
-      if (attr_name.compare(0, sizeof(RGW_ATTR_CRYPT_PREFIX) -1, RGW_ATTR_CRYPT_PREFIX) == 0) {
-        continue;
-      }
-
       if (boost::algorithm::starts_with(attr_name, RGW_ATTR_CRYPT_PREFIX)) {
         continue;
       }
@@ -476,7 +475,7 @@ struct es_obj_metadata {
 
       if (attr_name == RGW_ATTR_ACL) {
         try {
-          auto i = val.begin();
+          auto i = val.cbegin();
           decode(policy, i);
         } catch (buffer::error& err) {
           ldout(cct, 0) << "ERROR: failed to decode acl for " << bucket_info.bucket << "/" << key << dendl;
@@ -498,7 +497,7 @@ struct es_obj_metadata {
         }
       } else if (attr_name == RGW_ATTR_TAGS) {
         try {
-          auto tags_bl = val.begin();
+          auto tags_bl = val.cbegin();
           decode(obj_tags, tags_bl);
         } catch (buffer::error& err) {
           ldout(cct,0) << "ERROR: failed to decode obj tags for "
@@ -508,7 +507,7 @@ struct es_obj_metadata {
       } else if (attr_name == RGW_ATTR_COMPRESSION) {
         RGWCompressionInfo cs_info;
         try {
-          auto vals_bl = val.begin();
+          auto vals_bl = val.cbegin();
           decode(cs_info, vals_bl);
         } catch (buffer::error& err) {
           ldout(cct,0) << "ERROR: failed to decode compression attr for "
@@ -801,7 +800,7 @@ public:
   ~RGWElasticDataSyncModule() override {}
 
   void init(RGWDataSyncEnv *sync_env, uint64_t instance_id) override {
-    conf->init_instance(sync_env->store->get_realm(), instance_id);
+    conf->init_instance(sync_env->store->svc.zone->get_realm(), instance_id);
   }
 
   RGWCoroutine *init_sync(RGWDataSyncEnv *sync_env) override {

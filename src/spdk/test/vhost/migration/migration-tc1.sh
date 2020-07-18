@@ -5,7 +5,7 @@ function migration_tc1_clean_vhost_config()
 
 	notice "Removing vhost devices & controllers via RPC ..."
 	# Delete bdev first to remove all LUNs and SCSI targets
-	$rpc delete_bdev Malloc0
+	$rpc delete_malloc_bdev Malloc0
 
 	# Delete controllers
 	$rpc remove_vhost_controller $incoming_vm_ctrlr
@@ -16,12 +16,12 @@ function migration_tc1_clean_vhost_config()
 
 function migration_tc1_configure_vhost()
 {
-	# Those are global intentionaly - they will be unset in cleanup handler
+	# Those are global intentionally - they will be unset in cleanup handler
 	incoming_vm=0
 	target_vm=1
 	incoming_vm_ctrlr=naa.Malloc0.$incoming_vm
 	target_vm_ctrlr=naa.Malloc0.$target_vm
-	rpc="python $SPDK_BUILD_DIR/scripts/rpc.py -s $(get_vhost_dir)/rpc.sock"
+	rpc="$SPDK_BUILD_DIR/scripts/rpc.py -s $(get_vhost_dir)/rpc.sock"
 
 	trap 'migration_tc1_error_handler; error_exit "${FUNCNAME}" "${LINENO}"' INT ERR EXIT
 
@@ -54,10 +54,10 @@ function migration_tc1()
 	# Use 2 VMs:
 	# incoming VM - the one we want to migrate
 	# targe VM - the one which will accept migration
-	local job_file="$BASE_DIR/migration-tc1.job"
+	local job_file="$MIGRATION_DIR/migration-tc1.job"
 
 	# Run vhost
-	spdk_vhost_run --conf-path=$BASE_DIR
+	spdk_vhost_run
 	migration_tc1_configure_vhost
 
 	notice "Setting up VMs"

@@ -5,15 +5,16 @@ from collections import defaultdict
 
 import cherrypy
 
-from . import ApiController, AuthRequired, BaseController
+from . import ApiController, RESTController
 from .. import mgr
+from ..exceptions import DashboardException
+from ..security import Scope
 from ..services.ceph_service import CephService
 from ..tools import ViewCache
 
 
-@ApiController('cephfs')
-@AuthRequired()
-class CephFS(BaseController):
+@ApiController('/cephfs', Scope.CEPHFS)
+class CephFS(RESTController):
     def __init__(self):
         super(CephFS, self).__init__()
 
@@ -21,22 +22,22 @@ class CephFS(BaseController):
         # dict is FSCID
         self.cephfs_clients = {}
 
-    @cherrypy.expose
-    @cherrypy.tools.json_out()
+    def list(self):
+        fsmap = mgr.get("fs_map")
+        return fsmap['filesystems']
+
+    def get(self, fs_id):
+        fs_id = self.fs_id_to_int(fs_id)
+
+        return self.fs_status(fs_id)
+
+    @RESTController.Resource('GET')
     def clients(self, fs_id):
         fs_id = self.fs_id_to_int(fs_id)
 
         return self._clients(fs_id)
 
-    @cherrypy.expose
-    @cherrypy.tools.json_out()
-    def data(self, fs_id):
-        fs_id = self.fs_id_to_int(fs_id)
-
-        return self.fs_status(fs_id)
-
-    @cherrypy.expose
-    @cherrypy.tools.json_out()
+    @RESTController.Resource('GET')
     def mds_counters(self, fs_id):
         """
         Result format: map of daemon name to map of counter to list of datapoints
@@ -56,7 +57,8 @@ class CephFS(BaseController):
             "mds.imported_inodes",
             "mds.inodes",
             "mds.caps",
-            "mds.subtrees"
+            "mds.subtrees",
+            "mds_mem.ino"
         ]
 
         fs_id = self.fs_id_to_int(fs_id)
@@ -80,7 +82,9 @@ class CephFS(BaseController):
         try:
             return int(fs_id)
         except ValueError:
-            raise cherrypy.HTTPError(400, "Invalid cephfs id {}".format(fs_id))
+            raise DashboardException(code='invalid_cephfs_id',
+                                     msg="Invalid cephfs ID {}".format(fs_id),
+                                     component='cephfs')
 
     def _get_mds_names(self, filesystem_id=None):
         names = []
@@ -123,7 +127,7 @@ class CephFS(BaseController):
             if up:
                 gid = mdsmap['up']["mds_{0}".format(rank)]
                 info = mdsmap['info']['gid_{0}'.format(gid)]
-                dns = mgr.get_latest("mds", info['name'], "mds.inodes")
+                dns = mgr.get_latest("mds", info['name'], "mds_mem.dn")
                 inos = mgr.get_latest("mds", info['name'], "mds_mem.ino")
 
                 if rank == 0:
@@ -184,7 +188,7 @@ class CephFS(BaseController):
                 continue
 
             inos = mgr.get_latest("mds", daemon_info['name'], "mds_mem.ino")
-            dns = mgr.get_latest("mds", daemon_info['name'], "mds.inodes")
+            dns = mgr.get_latest("mds", daemon_info['name'], "mds_mem.dn")
 
             activity = CephService.get_rate(
                 "mds", daemon_info['name'], "mds_log.replay")
@@ -201,9 +205,9 @@ class CephFS(BaseController):
             )
 
         df = mgr.get("df")
-        pool_stats = dict([(p['id'], p['stats']) for p in df['pools']])
+        pool_stats = {p['id']: p['stats'] for p in df['pools']}
         osdmap = mgr.get("osd_map")
-        pools = dict([(p['pool'], p) for p in osdmap['pools']])
+        pools = {p['pool']: p for p in osdmap['pools']}
         metadata_pool_id = mdsmap['metadata_pool']
         data_pool_ids = mdsmap['data_pools']
 

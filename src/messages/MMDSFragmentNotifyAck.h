@@ -17,26 +17,30 @@
 
 #include "msg/Message.h"
 
-class MMDSFragmentNotifyAck : public Message {
+class MMDSFragmentNotifyAck : public MessageInstance<MMDSFragmentNotifyAck> {
+public:
+  friend factory;
+private:
   dirfrag_t base_dirfrag;
   int8_t bits = 0;
 
-public:
-  MMDSFragmentNotifyAck() : Message(MSG_MDS_FRAGMENTNOTIFYACK) {}
-  MMDSFragmentNotifyAck(dirfrag_t df, int b, uint64_t tid) :
-    Message(MSG_MDS_FRAGMENTNOTIFYACK),
-    base_dirfrag(df), bits(b) {
-    set_tid(tid);
-  }
-
+ public:
   dirfrag_t get_base_dirfrag() const { return base_dirfrag; }
   int get_bits() const { return bits; }
 
-private:
+  bufferlist basebl;
+
+protected:
+  MMDSFragmentNotifyAck() : MessageInstance(MSG_MDS_FRAGMENTNOTIFYACK) {}
+  MMDSFragmentNotifyAck(dirfrag_t df, int b, uint64_t tid) :
+    MessageInstance(MSG_MDS_FRAGMENTNOTIFYACK),
+    base_dirfrag(df), bits(b) {
+    set_tid(tid);
+  }
   ~MMDSFragmentNotifyAck() override {}
 
 public:
-  const char *get_type_name() const override { return "fragment_notify_ack"; }
+  std::string_view get_type_name() const override { return "fragment_notify_ack"; }
   void print(ostream& o) const override {
     o << "fragment_notify_ack(" << base_dirfrag << " " << (int)bits << ")";
   }
@@ -47,7 +51,7 @@ public:
     encode(bits, payload);
   }
   void decode_payload() override {
-    auto p = payload.begin();
+    auto p = payload.cbegin();
     decode(base_dirfrag, p);
     decode(bits, p);
   }

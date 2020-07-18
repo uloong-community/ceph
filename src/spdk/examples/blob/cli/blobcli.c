@@ -41,6 +41,7 @@
 #include "spdk/log.h"
 #include "spdk/version.h"
 #include "spdk/string.h"
+#include "spdk/uuid.h"
 
 /*
  * The following is not a public header file, but the CLI does expose
@@ -80,6 +81,7 @@ enum cli_action_type {
 	CLI_LIST_BDEVS,
 	CLI_LIST_BLOBS,
 	CLI_INIT_BS,
+	CLI_DUMP_BS,
 	CLI_SHELL_EXIT,
 	CLI_HELP,
 };
@@ -87,8 +89,8 @@ enum cli_action_type {
 #define BUFSIZE 255
 #define MAX_ARGS 16
 #define ALIGN_4K 4096
-#define STARTING_PAGE 0
-#define NUM_PAGES 1
+#define STARTING_IO_UNIT 0
+#define NUM_IO_UNITS 1
 
 /*
  * The CLI uses the SPDK app framework so is async and callback driven. A
@@ -104,8 +106,9 @@ struct cli_context_t {
 	struct spdk_io_channel *channel;
 	uint8_t *buff;
 	uint64_t page_size;
-	uint64_t page_count;
-	uint64_t blob_pages;
+	uint64_t io_unit_size;
+	uint64_t io_unit_count;
+	uint64_t blob_io_units;
 	uint64_t bytes_so_far;
 	FILE *fp;
 	enum cli_action_type action;
@@ -147,6 +150,7 @@ print_cmds(void)
 	printf("\nCommands include:\n");
 	printf("\t-b bdev - name of the block device to use (example: Nvme0n1)\n");
 	printf("\t-d <blobid> filename - dump contents of a blob to a file\n");
+	printf("\t-D - dump metadata contents of an existing blobstore\n");
 	printf("\t-f <blobid> value - fill a blob with a decimal value\n");
 	printf("\t-h - this help screen\n");
 	printf("\t-i - initialize a blobstore\n");
@@ -395,6 +399,7 @@ show_bs_cb(void *arg1, spdk_blob_id blobid, int bserrno)
 	}
 
 	printf("\tpage size: %" PRIu64 "\n", cli_context->page_size);
+	printf("\tio unit size: %" PRIu64 "\n", cli_context->io_unit_size);
 
 	val = spdk_bs_get_cluster_size(cli_context->bs);
 	printf("\tcluster size: %" PRIu64 "\n", val);
@@ -587,9 +592,9 @@ read_dump_cb(void *arg1, int bserrno)
 		return;
 	}
 
-	bytes_written = fwrite(cli_context->buff, NUM_PAGES, cli_context->page_size,
+	bytes_written = fwrite(cli_context->buff, NUM_IO_UNITS, cli_context->io_unit_size,
 			       cli_context->fp);
-	if (bytes_written != cli_context->page_size) {
+	if (bytes_written != cli_context->io_unit_size) {
 		fclose(cli_context->fp);
 		unload_bs(cli_context, "Error with fwrite",
 			  bserrno);
@@ -597,11 +602,11 @@ read_dump_cb(void *arg1, int bserrno)
 	}
 
 	printf(".");
-	if (++cli_context->page_count < cli_context->blob_pages) {
+	if (++cli_context->io_unit_count < cli_context->blob_io_units) {
 		/* perform another read */
 		spdk_blob_io_read(cli_context->blob, cli_context->channel,
-				  cli_context->buff, cli_context->page_count,
-				  NUM_PAGES, read_dump_cb, cli_context);
+				  cli_context->buff, cli_context->io_unit_count,
+				  NUM_IO_UNITS, read_dump_cb, cli_context);
 	} else {
 		/* done reading */
 		printf("\nFile write complete (to %s).\n", cli_context->file);
@@ -629,27 +634,27 @@ write_imp_cb(void *arg1, int bserrno)
 	if (cli_context->bytes_so_far < cli_context->filesize) {
 		/* perform another file read */
 		bytes_read = fread(cli_context->buff, 1,
-				   cli_context->page_size,
+				   cli_context->io_unit_size,
 				   cli_context->fp);
 		cli_context->bytes_so_far += bytes_read;
 
-		/* if this read is < 1 page, fill with 0s */
-		if (bytes_read < cli_context->page_size) {
+		/* if this read is < 1 io_unit, fill with 0s */
+		if (bytes_read < cli_context->io_unit_size) {
 			uint8_t *offset = cli_context->buff + bytes_read;
-			memset(offset, 0, cli_context->page_size - bytes_read);
+			memset(offset, 0, cli_context->io_unit_size - bytes_read);
 		}
 	} else {
 		/*
 		 * Done reading the file, fill the rest of the blob with 0s,
-		 * yeah we're memsetting the same page over and over here
+		 * yeah we're memsetting the same io_unit over and over here
 		 */
-		memset(cli_context->buff, 0, cli_context->page_size);
+		memset(cli_context->buff, 0, cli_context->io_unit_size);
 	}
-	if (++cli_context->page_count < cli_context->blob_pages) {
+	if (++cli_context->io_unit_count < cli_context->blob_io_units) {
 		printf(".");
 		spdk_blob_io_write(cli_context->blob, cli_context->channel,
-				   cli_context->buff, cli_context->page_count,
-				   NUM_PAGES, write_imp_cb, cli_context);
+				   cli_context->buff, cli_context->io_unit_count,
+				   NUM_IO_UNITS, write_imp_cb, cli_context);
 	} else {
 		/* done writing */
 		printf("\nBlob import complete (from %s).\n", cli_context->file);
@@ -677,10 +682,10 @@ dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 	cli_context->blob = blob;
 
 	/*
-	 * We'll transfer just one page at a time to keep the buffer
+	 * We'll transfer just one io_unit at a time to keep the buffer
 	 * small. This could be bigger of course.
 	 */
-	cli_context->buff = spdk_dma_malloc(cli_context->page_size,
+	cli_context->buff = spdk_dma_malloc(cli_context->io_unit_size,
 					    ALIGN_4K, NULL);
 	if (cli_context->buff == NULL) {
 		printf("Error in allocating memory\n");
@@ -688,8 +693,8 @@ dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 		return;
 	}
 	printf("Working");
-	cli_context->blob_pages = spdk_blob_get_num_pages(cli_context->blob);
-	cli_context->page_count = 0;
+	cli_context->blob_io_units = spdk_blob_get_num_io_units(cli_context->blob);
+	cli_context->io_unit_count = 0;
 	if (cli_context->action == CLI_DUMP_BLOB) {
 		cli_context->fp = fopen(cli_context->file, "w");
 		if (cli_context->fp == NULL) {
@@ -698,10 +703,10 @@ dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 			return;
 		}
 
-		/* read a page of data from the blob */
+		/* read a io_unit of data from the blob */
 		spdk_blob_io_read(cli_context->blob, cli_context->channel,
-				  cli_context->buff, cli_context->page_count,
-				  NUM_PAGES, read_dump_cb, cli_context);
+				  cli_context->buff, cli_context->io_unit_count,
+				  NUM_IO_UNITS, read_dump_cb, cli_context);
 	} else {
 		cli_context->fp = fopen(cli_context->file, "r");
 		if (cli_context->fp == NULL) {
@@ -710,31 +715,31 @@ dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 			return;
 		}
 
-		/* get the filesize then rewind read a page of data from file */
+		/* get the filesize then rewind read a io_unit of data from file */
 		fseek(cli_context->fp, 0L, SEEK_END);
 		cli_context->filesize = ftell(cli_context->fp);
 		rewind(cli_context->fp);
-		cli_context->bytes_so_far = fread(cli_context->buff, NUM_PAGES,
-						  cli_context->page_size,
+		cli_context->bytes_so_far = fread(cli_context->buff, NUM_IO_UNITS,
+						  cli_context->io_unit_size,
 						  cli_context->fp);
 
-		/* if the file is < a page, fill the rest with 0s */
-		if (cli_context->filesize < cli_context->page_size) {
+		/* if the file is < a io_unit, fill the rest with 0s */
+		if (cli_context->filesize < cli_context->io_unit_size) {
 			uint8_t *offset =
 				cli_context->buff + cli_context->filesize;
 
 			memset(offset, 0,
-			       cli_context->page_size - cli_context->filesize);
+			       cli_context->io_unit_size - cli_context->filesize);
 		}
 
 		spdk_blob_io_write(cli_context->blob, cli_context->channel,
-				   cli_context->buff, cli_context->page_count,
-				   NUM_PAGES, write_imp_cb, cli_context);
+				   cli_context->buff, cli_context->io_unit_count,
+				   NUM_IO_UNITS, write_imp_cb, cli_context);
 	}
 }
 
 /*
- * Callback function for writing a specific pattern to page 0.
+ * Callback function for writing a specific pattern to io_unit 0.
  */
 static void
 write_cb(void *arg1, int bserrno)
@@ -747,10 +752,10 @@ write_cb(void *arg1, int bserrno)
 		return;
 	}
 	printf(".");
-	if (++cli_context->page_count < cli_context->blob_pages) {
+	if (++cli_context->io_unit_count < cli_context->blob_io_units) {
 		spdk_blob_io_write(cli_context->blob, cli_context->channel,
-				   cli_context->buff, cli_context->page_count,
-				   NUM_PAGES, write_cb, cli_context);
+				   cli_context->buff, cli_context->io_unit_count,
+				   NUM_IO_UNITS, write_cb, cli_context);
 	} else {
 		/* done writing */
 		printf("\nBlob fill complete (with 0x%x).\n", cli_context->fill_value);
@@ -773,9 +778,9 @@ fill_blob_cb(void *arg1, struct spdk_blob *blob, int bserrno)
 	}
 
 	cli_context->blob = blob;
-	cli_context->page_count = 0;
-	cli_context->blob_pages = spdk_blob_get_num_pages(cli_context->blob);
-	cli_context->buff = spdk_dma_malloc(cli_context->page_size,
+	cli_context->io_unit_count = 0;
+	cli_context->blob_io_units = spdk_blob_get_num_io_units(cli_context->blob);
+	cli_context->buff = spdk_dma_malloc(cli_context->io_unit_size,
 					    ALIGN_4K, NULL);
 	if (cli_context->buff == NULL) {
 		unload_bs(cli_context, "Error in allocating memory",
@@ -784,11 +789,11 @@ fill_blob_cb(void *arg1, struct spdk_blob *blob, int bserrno)
 	}
 
 	memset(cli_context->buff, cli_context->fill_value,
-	       cli_context->page_size);
+	       cli_context->io_unit_size);
 	printf("Working");
 	spdk_blob_io_write(cli_context->blob, cli_context->channel,
 			   cli_context->buff,
-			   STARTING_PAGE, NUM_PAGES, write_cb, cli_context);
+			   STARTING_IO_UNIT, NUM_IO_UNITS, write_cb, cli_context);
 }
 
 /*
@@ -809,6 +814,7 @@ load_bs_cb(void *arg1, struct spdk_blob_store *bs, int bserrno)
 
 	cli_context->bs = bs;
 	cli_context->page_size = spdk_bs_get_page_size(cli_context->bs);
+	cli_context->io_unit_size = spdk_bs_get_io_unit_size(cli_context->bs);
 	cli_context->channel = spdk_bs_alloc_io_channel(cli_context->bs);
 	if (cli_context->channel == NULL) {
 		unload_bs(cli_context, "Error in allocating channel",
@@ -958,6 +964,77 @@ init_bs(struct cli_context_t *cli_context)
 		     cli_context);
 }
 
+static void
+spdk_bsdump_done(void *arg, int bserrno)
+{
+	struct cli_context_t *cli_context = arg;
+
+	if (cli_context->cli_mode == CLI_MODE_CMD) {
+		spdk_app_stop(0);
+	} else {
+		cli_context->action = CLI_NONE;
+		cli_start(cli_context, NULL);
+	}
+}
+
+static void
+bsdump_print_xattr(FILE *fp, const char *bstype, const char *name, const void *value,
+		   size_t value_len)
+{
+	if (strncmp(bstype, "BLOBFS", SPDK_BLOBSTORE_TYPE_LENGTH) == 0) {
+		if (strcmp(name, "name") == 0) {
+			fprintf(fp, "%.*s", (int)value_len, (char *)value);
+		} else if (strcmp(name, "length") == 0 && value_len == sizeof(uint64_t)) {
+			uint64_t length;
+
+			memcpy(&length, value, sizeof(length));
+			fprintf(fp, "%" PRIu64, length);
+		} else {
+			fprintf(fp, "?");
+		}
+	} else if (strncmp(bstype, "LVOLSTORE", SPDK_BLOBSTORE_TYPE_LENGTH) == 0) {
+		if (strcmp(name, "name") == 0) {
+			fprintf(fp, "%s", (char *)value);
+		} else if (strcmp(name, "uuid") == 0 && value_len == sizeof(struct spdk_uuid)) {
+			char uuid[SPDK_UUID_STRING_LEN];
+
+			spdk_uuid_fmt_lower(uuid, sizeof(uuid), (struct spdk_uuid *)value);
+			fprintf(fp, "%s", uuid);
+		} else {
+			fprintf(fp, "?");
+		}
+	} else {
+		fprintf(fp, "?");
+	}
+}
+
+/*
+ * Dump metadata of an existing blobstore in a human-readable format.
+ */
+static void
+dump_bs(struct cli_context_t *cli_context)
+{
+	struct spdk_bdev *bdev = NULL;
+
+	bdev = spdk_bdev_get_by_name(cli_context->bdev_name);
+	if (bdev == NULL) {
+		printf("Could not find a bdev\n");
+		spdk_app_stop(-1);
+		return;
+	}
+	printf("Init blobstore using bdev Product Name: %s\n",
+	       spdk_bdev_get_product_name(bdev));
+
+	cli_context->bs_dev = spdk_bdev_create_bs_dev(bdev, NULL, NULL);
+	if (cli_context->bs_dev == NULL) {
+		printf("Could not create blob bdev!!\n");
+		spdk_app_stop(-1);
+		return;
+	}
+
+	spdk_bs_dump(cli_context->bs_dev, stdout, bsdump_print_xattr, spdk_bsdump_done, cli_context);
+}
+
 /*
  * Common cmd/option parser for command and shell modes.
  */
@@ -968,7 +1045,7 @@ cmd_parser(int argc, char **argv, struct cli_context_t *cli_context)
 	int cmd_chosen = 0;
 	char resp;
 
-	while ((op = getopt(argc, argv, "b:c:d:f:hil:m:n:p:r:s:ST:Xx:")) != -1) {
+	while ((op = getopt(argc, argv, "b:c:d:f:hil:m:n:p:r:s:DST:Xx:")) != -1) {
 		switch (op) {
 		case 'b':
 			if (strcmp(cli_context->bdev_name, "") == 0) {
@@ -984,6 +1061,10 @@ cmd_parser(int argc, char **argv, struct cli_context_t *cli_context)
 			} else {
 				usage(cli_context, "ERROR: -c option not valid during shell mode.\n");
 			}
+			break;
+		case 'D':
+			cmd_chosen++;
+			cli_context->action = CLI_DUMP_BS;
 			break;
 		case 'd':
 			if (argv[optind] != NULL) {
@@ -1380,6 +1461,9 @@ cli_start(void *arg1, void *arg2)
 		break;
 	case CLI_INIT_BS:
 		init_bs(cli_context);
+		break;
+	case CLI_DUMP_BS:
+		dump_bs(cli_context);
 		break;
 	case CLI_LIST_BDEVS:
 		list_bdevs(cli_context);

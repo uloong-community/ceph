@@ -146,7 +146,7 @@ io_write64_twopart(uint64_t val, uint32_t *lo, uint32_t *hi)
 	spdk_mmio_write_4(hi, val >> 32);
 }
 
-static void
+static int
 modern_read_dev_config(struct virtio_dev *dev, size_t offset,
 		       void *dst, int length)
 {
@@ -165,9 +165,11 @@ modern_read_dev_config(struct virtio_dev *dev, size_t offset,
 
 		new_gen = spdk_mmio_read_1(&hw->common_cfg->config_generation);
 	} while (old_gen != new_gen);
+
+	return 0;
 }
 
-static void
+static int
 modern_write_dev_config(struct virtio_dev *dev, size_t offset,
 			const void *src, int length)
 {
@@ -178,6 +180,8 @@ modern_write_dev_config(struct virtio_dev *dev, size_t offset,
 	for (i = 0;  i < length; i++) {
 		spdk_mmio_write_1(((uint8_t *)hw->dev_cfg) + offset + i, *p++);
 	}
+
+	return 0;
 }
 
 static uint64_t
@@ -202,7 +206,7 @@ modern_set_features(struct virtio_dev *dev, uint64_t features)
 
 	if ((features & (1ULL << VIRTIO_F_VERSION_1)) == 0) {
 		SPDK_ERRLOG("VIRTIO_F_VERSION_1 feature is not enabled.\n");
-		return -1;
+		return -EINVAL;
 	}
 
 	spdk_mmio_write_4(&hw->common_cfg->guest_feature_select, 0);
@@ -257,9 +261,28 @@ modern_setup_queue(struct virtio_dev *dev, struct virtqueue *vq)
 	struct virtio_hw *hw = dev->ctx;
 	uint64_t desc_addr, avail_addr, used_addr;
 	uint16_t notify_off;
+	void *queue_mem;
+	uint64_t queue_mem_phys_addr;
+
+	/* To ensure physical address contiguity we make the queue occupy
+	 * only a single hugepage (2MB). As of Virtio 1.0, the queue size
+	 * always falls within this limit.
+	 */
+	if (vq->vq_ring_size > 0x200000) {
+		return -ENOMEM;
+	}
+
+	queue_mem = spdk_dma_zmalloc(vq->vq_ring_size, 0x200000, &queue_mem_phys_addr);
+	if (queue_mem == NULL) {
+		return -ENOMEM;
+	}
+
+	vq->vq_ring_mem = queue_mem_phys_addr;
+	vq->vq_ring_virt_mem = queue_mem;
 
 	if (!check_vq_phys_addr_ok(vq)) {
-		return -1;
+		spdk_dma_free(queue_mem);
+		return -ENOMEM;
 	}
 
 	desc_addr = vq->vq_ring_mem;
@@ -307,6 +330,8 @@ modern_del_queue(struct virtio_dev *dev, struct virtqueue *vq)
 			   &hw->common_cfg->queue_used_hi);
 
 	spdk_mmio_write_2(&hw->common_cfg->queue_enable, 0);
+
+	spdk_dma_free(vq->vq_ring_virt_mem);
 }
 
 static void
@@ -373,7 +398,7 @@ virtio_read_caps(struct virtio_hw *hw)
 	ret = spdk_pci_device_cfg_read(hw->pci_dev, &pos, 1, PCI_CAPABILITY_LIST);
 	if (ret < 0) {
 		SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_PCI, "failed to read pci capability list\n");
-		return -1;
+		return ret;
 	}
 
 	while (pos) {
@@ -422,7 +447,11 @@ next:
 	if (hw->common_cfg == NULL || hw->notify_base == NULL ||
 	    hw->dev_cfg == NULL    || hw->isr == NULL) {
 		SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_PCI, "no modern virtio pci device found.\n");
-		return -1;
+		if (ret < 0) {
+			return ret;
+		} else {
+			return -EINVAL;
+		}
 	}
 
 	SPDK_DEBUGLOG(SPDK_LOG_VIRTIO_PCI, "found modern virtio pci device.\n");
@@ -549,7 +578,7 @@ virtio_pci_dev_init(struct virtio_dev *vdev, const char *name,
 
 	rc = virtio_dev_construct(vdev, name, &modern_ops, pci_ctx);
 	if (rc != 0) {
-		return -1;
+		return rc;
 	}
 
 	vdev->is_hw = 1;

@@ -38,15 +38,13 @@
 #include "spdk_internal/log.h"
 
 #include "spdk/log.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 #include "spdk/env.h"
+#include "spdk/util.h"
 
 #define SPDK_MAX_SOCKET		64
 
-#define SPDK_REACTOR_SPIN_TIME_USEC	1000
-#define SPDK_TIMER_POLL_ITERATIONS	5
 #define SPDK_EVENT_BATCH_SIZE		8
-#define SPDK_SEC_TO_USEC		1000000ULL
 
 enum spdk_poller_state {
 	/* The poller is registered with a reactor but not currently executing its fn. */
@@ -89,6 +87,11 @@ struct spdk_reactor {
 
 	/* Poller for get the rusage for the reactor. */
 	struct spdk_poller				*rusage_poller;
+
+	/* Reactor tsc stats */
+	struct spdk_reactor_tsc_stats			tsc_stats;
+
+	uint64_t					tsc_last;
 
 	/* The last known rusage values */
 	struct rusage					rusage;
@@ -363,6 +366,24 @@ _spdk_reactor_context_switch_monitor_stop(void *arg1, void *arg2)
 	}
 }
 
+static size_t
+_spdk_reactor_get_max_event_cnt(uint8_t socket_count)
+{
+	size_t cnt;
+
+	/* Try to make event ring fill at most 2MB of memory,
+	 * as some ring implementations may require physical address
+	 * contingency. We don't want to introduce a requirement of
+	 * at least 2 physically contiguous 2MB hugepages.
+	 */
+	cnt = spdk_min(262144 / socket_count, 262144 / 2);
+	/* Take into account one extra element required by
+	 * some ring implementations.
+	 */
+	cnt -= 1;
+	return cnt;
+}
+
 void
 spdk_reactor_enable_context_switch_monitor(bool enable)
 {
@@ -390,6 +411,41 @@ spdk_reactor_context_switch_monitor_enabled(void)
 	return g_context_switch_monitor_enabled;
 }
 
+static void
+spdk_reactor_add_tsc_stats(void *arg, int rc, uint64_t now)
+{
+	struct spdk_reactor *reactor = arg;
+	struct spdk_reactor_tsc_stats *tsc_stats = &reactor->tsc_stats;
+
+	if (rc == 0) {
+		/* Poller status idle */
+		tsc_stats->idle_tsc += now - reactor->tsc_last;
+	} else if (rc > 0) {
+		/* Poller status busy */
+		tsc_stats->busy_tsc += now - reactor->tsc_last;
+	} else {
+		/* Poller status unknown */
+		tsc_stats->unknown_tsc += now - reactor->tsc_last;
+	}
+
+	reactor->tsc_last = now;
+}
+
+int
+spdk_reactor_get_tsc_stats(struct spdk_reactor_tsc_stats *tsc_stats, uint32_t core)
+{
+	struct spdk_reactor *reactor;
+
+	if (!spdk_cpuset_get_cpu(g_spdk_app_core_mask, core)) {
+		return -1;
+	}
+
+	reactor = spdk_reactor_get(core);
+	*tsc_stats = reactor->tsc_stats;
+
+	return 0;
+}
+
 /**
  *
  * \brief This is the main function of the reactor thread.
@@ -406,7 +462,7 @@ spdk_reactor_context_switch_monitor_enabled(void)
  *	if (first timer poller has expired)
  *		run the first timer poller and reinsert it in the timer list
  *
- *	if (idle for at least SPDK_REACTOR_SPIN_TIME_USEC)
+ *	if (no action taken and sleep enabled)
  *		sleep until next timer poller is scheduled to expire
  * \endcode
  *
@@ -417,10 +473,10 @@ _spdk_reactor_run(void *arg)
 	struct spdk_reactor	*reactor = arg;
 	struct spdk_poller	*poller;
 	uint32_t		event_count;
-	uint64_t		idle_started, now;
-	uint64_t		spin_cycles, sleep_cycles;
+	uint64_t		now;
+	uint64_t		sleep_cycles;
 	uint32_t		sleep_us;
-	uint32_t		timer_poll_count;
+	int			rc = -1;
 	char			thread_name[32];
 
 	snprintf(thread_name, sizeof(thread_name), "reactor_%u", reactor->lcore);
@@ -433,18 +489,21 @@ _spdk_reactor_run(void *arg)
 	SPDK_NOTICELOG("Reactor started on core %u on socket %u\n", reactor->lcore,
 		       reactor->socket_id);
 
-	spin_cycles = SPDK_REACTOR_SPIN_TIME_USEC * spdk_get_ticks_hz() / SPDK_SEC_TO_USEC;
 	sleep_cycles = reactor->max_delay_us * spdk_get_ticks_hz() / SPDK_SEC_TO_USEC;
-	idle_started = 0;
-	timer_poll_count = 0;
 	if (g_context_switch_monitor_enabled) {
 		_spdk_reactor_context_switch_monitor_start(reactor, NULL);
 	}
+	now = spdk_get_ticks();
+	reactor->tsc_last = now;
+
 	while (1) {
 		bool took_action = false;
 
 		event_count = _spdk_event_queue_run_batch(reactor);
 		if (event_count > 0) {
+			rc = 1;
+			now = spdk_get_ticks();
+			spdk_reactor_add_tsc_stats(reactor, rc, now);
 			took_action = true;
 		}
 
@@ -452,7 +511,9 @@ _spdk_reactor_run(void *arg)
 		if (poller) {
 			TAILQ_REMOVE(&reactor->active_pollers, poller, tailq);
 			poller->state = SPDK_POLLER_STATE_RUNNING;
-			poller->fn(poller->arg);
+			rc = poller->fn(poller->arg);
+			now = spdk_get_ticks();
+			spdk_reactor_add_tsc_stats(reactor, rc, now);
 			if (poller->state == SPDK_POLLER_STATE_UNREGISTERED) {
 				free(poller);
 			} else {
@@ -462,63 +523,55 @@ _spdk_reactor_run(void *arg)
 			took_action = true;
 		}
 
-		if (timer_poll_count >= SPDK_TIMER_POLL_ITERATIONS) {
-			poller = TAILQ_FIRST(&reactor->timer_pollers);
-			if (poller) {
+		poller = TAILQ_FIRST(&reactor->timer_pollers);
+		if (poller) {
+			if (took_action == false) {
 				now = spdk_get_ticks();
-
-				if (now >= poller->next_run_tick) {
-					TAILQ_REMOVE(&reactor->timer_pollers, poller, tailq);
-					poller->state = SPDK_POLLER_STATE_RUNNING;
-					poller->fn(poller->arg);
-					if (poller->state == SPDK_POLLER_STATE_UNREGISTERED) {
-						free(poller);
-					} else {
-						poller->state = SPDK_POLLER_STATE_WAITING;
-						_spdk_poller_insert_timer(reactor, poller, now);
-					}
-					took_action = true;
-				}
 			}
-			timer_poll_count = 0;
-		} else {
-			timer_poll_count++;
-		}
 
-		if (took_action) {
-			/* We were busy this loop iteration. Reset the idle timer. */
-			idle_started = 0;
-		} else if (idle_started == 0) {
-			/* We were previously busy, but this loop we took no actions. */
-			idle_started = spdk_get_ticks();
+			if (now >= poller->next_run_tick) {
+				uint64_t tmp_timer_tsc;
+
+				TAILQ_REMOVE(&reactor->timer_pollers, poller, tailq);
+				poller->state = SPDK_POLLER_STATE_RUNNING;
+				rc = poller->fn(poller->arg);
+				/* Save the tsc value from before poller->fn was executed. We want to
+				 * use the current time for idle/busy tsc value accounting, but want to
+				 * use the older time to reinsert to the timer poller below. */
+				tmp_timer_tsc = now;
+				now = spdk_get_ticks();
+				spdk_reactor_add_tsc_stats(reactor, rc, now);
+				if (poller->state == SPDK_POLLER_STATE_UNREGISTERED) {
+					free(poller);
+				} else {
+					poller->state = SPDK_POLLER_STATE_WAITING;
+					_spdk_poller_insert_timer(reactor, poller, tmp_timer_tsc);
+				}
+				took_action = true;
+			}
 		}
 
 		/* Determine if the thread can sleep */
-		if (sleep_cycles && idle_started) {
+		if (sleep_cycles && !took_action) {
 			now = spdk_get_ticks();
-			if (now >= (idle_started + spin_cycles)) {
-				sleep_us = reactor->max_delay_us;
+			sleep_us = reactor->max_delay_us;
 
-				poller = TAILQ_FIRST(&reactor->timer_pollers);
-				if (poller) {
-					/* There are timers registered, so don't sleep beyond
-					 * when the next timer should fire */
-					if (poller->next_run_tick < (now + sleep_cycles)) {
-						if (poller->next_run_tick <= now) {
-							sleep_us = 0;
-						} else {
-							sleep_us = ((poller->next_run_tick - now) *
-								    SPDK_SEC_TO_USEC) / spdk_get_ticks_hz();
-						}
+			poller = TAILQ_FIRST(&reactor->timer_pollers);
+			if (poller) {
+				/* There are timers registered, so don't sleep beyond
+				 * when the next timer should fire */
+				if (poller->next_run_tick < (now + sleep_cycles)) {
+					if (poller->next_run_tick <= now) {
+						sleep_us = 0;
+					} else {
+						sleep_us = ((poller->next_run_tick - now) *
+							    SPDK_SEC_TO_USEC) / spdk_get_ticks_hz();
 					}
 				}
+			}
 
-				if (sleep_us > 0) {
-					usleep(sleep_us);
-				}
-
-				/* After sleeping, always poll for timers */
-				timer_poll_count = SPDK_TIMER_POLL_ITERATIONS;
+			if (sleep_us > 0) {
+				usleep(sleep_us);
 			}
 		}
 
@@ -663,7 +716,7 @@ spdk_reactors_init(unsigned int max_delay_us)
 		if ((1ULL << i) & socket_mask) {
 			snprintf(mempool_name, sizeof(mempool_name), "evtpool%d_%d", i, getpid());
 			g_spdk_event_mempool[i] = spdk_mempool_create(mempool_name,
-						  (262144 / socket_count),
+						  _spdk_reactor_get_max_event_cnt(socket_count),
 						  sizeof(struct spdk_event),
 						  SPDK_MEMPOOL_DEFAULT_CACHE_SIZE, i);
 
@@ -678,7 +731,7 @@ spdk_reactors_init(unsigned int max_delay_us)
 				 */
 				g_spdk_event_mempool[i] = spdk_mempool_create(
 								  mempool_name,
-								  (262144 / socket_count),
+								  _spdk_reactor_get_max_event_cnt(socket_count),
 								  sizeof(struct spdk_event),
 								  SPDK_MEMPOOL_DEFAULT_CACHE_SIZE,
 								  SPDK_ENV_SOCKET_ID_ANY);

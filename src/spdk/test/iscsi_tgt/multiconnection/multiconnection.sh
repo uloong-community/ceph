@@ -5,18 +5,17 @@ rootdir=$(readlink -f $testdir/../../..)
 source $rootdir/test/common/autotest_common.sh
 source $rootdir/test/iscsi_tgt/common.sh
 
-rpc_py="python $rootdir/scripts/rpc.py"
-fio_py="python $rootdir/scripts/fio.py"
+rpc_py="$rootdir/scripts/rpc.py"
+fio_py="$rootdir/scripts/fio.py"
 
 CONNECTION_NUMBER=30
 
 # Remove lvol bdevs and stores.
-function remove_backends()
-{
+function remove_backends() {
 	echo "INFO: Removing lvol bdevs"
-	for i in `seq 1 $CONNECTION_NUMBER`; do
+	for i in $(seq 1 $CONNECTION_NUMBER); do
 		lun="lvs0/lbd_$i"
-		$rpc_py delete_bdev $lun
+		$rpc_py destroy_lvol_bdev $lun
 		echo -e "\tINFO: lvol bdev $lun removed"
 	done
 	sleep 1
@@ -25,35 +24,26 @@ function remove_backends()
 	$rpc_py destroy_lvol_store -l lvs0
 	echo "INFO: lvol store lvs0 removed"
 
+	echo "INFO: Removing NVMe"
+	$rpc_py delete_nvme_controller Nvme0
+
 	return 0
 }
 
 set -e
 timing_enter multiconnection
 
-# Create conf file for iscsi multiconnection.
-cat > $testdir/iscsi.conf << EOL
-[iSCSI]
-  NodeBase "iqn.2016-06.io.spdk"
-  AuthFile /usr/local/etc/spdk/auth.conf
-  Timeout 30
-  DiscoveryAuthMethod Auto
-  MaxSessions 128
-  ImmediateData Yes
-  ErrorRecoveryLevel 0
-EOL
-
-# Get nvme info through filtering gen_nvme.sh's result.
-$rootdir/scripts/gen_nvme.sh >> $testdir/iscsi.conf
-
 timing_enter start_iscsi_tgt
 # Start the iSCSI target without using stub.
-$ISCSI_APP -c $testdir/iscsi.conf &
+$ISCSI_APP --wait-for-rpc &
 iscsipid=$!
 echo "iSCSI target launched. pid: $iscsipid"
 trap "remove_backends; iscsicleanup; killprocess $iscsipid; exit 1" SIGINT SIGTERM EXIT
 
 waitforlisten $iscsipid
+$rpc_py set_iscsi_options -o 30 -a 128
+$rpc_py start_subsystem_init
+$rootdir/scripts/gen_nvme.sh --json | $rpc_py load_subsystem_config
 timing_exit start_iscsi_tgt
 
 $rpc_py add_portal_group $PORTAL_TAG $TARGET_IP:$ISCSI_PORT
@@ -64,12 +54,12 @@ ls_guid=$($rpc_py construct_lvol_store "Nvme0n1" "lvs0" -c 1048576)
 
 # Assign even size for each lvol_bdev.
 get_lvs_free_mb $ls_guid
-lvol_bdev_size=$(($free_mb/$CONNECTION_NUMBER))
-for i in `seq 1 $CONNECTION_NUMBER`; do
+lvol_bdev_size=$(($free_mb / $CONNECTION_NUMBER))
+for i in $(seq 1 $CONNECTION_NUMBER); do
 	$rpc_py construct_lvol_bdev -u $ls_guid lbd_$i $lvol_bdev_size
 done
 
-for i in `seq 1 $CONNECTION_NUMBER`; do
+for i in $(seq 1 $CONNECTION_NUMBER); do
 	lun="lvs0/lbd_$i:0"
 	$rpc_py construct_target_node Target$i Target${i}_alias "$lun" $PORTAL_TAG:$INITIATOR_TAG 256 -d
 done
@@ -86,10 +76,9 @@ $fio_py 262144 16 randwrite 10
 sync
 
 trap - SIGINT SIGTERM EXIT
-remove_backends
 
-rm -f $testdir/iscsi.conf
 rm -f ./local-job*
 iscsicleanup
+remove_backends
 killprocess $iscsipid
 timing_exit multiconnection

@@ -895,7 +895,7 @@ int RGWHTTPStreamRWRequest::receive_data(void *ptr, size_t len, bool *pause)
       in_data.clear();
     } else {
       /* partial read */
-      assert(in_data.length() <= orig_in_data_len);
+      ceph_assert(in_data.length() <= orig_in_data_len);
       len = ret;
       bufferlist bl;
       size_t left_to_read = orig_in_data_len - len;
@@ -981,7 +981,7 @@ int RGWHTTPStreamRWRequest::send_data(void *ptr, size_t len, bool *pause)
 class StreamIntoBufferlist : public RGWGetDataCB {
   bufferlist& bl;
 public:
-  StreamIntoBufferlist(bufferlist& _bl) : bl(_bl) {}
+  explicit StreamIntoBufferlist(bufferlist& _bl) : bl(_bl) {}
   int handle_data(bufferlist& inbl, off_t bl_ofs, off_t bl_len) override {
     bl.claim_append(inbl);
     return bl_len;

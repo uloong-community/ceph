@@ -11,6 +11,7 @@
         auth debug = true
 
 	ms die on old message = true
+	ms die on bug = true
 
 	mon pg warn min per osd = 1
 	mon pg warn max per osd = 10000   # <= luminous
@@ -25,7 +26,6 @@
 	mon warn on crush straw calc version zero = false
 	mon warn on no sortbitwise = false
 	mon warn on osd down out interval zero = false
-	mon warn on too few osds = false
 
         osd pool default erasure code profile = "plugin=jerasure technique=reed_sol_van k=2 m=1 ruleset-failure-domain=osd crush-failure-domain=osd"
 
@@ -78,7 +78,7 @@
 	debug paxos = 20
 	debug auth = 20
 	mon data avail warn = 5
-	mon mgr mkfs grace = 120
+	mon mgr mkfs grace = 240
 	mon reweight min pgs per osd = 4
 	mon osd reporter subtree level = osd
 	mon osd prime pg temp = true

@@ -22,6 +22,7 @@
 #include "common/EventTrace.h"
 #include "include/random.h"
 #include "include/util.h"
+#include "OSD.h"
 
 #define dout_context cct
 #define dout_subsys ceph_subsys_osd
@@ -93,7 +94,7 @@ static void log_subop_stats(
       logger->inc(l_osd_sop_push_inb, inb);
       logger->tinc(l_osd_sop_push_lat, latency);
     } else
-      assert("no support subop" == 0);
+      ceph_abort_msg("no support subop");
   } else {
     logger->tinc(l_osd_sop_pull_lat, latency);
   }
@@ -129,7 +130,7 @@ int ReplicatedBackend::recover_object(
   dout(10) << __func__ << ": " << hoid << dendl;
   RPGHandle *h = static_cast<RPGHandle *>(_h);
   if (get_parent()->get_local_missing().is_missing(hoid)) {
-    assert(!obc);
+    ceph_assert(!obc);
     // pull
     prepare_pull(
       v,
@@ -137,7 +138,7 @@ int ReplicatedBackend::recover_object(
       head,
       h);
   } else {
-    assert(obc);
+    ceph_assert(obc);
     int started = start_pushes(
       hoid,
       obc,
@@ -261,7 +262,7 @@ void ReplicatedBackend::objects_read_async(
   Context *on_complete,
   bool fast_read)
 {
-  assert(0 == "async read is not used by replica pool");
+  ceph_abort_msg("async read is not used by replica pool");
 }
 
 class C_OSD_OnOpCommit : public Context {
@@ -283,9 +284,9 @@ void generate_transaction(
   set<hobject_t> *added,
   set<hobject_t> *removed)
 {
-  assert(t);
-  assert(added);
-  assert(removed);
+  ceph_assert(t);
+  ceph_assert(added);
+  ceph_assert(removed);
 
   for (auto &&le: log_entries) {
     le.mark_unrollbackable();
@@ -332,7 +333,7 @@ void generate_transaction(
 	    goid);
 	},
 	[&](const PGTransaction::ObjectOperation::Init::Rename &op) {
-	  assert(op.source.is_temp());
+	  ceph_assert(op.source.is_temp());
 	  t->collection_move_rename(
 	    coll,
 	    ghobject_t(
@@ -407,7 +408,7 @@ void generate_transaction(
 	      extent.get_len());
 	  },
 	  [&](const BufferUpdate::CloneRange &op) {
-	    assert(op.len == extent.get_len());
+	    ceph_assert(op.len == extent.get_len());
 	    t->clone_range(
 	      coll,
 	      ghobject_t(op.from, ghobject_t::NO_GEN, shard_id_t::NO_SHARD),
@@ -449,8 +450,8 @@ void ReplicatedBackend::submit_transaction(
     &op_t,
     &added,
     &removed);
-  assert(added.size() <= 1);
-  assert(removed.size() <= 1);
+  ceph_assert(added.size() <= 1);
+  ceph_assert(removed.size() <= 1);
 
   auto insert_res = in_progress_ops.insert(
     make_pair(
@@ -460,7 +461,7 @@ void ReplicatedBackend::submit_transaction(
 	orig_op, at_version)
       )
     );
-  assert(insert_res.second);
+  ceph_assert(insert_res.second);
   InProgressOp &op = *insert_res.first->second;
 
   op.waiting_for_commit.insert(
@@ -526,7 +527,6 @@ void ReplicatedBackend::op_commit(
   if (op->waiting_for_commit.empty()) {
     op->on_commit->complete(0);
     op->on_commit = 0;
-    assert(!op->on_commit);
     in_progress_ops.erase(op->tid);
   }
 }
@@ -535,7 +535,7 @@ void ReplicatedBackend::do_repop_reply(OpRequestRef op)
 {
   static_cast<MOSDRepOpReply*>(op->get_nonconst_req())->finish_decode();
   const MOSDRepOpReply *r = static_cast<const MOSDRepOpReply *>(op->get_req());
-  assert(r->get_header().type == MSG_OSD_REPOPREPLY);
+  ceph_assert(r->get_header().type == MSG_OSD_REPOPREPLY);
 
   op->mark_started();
 
@@ -564,12 +564,10 @@ void ReplicatedBackend::do_repop_reply(OpRequestRef op)
     // oh, good.
 
     if (r->ack_type & CEPH_OSD_FLAG_ONDISK) {
-      assert(ip_op.waiting_for_commit.count(from));
+      ceph_assert(ip_op.waiting_for_commit.count(from));
       ip_op.waiting_for_commit.erase(from);
       if (ip_op.op) {
-        ostringstream ss;
-        ss << "sub_op_commit_rec from " << from;
-	ip_op.op->mark_event_string(ss.str());
+	ip_op.op->mark_event("sub_op_commit_rec");
 	ip_op.op->pg_trace.event("sub_op_commit_rec");
       }
     } else {
@@ -608,7 +606,7 @@ int ReplicatedBackend::be_deep_scrub(
     sleeptime.sleep();
   }
 
-  assert(poid == pos.ls[pos.pos]);
+  ceph_assert(poid == pos.ls[pos.pos]);
   if (!pos.data_done()) {
     if (pos.data_pos == 0) {
       pos.data_hash = bufferhash(-1);
@@ -673,13 +671,13 @@ int ReplicatedBackend::be_deep_scrub(
     ch,
     ghobject_t(
       poid, ghobject_t::NO_GEN, get_parent()->whoami_shard().shard));
-  assert(iter);
+  ceph_assert(iter);
   if (pos.omap_pos.length()) {
     iter->lower_bound(pos.omap_pos);
   } else {
     iter->seek_to_first();
   }
-  int max = g_conf->osd_deep_scrub_keys;
+  int max = g_conf()->osd_deep_scrub_keys;
   while (iter->status() == 0 && iter->valid()) {
     pos.omap_bytes += iter->value().length();
     ++pos.omap_keys;
@@ -738,7 +736,7 @@ int ReplicatedBackend::be_deep_scrub(
 void ReplicatedBackend::_do_push(OpRequestRef op)
 {
   const MOSDPGPush *m = static_cast<const MOSDPGPush *>(op->get_req());
-  assert(m->get_type() == MSG_OSD_PG_PUSH);
+  ceph_assert(m->get_type() == MSG_OSD_PG_PUSH);
   pg_shard_t from = m->from;
 
   op->mark_started();
@@ -753,7 +751,7 @@ void ReplicatedBackend::_do_push(OpRequestRef op)
        i != m->pushes.end();
        ++i) {
     replies.push_back(PushReplyOp());
-    handle_push(from, *i, &(replies.back()), &t);
+    handle_push(from, *i, &(replies.back()), &t, m->is_repair);
   }
 
   MOSDPGPushReply *reply = new MOSDPGPushReply;
@@ -783,7 +781,7 @@ struct C_ReplicatedBackend_OnPullComplete : GenContext<ThreadPool::TPHandle&> {
     ReplicatedBackend::RPGHandle *h = bc->_open_recovery_op();
     for (auto &&i: to_continue) {
       auto j = bc->pulling.find(i.hoid);
-      assert(j != bc->pulling.end());
+      ceph_assert(j != bc->pulling.end());
       ObjectContextRef obc = j->second.obc;
       bc->clear_pull(j, false /* already did it */);
       int started = bc->start_pushes(i.hoid, obc, h);
@@ -804,7 +802,7 @@ struct C_ReplicatedBackend_OnPullComplete : GenContext<ThreadPool::TPHandle&> {
 void ReplicatedBackend::_do_pull_response(OpRequestRef op)
 {
   const MOSDPGPush *m = static_cast<const MOSDPGPush *>(op->get_req());
-  assert(m->get_type() == MSG_OSD_PG_PUSH);
+  ceph_assert(m->get_type() == MSG_OSD_PG_PUSH);
   pg_shard_t from = m->from;
 
   op->mark_started();
@@ -858,7 +856,7 @@ void ReplicatedBackend::_do_pull_response(OpRequestRef op)
 void ReplicatedBackend::do_pull(OpRequestRef op)
 {
   MOSDPGPull *m = static_cast<MOSDPGPull *>(op->get_nonconst_req());
-  assert(m->get_type() == MSG_OSD_PG_PULL);
+  ceph_assert(m->get_type() == MSG_OSD_PG_PULL);
   pg_shard_t from = m->from;
 
   map<pg_shard_t, vector<PushOp> > replies;
@@ -874,7 +872,7 @@ void ReplicatedBackend::do_pull(OpRequestRef op)
 void ReplicatedBackend::do_push_reply(OpRequestRef op)
 {
   const MOSDPGPushReply *m = static_cast<const MOSDPGPushReply *>(op->get_req());
-  assert(m->get_type() == MSG_OSD_PG_PUSH_REPLY);
+  ceph_assert(m->get_type() == MSG_OSD_PG_PUSH_REPLY);
   pg_shard_t from = m->from;
 
   vector<PushOp> replies(1);
@@ -913,7 +911,7 @@ Message * ReplicatedBackend::generate_subop(
     reqid, parent->whoami_shard(),
     spg_t(get_info().pgid.pgid, peer.shard),
     soid, acks_wanted,
-    get_osdmap()->get_epoch(),
+    get_osdmap_epoch(),
     parent->get_last_peering_reset_epoch(),
     tid, at_version);
 
@@ -992,7 +990,7 @@ void ReplicatedBackend::issue_op(
       if (op->op && op->op->pg_trace)
 	wr->trace.init("replicated op", nullptr, &op->op->pg_trace);
       get_parent()->send_message_osd_cluster(
-	  shard.osd, wr, get_osdmap()->get_epoch());
+	  shard.osd, wr, get_osdmap_epoch());
     }
   }
 }
@@ -1003,7 +1001,7 @@ void ReplicatedBackend::do_repop(OpRequestRef op)
   static_cast<MOSDRepOp*>(op->get_nonconst_req())->finish_decode();
   const MOSDRepOp *m = static_cast<const MOSDRepOp *>(op->get_req());
   int msg_type = m->get_type();
-  assert(MSG_OSD_REPOP == msg_type);
+  ceph_assert(MSG_OSD_REPOP == msg_type);
 
   const hobject_t& soid = m->poid;
 
@@ -1014,7 +1012,7 @@ void ReplicatedBackend::do_repop(OpRequestRef op)
 	   << dendl;
 
   // sanity checks
-  assert(m->map_epoch >= get_info().history.same_interval_since);
+  ceph_assert(m->map_epoch >= get_info().history.same_interval_since);
 
   dout(30) << __func__ << " missing before " << get_parent()->get_log().get_missing().get_items() << dendl;
   parent->maybe_preempt_replica_scrub(soid);
@@ -1027,13 +1025,13 @@ void ReplicatedBackend::do_repop(OpRequestRef op)
   rm->op = op;
   rm->ackerosd = ackerosd;
   rm->last_complete = get_info().last_complete;
-  rm->epoch_started = get_osdmap()->get_epoch();
+  rm->epoch_started = get_osdmap_epoch();
 
-  assert(m->logbl.length());
+  ceph_assert(m->logbl.length());
   // shipped transaction and log entries
   vector<pg_log_entry_t> log;
 
-  bufferlist::iterator p = const_cast<bufferlist&>(m->get_data()).begin();
+  auto p = const_cast<bufferlist&>(m->get_data()).cbegin();
   decode(rm->opt, p);
 
   if (m->new_temp_oid != hobject_t()) {
@@ -1106,23 +1104,23 @@ void ReplicatedBackend::repop_commit(RepModifyRef rm)
 
   // send commit.
   const MOSDRepOp *m = static_cast<const MOSDRepOp*>(rm->op->get_req());
-  assert(m->get_type() == MSG_OSD_REPOP);
+  ceph_assert(m->get_type() == MSG_OSD_REPOP);
   dout(10) << __func__ << " on op " << *m
 	   << ", sending commit to osd." << rm->ackerosd
 	   << dendl;
-  assert(get_osdmap()->is_up(rm->ackerosd));
+  ceph_assert(get_osdmap()->is_up(rm->ackerosd));
 
   get_parent()->update_last_complete_ondisk(rm->last_complete);
 
   MOSDRepOpReply *reply = new MOSDRepOpReply(
     m,
     get_parent()->whoami_shard(),
-    0, get_osdmap()->get_epoch(), m->get_min_epoch(), CEPH_OSD_FLAG_ONDISK);
+    0, get_osdmap_epoch(), m->get_min_epoch(), CEPH_OSD_FLAG_ONDISK);
   reply->set_last_complete_ondisk(rm->last_complete);
   reply->set_priority(CEPH_MSG_PRIO_HIGH); // this better match ack priority!
   reply->trace = rm->op->pg_trace;
   get_parent()->send_message_osd_cluster(
-    rm->ackerosd, reply, get_osdmap()->get_epoch());
+    rm->ackerosd, reply, get_osdmap_epoch());
 
   log_subop_stats(get_parent()->get_logger(), rm->op, l_osd_sop_w);
 }
@@ -1289,24 +1287,36 @@ void ReplicatedBackend::prepare_pull(
   ObjectContextRef headctx,
   RPGHandle *h)
 {
-  assert(get_parent()->get_local_missing().get_items().count(soid));
+  ceph_assert(get_parent()->get_local_missing().get_items().count(soid));
   eversion_t _v = get_parent()->get_local_missing().get_items().find(
     soid)->second.need;
-  assert(_v == v);
+  ceph_assert(_v == v);
   const map<hobject_t, set<pg_shard_t>> &missing_loc(
     get_parent()->get_missing_loc_shards());
   const map<pg_shard_t, pg_missing_t > &peer_missing(
     get_parent()->get_shard_missing());
   map<hobject_t, set<pg_shard_t>>::const_iterator q = missing_loc.find(soid);
-  assert(q != missing_loc.end());
-  assert(!q->second.empty());
+  ceph_assert(q != missing_loc.end());
+  ceph_assert(!q->second.empty());
 
   // pick a pullee
-  auto p = q->second.begin();
-  std::advance(p,
-               util::generate_random_number<int>(0,
-                                                 q->second.size() - 1));
-  assert(get_osdmap()->is_up(p->osd));
+  auto p = q->second.end();
+  if (cct->_conf->osd_debug_feed_pullee >= 0) {
+    for (auto it = q->second.begin(); it != q->second.end(); it++) {
+      if (it->osd == cct->_conf->osd_debug_feed_pullee) {
+        p = it;
+        break;
+      }
+    }
+  }
+  if (p == q->second.end()) {
+    // probably because user feed a wrong pullee
+    p = q->second.begin();
+    std::advance(p,
+                 util::generate_random_number<int>(0,
+                                                   q->second.size() - 1));
+  }
+  ceph_assert(get_osdmap()->is_up(p->osd));
   pg_shard_t fromshard = *p;
 
   dout(7) << "pull " << soid
@@ -1315,15 +1325,15 @@ void ReplicatedBackend::prepare_pull(
 	  << " from osd." << fromshard
 	  << dendl;
 
-  assert(peer_missing.count(fromshard));
+  ceph_assert(peer_missing.count(fromshard));
   const pg_missing_t &pmissing = peer_missing.find(fromshard)->second;
   if (pmissing.is_missing(soid, v)) {
-    assert(pmissing.get_items().find(soid)->second.have != v);
+    ceph_assert(pmissing.get_items().find(soid)->second.have != v);
     dout(10) << "pulling soid " << soid << " from osd " << fromshard
 	     << " at version " << pmissing.get_items().find(soid)->second.have
 	     << " rather than at version " << v << dendl;
     v = pmissing.get_items().find(soid)->second.have;
-    assert(get_parent()->get_log().get_log().objects.count(soid) &&
+    ceph_assert(get_parent()->get_log().get_log().objects.count(soid) &&
 	   (get_parent()->get_log().get_log().objects.find(soid)->second->op ==
 	    pg_log_entry_t::LOST_REVERT) &&
 	   (get_parent()->get_log().get_log().objects.find(
@@ -1335,11 +1345,11 @@ void ReplicatedBackend::prepare_pull(
   ObcLockManager lock_manager;
 
   if (soid.is_snap()) {
-    assert(!get_parent()->get_local_missing().is_missing(soid.get_head()));
-    assert(headctx);
+    ceph_assert(!get_parent()->get_local_missing().is_missing(soid.get_head()));
+    ceph_assert(headctx);
     // check snapset
     SnapSetContext *ssc = headctx->ssc;
-    assert(ssc);
+    ceph_assert(ssc);
     dout(10) << " snapset " << ssc->snapset << dendl;
     recovery_info.ss = ssc->snapset;
     calc_clone_subsets(
@@ -1351,7 +1361,7 @@ void ReplicatedBackend::prepare_pull(
     // FIXME: this may overestimate if we are pulling multiple clones in parallel...
     dout(10) << " pulling " << recovery_info << dendl;
 
-    assert(ssc->snapset.clone_size.count(soid.snap));
+    ceph_assert(ssc->snapset.clone_size.count(soid.snap));
     recovery_info.size = ssc->snapset.clone_size[soid.snap];
   } else {
     // pulling head or unversioned object.
@@ -1372,7 +1382,7 @@ void ReplicatedBackend::prepare_pull(
   op.recovery_progress.data_recovered_to = 0;
   op.recovery_progress.first = true;
 
-  assert(!pulling.count(soid));
+  ceph_assert(!pulling.count(soid));
   pull_from_peer[fromshard].insert(soid);
   PullInfo &pi = pulling[soid];
   pi.from = fromshard;
@@ -1415,15 +1425,15 @@ int ReplicatedBackend::prep_push_to_replica(
     }
 
     SnapSetContext *ssc = obc->ssc;
-    assert(ssc);
+    ceph_assert(ssc);
     dout(15) << "push_to_replica snapset is " << ssc->snapset << dendl;
     pop->recovery_info.ss = ssc->snapset;
     map<pg_shard_t, pg_missing_t>::const_iterator pm =
       get_parent()->get_shard_missing().find(peer);
-    assert(pm != get_parent()->get_shard_missing().end());
+    ceph_assert(pm != get_parent()->get_shard_missing().end());
     map<pg_shard_t, pg_info_t>::const_iterator pi =
       get_parent()->get_shard_info().find(peer);
-    assert(pi != get_parent()->get_shard_info().end());
+    ceph_assert(pi != get_parent()->get_shard_info().end());
     calc_clone_subsets(
       ssc->snapset, soid,
       pm->second,
@@ -1434,7 +1444,7 @@ int ReplicatedBackend::prep_push_to_replica(
     // pushing head or unversioned object.
     // base this on partially on replica's clones?
     SnapSetContext *ssc = obc->ssc;
-    assert(ssc);
+    ceph_assert(ssc);
     dout(15) << "push_to_replica snapset is " << ssc->snapset << dendl;
     calc_head_subsets(
       obc,
@@ -1543,6 +1553,24 @@ void ReplicatedBackend::submit_push_data(
 		      oi.expected_object_size,
 		      oi.expected_write_size,
 		      oi.alloc_hint_flags);
+    if (get_parent()->pg_is_remote_backfilling()) {
+      struct stat st;
+      uint64_t size = 0;
+      int r = store->stat(ch, ghobject_t(recovery_info.soid), &st);
+      if (r == 0) {
+        size = st.st_size;
+      }
+      // Don't need to do anything if object is still the same size
+      if (size != recovery_info.oi.size) {
+        get_parent()->pg_add_local_num_bytes((int64_t)recovery_info.oi.size - (int64_t)size);
+        get_parent()->pg_add_num_bytes((int64_t)recovery_info.oi.size - (int64_t)size);
+        dout(10) << __func__ << " " << recovery_info.soid
+               << " backfill size " << recovery_info.oi.size
+               << " previous size " << size
+               << " net size " << recovery_info.oi.size - size
+               << dendl;
+      }
+    }
   }
   uint64_t off = 0;
   uint32_t fadvise_flags = CEPH_OSD_OP_FLAG_FADVISE_SEQUENTIAL;
@@ -1606,7 +1634,7 @@ ObjectRecoveryInfo ReplicatedBackend::recalc_subsets(
   ObjectRecoveryInfo new_info = recovery_info;
   new_info.copy_subset.clear();
   new_info.clone_subset.clear();
-  assert(ssc);
+  ceph_assert(ssc);
   get_parent()->release_locks(manager); // might already have locks
   calc_clone_subsets(
     ssc->snapset, new_info.soid, get_parent()->get_local_missing(),
@@ -1637,7 +1665,7 @@ bool ReplicatedBackend::handle_pull_response(
   }
 
   const hobject_t &hoid = pop.soid;
-  assert((data_included.empty() && data.length() == 0) ||
+  ceph_assert((data_included.empty() && data.length() == 0) ||
 	 (!data_included.empty() && data.length() > 0));
 
   auto piter = pulling.find(hoid);
@@ -1706,9 +1734,15 @@ bool ReplicatedBackend::handle_pull_response(
 
   pi.stat.num_keys_recovered += pop.omap_entries.size();
   pi.stat.num_bytes_recovered += data.length();
+  get_parent()->get_logger()->inc(l_osd_rbytes, pop.omap_entries.size() + data.length());
 
   if (complete) {
     pi.stat.num_objects_recovered++;
+    // XXX: This could overcount if regular recovery is needed right after a repair
+    if (get_parent()->pg_is_repair()) {
+      pi.stat.num_objects_repaired++;
+      get_parent()->inc_osd_stat_repaired();
+    }
     clear_pull_from(piter);
     to_continue->push_back({hoid, pi.stat});
     get_parent()->on_local_recover(
@@ -1724,7 +1758,7 @@ bool ReplicatedBackend::handle_pull_response(
 
 void ReplicatedBackend::handle_push(
   pg_shard_t from, const PushOp &pop, PushReplyOp *response,
-  ObjectStore::Transaction *t)
+  ObjectStore::Transaction *t, bool is_repair)
 {
   dout(10) << "handle_push "
 	   << pop.recovery_info
@@ -1748,13 +1782,18 @@ void ReplicatedBackend::handle_push(
 		   pop.omap_entries,
 		   t);
 
-  if (complete)
+  if (complete) {
+    if (is_repair) {
+      get_parent()->inc_osd_stat_repaired();
+      dout(20) << __func__ << " repair complete" << dendl;
+    }
     get_parent()->on_local_recover(
       pop.recovery_info.soid,
       pop.recovery_info,
       ObjectContextRef(), // ok, is replica
       false,
       t);
+  }
 }
 
 void ReplicatedBackend::send_pushes(int prio, map<pg_shard_t, vector<PushOp> > &pushes)
@@ -1764,7 +1803,7 @@ void ReplicatedBackend::send_pushes(int prio, map<pg_shard_t, vector<PushOp> > &
        ++i) {
     ConnectionRef con = get_parent()->get_con_osd_cluster(
       i->first.osd,
-      get_osdmap()->get_epoch());
+      get_osdmap_epoch());
     if (!con)
       continue;
     vector<PushOp>::iterator j = i->second.begin();
@@ -1774,9 +1813,10 @@ void ReplicatedBackend::send_pushes(int prio, map<pg_shard_t, vector<PushOp> > &
       MOSDPGPush *msg = new MOSDPGPush();
       msg->from = get_parent()->whoami_shard();
       msg->pgid = get_parent()->primary_spg_t();
-      msg->map_epoch = get_osdmap()->get_epoch();
+      msg->map_epoch = get_osdmap_epoch();
       msg->min_epoch = get_parent()->get_last_peering_reset_epoch();
       msg->set_priority(prio);
+      msg->is_repair = get_parent()->pg_is_repair();
       for (;
            (j != i->second.end() &&
 	    cost < cct->_conf->osd_max_push_cost &&
@@ -1801,7 +1841,7 @@ void ReplicatedBackend::send_pulls(int prio, map<pg_shard_t, vector<PullOp> > &p
        ++i) {
     ConnectionRef con = get_parent()->get_con_osd_cluster(
       i->first.osd,
-      get_osdmap()->get_epoch());
+      get_osdmap_epoch());
     if (!con)
       continue;
     dout(20) << __func__ << ": sending pulls " << i->second
@@ -1810,7 +1850,7 @@ void ReplicatedBackend::send_pulls(int prio, map<pg_shard_t, vector<PullOp> > &p
     msg->from = parent->whoami_shard();
     msg->set_priority(prio);
     msg->pgid = get_parent()->primary_spg_t();
-    msg->map_epoch = get_osdmap()->get_epoch();
+    msg->map_epoch = get_osdmap_epoch();
     msg->min_epoch = get_parent()->get_last_peering_reset_epoch();
     msg->set_pulls(&i->second);
     msg->compute_cost(cct);
@@ -1838,6 +1878,7 @@ int ReplicatedBackend::build_push_op(const ObjectRecoveryInfo &recovery_info,
           << dendl;
 
   eversion_t v  = recovery_info.version;
+  object_info_t oi;
   if (progress.first) {
     int r = store->omap_get_header(ch, ghobject_t(recovery_info.soid), &out_op->omap_header);
     if(r < 0) {
@@ -1852,9 +1893,8 @@ int ReplicatedBackend::build_push_op(const ObjectRecoveryInfo &recovery_info,
 
     // Debug
     bufferlist bv = out_op->attrset[OI_ATTR];
-    object_info_t oi;
     try {
-     bufferlist::iterator bliter = bv.begin();
+     auto bliter = bv.cbegin();
      decode(oi, bliter);
     } catch (...) {
       dout(0) << __func__ << ": bad object_info_t: " << recovery_info.soid << dendl;
@@ -1877,17 +1917,17 @@ int ReplicatedBackend::build_push_op(const ObjectRecoveryInfo &recovery_info,
   }
   // Once we provide the version subsequent requests will have it, so
   // at this point it must be known.
-  assert(v != eversion_t());
+  ceph_assert(v != eversion_t());
 
   uint64_t available = cct->_conf->osd_recovery_max_chunk;
   if (!progress.omap_complete) {
     ObjectMap::ObjectMapIterator iter =
       store->get_omap_iterator(ch,
 			       ghobject_t(recovery_info.soid));
-    assert(iter);
+    ceph_assert(iter);
     for (iter->lower_bound(progress.omap_recovered_to);
 	 iter->valid();
-	 iter->next(false)) {
+	 iter->next()) {
       if (!out_op->omap_entries.empty() &&
 	  ((cct->_conf->osd_recovery_max_omap_entries_per_chunk > 0 &&
 	    out_op->omap_entries.size() >= cct->_conf->osd_recovery_max_omap_entries_per_chunk) ||
@@ -1966,16 +2006,31 @@ int ReplicatedBackend::build_push_op(const ObjectRecoveryInfo &recovery_info,
     }
     out_op->data.claim_append(bit);
   }
+  if (progress.first && out_op->data_included.begin().get_start() == 0 &&
+      out_op->data.length() == oi.size && oi.is_data_digest()) {
+    uint32_t crc = out_op->data.crc32c(-1);
+    if (oi.data_digest != crc) {
+      dout(0) << __func__ << " " << coll << std::hex
+                         << " full-object read crc 0x" << crc
+                         << " != expected 0x" << oi.data_digest
+                         << std::dec << " on " << recovery_info.soid << dendl;
+      return -EIO;
+    }
+  }
 
   if (new_progress.is_complete(recovery_info)) {
     new_progress.data_complete = true;
-    if (stat)
+    if (stat) {
       stat->num_objects_recovered++;
+      if (get_parent()->pg_is_repair())
+        stat->num_objects_repaired++;
+    }
   }
 
   if (stat) {
     stat->num_keys_recovered += out_op->omap_entries.size();
     stat->num_bytes_recovered += out_op->data.length();
+    get_parent()->get_logger()->inc(l_osd_rbytes, out_op->omap_entries.size() + out_op->data.length());
   }
 
   get_parent()->get_logger()->inc(l_osd_push);
@@ -2083,7 +2138,7 @@ void ReplicatedBackend::handle_pull(pg_shard_t peer, PullOp &op, PushOp *reply)
       recovery_info.copy_subset.clear();
       if (st.st_size)
         recovery_info.copy_subset.insert(0, st.st_size);
-      assert(recovery_info.clone_subset.empty());
+      ceph_assert(recovery_info.clone_subset.empty());
     }
 
     r = build_push_op(recovery_info, progress, 0, reply);
@@ -2140,9 +2195,11 @@ void ReplicatedBackend::_failed_pull(pg_shard_t from, const hobject_t &soid)
 {
   dout(20) << __func__ << ": " << soid << " from " << from << dendl;
   list<pg_shard_t> fl = { from };
-  get_parent()->failed_push(fl, soid);
+  auto it = pulling.find(soid);
+  assert(it != pulling.end());
+  get_parent()->failed_push(fl, soid, it->second.recovery_info.version);
 
-  clear_pull(pulling.find(soid));
+  clear_pull(it);
 }
 
 void ReplicatedBackend::clear_pull_from(
@@ -2174,7 +2231,7 @@ int ReplicatedBackend::start_pushes(
 
   dout(20) << __func__ << " soid " << soid << dendl;
   // who needs it?
-  assert(get_parent()->get_acting_recovery_backfill_shards().size() > 0);
+  ceph_assert(get_parent()->get_acting_recovery_backfill_shards().size() > 0);
   for (set<pg_shard_t>::iterator i =
 	 get_parent()->get_acting_recovery_backfill_shards().begin();
        i != get_parent()->get_acting_recovery_backfill_shards().end();
@@ -2183,7 +2240,7 @@ int ReplicatedBackend::start_pushes(
     pg_shard_t peer = *i;
     map<pg_shard_t, pg_missing_t>::const_iterator j =
       get_parent()->get_shard_missing().find(peer);
-    assert(j != get_parent()->get_shard_missing().end());
+    ceph_assert(j != get_parent()->get_shard_missing().end());
     if (j->second.is_missing(soid)) {
       shards.push_back(j);
     }

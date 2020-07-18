@@ -1,4 +1,3 @@
-#!/usr/bin/env python
 import io
 import time
 import sys
@@ -117,6 +116,9 @@ def case_message(func):
             452: 'construct_lvs_name_twice',
             500: 'nested_construct_lvol_bdev_on_full_lvol_store',
             550: 'delete_bdev_positive',
+            551: 'delete_lvol_bdev',
+            552: 'destroy_lvol_store_with_clones',
+            553: 'unregister_lvol_bdev',
             600: 'construct_lvol_store_with_cluster_size_max',
             601: 'construct_lvol_store_with_cluster_size_min',
             650: 'thin_provisioning_check_space',
@@ -127,12 +129,17 @@ def case_message(func):
             655: 'thin_provisioning_filling_disks_less_than_lvs_size',
             700: 'tasting_positive',
             701: 'tasting_lvol_store_positive',
+            702: 'tasting_positive_with_different_lvol_store_cluster_size',
             750: 'snapshot_readonly',
             751: 'snapshot_compare_with_lvol_bdev',
             752: 'snapshot_during_io_traffic',
             753: 'snapshot_of_snapshot',
             754: 'clone_bdev_only',
             755: 'clone_writing_clone',
+            756: 'clone_and_snapshot_consistency',
+            757: 'clone_inflate',
+            758: 'decouple_parent',
+            759: 'decouple_parent_rw',
             800: 'rename_positive',
             801: 'rename_lvs_nonexistent',
             802: 'rename_lvs_EEXIST',
@@ -141,24 +148,27 @@ def case_message(func):
             10000: 'SIGTERM',
         }
         num = int(func.__name__.strip('test_case')[:])
-        print("========================================================")
-        print("Test Case {num}: Start".format(num=num))
-        print("Test Name: {name}".format(name=test_name[num]))
-        print("========================================================")
+        print("************************************")
+        print("START TEST CASE {name}".format(name=test_name[num]))
+        print("************************************")
         fail_count = func(*args, **kwargs)
-        print("Test Case {num}: END\n".format(num=num))
-        print("========================================================")
+        print("************************************")
+        if not fail_count:
+            print("END TEST CASE {name} PASS".format(name=test_name[num]))
+        else:
+            print("END TEST CASE {name} FAIL".format(name=test_name[num]))
+        print("************************************")
         return fail_count
     return inner
 
 
 class TestCases(object):
 
-    def __init__(self, rpc_py, total_size, block_size, cluster_size, base_dir_path, app_path):
+    def __init__(self, rpc_py, total_size, block_size, base_dir_path, app_path):
         self.c = Commands_Rpc(rpc_py)
         self.total_size = total_size
         self.block_size = block_size
-        self.cluster_size = cluster_size
+        self.cluster_size = None
         self.path = base_dir_path
         self.app_path = app_path
         self.lvs_name = "lvs_test"
@@ -176,7 +186,7 @@ class TestCases(object):
         try:
             process = subprocess.check_output(cmp_cmd, stderr=subprocess.STDOUT, shell=True)
             rv = 0
-        except subprocess.CalledProcessError, ex:
+        except subprocess.CalledProcessError as ex:
             rv = 1
         except Exception as e:
             print("ERROR: Cmp ended with unexpected exception.")
@@ -204,7 +214,7 @@ class TestCases(object):
                     for count in range(30):
                         sleep(1)
                         kill(pid, 0)
-                except OSError, err:
+                except OSError as err:
                     if err.errno == ESRCH:
                         pass
                     else:
@@ -215,10 +225,9 @@ class TestCases(object):
                 return 1
         return 0
 
-    def _start_vhost(self, vhost_path, config_path, pid_path):
-        subprocess.call("{app} -c {config} -f "
+    def _start_vhost(self, vhost_path, pid_path):
+        subprocess.call("{app} -f "
                         "{pid} &".format(app=vhost_path,
-                                         config=config_path,
                                          pid=pid_path), shell=True)
         for timeo in range(10):
             if timeo == 9:
@@ -254,16 +263,20 @@ class TestCases(object):
                 return 1
         return 0
 
-    def _find_traddress_for_nvme(self, nvme_name):
-        with open(self.vhost_config_path) as file:
-            for line in file:
-                if nvme_name in line and "TransportID" in line:
-                    for word in line.split(" "):
-                        if word.startswith("traddr"):
-                            return word.split(":", 1)[1].replace("\"", "")
+    def get_lvs_size(self, lvs_name="lvs_test"):
+        lvs = self.c.get_lvol_stores(lvs_name)[0]
+        return int(int(lvs['free_clusters'] * lvs['cluster_size']) / MEGABYTE)
 
-        print("INFO: Traddr not found for Nvme {nvme}".format(nvme=nvme_name))
-        return -1
+    def get_lvs_divided_size(self, split_num, lvs_name="lvs_test"):
+        # Actual size of lvol bdevs on creation is rounded up to multiple of cluster size.
+        # In order to avoid over provisioning, this function returns
+        # lvol store size in MB divided by split_num - rounded down to multiple of cluster size."
+        lvs = self.c.get_lvol_stores(lvs_name)[0]
+        return int(int(lvs['free_clusters'] / split_num) * lvs['cluster_size'] / MEGABYTE)
+
+    def get_lvs_cluster_size(self, lvs_name="lvs_test"):
+        lvs = self.c.get_lvol_stores(lvs_name)[0]
+        return int(int(lvs['cluster_size']) / MEGABYTE)
 
     # positive tests
     @case_message
@@ -271,12 +284,11 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         if self.c.check_get_lvol_stores("", "", "") == 1:
             fail_count += 1
         return fail_count
@@ -286,18 +298,19 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
+
+        lvs_size = self.get_lvs_size()
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
                                                self.lbd_name,
-                                               self.total_size - 1)
+                                               lvs_size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev,
-                                                     self.total_size - 1)
+                                                     lvs_size)
         self.c.destroy_lvol_bdev(uuid_bdev)
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -305,11 +318,10 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
-        size = ((self.total_size - 1) / 4)
+        size = self.get_lvs_divided_size(4)
 
         for j in range(2):
             uuid_bdevs = []
@@ -324,7 +336,7 @@ class TestCases(object):
                 self.c.destroy_lvol_bdev(uuid_bdev)
 
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -333,21 +345,20 @@ class TestCases(object):
                                                  self.block_size)
 
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
 
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
-
+        lvs_size = self.get_lvs_size()
         uuid_bdev = self.c.construct_lvol_bdev(self.lvs_name,
                                                self.lbd_name,
-                                               self.total_size - 1)
+                                               lvs_size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev,
-                                                     self.total_size - 1)
+                                                     lvs_size)
 
         fail_count += self.c.destroy_lvol_bdev(uuid_bdev)
         fail_count += self.c.destroy_lvol_store(uuid_store)
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -358,31 +369,30 @@ class TestCases(object):
                                                    self.block_size)
 
         uuid_store_1 = self.c.construct_lvol_store(base_name_1,
-                                                   self.lvs_name + "1",
-                                                   self.cluster_size)
+                                                   self.lvs_name + "1")
         uuid_store_2 = self.c.construct_lvol_store(base_name_2,
-                                                   self.lvs_name + "2",
-                                                   self.cluster_size)
+                                                   self.lvs_name + "2")
         fail_count = self.c.check_get_lvol_stores(base_name_1, uuid_store_1,
                                                   self.cluster_size)
         fail_count = self.c.check_get_lvol_stores(base_name_2, uuid_store_2,
                                                   self.cluster_size)
 
+        lvs_size = self.get_lvs_size(self.lvs_name + "1")
         uuid_bdev_1 = self.c.construct_lvol_bdev(uuid_store_1,
                                                  self.lbd_name,
-                                                 self.total_size - 1)
+                                                 lvs_size)
         uuid_bdev_2 = self.c.construct_lvol_bdev(uuid_store_2,
                                                  self.lbd_name,
-                                                 self.total_size - 1)
-        fail_count += self.c.check_get_bdevs_methods(uuid_bdev_1, self.total_size - 1)
-        fail_count += self.c.check_get_bdevs_methods(uuid_bdev_2, self.total_size - 1)
+                                                 lvs_size)
+        fail_count += self.c.check_get_bdevs_methods(uuid_bdev_1, lvs_size)
+        fail_count += self.c.check_get_bdevs_methods(uuid_bdev_2, lvs_size)
 
         fail_count += self.c.destroy_lvol_bdev(uuid_bdev_1)
         fail_count += self.c.destroy_lvol_bdev(uuid_bdev_2)
         fail_count += self.c.destroy_lvol_store(uuid_store_1)
         fail_count += self.c.destroy_lvol_store(uuid_store_2)
-        fail_count += self.c.delete_bdev(base_name_1)
-        fail_count += self.c.delete_bdev(base_name_2)
+        fail_count += self.c.delete_malloc_bdev(base_name_1)
+        fail_count += self.c.delete_malloc_bdev(base_name_2)
         return fail_count
 
     @case_message
@@ -399,35 +409,34 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
+        lvs_size = self.get_lvs_size()
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
                                                self.lbd_name,
-                                               self.total_size - 1)
+                                               lvs_size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev,
-                                                     self.total_size - 1)
+                                                     lvs_size)
         if self.c.construct_lvol_bdev(uuid_store,
                                       self.lbd_name + "_1",
-                                      self.total_size - 1) == 0:
+                                      lvs_size) == 0:
             fail_count += 1
 
         self.c.destroy_lvol_bdev(uuid_bdev)
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
     def test_case102(self):
-        size = (self.total_size / 2) - 1
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
+        size = self.get_lvs_size()
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
                                                self.lbd_name,
                                                size)
@@ -440,7 +449,7 @@ class TestCases(object):
 
         self.c.destroy_lvol_bdev(uuid_bdev)
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -448,22 +457,22 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         # size is equal to one quarter of size malloc bdev
-        size = self.total_size / 4
+
+        size = self.get_lvs_divided_size(4)
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store, self.lbd_name, size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size)
 
         # size is equal to half  of size malloc bdev
-        size = self.total_size / 2
+        size = self.get_lvs_divided_size(2)
         self.c.resize_lvol_bdev(uuid_bdev, size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size)
 
-        # size is smaller by 1 MB
-        size = self.total_size - 1
+        # size is smaller by 1 cluster
+        size = (self.get_lvs_size() - self.get_lvs_cluster_size())
         self.c.resize_lvol_bdev(uuid_bdev, size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size)
 
@@ -474,7 +483,7 @@ class TestCases(object):
 
         self.c.destroy_lvol_bdev(uuid_bdev)
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -489,21 +498,21 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
+        lvs_size = self.get_lvs_size()
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
                                                self.lbd_name,
-                                               self.total_size - 1)
+                                               lvs_size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev,
-                                                     self.total_size - 1)
+                                                     lvs_size)
         if self.c.resize_lvol_bdev(uuid_bdev, self.total_size + 1) == 0:
             fail_count += 1
 
         self.c.destroy_lvol_bdev(uuid_bdev)
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -511,14 +520,13 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         self.c.destroy_lvol_store(uuid_store)
         if self.c.check_get_lvol_stores("", "", "") == 1:
             fail_count += 1
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -526,14 +534,13 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         fail_count += self.c.destroy_lvol_store(self.lvs_name)
         if self.c.check_get_lvol_stores("", "", "") == 1:
             fail_count += 1
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -541,21 +548,21 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
+        lvs_size = self.get_lvs_size()
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
                                                self.lbd_name,
-                                               self.total_size - 1)
+                                               lvs_size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev,
-                                                     self.total_size - 1)
+                                                     lvs_size)
         if self.c.destroy_lvol_store(uuid_store) != 0:
             fail_count += 1
 
         if self.c.check_get_lvol_stores("", "", "") == 1:
             fail_count += 1
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -563,11 +570,10 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
-        size = ((self.total_size - 1) / 4)
+        size = self.get_lvs_divided_size(4)
 
         for i in range(4):
             uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
@@ -578,7 +584,7 @@ class TestCases(object):
         self.c.destroy_lvol_store(uuid_store)
         if self.c.check_get_lvol_stores("", "", "") == 1:
             fail_count += 1
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -586,17 +592,16 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
-        size = ((self.total_size - 1) / 4)
+        size = self.get_lvs_divided_size(4)
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
                                                self.lbd_name,
                                                size)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size)
 
-        sz = size + 1
+        sz = size + 4
         self.c.resize_lvol_bdev(uuid_bdev, sz)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev, sz)
         sz = size * 2
@@ -605,7 +610,7 @@ class TestCases(object):
         sz = size * 3
         self.c.resize_lvol_bdev(uuid_bdev, sz)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev, sz)
-        sz = (size * 4) - 1
+        sz = (size * 4) - 4
         self.c.resize_lvol_bdev(uuid_bdev, sz)
         fail_count += self.c.check_get_bdevs_methods(uuid_bdev, sz)
         sz = 0
@@ -615,32 +620,32 @@ class TestCases(object):
         self.c.destroy_lvol_store(uuid_store)
         if self.c.check_get_lvol_stores("", "", "") == 1:
             fail_count += 1
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
     def test_case255(self):
         base_path = path.dirname(sys.argv[0])
-        base_name = "Nvme0n1p0"
+        base_name = "aio_bdev0"
+        aio_bdev0 = path.join(base_path, "aio_bdev_0")
+        self.c.construct_aio_bdev(aio_bdev0, base_name, 4096)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         if self.c.destroy_lvol_store(self.lvs_name) != 0:
             fail_count += 1
-        traddr = self._find_traddress_for_nvme("Nvme0")
-        if traddr != -1:
-            self.c.delete_bdev("Nvme0n1")
-            self.c.construct_nvme_bdev("Nvme0", "PCIe", traddr)
-            # wait 1 second to allow time for lvolstore tasting
-            sleep(1)
-        else:
-            fail_count += 1
+
+        self.c.delete_aio_bdev(base_name)
+        self.c.construct_aio_bdev(aio_bdev0, base_name, 4096)
+        # wait 1 second to allow time for lvolstore tasting
+        sleep(1)
+
         ret_value = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                  self.cluster_size)
         if ret_value == 0:
             fail_count += 1
+        self.c.delete_aio_bdev(base_name)
         return fail_count
 
     @case_message
@@ -655,12 +660,11 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
 
-        if self.c.delete_bdev(base_name) != 0:
+        if self.c.delete_malloc_bdev(base_name) != 0:
             fail_count += 1
 
         if self.c.destroy_lvol_store(uuid_store) == 0:
@@ -694,16 +698,14 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         if self.c.construct_lvol_store(base_name,
-                                       self.lvs_name,
-                                       self.cluster_size) == 0:
+                                       self.lvs_name) == 0:
             fail_count += 1
         self.c.destroy_lvol_store(uuid_store)
-        self.c.delete_bdev(base_name)
+        self.c.delete_malloc_bdev(base_name)
         return fail_count
 
     @case_message
@@ -714,63 +716,310 @@ class TestCases(object):
         base_name_2 = self.c.construct_malloc_bdev(self.total_size,
                                                    self.block_size)
         uuid_store_1 = self.c.construct_lvol_store(base_name_1,
-                                                   self.lvs_name,
-                                                   self.cluster_size)
+                                                   self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name_1,
                                                    uuid_store_1,
                                                    self.cluster_size)
         if self.c.construct_lvol_store(base_name_2,
-                                       self.lvs_name,
-                                       self.cluster_size) == 0:
+                                       self.lvs_name) == 0:
             fail_count += 1
 
         fail_count += self.c.destroy_lvol_store(uuid_store_1)
-        fail_count += self.c.delete_bdev(base_name_1)
-        fail_count += self.c.delete_bdev(base_name_2)
+        fail_count += self.c.delete_malloc_bdev(base_name_1)
+        fail_count += self.c.delete_malloc_bdev(base_name_2)
 
         return fail_count
 
     def test_case500(self):
+        """
+        nested_construct_lvol_bdev_on_full_lvol_store
+
+        Negative test for constructing a new nested lvol bdev.
+        Call construct_lvol_bdev on a full lvol store.
+        """
+        # Steps:
+        # - create a malloc bdev
+        # - construct_lvol_store on created malloc bdev
+        # - check correct uuid values in response get_lvol_stores command
+        # - construct_lvol_bdev on correct lvs_uuid and size is
+        #   equal to size malloc bdev
+        # - construct nested lvol store on previously created lvol_bdev
+        # - check correct uuid values in response get_lvol_stores command
+        # - construct nested lvol bdev on previously created nested lvol store
+        #   and size is equal to size lvol store
+        # - try construct another lvol bdev as in previous step; this call should fail
+        #   as nested lvol store space is already claimed by lvol bdev
+        # - delete nested lvol bdev
+        # - destroy nested lvol_store
+        # - delete base lvol bdev
+        # - delete base lvol store
+        # - delete malloc bdev
+        #
+        # Expected result:
+        # - second construct_lvol_bdev call on nested lvol store return code != 0
+        # - EEXIST response printed to stdout
+        # - no other operation fails
         print("Test of this feature not yet implemented.")
         pass
         return 0
 
     @case_message
     def test_case550(self):
+        """
+        delete_bdev_positive
+
+        Positive test for deleting malloc bdev.
+        Call construct_lvol_store with correct base bdev name.
+        """
+        # Create malloc bdev
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
+        # Construct_lvol_store on correct, exisitng malloc bdev
+        uuid_store = self.c.construct_lvol_store(base_name,
+                                                 self.lvs_name)
+        # Check correct uuid values in response get_lvol_stores command
+        fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
+                                                  self.cluster_size)
+        # Delete malloc bdev
+        self.c.delete_malloc_bdev(base_name)
+        #  Check response get_lvol_stores command
+        if self.c.check_get_lvol_stores("", "", "") == 1:
+            fail_count += 1
+
+        # Expected result:
+        # - get_lvol_stores: response should be of no value after destroyed lvol store
+        # - no other operation fails
+        return fail_count
+
+    @case_message
+    def test_case551(self):
+        """
+        destroy_lvol_bdev_ordering
+
+        Test for destroying lvol bdevs in particular order.
+        Check destroying wrong one is not possible and returns error.
+        """
+
+        fail_count = 0
+        snapshot_name = "snapshot"
+        clone_name = "clone"
+
+        # Create malloc bdev
+        base_name = self.c.construct_malloc_bdev(self.total_size,
+                                                 self.block_size)
+        # Construct_lvol_store on correct, exisitng malloc bdev
         uuid_store = self.c.construct_lvol_store(base_name,
                                                  self.lvs_name,
                                                  self.cluster_size)
+        # Check correct uuid values in response get_lvol_stores command
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
-        self.c.delete_bdev(base_name)
+        lvs = self.c.get_lvol_stores()
+        size = int(int(lvs[0]['free_clusters'] * lvs[0]['cluster_size']) / 4 / MEGABYTE)
+
+        # Construct thin provisioned lvol bdev
+        uuid_bdev0 = self.c.construct_lvol_bdev(uuid_store,
+                                                self.lbd_name, size, thin=True)
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+
+        # Create snapshot of thin provisioned lvol bdev
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+
+        # Create clone of snapshot and check if it ends with success
+        fail_count += self.c.clone_lvol_bdev(self.lvs_name + "/" + snapshot_name, clone_name)
+        clone_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + clone_name)
+
+        # Try to destroy snapshot with clones and check if it fails
+        ret_value = self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+        if ret_value == 0:
+            print("ERROR: Delete snapshot should fail but didn't")
+            fail_count += 1
+
+        # Destroy clone and then snapshot
+        fail_count += self.c.destroy_lvol_bdev(lvol_bdev['name'])
+        fail_count += self.c.destroy_lvol_bdev(clone_bdev['name'])
+        fail_count += self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+
+        # Destroy lvol store
+        fail_count += self.c.destroy_lvol_store(uuid_store)
+
+        #  Check response get_lvol_stores command
         if self.c.check_get_lvol_stores("", "", "") == 1:
             fail_count += 1
+
+        # Delete malloc bdev
+        self.c.delete_malloc_bdev(base_name)
+        # Expected result:
+        # - get_lvol_stores: response should be of no value after destroyed lvol store
+        # - no other operation fails
+        return fail_count
+
+    @case_message
+    def test_case552(self):
+        """
+        destroy_lvol_store_with_clones
+
+        Test for destroying lvol store with clones present,
+        without removing them first.
+        """
+
+        fail_count = 0
+        snapshot_name = "snapshot"
+        snapshot_name2 = "snapshot2"
+        clone_name = "clone"
+
+        # Create malloc bdev
+        base_name = self.c.construct_malloc_bdev(self.total_size,
+                                                 self.block_size)
+        # Construct_lvol_store on correct, exisitng malloc bdev
+        uuid_store = self.c.construct_lvol_store(base_name,
+                                                 self.lvs_name,
+                                                 self.cluster_size)
+        # Check correct uuid values in response get_lvol_stores command
+        fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
+                                                  self.cluster_size)
+        lvs = self.c.get_lvol_stores()
+        size = int(int(lvs[0]['free_clusters'] * lvs[0]['cluster_size']) / 4 / MEGABYTE)
+
+        # Create lvol bdev, snapshot it, then clone it and then snapshot the clone
+        uuid_bdev0 = self.c.construct_lvol_bdev(uuid_store, self.lbd_name, size, thin=True)
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+
+        fail_count += self.c.clone_lvol_bdev(self.lvs_name + "/" + snapshot_name, clone_name)
+        clone_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + clone_name)
+
+        fail_count += self.c.snapshot_lvol_bdev(clone_bdev['name'], snapshot_name2)
+        snapshot_bdev2 = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name2)
+
+        # Try to destroy snapshots with clones and check if it fails
+        ret_value = self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+        if ret_value == 0:
+            print("ERROR: Delete snapshot should fail but didn't")
+            fail_count += 1
+        ret_value = self.c.destroy_lvol_bdev(snapshot_bdev2['name'])
+        if ret_value == 0:
+            print("ERROR: Delete snapshot should fail but didn't")
+            fail_count += 1
+
+        # Destroy lvol store without deleting lvol bdevs
+        fail_count += self.c.destroy_lvol_store(uuid_store)
+
+        #  Check response get_lvol_stores command
+        if self.c.check_get_lvol_stores("", "", "") == 1:
+            fail_count += 1
+
+        # Delete malloc bdev
+        self.c.delete_malloc_bdev(base_name)
+        # Expected result:
+        # - get_lvol_stores: response should be of no value after destroyed lvol store
+        # - no other operation fails
+        return fail_count
+
+    @case_message
+    def test_case553(self):
+        """
+        unregister_lvol_bdev
+
+        Test for unregistering the lvol bdevs.
+        Removing malloc bdev under an lvol store triggers unregister of
+        all lvol bdevs. Verify it with clones present.
+        """
+
+        fail_count = 0
+        snapshot_name = "snapshot"
+        snapshot_name2 = "snapshot2"
+        clone_name = "clone"
+
+        # Create malloc bdev
+        base_name = self.c.construct_malloc_bdev(self.total_size,
+                                                 self.block_size)
+        # Construct_lvol_store on correct, exisitng malloc bdev
+        uuid_store = self.c.construct_lvol_store(base_name,
+                                                 self.lvs_name,
+                                                 self.cluster_size)
+        # Check correct uuid values in response get_lvol_stores command
+        fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
+                                                  self.cluster_size)
+        lvs = self.c.get_lvol_stores()
+        size = int(int(lvs[0]['free_clusters'] * lvs[0]['cluster_size']) / 4 / MEGABYTE)
+
+        # Create lvol bdev, snapshot it, then clone it and then snapshot the clone
+        uuid_bdev0 = self.c.construct_lvol_bdev(uuid_store, self.lbd_name, size, thin=True)
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+
+        fail_count += self.c.clone_lvol_bdev(self.lvs_name + "/" + snapshot_name, clone_name)
+        clone_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + clone_name)
+
+        fail_count += self.c.snapshot_lvol_bdev(clone_bdev['name'], snapshot_name2)
+        snapshot_bdev2 = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name2)
+
+        # Delete malloc bdev
+        self.c.delete_malloc_bdev(base_name)
+
+        #  Check response get_lvol_stores command
+        if self.c.check_get_lvol_stores("", "", "") == 1:
+            fail_count += 1
+
+        # Expected result:
+        # - get_lvol_stores: response should be of no value after destroyed lvol store
+        # - no other operation fails
         return fail_count
 
     @case_message
     def test_case600(self):
+        """
+        construct_lvol_store_with_cluster_size_max
+
+        Negative test for constructing a new lvol store.
+        Call construct_lvol_store with cluster size is equal malloc bdev size + 1B.
+        """
         fail_count = 0
+        # Create malloc bdev
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
+        # Construct_lvol_store on correct, exisitng malloc bdev and cluster size equal
+        # malloc bdev size in bytes + 1B
         lvol_uuid = self.c.construct_lvol_store(base_name,
                                                 self.lvs_name,
                                                 (self.total_size * 1024 * 1024) + 1) == 0
         if self.c.check_get_lvol_stores(base_name, lvol_uuid) == 0:
             fail_count += 1
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
+
+        # Expected result:
+        # - return code != 0
+        # - Error code response printed to stdout
         return fail_count
 
     @case_message
     def test_case601(self):
+        """
+        construct_lvol_store_with_cluster_size_min
+
+        Negative test for constructing a new lvol store.
+        Call construct_lvol_store with cluster size smaller than minimal value of 8192.
+        """
         fail_count = 0
+        # Create malloc bdev
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
+        # Try construct lvol store on malloc bdev with cluster size 8191
         lvol_uuid = self.c.construct_lvol_store(base_name, self.lvs_name, 8191)
+        # Verify that lvol store was not created
         if self.c.check_get_lvol_stores(base_name, lvol_uuid) == 0:
             fail_count += 1
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
+
+        # Expected result:
+        # - construct lvol store return code != 0
+        # - Error code response printed to stdout
         return fail_count
 
     @case_message
@@ -786,18 +1035,17 @@ class TestCases(object):
                                                  self.block_size)
         # create lvol store on mamloc bdev
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
         free_clusters_start = int(lvs['free_clusters'])
-        bdev_size = int(lvs['cluster_size']) * int(lvs['free_clusters']) / MEGABYTE
+        bdev_size = self.get_lvs_size()
         # create thin provisioned lvol bdev with size equals to lvol store free space
         bdev_name = self.c.construct_lvol_bdev(uuid_store, self.lbd_name,
                                                bdev_size, thin=True)
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
-        free_clusters_create_lvol = int(lvs[u'free_clusters'])
+        free_clusters_create_lvol = int(lvs['free_clusters'])
         # check and save number of free clusters for lvol store
         if free_clusters_start != free_clusters_create_lvol:
             fail_count += 1
@@ -809,7 +1057,7 @@ class TestCases(object):
         # write data (lvs cluster size) to created lvol bdev starting from offset 0.
         fail_count += self.run_fio_test("/dev/nbd0", 0, size, "write", "0xcc")
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
-        free_clusters_first_fio = int(lvs[u'free_clusters'])
+        free_clusters_first_fio = int(lvs['free_clusters'])
         # check that free clusters on lvol store was decremented by 1
         if free_clusters_start != free_clusters_first_fio + 1:
             fail_count += 1
@@ -821,7 +1069,7 @@ class TestCases(object):
         # write data (lvs cluster size) to lvol bdev with offset set to one and half of cluster size
         fail_count += self.run_fio_test(nbd_name, offset, size, "write", "0xcc")
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
-        free_clusters_second_fio = int(lvs[u'free_clusters'])
+        free_clusters_second_fio = int(lvs['free_clusters'])
         # check that free clusters on lvol store was decremented by 2
         if free_clusters_start != free_clusters_second_fio + 3:
             fail_count += 1
@@ -832,7 +1080,7 @@ class TestCases(object):
         # write data to lvol bdev to the end of its size
         fail_count += self.run_fio_test(nbd_name, offset, size, "write", "0xcc")
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
-        free_clusters_third_fio = int(lvs[u'free_clusters'])
+        free_clusters_third_fio = int(lvs['free_clusters'])
         # check that lvol store free clusters number equals to 0
         if free_clusters_third_fio != 0:
             fail_count += 1
@@ -841,13 +1089,14 @@ class TestCases(object):
         # destroy thin provisioned lvol bdev
         fail_count += self.c.destroy_lvol_bdev(lvol_bdev['name'])
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
-        free_clusters_end = int(lvs[u'free_clusters'])
+        free_clusters_end = int(lvs['free_clusters'])
         # check that saved number of free clusters equals to current free clusters
         if free_clusters_start != free_clusters_end:
             fail_count += 1
         # destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # destroy malloc bdev
+        fail_count += self.c.delete_malloc_bdev(base_name)
         # Expected result:
         # - calls successful, return code = 0
         # - no other operation fails
@@ -866,8 +1115,7 @@ class TestCases(object):
                                                  self.block_size)
         # construct lvol store on malloc bdev
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
@@ -875,7 +1123,7 @@ class TestCases(object):
         lbd_name0 = self.lbd_name + str("0")
         lbd_name1 = self.lbd_name + str("1")
         # calculate bdev size in megabytes
-        bdev_size = int(lvs['cluster_size']) * int(lvs['free_clusters']) / MEGABYTE
+        bdev_size = self.get_lvs_size()
         # create thick provisioned lvol bvdev with size equal to lvol store
         bdev_name0 = self.c.construct_lvol_bdev(uuid_store, lbd_name0,
                                                 bdev_size, thin=False)
@@ -906,6 +1154,7 @@ class TestCases(object):
         # destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # destroy malloc bdev
+        fail_count += self.c.delete_malloc_bdev(base_name)
         # Expected result:
         # - calls successful, return code = 0
         # - no other operation fails
@@ -924,13 +1173,12 @@ class TestCases(object):
                                                  self.block_size)
         # construct lvol store on malloc bdev
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
         free_clusters_start = int(lvs['free_clusters'])
-        bdev_size = int(lvs['cluster_size']) * int(lvs['free_clusters']) / MEGABYTE
+        bdev_size = self.get_lvs_size()
         # construct thin provisioned lvol bdev with size equal to lvol store
         bdev_name = self.c.construct_lvol_bdev(uuid_store, self.lbd_name,
                                                bdev_size, thin=True)
@@ -948,6 +1196,7 @@ class TestCases(object):
         # destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # destroy malloc bdev
+        fail_count += self.c.delete_malloc_bdev(base_name)
         # Expected result:
         # - calls successful, return code = 0
         # - verification ends with success
@@ -998,15 +1247,14 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         # construct lvol store on malloc bdev
-        uuid_store = self.c.construct_lvol_store(base_name, self.lvs_name,
-                                                 self.cluster_size)
+        uuid_store = self.c.construct_lvol_store(base_name, self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
         free_clusters_start = int(lvs['free_clusters'])
         lbd_name0 = self.lbd_name + str("0")
         lbd_name1 = self.lbd_name + str("1")
-        bdev_size = int(lvs['cluster_size']) * int(lvs['free_clusters']) / MEGABYTE
+        bdev_size = self.get_lvs_size()
         # construct two thin provisioned lvol bdevs on created lvol store
         # with size equals to free lvs size
         bdev_name0 = self.c.construct_lvol_bdev(uuid_store, lbd_name0,
@@ -1015,7 +1263,7 @@ class TestCases(object):
                                                 bdev_size, thin=True)
 
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
-        free_clusters_create_lvol = int(lvs[u'free_clusters'])
+        free_clusters_create_lvol = int(lvs['free_clusters'])
         if free_clusters_start != free_clusters_create_lvol:
             fail_count += 1
         lvol_bdev0 = self.c.get_lvol_bdev_with_name(bdev_name0)
@@ -1052,6 +1300,7 @@ class TestCases(object):
         # destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # destroy malloc bdev
+        fail_count += self.c.delete_malloc_bdev(base_name)
         # Expected result:
         # - calls successful, return code = 0
         # - no other operation fails
@@ -1069,15 +1318,14 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         # construct lvol store on malloc bdev
-        uuid_store = self.c.construct_lvol_store(base_name, self.lvs_name,
-                                                 self.cluster_size)
+        uuid_store = self.c.construct_lvol_store(base_name, self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
         lvs = self.c.get_lvol_stores(self.lvs_name)[0]
         free_clusters_start = int(lvs['free_clusters'])
         lbd_name0 = self.lbd_name + str("0")
         lbd_name1 = self.lbd_name + str("1")
-        lvs_size = int(lvs['cluster_size']) * int(lvs['free_clusters']) / MEGABYTE
+        lvs_size = self.get_lvs_size()
         bdev_size = int(lvs_size * 0.7)
         # construct two thin provisioned lvol bdevs on created lvol store
         # with size equal to 70% of lvs size
@@ -1110,6 +1358,7 @@ class TestCases(object):
         # destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # destroy malloc bdev
+        fail_count += self.c.delete_malloc_bdev(base_name)
         # Expected result:
         # - calls successful, return code = 0
         # - no other operation fails
@@ -1117,34 +1366,42 @@ class TestCases(object):
 
     @case_message
     def test_case700(self):
+        """
+        tasting_positive
+
+        Positive test for tasting a multi lvol bdev configuration.
+        Create a lvol store with some lvol bdevs on aio bdev and restart vhost app.
+        After restarting configuration should be automatically loaded and should be exactly
+        the same as before restarting.
+        Check that running configuration can be modified after restarting and tasting.
+        """
         fail_count = 0
         uuid_bdevs = []
-        base_name = "Nvme0n1p0"
+        base_name = "aio_bdev0"
 
         base_path = path.dirname(sys.argv[0])
         vhost_path = path.join(self.app_path, 'vhost')
-        config_path = path.join(base_path, 'vhost.conf')
         pid_path = path.join(base_path, 'vhost.pid')
+        aio_bdev0 = path.join(base_path, 'aio_bdev_0')
 
+        self.c.construct_aio_bdev(aio_bdev0, base_name, 4096)
         # Create initial configuration on running vhost instance
         # create lvol store, create 5 bdevs
         # save info of all lvs and lvol bdevs
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name,
                                                    uuid_store,
                                                    self.cluster_size)
 
-        # size = approx 2% of total NVMe disk size
-        _ = self.c.get_lvol_stores()[0]
-        size = int(_["free_clusters"] / 50)
+        size = self.get_lvs_divided_size(10)
 
         for i in range(5):
             uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
                                                    self.lbd_name + str(i),
                                                    size)
             uuid_bdevs.append(uuid_bdev)
+            # Using get_bdevs command verify lvol bdevs were correctly created
             fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size)
 
         old_bdevs = sorted(self.c.get_lvol_bdevs(), key=lambda x: x["name"])
@@ -1153,10 +1410,11 @@ class TestCases(object):
         # Shut down vhost instance and restart with new instance
         fail_count += self._stop_vhost(pid_path)
         remove(pid_path)
-        if self._start_vhost(vhost_path, config_path, pid_path) != 0:
+        if self._start_vhost(vhost_path, pid_path) != 0:
             fail_count += 1
             return fail_count
 
+        self.c.construct_aio_bdev(aio_bdev0, base_name, 4096)
         # Check if configuration was properly loaded after tasting
         # get all info all lvs and lvol bdevs, compare with previous info
         new_bdevs = sorted(self.c.get_lvol_bdevs(), key=lambda x: x["name"])
@@ -1181,6 +1439,7 @@ class TestCases(object):
                 pprint.pprint([o, n])
 
         if fail_count != 0:
+            self.c.delete_aio_bdev(aio_bdev0)
             return fail_count
 
         # Try modifying loaded configuration
@@ -1201,9 +1460,10 @@ class TestCases(object):
 
         uuid_bdevs = []
 
+        # Create lvol store on aio bdev, create ten lvol bdevs on lvol store and
+        # verify all configuration call results
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name,
                                                    uuid_store,
                                                    self.cluster_size)
@@ -1215,32 +1475,166 @@ class TestCases(object):
             uuid_bdevs.append(uuid_bdev)
             fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size)
 
+        # Destroy lvol store
         if self.c.destroy_lvol_store(uuid_store) != 0:
             fail_count += 1
+
+        self.c.delete_aio_bdev(base_name)
 
         return fail_count
 
     @case_message
     def test_case701(self):
-        base_name = "Nvme0n1p0"
+        """
+        tasting_lvol_store_positive
+
+        Positive test for tasting lvol store.
+        """
+        base_path = path.dirname(sys.argv[0])
+        aio_bdev0 = path.join(base_path, 'aio_bdev_0')
+        base_name = "aio_bdev0"
+
+        self.c.construct_aio_bdev(aio_bdev0, base_name, 4096)
+        # construct lvol store on aio bdev
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
-        traddr = self._find_traddress_for_nvme("Nvme0")
-        if traddr != -1:
-            self.c.delete_bdev("Nvme0n1")
-            self.c.construct_nvme_bdev("Nvme0", "PCIe", traddr)
-            # wait 1 second to allow time for lvolstore tasting
-            sleep(1)
-        else:
-            fail_count += 1
+
+        self.c.delete_aio_bdev(base_name)
+        self.c.construct_aio_bdev(aio_bdev0, base_name, 4096)
+        # wait 1 second to allow time for lvolstore tasting
+        sleep(1)
+        # check if lvol store still exists in vhost configuration
         if self.c.check_get_lvol_stores(base_name, uuid_store,
                                         self.cluster_size) != 0:
             fail_count += 1
+        # destroy lvol store from aio bdev
         if self.c.destroy_lvol_store(uuid_store) != 0:
             fail_count += 1
+
+        self.c.delete_aio_bdev(base_name)
+        return fail_count
+
+    @case_message
+    def test_case702(self):
+        """
+        tasting_positive_with_different_lvol_store_cluster_size
+
+        Positive test for tasting a multi lvol bdev configuration.
+        Create two lvol stores with different cluster sizes with some lvol bdevs on aio
+        drive and restart vhost app.
+        After restarting configuration should be automatically loaded and should be exactly
+        the same as before restarting.
+        """
+        fail_count = 0
+        uuid_bdevs = []
+        cluster_size_1M = MEGABYTE
+        cluster_size_32M = 32 * MEGABYTE
+        base_name_1M = "aio_bdev0"
+        base_name_32M = "aio_bdev1"
+
+        base_path = path.dirname(sys.argv[0])
+        vhost_path = path.join(self.app_path, 'vhost')
+        pid_path = path.join(base_path, 'vhost.pid')
+        aio_bdev0 = path.join(base_path, 'aio_bdev_0')
+        aio_bdev1 = path.join(base_path, 'aio_bdev_1')
+
+        self.c.construct_aio_bdev(aio_bdev0, base_name_1M, 4096)
+        self.c.construct_aio_bdev(aio_bdev1, base_name_32M, 4096)
+
+        # Create initial configuration on running vhost instance
+        # create lvol store, create 5 bdevs
+        # save info of all lvs and lvol bdevs
+        uuid_store_1M = self.c.construct_lvol_store(base_name_1M,
+                                                    self.lvs_name + "_1M",
+                                                    cluster_size_1M)
+
+        fail_count += self.c.check_get_lvol_stores(base_name_1M,
+                                                   uuid_store_1M,
+                                                   cluster_size_1M)
+
+        uuid_store_32M = self.c.construct_lvol_store(base_name_32M,
+                                                     self.lvs_name + "_32M",
+                                                     cluster_size_32M)
+
+        fail_count += self.c.check_get_lvol_stores(base_name_32M,
+                                                   uuid_store_32M,
+                                                   cluster_size_32M)
+
+        # size = approx 20% of total aio bdev size
+        size_1M = self.get_lvs_divided_size(5, self.lvs_name + "_1M")
+        size_32M = self.get_lvs_divided_size(5, self.lvs_name + "_32M")
+
+        for i in range(5):
+            uuid_bdev = self.c.construct_lvol_bdev(uuid_store_1M,
+                                                   self.lbd_name + str(i) + "_1M",
+                                                   size_1M)
+            uuid_bdevs.append(uuid_bdev)
+            # Using get_bdevs command verify lvol bdevs were correctly created
+            fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size_1M)
+
+        for i in range(5):
+            uuid_bdev = self.c.construct_lvol_bdev(uuid_store_32M,
+                                                   self.lbd_name + str(i) + "_32M",
+                                                   size_32M)
+            uuid_bdevs.append(uuid_bdev)
+            # Using get_bdevs command verify lvol bdevs were correctly created
+            fail_count += self.c.check_get_bdevs_methods(uuid_bdev, size_32M)
+
+        old_bdevs = sorted(self.c.get_lvol_bdevs(), key=lambda x: x["name"])
+        old_stores = sorted(self.c.get_lvol_stores(), key=lambda x: x["name"])
+
+        # Shut down vhost instance and restart with new instance
+        fail_count += self._stop_vhost(pid_path)
+        remove(pid_path)
+        if self._start_vhost(vhost_path, pid_path) != 0:
+            fail_count += 1
+            return fail_count
+
+        self.c.construct_aio_bdev(aio_bdev0, base_name_1M, 4096)
+        self.c.construct_aio_bdev(aio_bdev1, base_name_32M, 4096)
+
+        # Check if configuration was properly loaded after tasting
+        # get all info all lvs and lvol bdevs, compare with previous info
+        new_bdevs = sorted(self.c.get_lvol_bdevs(), key=lambda x: x["name"])
+        new_stores = sorted(self.c.get_lvol_stores(), key=lambda x: x["name"])
+
+        if old_stores != new_stores:
+            fail_count += 1
+            print("ERROR: old and loaded lvol store is not the same")
+            print("DIFF:")
+            print(old_stores)
+            print(new_stores)
+
+        if len(old_bdevs) != len(new_bdevs):
+            fail_count += 1
+            print("ERROR: old and loaded lvol bdev list count is not equal")
+
+        for o, n in zip(old_bdevs, new_bdevs):
+            if o != n:
+                fail_count += 1
+                print("ERROR: old and loaded lvol bdev is not the same")
+                print("DIFF:")
+                pprint.pprint([o, n])
+
+        if fail_count != 0:
+            self.c.delete_aio_bdev(base_name_1M)
+            self.c.delete_aio_bdev(base_name_32M)
+            return fail_count
+
+        for uuid_bdev in uuid_bdevs:
+            self.c.destroy_lvol_bdev(uuid_bdev)
+
+        if self.c.destroy_lvol_store(uuid_store_1M) != 0:
+            fail_count += 1
+
+        if self.c.destroy_lvol_store(uuid_store_32M) != 0:
+            fail_count += 1
+
+        self.c.delete_aio_bdev(base_name_1M)
+        self.c.delete_aio_bdev(base_name_32M)
+
         return fail_count
 
     @case_message
@@ -1258,14 +1652,13 @@ class TestCases(object):
                                                  self.block_size)
         # Construct lvol store on malloc bdev
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
                                                    self.cluster_size)
 
         lvs = self.c.get_lvol_stores()[0]
         free_clusters_start = int(lvs['free_clusters'])
-        bdev_size = int(int(lvs['cluster_size']) * int(lvs['free_clusters']) / MEGABYTE / 3)
+        bdev_size = self.get_lvs_divided_size(3)
         # Create lvol bdev with 33% of lvol store space
         bdev_name = self.c.construct_lvol_bdev(uuid_store, self.lbd_name,
                                                bdev_size)
@@ -1288,7 +1681,7 @@ class TestCases(object):
         # Destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # Delete malloc bdev
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
 
         # Expected result:
         # - calls successful, return code = 0
@@ -1313,12 +1706,10 @@ class TestCases(object):
                                                  self.block_size)
         # Construct lvol store
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
                                                    self.cluster_size)
-        lvs = self.c.get_lvol_stores()
-        size = int(int(lvs[0][u'free_clusters'] * lvs[0]['cluster_size']) / 6 / MEGABYTE)
+        size = self.get_lvs_divided_size(6)
         lbd_name0 = self.lbd_name + str(0)
         lbd_name1 = self.lbd_name + str(1)
         # Create thin provisioned lvol bdev with size less than 25% of lvs
@@ -1365,7 +1756,7 @@ class TestCases(object):
         # Destroy snapshot
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # Delete malloc bdev
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
 
         # Expected result:
         # - calls successful, return code = 0
@@ -1390,13 +1781,11 @@ class TestCases(object):
                                                  self.block_size)
         # Construct lvol store
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
                                                    self.cluster_size)
-        lvs = self.c.get_lvol_stores()
         # Create thin provisioned lvol bdev with size equal to 50% of lvs space
-        size = int(int(lvs[0][u'free_clusters'] * lvs[0]['cluster_size']) / 2 / MEGABYTE)
+        size = self.get_lvs_divided_size(2)
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store, self.lbd_name,
                                                size, thin=True)
 
@@ -1425,7 +1814,7 @@ class TestCases(object):
         # Destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # Delete malloc bdevs
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
 
         # Expected result:
         # - calls successful, return code = 0
@@ -1447,13 +1836,11 @@ class TestCases(object):
                                                  self.block_size)
         # Construct lvol store
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
                                                    self.cluster_size)
-        lvs = self.c.get_lvol_stores()
         # Create thick provisioned lvol bdev
-        size = int(int(lvs[0][u'free_clusters'] * lvs[0]['cluster_size']) / 2 / MEGABYTE)
+        size = self.get_lvs_divided_size(2)
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store, self.lbd_name,
                                                size, thin=False)
 
@@ -1472,7 +1859,7 @@ class TestCases(object):
         # Destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # Delete malloc bdev
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
 
         # Expected result:
         # - calls successful, return code = 0
@@ -1496,13 +1883,12 @@ class TestCases(object):
                                                  self.block_size)
         # Construct lvol store
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
                                                    self.cluster_size)
         lvs = self.c.get_lvol_stores()
         # Create thick provisioned lvol bdev with size equal to 50% of lvs space
-        size = int(int(lvs[0][u'free_clusters'] * lvs[0]['cluster_size']) / 2 / MEGABYTE)
+        size = self.get_lvs_divided_size(2)
         uuid_bdev = self.c.construct_lvol_bdev(uuid_store, self.lbd_name,
                                                size, thin=False)
 
@@ -1535,7 +1921,7 @@ class TestCases(object):
         # Delete lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # Destroy malloc bdev
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
 
         # Expected result:
         # - calls successful, return code = 0
@@ -1560,12 +1946,10 @@ class TestCases(object):
                                                  self.block_size)
         # Create lvol store
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
                                                    self.cluster_size)
-        lvs = self.c.get_lvol_stores()
-        size = int(int(lvs[0][u'free_clusters'] * lvs[0]['cluster_size']) / 6 / MEGABYTE)
+        size = self.get_lvs_divided_size(6)
         lbd_name0 = self.lbd_name + str(0)
         # Construct thick provisioned lvol bdev
         uuid_bdev0 = self.c.construct_lvol_bdev(uuid_store,
@@ -1609,7 +1993,373 @@ class TestCases(object):
         # Destroy lvol store
         fail_count += self.c.destroy_lvol_store(uuid_store)
         # Delete malloc
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
+
+        # Expected result:
+        # - calls successful, return code = 0
+        # - no other operation fails
+        return fail_count
+
+    @case_message
+    def test_case756(self):
+        """
+        clone_and_snapshot_relations
+
+        Check if relations between clones and snapshots
+        are properly set in configuration
+        """
+        fail_count = 0
+        snapshot_name = 'snapshot'
+        clone_name0 = 'clone1'
+        clone_name1 = 'clone2'
+        lbd_name = clone_name1
+
+        # Create malloc bdev
+        base_name = self.c.construct_malloc_bdev(self.total_size,
+                                                 self.block_size)
+        # Create lvol store
+        uuid_store = self.c.construct_lvol_store(base_name,
+                                                 self.lvs_name)
+        fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
+                                                   self.cluster_size)
+        size = self.get_lvs_divided_size(6)
+
+        # Construct thick provisioned lvol bdev
+        uuid_bdev = self.c.construct_lvol_bdev(uuid_store,
+                                               lbd_name, size, thin=False)
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev)
+
+        # Create snapshot of thick provisioned lvol bdev
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+
+        # Create clone of created snapshot
+        fail_count += self.c.clone_lvol_bdev(snapshot_bdev['name'], clone_name0)
+
+        # Get current bdevs configuration
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+        lvol_clone0 = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + clone_name0)
+        lvol_clone1 = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + clone_name1)
+
+        # Check snapshot consistency
+        snapshot_lvol = snapshot_bdev['driver_specific']['lvol']
+        if snapshot_lvol['snapshot'] is not True:
+            fail_count += 1
+        if snapshot_lvol['clone'] is not False:
+            fail_count += 1
+        if sorted([clone_name0, clone_name1]) != sorted(snapshot_lvol['clones']):
+            fail_count += 1
+
+        # Check first clone consistency
+        lvol_clone0_lvol = lvol_clone0['driver_specific']['lvol']
+        if lvol_clone0_lvol['snapshot'] is not False:
+            fail_count += 1
+        if lvol_clone0_lvol['clone'] is not True:
+            fail_count += 1
+        if lvol_clone0_lvol['base_snapshot'] != 'snapshot':
+            fail_count += 1
+
+        # Check second clone consistency
+        lvol_clone1_lvol = lvol_clone1['driver_specific']['lvol']
+        if lvol_clone1_lvol['snapshot'] is not False:
+            fail_count += 1
+        if lvol_clone1_lvol['clone'] is not True:
+            fail_count += 1
+        if lvol_clone1_lvol['base_snapshot'] != 'snapshot':
+            fail_count += 1
+
+        # Destroy first clone and check if it is deleted from snapshot
+        fail_count += self.c.destroy_lvol_bdev(lvol_clone0['name'])
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+        if [clone_name1] != snapshot_bdev['driver_specific']['lvol']['clones']:
+            fail_count += 1
+
+        # Destroy second clone
+        fail_count += self.c.destroy_lvol_bdev(lvol_clone1['name'])
+
+        # Delete snapshot
+        fail_count += self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+
+        # Destroy lvol store
+        fail_count += self.c.destroy_lvol_store(uuid_store)
+
+        # Delete malloc
+        fail_count += self.c.delete_malloc_bdev(base_name)
+
+        # Expected result:
+        # - calls successful, return code = 0
+        # - no other operation fails
+        return fail_count
+
+    @case_message
+    def test_case757(self):
+        """
+        clone_inflate
+
+
+        Test inflate rpc method
+        """
+        fail_count = 0
+        snapshot_name = "snapshot"
+        nbd_name = "/dev/nbd0"
+
+        # Create malloc bdev
+        base_name = self.c.construct_malloc_bdev(self.total_size,
+                                                 self.block_size)
+
+        # Create lvol store
+        uuid_store = self.c.construct_lvol_store(base_name,
+                                                 self.lvs_name)
+        fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
+                                                   self.cluster_size)
+        size = self.get_lvs_divided_size(4)
+
+        # Construct thick provisioned lvol bdev
+        uuid_bdev0 = self.c.construct_lvol_bdev(uuid_store,
+                                                self.lbd_name, size, thin=False)
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+
+        # Fill bdev with data of knonw pattern
+        fail_count += self.c.start_nbd_disk(lvol_bdev['name'], nbd_name)
+        fill_size = size * MEGABYTE
+        fail_count += self.run_fio_test(nbd_name, 0, fill_size, "write", "0xcc", 0)
+        self.c.stop_nbd_disk(nbd_name)
+
+        # Create snapshot of thick provisioned lvol bdev
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+
+        # Create two clones of created snapshot
+        lvol_clone = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + self.lbd_name)
+        if lvol_clone['driver_specific']['lvol']['thin_provision'] is not True:
+            fail_count += 1
+
+        # Fill part of clone with data of known pattern
+        fail_count += self.c.start_nbd_disk(lvol_clone['name'], nbd_name)
+        first_fill = 0
+        second_fill = int(size * 3 / 4)
+        fail_count += self.run_fio_test(nbd_name, first_fill * MEGABYTE,
+                                        MEGABYTE, "write", "0xdd", 0)
+        fail_count += self.run_fio_test(nbd_name, second_fill * MEGABYTE,
+                                        MEGABYTE, "write", "0xdd", 0)
+        self.c.stop_nbd_disk(nbd_name)
+
+        # Do inflate
+        fail_count += self.c.inflate_lvol_bdev(lvol_clone['name'])
+        lvol_clone = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + self.lbd_name)
+        if lvol_clone['driver_specific']['lvol']['thin_provision'] is not False:
+            fail_count += 1
+
+        # Delete snapshot
+        fail_count += self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+
+        # Check data consistency
+        fail_count += self.c.start_nbd_disk(lvol_clone['name'], nbd_name)
+        fail_count += self.run_fio_test(nbd_name, first_fill * MEGABYTE,
+                                        MEGABYTE, "read", "0xdd")
+        fail_count += self.run_fio_test(nbd_name, (first_fill + 1) * MEGABYTE,
+                                        (second_fill - first_fill - 1) * MEGABYTE,
+                                        "read", "0xcc")
+        fail_count += self.run_fio_test(nbd_name, (second_fill) * MEGABYTE,
+                                        MEGABYTE, "read", "0xdd")
+        fail_count += self.run_fio_test(nbd_name, (second_fill + 1) * MEGABYTE,
+                                        (size - second_fill - 1) * MEGABYTE,
+                                        "read", "0xcc")
+        self.c.stop_nbd_disk(nbd_name)
+
+        # Destroy lvol bdev
+        fail_count += self.c.destroy_lvol_bdev(lvol_bdev['name'])
+
+        # Destroy lvol store
+        fail_count += self.c.destroy_lvol_store(uuid_store)
+
+        # Delete malloc
+        fail_count += self.c.delete_malloc_bdev(base_name)
+
+        # Expected result:
+        # - calls successful, return code = 0
+        # - no other operation fails
+        return fail_count
+
+    @case_message
+    def test_case758(self):
+        """
+        clone_decouple_parent
+
+        Detach parent from clone and check if parent can be safely removed.
+        Check data consistency.
+        """
+
+        fail_count = 0
+        snapshot_name = "snapshot"
+        nbd_name = "/dev/nbd0"
+
+        # Create malloc bdev
+        base_name = self.c.construct_malloc_bdev(self.total_size,
+                                                 self.block_size)
+
+        # Create lvol store
+        uuid_store = self.c.construct_lvol_store(base_name,
+                                                 self.lvs_name)
+        fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
+                                                   self.cluster_size)
+        size = self.get_lvs_divided_size(4)
+
+        # Construct thin provisioned lvol bdev
+        uuid_bdev0 = self.c.construct_lvol_bdev(uuid_store,
+                                                self.lbd_name, size, thin=True)
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+
+        # Decouple parent lvol bdev and check if it fails
+        ret_value = self.c.decouple_parent_lvol_bdev(lvol_bdev['name'])
+        if ret_value == 0:
+            print("ERROR: Decouple parent on bdev without parent should "
+                  "fail but didn't")
+            fail_count += 1
+
+        # Create snapshot of thin provisioned lvol bdev
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+
+        # Try to destroy snapshot and check if it fails
+        ret_value = self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+        if ret_value == 0:
+            print("ERROR: Delete snapshot should fail but didn't")
+            fail_count += 1
+
+        # Decouple parent lvol bdev
+        fail_count += self.c.decouple_parent_lvol_bdev(lvol_bdev['name'])
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+        if lvol_bdev['driver_specific']['lvol']['thin_provision'] is not True:
+            fail_count += 1
+        if lvol_bdev['driver_specific']['lvol']['clone'] is not False:
+            fail_count += 1
+        if lvol_bdev['driver_specific']['lvol']['snapshot'] is not False:
+            fail_count += 1
+        if snapshot_bdev['driver_specific']['lvol']['clone'] is not False:
+            fail_count += 1
+
+        # Destroy snapshot
+        fail_count += self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+
+        # Destroy lvol bdev
+        fail_count += self.c.destroy_lvol_bdev(lvol_bdev['name'])
+
+        # Destroy lvol store
+        fail_count += self.c.destroy_lvol_store(uuid_store)
+
+        # Delete malloc
+        fail_count += self.c.delete_malloc_bdev(base_name)
+
+        # Expected result:
+        # - calls successful, return code = 0
+        # - no other operation fails
+        return fail_count
+
+    @case_message
+    def test_case759(self):
+        """
+        clone_decouple_parent_rw
+
+        Create tree level snaphot-snapshot2-clone structure.
+        Detach snapshot2 from clone. Check if snapshot2 can be safely removed.
+        Each time check consistency of snapshot-clone relations and written data.
+        """
+        fail_count = 0
+        snapshot_name = "snapshot"
+        snapshot_name2 = "snapshot2"
+        nbd_name = "/dev/nbd0"
+
+        # Create malloc bdev
+        base_name = self.c.construct_malloc_bdev(self.total_size,
+                                                 self.block_size)
+
+        # Create lvol store
+        uuid_store = self.c.construct_lvol_store(base_name,
+                                                 self.lvs_name)
+        fail_count += self.c.check_get_lvol_stores(base_name, uuid_store,
+                                                   self.cluster_size)
+        lvs = self.c.get_lvol_stores()
+        size = int(5 * lvs[0]['cluster_size'] / MEGABYTE)
+
+        # Construct thin provisioned lvol bdev
+        uuid_bdev0 = self.c.construct_lvol_bdev(uuid_store,
+                                                self.lbd_name, size, thin=True)
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+
+        # Fill first four out of 5 culsters of clone with data of known pattern
+        fail_count += self.c.start_nbd_disk(lvol_bdev['name'], nbd_name)
+        begin_fill = 0
+        end_fill = int(size * 4 / 5)
+        fail_count += self.run_fio_test(nbd_name, begin_fill * MEGABYTE,
+                                        end_fill * MEGABYTE, "write", "0xdd", 0)
+
+        # Create snapshot of thin provisioned lvol bdev
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name)
+        snapshot_bdev = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name)
+
+        # Fill second and fourth cluster of clone with data of known pattern
+        start_fill = int(size / 5)
+        fill_range = int(size / 5)
+        fail_count += self.run_fio_test(nbd_name, start_fill * MEGABYTE,
+                                        fill_range * MEGABYTE, "write", "0xcc", 0)
+        start_fill = int(size * 3 / 5)
+        fail_count += self.run_fio_test(nbd_name, start_fill * MEGABYTE,
+                                        fill_range * MEGABYTE, "write", "0xcc", 0)
+
+        # Create second snapshot of thin provisioned lvol bdev
+        fail_count += self.c.snapshot_lvol_bdev(lvol_bdev['name'], snapshot_name2)
+        snapshot_bdev2 = self.c.get_lvol_bdev_with_name(self.lvs_name + "/" + snapshot_name2)
+
+        # Fill second cluster of clone with data of known pattern
+        start_fill = int(size / 5)
+        fail_count += self.run_fio_test(nbd_name, start_fill * MEGABYTE,
+                                        fill_range * MEGABYTE, "write", "0xee", 0)
+
+        # Check data consistency
+        pattern = ["0xdd", "0xee", "0xdd", "0xcc", "0x00"]
+        for i in range(0, 5):
+            begin_fill = int(size * i / 5)
+            fail_count += self.run_fio_test(nbd_name, begin_fill * MEGABYTE,
+                                            fill_range * MEGABYTE, "read", pattern[i])
+
+        # Delete snapshot and check if it fails
+        ret_value = self.c.destroy_lvol_bdev(snapshot_bdev2['name'])
+        if ret_value == 0:
+            print("ERROR: Delete snapshot should fail but didn't")
+            fail_count += 1
+
+        # Decouple parent
+        fail_count += self.c.decouple_parent_lvol_bdev(lvol_bdev['name'])
+        lvol_bdev = self.c.get_lvol_bdev_with_name(uuid_bdev0)
+
+        # Check data consistency
+        for i in range(0, 5):
+            begin_fill = int(size * i / 5)
+            fail_count += self.run_fio_test(nbd_name, begin_fill * MEGABYTE,
+                                            fill_range * MEGABYTE, "read", pattern[i])
+
+        # Delete second snapshot
+        ret_value = self.c.destroy_lvol_bdev(snapshot_bdev2['name'])
+
+        # Check data consistency
+        for i in range(0, 5):
+            begin_fill = int(size * i / 5)
+            fail_count += self.run_fio_test(nbd_name, begin_fill * MEGABYTE,
+                                            fill_range * MEGABYTE, "read", pattern[i])
+
+        # Destroy lvol bdev
+        fail_count += self.c.destroy_lvol_bdev(lvol_bdev['name'])
+
+        # Destroy snapshot
+        fail_count += self.c.destroy_lvol_bdev(snapshot_bdev['name'])
+
+        # Destroy lvol store
+        fail_count += self.c.destroy_lvol_store(uuid_store)
+
+        # Delete malloc
+        fail_count += self.c.delete_malloc_bdev(base_name)
 
         # Expected result:
         # - calls successful, return code = 0
@@ -1620,7 +2370,6 @@ class TestCases(object):
     def test_case800(self):
         fail_count = 0
 
-        bdev_size = (self.total_size - 1) / 4
         bdev_uuids = []
         bdev_names = [self.lbd_name + str(i) for i in range(4)]
         bdev_aliases = ["/".join([self.lvs_name, name]) for name in bdev_names]
@@ -1629,12 +2378,12 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         lvs_uuid = self.c.construct_lvol_store(base_name,
-                                               self.lvs_name,
-                                               self.cluster_size)
+                                               self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_name,
                                                    lvs_uuid,
                                                    self.cluster_size,
                                                    self.lvs_name)
+        bdev_size = self.get_lvs_divided_size(4)
         for name, alias in zip(bdev_names, bdev_aliases):
             uuid = self.c.construct_lvol_bdev(lvs_uuid,
                                               name,
@@ -1684,7 +2433,7 @@ class TestCases(object):
         for bdev in new_bdev_aliases:
             fail_count += self.c.destroy_lvol_bdev(bdev)
         fail_count += self.c.destroy_lvol_store(new_lvs_name)
-        fail_count += self.c.delete_bdev(base_name)
+        fail_count += self.c.delete_malloc_bdev(base_name)
 
         return fail_count
 
@@ -1709,7 +2458,6 @@ class TestCases(object):
         bdev_names_2 = ["lvol_2_" + str(i) for i in range(4)]
         bdev_aliases_2 = ["/".join([lvs_name_2, name]) for name in bdev_names_2]
         bdev_uuids_2 = []
-        bdev_size = (self.total_size - 1) / 4
 
         base_bdev_1 = self.c.construct_malloc_bdev(self.total_size,
                                                    self.block_size)
@@ -1718,35 +2466,35 @@ class TestCases(object):
 
         # Create lvol store on each malloc bdev
         lvs_uuid_1 = self.c.construct_lvol_store(base_bdev_1,
-                                                 lvs_name_1,
-                                                 self.cluster_size)
+                                                 lvs_name_1)
         fail_count += self.c.check_get_lvol_stores(base_bdev_1,
                                                    lvs_uuid_1,
                                                    self.cluster_size,
                                                    lvs_name_1)
         lvs_uuid_2 = self.c.construct_lvol_store(base_bdev_2,
-                                                 lvs_name_2,
-                                                 self.cluster_size)
+                                                 lvs_name_2)
         fail_count += self.c.check_get_lvol_stores(base_bdev_2,
                                                    lvs_uuid_2,
                                                    self.cluster_size,
                                                    lvs_name_2)
 
         # Create 4 lvol bdevs on top of each lvol store
+        bdev_size_1 = self.get_lvs_divided_size(4, lvs_name_1)
+        bdev_size_2 = self.get_lvs_divided_size(4, lvs_name_2)
         for name, alias in zip(bdev_names_1, bdev_aliases_1):
             uuid = self.c.construct_lvol_bdev(lvs_uuid_1,
                                               name,
-                                              bdev_size)
+                                              bdev_size_1)
             fail_count += self.c.check_get_bdevs_methods(uuid,
-                                                         bdev_size,
+                                                         bdev_size_1,
                                                          alias)
             bdev_uuids_1.append(uuid)
         for name, alias in zip(bdev_names_2, bdev_aliases_2):
             uuid = self.c.construct_lvol_bdev(lvs_uuid_2,
                                               name,
-                                              bdev_size)
+                                              bdev_size_2)
             fail_count += self.c.check_get_bdevs_methods(uuid,
-                                                         bdev_size,
+                                                         bdev_size_2,
                                                          alias)
             bdev_uuids_2.append(uuid)
 
@@ -1766,12 +2514,12 @@ class TestCases(object):
 
         for name, alias, uuid in zip(bdev_names_1, bdev_aliases_1, bdev_uuids_1):
             fail_count += self.c.check_get_bdevs_methods(uuid,
-                                                         bdev_size,
+                                                         bdev_size_1,
                                                          alias)
 
         for name, alias, uuid in zip(bdev_names_2, bdev_aliases_2, bdev_uuids_2):
             fail_count += self.c.check_get_bdevs_methods(uuid,
-                                                         bdev_size,
+                                                         bdev_size_2,
                                                          alias)
 
         # Clean configuration
@@ -1779,8 +2527,8 @@ class TestCases(object):
             fail_count += self.c.destroy_lvol_bdev(lvol_uuid)
         fail_count += self.c.destroy_lvol_store(lvs_uuid_1)
         fail_count += self.c.destroy_lvol_store(lvs_uuid_2)
-        fail_count += self.c.delete_bdev(base_bdev_1)
-        fail_count += self.c.delete_bdev(base_bdev_2)
+        fail_count += self.c.delete_malloc_bdev(base_bdev_1)
+        fail_count += self.c.delete_malloc_bdev(base_bdev_2)
 
         return fail_count
 
@@ -1794,17 +2542,16 @@ class TestCases(object):
     @case_message
     def test_case804(self):
         fail_count = 0
-        bdev_size = (self.total_size - 1) / 2
 
         base_bdev = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         lvs_uuid = self.c.construct_lvol_store(base_bdev,
-                                               self.lvs_name,
-                                               self.cluster_size)
+                                               self.lvs_name)
         fail_count += self.c.check_get_lvol_stores(base_bdev,
                                                    lvs_uuid,
                                                    self.cluster_size,
                                                    self.lvs_name)
+        bdev_size = self.get_lvs_divided_size(2)
         bdev_uuid_1 = self.c.construct_lvol_bdev(lvs_uuid,
                                                  self.lbd_name + "1",
                                                  bdev_size)
@@ -1825,7 +2572,7 @@ class TestCases(object):
         fail_count += self.c.destroy_lvol_bdev(bdev_uuid_1)
         fail_count += self.c.destroy_lvol_bdev(bdev_uuid_2)
         fail_count += self.c.destroy_lvol_store(lvs_uuid)
-        fail_count += self.c.delete_bdev(base_bdev)
+        fail_count += self.c.delete_malloc_bdev(base_bdev)
 
         return fail_count
 
@@ -1836,8 +2583,7 @@ class TestCases(object):
         base_name = self.c.construct_malloc_bdev(self.total_size,
                                                  self.block_size)
         uuid_store = self.c.construct_lvol_store(base_name,
-                                                 self.lvs_name,
-                                                 self.cluster_size)
+                                                 self.lvs_name)
         fail_count = self.c.check_get_lvol_stores(base_name, uuid_store,
                                                   self.cluster_size)
 

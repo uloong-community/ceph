@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
+INTEGRITY_BASE_DIR=$(readlink -f $(dirname $0))
 ctrl_type="spdk_vhost_scsi"
 vm_fs="ext4"
 
@@ -47,7 +48,7 @@ while getopts 'xh-:' optchar; do
 done
 
 . $(readlink -e "$(dirname $0)/../common/common.sh") || exit 1
-rpc_py="python $SPDK_BUILD_DIR/scripts/rpc.py -s $(get_vhost_dir)/rpc.sock"
+rpc_py="$SPDK_BUILD_DIR/scripts/rpc.py -s $(get_vhost_dir)/rpc.sock"
 
 trap 'error_exit "${FUNCNAME}" "${LINENO}"' SIGTERM SIGABRT ERR
 
@@ -55,7 +56,7 @@ trap 'error_exit "${FUNCNAME}" "${LINENO}"' SIGTERM SIGABRT ERR
 vm_kill_all
 
 notice "Starting SPDK vhost"
-spdk_vhost_run --conf-path=$BASE_DIR
+spdk_vhost_run
 notice "..."
 
 # Set up lvols and vhost controllers
@@ -82,12 +83,15 @@ vm_run 0
 vm_wait_for_boot 600 0
 
 # Run tests on VM
-vm_scp 0 $BASE_DIR/integrity_vm.sh root@127.0.0.1:/root/integrity_vm.sh
+vm_scp 0 $INTEGRITY_BASE_DIR/integrity_vm.sh root@127.0.0.1:/root/integrity_vm.sh
 vm_ssh 0 "~/integrity_vm.sh $ctrl_type \"$vm_fs\""
 
 notice "Shutting down virtual machine..."
 vm_shutdown_all
 
 clean_lvol_cfg
+
+$rpc_py delete_nvme_controller Nvme0
+
 notice "Shutting down SPDK vhost app..."
 spdk_vhost_kill

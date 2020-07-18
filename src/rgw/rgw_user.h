@@ -6,7 +6,7 @@
 
 #include <string>
 #include <boost/algorithm/string.hpp>
-#include "include/assert.h"
+#include "include/ceph_assert.h"
 
 #include "include/types.h"
 #include "rgw_common.h"
@@ -40,7 +40,7 @@ struct RGWUID
     using ceph::encode;
     encode(s, bl);
   }
-  void decode(bufferlist::iterator& bl) {
+  void decode(bufferlist::const_iterator& bl) {
     string s;
     using ceph::decode;
     decode(s, bl);
@@ -226,7 +226,11 @@ struct RGWUserAdminOpState {
   RGWQuotaInfo bucket_quota;
   RGWQuotaInfo user_quota;
 
-  void set_access_key(std::string& access_key) {
+  // req parameters for listing user
+  std::string marker;
+  uint32_t max_entries;
+
+  void set_access_key(const std::string& access_key) {
     if (access_key.empty())
       return;
 
@@ -236,7 +240,7 @@ struct RGWUserAdminOpState {
     key_op = true;
   }
 
-  void set_secret_key(std::string& secret_key) {
+  void set_secret_key(const std::string& secret_key) {
     if (secret_key.empty())
       return;
 
@@ -260,7 +264,7 @@ struct RGWUserAdminOpState {
     user_email_specified = true;
   }
 
-  void set_display_name(std::string& name) {
+  void set_display_name(const std::string& name) {
     if (name.empty())
       return;
 
@@ -289,7 +293,7 @@ struct RGWUserAdminOpState {
     subuser_specified = true;
   }
 
-  void set_caps(std::string& _caps) {
+  void set_caps(const std::string& _caps) {
     if (_caps.empty())
       return;
 
@@ -534,6 +538,8 @@ struct RGWUserAdminOpState {
     found_by_email = false;
     found_by_key = false;
     mfa_ids_specified = false;
+    max_entries = 1000;
+    marker = "";
   }
 };
 
@@ -699,6 +705,9 @@ public:
   /* info from an already populated RGWUser */
   int info (RGWUserInfo& fetched_info, std::string *err_msg = NULL);
 
+  /* list the existing users */
+  int list(RGWUserAdminOpState& op_state, RGWFormatterFlusher& flusher);
+
   friend class RGWAccessKeyPool;
   friend class RGWSubUserPool;
   friend class RGWUserCapPool;
@@ -709,6 +718,9 @@ public:
 class RGWUserAdminOp_User
 {
 public:
+  static int list(RGWRados *store,
+                  RGWUserAdminOpState& op_state, RGWFormatterFlusher& flusher);
+
   static int info(RGWRados *store,
                   RGWUserAdminOpState& op_state, RGWFormatterFlusher& flusher);
 

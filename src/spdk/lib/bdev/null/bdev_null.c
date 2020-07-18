@@ -36,10 +36,10 @@
 #include "spdk/bdev.h"
 #include "spdk/conf.h"
 #include "spdk/env.h"
-#include "spdk/io_channel.h"
+#include "spdk/thread.h"
 #include "spdk/json.h"
 
-#include "spdk_internal/bdev.h"
+#include "spdk/bdev_module.h"
 #include "spdk_internal/log.h"
 
 #include "bdev_null.h"
@@ -66,6 +66,7 @@ static struct spdk_bdev_module null_if = {
 	.module_init = bdev_null_initialize,
 	.module_fini = bdev_null_finish,
 	.config_text = bdev_null_get_spdk_running_config,
+	.async_fini = true,
 };
 
 SPDK_BDEV_MODULE_REGISTER(&null_if)
@@ -214,6 +215,17 @@ create_null_bdev(const char *name, const struct spdk_uuid *uuid,
 	return &bdev->bdev;
 }
 
+void
+delete_null_bdev(struct spdk_bdev *bdev, spdk_delete_null_complete cb_fn, void *cb_arg)
+{
+	if (!bdev || bdev->module != &null_if) {
+		cb_fn(cb_arg, -ENODEV);
+		return;
+	}
+
+	spdk_bdev_unregister(bdev, cb_fn, cb_arg);
+}
+
 static int
 null_io_poll(void *arg)
 {
@@ -279,7 +291,8 @@ bdev_null_initialize(void)
 	 *  address of the global tailq.
 	 */
 	spdk_io_device_register(&g_null_bdev_head, null_bdev_create_cb, null_bdev_destroy_cb,
-				sizeof(struct null_io_channel));
+				sizeof(struct null_io_channel),
+				"null_bdev");
 
 	if (sp == NULL) {
 		goto end;
@@ -340,13 +353,16 @@ end:
 }
 
 static void
+_bdev_null_finish_cb(void *arg)
+{
+	spdk_dma_free(g_null_read_buf);
+	spdk_bdev_module_finish_done();
+}
+
+static void
 bdev_null_finish(void)
 {
-	struct null_bdev *bdev, *tmp;
-
-	TAILQ_FOREACH_SAFE(bdev, &g_null_bdev_head, tailq, tmp) {
-		spdk_bdev_unregister(&bdev->bdev, NULL, NULL);
-	}
+	spdk_io_device_unregister(&g_null_bdev_head, _bdev_null_finish_cb);
 }
 
 static void

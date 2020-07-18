@@ -14,15 +14,17 @@
 using namespace std;
 
 int main(int argc, char **argv) {
+  map<string,string> defaults = {
+    // make sure we have 3 copies, or some tests won't work
+    { "osd_pool_default_size", "3" },
+    // our map is flat, so just try and split across OSDs, not hosts or whatever
+    { "osd_crush_chooseleaf_type", "0" },
+  };
   std::vector<const char*> args(argv, argv+argc);
-  auto cct = global_init(nullptr, args, CEPH_ENTITY_TYPE_CLIENT,
+  auto cct = global_init(&defaults, args, CEPH_ENTITY_TYPE_CLIENT,
 			 CODE_ENVIRONMENT_UTILITY,
 			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
   common_init_finish(g_ceph_context);
-  // make sure we have 3 copies, or some tests won't work
-  g_ceph_context->_conf->set_val("osd_pool_default_size", "3");
-  // our map is flat, so just try and split across OSDs, not hosts or whatever
-  g_ceph_context->_conf->set_val("osd_crush_chooseleaf_type", "0");
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
@@ -44,16 +46,17 @@ public:
     osdmap.build_simple(g_ceph_context, 0, fsid, num_osds);
     OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
     pending_inc.fsid = osdmap.get_fsid();
-    entity_addr_t sample_addr;
+    entity_addrvec_t sample_addrs;
+    sample_addrs.v.push_back(entity_addr_t());
     uuid_d sample_uuid;
     for (int i = 0; i < num_osds; ++i) {
       sample_uuid.generate_random();
-      sample_addr.nonce = i;
+      sample_addrs.v[0].nonce = i;
       pending_inc.new_state[i] = CEPH_OSD_EXISTS | CEPH_OSD_NEW;
-      pending_inc.new_up_client[i] = sample_addr;
-      pending_inc.new_up_cluster[i] = sample_addr;
-      pending_inc.new_hb_back_up[i] = sample_addr;
-      pending_inc.new_hb_front_up[i] = sample_addr;
+      pending_inc.new_up_client[i] = sample_addrs;
+      pending_inc.new_up_cluster[i] = sample_addrs;
+      pending_inc.new_hb_back_up[i] = sample_addrs;
+      pending_inc.new_hb_front_up[i] = sample_addrs;
       pending_inc.new_weight[i] = CEPH_OSD_IN;
       pending_inc.new_uuid[i] = sample_uuid;
     }
@@ -73,7 +76,7 @@ public:
     pg_pool_t empty;
     // make an ec pool
     uint64_t pool_id = ++new_pool_inc.new_pool_max;
-    assert(pool_id == my_ec_pool);
+    ceph_assert(pool_id == my_ec_pool);
     pg_pool_t *p = new_pool_inc.get_new_pool(pool_id, &empty);
     p->size = 3;
     p->set_pg_num(64);
@@ -83,7 +86,7 @@ public:
     new_pool_inc.new_pool_names[pool_id] = "ec";
     // and a replicated pool
     pool_id = ++new_pool_inc.new_pool_max;
-    assert(pool_id == my_rep_pool);
+    ceph_assert(pool_id == my_rep_pool);
     p = new_pool_inc.get_new_pool(pool_id, &empty);
     p->size = 3;
     p->set_pg_num(64);
@@ -98,7 +101,7 @@ public:
   void get_crush(const OSDMap& tmap, CrushWrapper& newcrush) {
     bufferlist bl;
     tmap.crush->encode(bl, CEPH_FEATURES_SUPPORTED_DEFAULT);
-    bufferlist::iterator p = bl.begin();
+    auto p = bl.cbegin();
     newcrush.decode(p);
   }
   int crush_move(OSDMap& tmap, const string &name, const vector<string> &argvec) {
@@ -386,7 +389,10 @@ TEST_F(OSDMapTest, CleanTemps) {
 
   osdmap.apply_incremental(pgtemp_map);
 
-  OSDMap::clean_temps(g_ceph_context, osdmap, &pending_inc);
+  OSDMap tmpmap;
+  tmpmap.deepish_copy_from(osdmap);
+  tmpmap.apply_incremental(pending_inc);
+  OSDMap::clean_temps(g_ceph_context, osdmap, tmpmap, &pending_inc);
 
   EXPECT_TRUE(pending_inc.new_pg_temp.count(pga) &&
 	      pending_inc.new_pg_temp[pga].size() == 0);
@@ -436,7 +442,10 @@ TEST_F(OSDMapTest, KeepsNecessaryTemps) {
 
   OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
 
-  OSDMap::clean_temps(g_ceph_context, osdmap, &pending_inc);
+  OSDMap tmpmap;
+  tmpmap.deepish_copy_from(osdmap);
+  tmpmap.apply_incremental(pending_inc);
+  OSDMap::clean_temps(g_ceph_context, osdmap, tmpmap, &pending_inc);
   EXPECT_FALSE(pending_inc.new_pg_temp.count(pgid));
   EXPECT_FALSE(pending_inc.new_primary_temp.count(pgid));
 }
@@ -513,6 +522,37 @@ TEST_F(OSDMapTest, PrimaryAffinity) {
 
     osdmap.set_primary_affinity(0, 0x10000);
     osdmap.set_primary_affinity(1, 0x10000);
+  }
+}
+
+TEST_F(OSDMapTest, get_osd_crush_node_flags) {
+  set_up_map();
+
+  for (unsigned i=0; i<get_num_osds(); ++i) {
+    ASSERT_EQ(0u, osdmap.get_osd_crush_node_flags(i));
+  }
+
+  OSDMap::Incremental inc(osdmap.get_epoch() + 1);
+  inc.new_crush_node_flags[-1] = 123u;
+  osdmap.apply_incremental(inc);
+  for (unsigned i=0; i<get_num_osds(); ++i) {
+    ASSERT_EQ(123u, osdmap.get_osd_crush_node_flags(i));
+  }
+  ASSERT_EQ(0u, osdmap.get_osd_crush_node_flags(1000));
+
+  OSDMap::Incremental inc3(osdmap.get_epoch() + 1);
+  inc3.new_crush_node_flags[-1] = 456u;
+  osdmap.apply_incremental(inc3);
+  for (unsigned i=0; i<get_num_osds(); ++i) {
+    ASSERT_EQ(456u, osdmap.get_osd_crush_node_flags(i));
+  }
+  ASSERT_EQ(0u, osdmap.get_osd_crush_node_flags(1000));
+
+  OSDMap::Incremental inc2(osdmap.get_epoch() + 1);
+  inc2.new_crush_node_flags[-1] = 0;
+  osdmap.apply_incremental(inc2);
+  for (unsigned i=0; i<get_num_osds(); ++i) {
+    ASSERT_EQ(0u, osdmap.get_crush_node_flags(i));
   }
 }
 
@@ -1284,10 +1324,10 @@ TEST_F(OSDMapTest, BUG_38897) {
   // ready to go
   {
     // require perfect distribution!
-    auto ret = g_ceph_context->_conf->set_val(
+    auto ret = g_ceph_context->_conf.set_val(
       "osd_calc_pg_upmaps_max_stddev", "0");
     ASSERT_EQ(0, ret);
-    g_ceph_context->_conf->apply_changes(nullptr);
+    g_ceph_context->_conf.apply_changes(nullptr);
     set<int64_t> only_pools;
     ASSERT_TRUE(pool_1_id >= 0);
     only_pools.insert(pool_1_id);
@@ -1348,98 +1388,12 @@ TEST_F(OSDMapTest, BUG_40104) {
   }
   {
     OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
-    auto start = ceph_clock_now();
+    auto start = mono_clock::now();
     clean_pg_upmaps(g_ceph_context, osdmap, pending_inc);
-    auto latency = ceph_clock_now() - start;
+    auto latency = mono_clock::now() - start;
     std::cout << "clean_pg_upmaps (~" << big_pg_num
-              << " pg_upmap_items) latency:" << latency
+              << " pg_upmap_items) latency:" << timespan_str(latency)
               << std::endl;
-  }
-}
-
-TEST_F(OSDMapTest, BUG_42052) {
-  // https://tracker.ceph.com/issues/42052
-  set_up_map(6, true);
-  const string pool_name("pool");
-  // build customized crush rule for "pool"
-  CrushWrapper crush;
-  get_crush(osdmap, crush);
-  string rule_name = "rule";
-  int rule_type = pg_pool_t::TYPE_REPLICATED;
-  ASSERT_TRUE(!crush.rule_exists(rule_name));
-  int rno;
-  for (rno = 0; rno < crush.get_max_rules(); rno++) {
-    if (!crush.rule_exists(rno) && !crush.ruleset_exists(rno))
-      break;
-  }
-  int min_size = 3;
-  int max_size = 3;
-  int steps = 8;
-  crush_rule *rule = crush_make_rule(steps, rno, rule_type, min_size, max_size);
-  int step = 0;
-  crush_rule_set_step(rule, step++, CRUSH_RULE_SET_CHOOSELEAF_TRIES, 5, 0);
-  crush_rule_set_step(rule, step++, CRUSH_RULE_SET_CHOOSE_TRIES, 100, 0);
-  // always choose osd.0, osd.1, osd.2
-  crush_rule_set_step(rule, step++, CRUSH_RULE_TAKE, 0, 0);
-  crush_rule_set_step(rule, step++, CRUSH_RULE_EMIT, 0, 0);
-  crush_rule_set_step(rule, step++, CRUSH_RULE_TAKE, 0, 1);
-  crush_rule_set_step(rule, step++, CRUSH_RULE_EMIT, 0, 0);
-  crush_rule_set_step(rule, step++, CRUSH_RULE_TAKE, 0, 2);
-  crush_rule_set_step(rule, step++, CRUSH_RULE_EMIT, 0, 0);
-  ASSERT_TRUE(step == steps);
-  auto r = crush_add_rule(crush.get_crush_map(), rule, rno);
-  ASSERT_TRUE(r >= 0);
-  crush.set_rule_name(rno, rule_name);
-  {
-    OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
-    pending_inc.crush.clear();
-    crush.encode(pending_inc.crush, CEPH_FEATURES_SUPPORTED_DEFAULT);
-    osdmap.apply_incremental(pending_inc);
-  }
-
-  // create "pool"
-  OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
-  pending_inc.new_pool_max = osdmap.get_pool_max();
-  auto pool_id = ++pending_inc.new_pool_max;
-  pg_pool_t empty;
-  auto p = pending_inc.get_new_pool(pool_id, &empty);
-  p->size = 3;
-  p->min_size = 1;
-  p->set_pg_num(1);
-  p->set_pgp_num(1);
-  p->type = pg_pool_t::TYPE_REPLICATED;
-  p->crush_rule = rno;
-  p->set_flag(pg_pool_t::FLAG_HASHPSPOOL);
-  pending_inc.new_pool_names[pool_id] = pool_name;
-  osdmap.apply_incremental(pending_inc);
-  ASSERT_TRUE(osdmap.have_pg_pool(pool_id));
-  ASSERT_TRUE(osdmap.get_pool_name(pool_id) == pool_name);
-  pg_t rawpg(0, pool_id);
-  pg_t pgid = osdmap.raw_pg_to_pg(rawpg);
-  {
-    // pg_upmap 1.0 [2,3,5]
-    vector<int32_t> new_up{2,3,5};
-    OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
-    pending_inc.new_pg_upmap[pgid] = mempool::osdmap::vector<int32_t>(
-      new_up.begin(), new_up.end());
-    osdmap.apply_incremental(pending_inc);
-  }
-  {
-    // pg_upmap_items 1.0 [0,3,4,5]
-    vector<pair<int32_t,int32_t>> new_pg_upmap_items;
-    new_pg_upmap_items.push_back(make_pair(0, 3));
-    new_pg_upmap_items.push_back(make_pair(4, 5));
-    OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
-    pending_inc.new_pg_upmap_items[pgid] =
-    mempool::osdmap::vector<pair<int32_t,int32_t>>(
-      new_pg_upmap_items.begin(), new_pg_upmap_items.end());
-    osdmap.apply_incremental(pending_inc);
-  }
-  {
-    OSDMap::Incremental pending_inc(osdmap.get_epoch() + 1);
-    clean_pg_upmaps(g_ceph_context, osdmap, pending_inc);
-    osdmap.apply_incremental(pending_inc);
-    ASSERT_FALSE(osdmap.have_pg_upmaps(pgid));
   }
 }
 

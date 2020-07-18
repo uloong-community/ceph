@@ -267,7 +267,8 @@ check_dev_io_stats(struct spdk_vhost_dev *vdev, uint64_t now)
 	struct spdk_vhost_virtqueue *virtqueue;
 	uint32_t irq_delay_base = vdev->coalescing_delay_time_base;
 	uint32_t io_threshold = vdev->coalescing_io_rate_threshold;
-	uint32_t irq_delay, req_cnt;
+	int32_t irq_delay;
+	uint32_t req_cnt;
 	uint16_t q_idx;
 
 	if (now < vdev->next_stats_check_time) {
@@ -284,7 +285,7 @@ check_dev_io_stats(struct spdk_vhost_dev *vdev, uint64_t now)
 		}
 
 		irq_delay = (irq_delay_base * (req_cnt - io_threshold)) / io_threshold;
-		virtqueue->irq_delay_time = (uint32_t) spdk_min(0, irq_delay);
+		virtqueue->irq_delay_time = (uint32_t) spdk_max(0, irq_delay);
 
 		virtqueue->req_cnt = 0;
 		virtqueue->next_event_time = now;
@@ -338,7 +339,7 @@ spdk_vhost_set_coalescing(struct spdk_vhost_dev *vdev, uint32_t delay_base_us,
 			  uint32_t iops_threshold)
 {
 	uint64_t delay_time_base = delay_base_us * spdk_get_ticks_hz() / 1000000ULL;
-	uint32_t io_rate = iops_threshold * SPDK_VHOST_DEV_STATS_CHECK_INTERVAL_MS / 1000;
+	uint32_t io_rate = iops_threshold * SPDK_VHOST_DEV_STATS_CHECK_INTERVAL_MS / 1000U;
 
 	if (delay_time_base >= UINT32_MAX) {
 		SPDK_ERRLOG("Delay time of %"PRIu32" is to big\n", delay_base_us);
@@ -351,7 +352,23 @@ spdk_vhost_set_coalescing(struct spdk_vhost_dev *vdev, uint32_t delay_base_us,
 
 	vdev->coalescing_delay_time_base = delay_time_base;
 	vdev->coalescing_io_rate_threshold = io_rate;
+
+	vdev->coalescing_delay_us = delay_base_us;
+	vdev->coalescing_iops_threshold = iops_threshold;
 	return 0;
+}
+
+void
+spdk_vhost_get_coalescing(struct spdk_vhost_dev *vdev, uint32_t *delay_base_us,
+			  uint32_t *iops_threshold)
+{
+	if (delay_base_us) {
+		*delay_base_us = vdev->coalescing_delay_us;
+	}
+
+	if (iops_threshold) {
+		*iops_threshold = vdev->coalescing_iops_threshold;
+	}
 }
 
 /*
@@ -753,7 +770,7 @@ spdk_vhost_dev_unregister(struct spdk_vhost_dev *vdev)
 {
 	if (vdev->vid != -1) {
 		SPDK_ERRLOG("Controller %s has still valid connection.\n", vdev->name);
-		return -ENODEV;
+		return -EBUSY;
 	}
 
 	if (vdev->registered && rte_vhost_driver_unregister(vdev->path) != 0) {
@@ -860,6 +877,19 @@ spdk_vhost_event_async_fn(void *arg1, void *arg2)
 		vdev = NULL;
 	}
 
+	if (vdev != NULL && vdev->lcore >= 0 &&
+	    (uint32_t)vdev->lcore != spdk_env_get_current_core()) {
+		/* if vdev has been relocated to other core, it is no longer thread-safe
+		 * to access its contents here. Even though we're running under global vhost
+		 * mutex, the controller itself (and its pollers) are not. We need to chase
+		 * the vdev thread as many times as necessary.
+		 */
+		ev = spdk_event_allocate(vdev->lcore, spdk_vhost_event_async_fn, arg1, arg2);
+		spdk_event_call(ev);
+		pthread_mutex_unlock(&g_spdk_vhost_mutex);
+		return;
+	}
+
 	ctx->cb_fn(vdev, arg2);
 	pthread_mutex_unlock(&g_spdk_vhost_mutex);
 
@@ -884,14 +914,32 @@ spdk_vhost_event_async_foreach_fn(void *arg1, void *arg2)
 	}
 
 	vdev = spdk_vhost_dev_find_by_id(ctx->vdev_id);
-	if (vdev == ctx->vdev) {
-		ctx->cb_fn(vdev, arg2);
-	} else {
+	if (vdev != ctx->vdev) {
 		/* ctx->vdev is probably a dangling pointer at this point.
 		 * It must have been removed in the meantime, so we just skip
 		 * it in our foreach chain. */
+		goto out_unlock_continue;
 	}
 
+	/* the assert is just for static analyzers, vdev cannot be NULL here */
+	assert(vdev != NULL);
+	if (vdev->lcore >= 0 &&
+	    (uint32_t)vdev->lcore != spdk_env_get_current_core()) {
+		/* if vdev has been relocated to other core, it is no longer thread-safe
+		 * to access its contents here. Even though we're running under global vhost
+		 * mutex, the controller itself (and its pollers) are not. We need to chase
+		 * the vdev thread as many times as necessary.
+		 */
+		ev = spdk_event_allocate(vdev->lcore,
+					 spdk_vhost_event_async_foreach_fn, arg1, arg2);
+		spdk_event_call(ev);
+		pthread_mutex_unlock(&g_spdk_vhost_mutex);
+		return;
+	}
+
+	ctx->cb_fn(vdev, arg2);
+
+out_unlock_continue:
 	vdev = spdk_vhost_dev_next(ctx->vdev_id);
 	spdk_vhost_external_event_foreach_continue(vdev, ctx->cb_fn, arg2);
 	pthread_mutex_unlock(&g_spdk_vhost_mutex);
@@ -900,8 +948,8 @@ spdk_vhost_event_async_foreach_fn(void *arg1, void *arg2)
 }
 
 static int
-spdk_vhost_event_send(struct spdk_vhost_dev *vdev, spdk_vhost_event_fn cb_fn,
-		      unsigned timeout_sec, const char *errmsg)
+_spdk_vhost_event_send(struct spdk_vhost_dev *vdev, spdk_vhost_event_fn cb_fn,
+		       unsigned timeout_sec, const char *errmsg)
 {
 	struct spdk_vhost_dev_event_ctx ev_ctx = {0};
 	struct spdk_event *ev;
@@ -919,6 +967,7 @@ spdk_vhost_event_send(struct spdk_vhost_dev *vdev, spdk_vhost_event_fn cb_fn,
 	ev = spdk_event_allocate(vdev->lcore, spdk_vhost_event_cb, &ev_ctx, NULL);
 	assert(ev);
 	spdk_event_call(ev);
+	pthread_mutex_unlock(&g_spdk_vhost_mutex);
 
 	clock_gettime(CLOCK_REALTIME, &timeout);
 	timeout.tv_sec += timeout_sec;
@@ -930,6 +979,7 @@ spdk_vhost_event_send(struct spdk_vhost_dev *vdev, spdk_vhost_event_fn cb_fn,
 	}
 
 	sem_destroy(&ev_ctx.sem);
+	pthread_mutex_lock(&g_spdk_vhost_mutex);
 	return ev_ctx.response;
 }
 
@@ -944,6 +994,7 @@ spdk_vhost_event_async_send(struct spdk_vhost_dev *vdev, spdk_vhost_event_fn cb_
 	ev_ctx = calloc(1, sizeof(*ev_ctx));
 	if (ev_ctx == NULL) {
 		SPDK_ERRLOG("Failed to alloc vhost event.\n");
+		assert(false);
 		return -ENOMEM;
 	}
 
@@ -981,7 +1032,7 @@ stop_device(int vid)
 		return;
 	}
 
-	rc = spdk_vhost_event_send(vdev, vdev->backend->stop_device, 3, "stop device");
+	rc = _spdk_vhost_event_send(vdev, vdev->backend->stop_device, 3, "stop device");
 	if (rc != 0) {
 		SPDK_ERRLOG("Couldn't stop device with vid %d.\n", vid);
 		pthread_mutex_unlock(&g_spdk_vhost_mutex);
@@ -1071,7 +1122,7 @@ start_device(int vid)
 
 	vdev->lcore = spdk_vhost_allocate_reactor(vdev->cpumask);
 	spdk_vhost_dev_mem_register(vdev);
-	rc = spdk_vhost_event_send(vdev, vdev->backend->start_device, 3, "start device");
+	rc = _spdk_vhost_event_send(vdev, vdev->backend->start_device, 3, "start device");
 	if (rc != 0) {
 		spdk_vhost_dev_mem_unregister(vdev);
 		free(vdev->mem);
@@ -1301,7 +1352,21 @@ int
 spdk_vhost_init(void)
 {
 	uint32_t last_core;
+	size_t len;
 	int ret;
+
+	if (dev_dirname[0] == '\0') {
+		if (getcwd(dev_dirname, sizeof(dev_dirname) - 1) == NULL) {
+			SPDK_ERRLOG("getcwd failed (%d): %s\n", errno, spdk_strerror(errno));
+			return -1;
+		}
+
+		len = strlen(dev_dirname);
+		if (dev_dirname[len - 1] != '/') {
+			dev_dirname[len] = '/';
+			dev_dirname[len + 1] = '\0';
+		}
+	}
 
 	last_core = spdk_env_get_last_core();
 	g_num_ctrlrs = calloc(last_core + 1, sizeof(uint32_t));
@@ -1386,6 +1451,8 @@ static int
 spdk_vhost_config_json_cb(struct spdk_vhost_dev *vdev, void *arg)
 {
 	struct spdk_vhost_write_config_json_ctx *ctx = arg;
+	uint32_t delay_base_us;
+	uint32_t iops_threshold;
 
 	if (vdev == NULL) {
 		spdk_json_write_array_end(ctx->w);
@@ -1395,6 +1462,21 @@ spdk_vhost_config_json_cb(struct spdk_vhost_dev *vdev, void *arg)
 	}
 
 	vdev->backend->write_config_json(vdev, ctx->w);
+
+	spdk_vhost_get_coalescing(vdev, &delay_base_us, &iops_threshold);
+	if (delay_base_us) {
+		spdk_json_write_object_begin(ctx->w);
+		spdk_json_write_named_string(ctx->w, "method", "set_vhost_controller_coalescing");
+
+		spdk_json_write_named_object_begin(ctx->w, "params");
+		spdk_json_write_named_string(ctx->w, "ctrlr", vdev->name);
+		spdk_json_write_named_uint32(ctx->w, "delay_base_us", delay_base_us);
+		spdk_json_write_named_uint32(ctx->w, "iops_threshold", iops_threshold);
+		spdk_json_write_object_end(ctx->w);
+
+		spdk_json_write_object_end(ctx->w);
+	}
+
 	return 0;
 }
 

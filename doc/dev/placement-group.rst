@@ -103,8 +103,11 @@ User-visible PG States
 *backfill_unfound*
   backfill could not finish because object(s) are unfound.
 
-*splitting*
-  the PG is being split into multiple PGs (not functional as of 2012-02)
+*premerge*
+  the PG is in a quiesced-IO state due to an impending PG merge.  That
+  happens when pg_num_pending < pg_num, and applies to the PGs with
+  pg_num_pending <= ps < pg_num as well as the corresponding peer PG
+  that it is merging with.
 
 *scrubbing*
   the PG is being checked for inconsistencies
@@ -182,6 +185,10 @@ User-visible PG States
 
 *forced_backfill*
   the PG has been marked for highest priority backfill
+
+*failed_repair*
+  an attempt to repair the PG has failed.  Manual intervention is required.
+
 
 OMAP STATISTICS
 ===============

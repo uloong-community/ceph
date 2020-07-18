@@ -1,4 +1,5 @@
 import json
+import sys
 from uuid import UUID
 from subprocess import check_output, CalledProcessError
 
@@ -9,18 +10,18 @@ class Spdk_Rpc(object):
 
     def __getattr__(self, name):
         def call(*args):
-            cmd = "python {} {}".format(self.rpc_py, name)
+            cmd = "{} {} {}".format(sys.executable, self.rpc_py, name)
             for arg in args:
                 cmd += " {}".format(arg)
             try:
                 output = check_output(cmd, shell=True)
-                return output.rstrip('\n'), 0
+                return output.decode('ascii').rstrip('\n'), 0
             except CalledProcessError as e:
                 print("ERROR: RPC Command {cmd} "
                       "execution failed:". format(cmd=cmd))
                 print("Failed command output:")
                 print(e.output)
-                return e.output, e.returncode
+                return e.output.decode('ascii'), e.returncode
         return call
 
 
@@ -111,12 +112,14 @@ class Commands_Rpc(object):
         output = self.rpc.construct_malloc_bdev(total_size, block_size)[0]
         return output.rstrip('\n')
 
-    def construct_lvol_store(self, base_name, lvs_name, cluster_size):
+    def construct_lvol_store(self, base_name, lvs_name, cluster_size=None):
         print("INFO: RPC COMMAND construct_lvol_store")
-        output = self.rpc.construct_lvol_store(
-            base_name,
-            lvs_name,
-            "-c {cluster_sz}".format(cluster_sz=cluster_size))[0]
+        if cluster_size:
+            output = self.rpc.construct_lvol_store(base_name,
+                                                   lvs_name,
+                                                   "-c {cluster_sz}".format(cluster_sz=cluster_size))[0]
+        else:
+            output = self.rpc.construct_lvol_store(base_name, lvs_name)[0]
         return output.rstrip('\n')
 
     def construct_lvol_bdev(self, uuid, lbd_name, size, thin=False):
@@ -145,6 +148,11 @@ class Commands_Rpc(object):
     def delete_bdev(self, base_name):
         print("INFO: RPC COMMAND delete_bdev")
         output, rc = self.rpc.delete_bdev(base_name)
+        return rc
+
+    def delete_malloc_bdev(self, base_name):
+        print("INFO: RPC COMMAND delete_malloc_bdev")
+        output, rc = self.rpc.delete_malloc_bdev(base_name)
         return rc
 
     def destroy_lvol_bdev(self, bdev_name):
@@ -192,10 +200,6 @@ class Commands_Rpc(object):
 
         return None
 
-    def construct_nvme_bdev(self, nvme_name, trtype, traddr):
-        print("INFO: Add NVMe bdev {nvme}".format(nvme=nvme_name))
-        self.rpc.construct_nvme_bdev("-b", nvme_name, "-t", trtype, "-a", traddr)
-
     def rename_lvol_store(self, old_name, new_name):
         print("INFO: Renaming lvol store from {old} to {new}".format(old=old_name, new=new_name))
         output, rc = self.rpc.rename_lvol_store(old_name, new_name)
@@ -214,4 +218,24 @@ class Commands_Rpc(object):
     def clone_lvol_bdev(self, snapshot_name, clone_name):
         print("INFO: RPC COMMAND clone_lvol_bdev")
         output, rc = self.rpc.clone_lvol_bdev(snapshot_name, clone_name)
+        return rc
+
+    def inflate_lvol_bdev(self, clone_name):
+        print("INFO: RPC COMMAND inflate_lvol_bdev")
+        output, rc = self.rpc.inflate_lvol_bdev(clone_name)
+        return rc
+
+    def decouple_parent_lvol_bdev(self, clone_name):
+        print("INFO: RPC COMMAND decouple_parent_lvol_bdev")
+        output, rc = self.rpc.decouple_parent_lvol_bdev(clone_name)
+        return rc
+
+    def construct_aio_bdev(self, aio_path, aio_name, aio_bs=""):
+        print("INFO: RPC COMMAND construct_aio_bdev")
+        output, rc = self.rpc.construct_aio_bdev(aio_path, aio_name, aio_bs)
+        return rc
+
+    def delete_aio_bdev(self, aio_name):
+        print("INFO: RPC COMMAND delete_aio_bdev")
+        output, rc = self.rpc.delete_aio_bdev(aio_name)
         return rc
