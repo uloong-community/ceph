@@ -1,0 +1,4 @@
+  * New upstream stable release 'Hammer' (LP: #1423601):
+    - d/p/*: Refresh.
+    - d/*.symbols: Update inline with upstream additions, use regex
+      for ceph version symbol.
