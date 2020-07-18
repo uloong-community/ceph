@@ -1,0 +1,8 @@
+  [ Tiago Pasqualini da Silva ]
+  * d/p/bug1867386: Cherry pick change that adds new configuration
+    option in RGW Beast frontend to allow tuning of maximum backlog
+    of pending connections (LP: #1867386).
+  [ James Page ]
+  * New upstream point release (LP: #1878146) including fixes for:
+    - CVE-2020-1759: Fixed nonce reuse in msgr V2 secure mode
+    - CVE-2020-1760: Fixed XSS due to RGW GetObject header-splitting
