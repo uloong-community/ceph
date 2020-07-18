@@ -1,0 +1,4 @@
+  * New upstream stable release (LP: #1649856).
+    - d/p/32bit-ftbfs.patch: Drop, no longer needed.
+    - d/p/*: Refresh.
+    - d/ceph-common.install: Switch to RSA keys for drop.ceph.com.
