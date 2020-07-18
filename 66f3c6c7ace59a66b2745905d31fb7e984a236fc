@@ -1,0 +1,3 @@
+  * d/copyright: Exclude cruft from upstream tarballs.
+  * New upstream point release (LP: #1829716).
+  * d/p/s390x-link.patch: Drop, included upstream.
