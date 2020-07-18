@@ -1,0 +1,3 @@
+  * New release candidate for next stable release.
+  * d/ceph-base.install: Increase scope of install wildcards to ensure
+    that all ceph modules are included in the binary package.
