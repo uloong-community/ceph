@@ -1,0 +1,4 @@
+  * rgw: Fixes for creation times for buckets (LP: #1587261):
+    - d/p/rgw_rados-creation_time.patch: Backport fix from upstream master.
+      Fix logic error that leads to creation time being 0 instead of current
+      time when creating buckets.
