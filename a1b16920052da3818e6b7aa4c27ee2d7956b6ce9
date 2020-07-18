@@ -1,0 +1,4 @@
+  * New upstream stable point release (LP: #1535278):
+    - d/p/ceph-radosgw-init.patch
+      d/p/zap-in-two-phases.patch: Dropped, included upstream.
+    - d/p/increaseFileLimit.patch: Refresh.
