@@ -27,7 +27,7 @@ using std::list;
 using std::set;
 
 
-class MDSRank;
+class MDS;
 class CDir;
 class CInode;
 class CDentry;
@@ -51,7 +51,7 @@ class EImportStart;
 
 class Migrator {
 private:
-  MDSRank *mds;
+  MDS *mds;
   MDCache *cache;
 
   // -- exports --
@@ -147,7 +147,7 @@ protected:
 
 public:
   // -- cons --
-  Migrator(MDSRank *m, MDCache *c) : mds(m), cache(c) {}
+  Migrator(MDS *m, MDCache *c) : mds(m), cache(c) {}
 
   void dispatch(Message*);
 

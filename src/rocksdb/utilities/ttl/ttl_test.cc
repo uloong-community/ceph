@@ -2,17 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file. See the AUTHORS file for names of contributors.
 
-#ifndef ROCKSDB_LITE
-
 #include <memory>
 #include "rocksdb/compaction_filter.h"
-#include "rocksdb/utilities/db_ttl.h"
+#include "utilities/db_ttl.h"
 #include "util/testharness.h"
 #include "util/logging.h"
 #include <map>
-#ifndef OS_WIN
 #include <unistd.h>
-#endif
 
 namespace rocksdb {
 
@@ -20,7 +16,10 @@ namespace {
 
 typedef std::map<std::string, std::string> KVMap;
 
-enum BatchOperation { OP_PUT = 0, OP_DELETE = 1 };
+enum BatchOperation {
+  PUT = 0,
+  DELETE = 1
+};
 }
 
 class SpecialTimeEnv : public EnvWrapper {
@@ -30,7 +29,7 @@ class SpecialTimeEnv : public EnvWrapper {
   }
 
   void Sleep(int64_t sleep_time) { current_time_ += sleep_time; }
-  virtual Status GetCurrentTime(int64_t* current_time) override {
+  virtual Status GetCurrentTime(int64_t* current_time) {
     *current_time = current_time_;
     return Status::OK();
   }
@@ -39,7 +38,7 @@ class SpecialTimeEnv : public EnvWrapper {
   int64_t current_time_;
 };
 
-class TtlTest : public testing::Test {
+class TtlTest {
  public:
   TtlTest() {
     env_.reset(new SpecialTimeEnv(Env::Default()));
@@ -49,6 +48,7 @@ class TtlTest : public testing::Test {
     // ensure that compaction is kicked in to always strip timestamp from kvs
     options_.max_grandparent_overlap_factor = 0;
     // compaction should take place always from level0 for determinism
+    options_.max_mem_compaction_level = 0;
     db_ttl_ = nullptr;
     DestroyDB(dbname_, Options());
   }
@@ -94,8 +94,7 @@ class TtlTest : public testing::Test {
   void MakeKVMap(int64_t num_entries) {
     kvmap_.clear();
     int digits = 1;
-    for (int64_t dummy = num_entries; dummy /= 10; ++digits) {
-    }
+    for (int dummy = num_entries; dummy /= 10 ; ++digits);
     int digits_in_i = 1;
     for (int64_t i = 0; i < num_entries; i++) {
       std::string key = "key";
@@ -111,23 +110,22 @@ class TtlTest : public testing::Test {
       AppendNumberTo(&value, i);
       kvmap_[key] = value;
     }
-    ASSERT_EQ(static_cast<int64_t>(kvmap_.size()),
-              num_entries);  // check all insertions done
+    ASSERT_EQ((int)kvmap_.size(), num_entries);//check all insertions done
   }
 
   // Makes a write-batch with key-vals from kvmap_ and 'Write''s it
-  void MakePutWriteBatch(const BatchOperation* batch_ops, int64_t num_ops) {
-    ASSERT_LE(num_ops, static_cast<int64_t>(kvmap_.size()));
+  void MakePutWriteBatch(const BatchOperation* batch_ops, int num_ops) {
+    ASSERT_LE(num_ops, (int)kvmap_.size());
     static WriteOptions wopts;
     static FlushOptions flush_opts;
     WriteBatch batch;
     kv_it_ = kvmap_.begin();
-    for (int64_t i = 0; i < num_ops && kv_it_ != kvmap_.end(); i++, ++kv_it_) {
+    for (int i = 0; i < num_ops && kv_it_ != kvmap_.end(); i++, kv_it_++) {
       switch (batch_ops[i]) {
-        case OP_PUT:
+        case PUT:
           batch.Put(kv_it_->first, kv_it_->second);
           break;
-        case OP_DELETE:
+        case DELETE:
           batch.Delete(kv_it_->first);
           break;
         default:
@@ -139,16 +137,15 @@ class TtlTest : public testing::Test {
   }
 
   // Puts num_entries starting from start_pos_map from kvmap_ into the database
-  void PutValues(int64_t start_pos_map, int64_t num_entries, bool flush = true,
+  void PutValues(int start_pos_map, int num_entries, bool flush = true,
                  ColumnFamilyHandle* cf = nullptr) {
     ASSERT_TRUE(db_ttl_);
-    ASSERT_LE(start_pos_map + num_entries, static_cast<int64_t>(kvmap_.size()));
+    ASSERT_LE(start_pos_map + num_entries, (int)kvmap_.size());
     static WriteOptions wopts;
     static FlushOptions flush_opts;
     kv_it_ = kvmap_.begin();
     advance(kv_it_, start_pos_map);
-    for (int64_t i = 0; kv_it_ != kvmap_.end() && i < num_entries;
-         i++, ++kv_it_) {
+    for (int i = 0; kv_it_ != kvmap_.end() && i < num_entries; i++, kv_it_++) {
       ASSERT_OK(cf == nullptr
                     ? db_ttl_->Put(wopts, kv_it_->first, kv_it_->second)
                     : db_ttl_->Put(wopts, cf, kv_it_->first, kv_it_->second));
@@ -168,9 +165,9 @@ class TtlTest : public testing::Test {
   // Runs a manual compaction
   void ManualCompact(ColumnFamilyHandle* cf = nullptr) {
     if (cf == nullptr) {
-      db_ttl_->CompactRange(CompactRangeOptions(), nullptr, nullptr);
+      db_ttl_->CompactRange(nullptr, nullptr);
     } else {
-      db_ttl_->CompactRange(CompactRangeOptions(), cf, nullptr, nullptr);
+      db_ttl_->CompactRange(cf, nullptr, nullptr);
     }
   }
 
@@ -194,32 +191,13 @@ class TtlTest : public testing::Test {
     }
   }
 
-  // checks the whole kvmap_ to return correct values using MultiGet
-  void SimpleMultiGetTest() {
-    static ReadOptions ropts;
-    std::vector<Slice> keys;
-    std::vector<std::string> values;
-
-    for (auto& kv : kvmap_) {
-      keys.emplace_back(kv.first);
-    }
-
-    auto statuses = db_ttl_->MultiGet(ropts, keys, &values);
-    size_t i = 0;
-    for (auto& kv : kvmap_) {
-      ASSERT_OK(statuses[i]);
-      ASSERT_EQ(values[i], kv.second);
-      ++i;
-    }
-  }
-
   // Sleeps for slp_tim then runs a manual compaction
   // Checks span starting from st_pos from kvmap_ in the db and
   // Gets should return true if check is true and false otherwise
   // Also checks that value that we got is the same as inserted; and =kNewValue
   //   if test_compaction_change is true
-  void SleepCompactCheck(int slp_tim, int64_t st_pos, int64_t span,
-                         bool check = true, bool test_compaction_change = false,
+  void SleepCompactCheck(int slp_tim, int st_pos, int span, bool check = true,
+                         bool test_compaction_change = false,
                          ColumnFamilyHandle* cf = nullptr) {
     ASSERT_TRUE(db_ttl_);
 
@@ -229,7 +207,7 @@ class TtlTest : public testing::Test {
     kv_it_ = kvmap_.begin();
     advance(kv_it_, st_pos);
     std::string v;
-    for (int64_t i = 0; kv_it_ != kvmap_.end() && i < span; i++, ++kv_it_) {
+    for (int i = 0; kv_it_ != kvmap_.end() && i < span; i++, kv_it_++) {
       Status s = (cf == nullptr) ? db_ttl_->Get(ropts, kv_it_->first, &v)
                                  : db_ttl_->Get(ropts, cf, kv_it_->first, &v);
       if (s.ok() != check) {
@@ -257,8 +235,7 @@ class TtlTest : public testing::Test {
   }
 
   // Similar as SleepCompactCheck but uses TtlIterator to read from db
-  void SleepCompactCheckIter(int slp, int st_pos, int64_t span,
-                             bool check = true) {
+  void SleepCompactCheckIter(int slp, int st_pos, int span, bool check=true) {
     ASSERT_TRUE(db_ttl_);
     env_->Sleep(slp);
     ManualCompact();
@@ -273,8 +250,9 @@ class TtlTest : public testing::Test {
         ASSERT_NE(dbiter->value().compare(kv_it_->second), 0);
       }
     } else {  // dbiter should have found out kvmap_[st_pos]
-      for (int64_t i = st_pos; kv_it_ != kvmap_.end() && i < st_pos + span;
-           i++, ++kv_it_) {
+      for (int i = st_pos;
+           kv_it_ != kvmap_.end() && i < st_pos + span;
+           i++, kv_it_++)  {
         ASSERT_TRUE(dbiter->Valid());
         ASSERT_EQ(dbiter->value().compare(kv_it_->second), 0);
         dbiter->Next();
@@ -285,7 +263,7 @@ class TtlTest : public testing::Test {
 
   class TestFilter : public CompactionFilter {
    public:
-    TestFilter(const int64_t kSampleSize, const std::string& kNewValue)
+    TestFilter(const int64_t kSampleSize, const std::string kNewValue)
       : kSampleSize_(kSampleSize),
         kNewValue_(kNewValue) {
     }
@@ -305,18 +283,12 @@ class TtlTest : public testing::Test {
       size_t pos = key_string.find_first_of(search_str);
       int num_key_end;
       if (pos != std::string::npos) {
-        auto key_substr = key_string.substr(pos, key.size() - pos);
-#ifndef CYGWIN
-        num_key_end = std::stoi(key_substr);
-#else
-        num_key_end = std::strtol(key_substr.c_str(), 0, 10);
-#endif
-
+        num_key_end = stoi(key_string.substr(pos, key.size() - pos));
       } else {
         return false; // Keep keys not matching the format "key<NUMBER>"
       }
 
-      int64_t partition = kSampleSize_ / 3;
+      int partition = kSampleSize_ / 3;
       if (num_key_end < partition) {
         return true;
       } else if (num_key_end < partition * 2) {
@@ -339,7 +311,7 @@ class TtlTest : public testing::Test {
 
   class TestFilterFactory : public CompactionFilterFactory {
     public:
-      TestFilterFactory(const int64_t kSampleSize, const std::string& kNewValue)
+      TestFilterFactory(const int64_t kSampleSize, const std::string kNewValue)
         : kSampleSize_(kSampleSize),
           kNewValue_(kNewValue) {
       }
@@ -361,7 +333,7 @@ class TtlTest : public testing::Test {
 
 
   // Choose carefully so that Put, Gets & Compaction complete in 1 second buffer
-  static const int64_t kSampleSize_ = 100;
+  const int64_t kSampleSize_ = 100;
   std::string dbname_;
   DBWithTTL* db_ttl_;
   unique_ptr<SpecialTimeEnv> env_;
@@ -378,10 +350,10 @@ class TtlTest : public testing::Test {
 // This test opens the db 3 times with such default behavior and inserts a
 // bunch of kvs each time. All kvs should accumulate in the db till the end
 // Partitions the sample-size provided into 3 sets over boundary1 and boundary2
-TEST_F(TtlTest, NoEffect) {
+TEST(TtlTest, NoEffect) {
   MakeKVMap(kSampleSize_);
-  int64_t boundary1 = kSampleSize_ / 3;
-  int64_t boundary2 = 2 * boundary1;
+  int boundary1 = kSampleSize_ / 3;
+  int boundary2 = 2 * boundary1;
 
   OpenTtl();
   PutValues(0, boundary1);                       //T=0: Set1 never deleted
@@ -400,7 +372,7 @@ TEST_F(TtlTest, NoEffect) {
 }
 
 // Puts a set of values and checks its presence using Get during ttl
-TEST_F(TtlTest, PresentDuringTTL) {
+TEST(TtlTest, PresentDuringTTL) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(2);                                 // T=0:Open the db with ttl = 2
@@ -410,7 +382,7 @@ TEST_F(TtlTest, PresentDuringTTL) {
 }
 
 // Puts a set of values and checks its absence using Get after ttl
-TEST_F(TtlTest, AbsentAfterTTL) {
+TEST(TtlTest, AbsentAfterTTL) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(1);                                  // T=0:Open the db with ttl = 2
@@ -421,7 +393,7 @@ TEST_F(TtlTest, AbsentAfterTTL) {
 
 // Resets the timestamp of a set of kvs by updating them and checks that they
 // are not deleted according to the old timestamp
-TEST_F(TtlTest, ResetTimestamp) {
+TEST(TtlTest, ResetTimestamp) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(3);
@@ -433,7 +405,7 @@ TEST_F(TtlTest, ResetTimestamp) {
 }
 
 // Similar to PresentDuringTTL but uses Iterator
-TEST_F(TtlTest, IterPresentDuringTTL) {
+TEST(TtlTest, IterPresentDuringTTL) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(2);
@@ -443,7 +415,7 @@ TEST_F(TtlTest, IterPresentDuringTTL) {
 }
 
 // Similar to AbsentAfterTTL but uses Iterator
-TEST_F(TtlTest, IterAbsentAfterTTL) {
+TEST(TtlTest, IterAbsentAfterTTL) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(1);
@@ -454,7 +426,7 @@ TEST_F(TtlTest, IterAbsentAfterTTL) {
 
 // Checks presence while opening the same db more than once with the same ttl
 // Note: The second open will open the same db
-TEST_F(TtlTest, MultiOpenSamePresent) {
+TEST(TtlTest, MultiOpenSamePresent) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(2);
@@ -468,7 +440,7 @@ TEST_F(TtlTest, MultiOpenSamePresent) {
 
 // Checks absence while opening the same db more than once with the same ttl
 // Note: The second open will open the same db
-TEST_F(TtlTest, MultiOpenSameAbsent) {
+TEST(TtlTest, MultiOpenSameAbsent) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(1);
@@ -481,7 +453,7 @@ TEST_F(TtlTest, MultiOpenSameAbsent) {
 }
 
 // Checks presence while opening the same db more than once with bigger ttl
-TEST_F(TtlTest, MultiOpenDifferent) {
+TEST(TtlTest, MultiOpenDifferent) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(1);
@@ -494,7 +466,7 @@ TEST_F(TtlTest, MultiOpenDifferent) {
 }
 
 // Checks presence during ttl in read_only mode
-TEST_F(TtlTest, ReadOnlyPresentForever) {
+TEST(TtlTest, ReadOnlyPresentForever) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl(1);                                 // T=0:Open the db normally
@@ -508,17 +480,17 @@ TEST_F(TtlTest, ReadOnlyPresentForever) {
 
 // Checks whether WriteBatch works well with TTL
 // Puts all kvs in kvmap_ in a batch and writes first, then deletes first half
-TEST_F(TtlTest, WriteBatchTest) {
+TEST(TtlTest, WriteBatchTest) {
   MakeKVMap(kSampleSize_);
   BatchOperation batch_ops[kSampleSize_];
   for (int i = 0; i < kSampleSize_; i++) {
-    batch_ops[i] = OP_PUT;
+    batch_ops[i] = PUT;
   }
 
   OpenTtl(2);
   MakePutWriteBatch(batch_ops, kSampleSize_);
   for (int i = 0; i < kSampleSize_ / 2; i++) {
-    batch_ops[i] = OP_DELETE;
+    batch_ops[i] = DELETE;
   }
   MakePutWriteBatch(batch_ops, kSampleSize_ / 2);
   SleepCompactCheck(0, 0, kSampleSize_ / 2, false);
@@ -527,7 +499,7 @@ TEST_F(TtlTest, WriteBatchTest) {
 }
 
 // Checks user's compaction filter for correctness with TTL logic
-TEST_F(TtlTest, CompactionFilter) {
+TEST(TtlTest, CompactionFilter) {
   MakeKVMap(kSampleSize_);
 
   OpenTtlWithTestCompaction(1);
@@ -538,16 +510,16 @@ TEST_F(TtlTest, CompactionFilter) {
 
   OpenTtlWithTestCompaction(3);
   PutValues(0, kSampleSize_);                   // T=0:Insert Set1.
-  int64_t partition = kSampleSize_ / 3;
-  SleepCompactCheck(1, 0, partition, false);                  // Part dropped
-  SleepCompactCheck(0, partition, partition);                 // Part kept
+  int partition = kSampleSize_ / 3;
+  SleepCompactCheck(1, 0, partition, false);   // Part dropped
+  SleepCompactCheck(0, partition, partition);  // Part kept
   SleepCompactCheck(0, 2 * partition, partition, true, true); // Part changed
   CloseTtl();
 }
 
 // Insert some key-values which KeyMayExist should be able to get and check that
 // values returned are fine
-TEST_F(TtlTest, KeyMayExist) {
+TEST(TtlTest, KeyMayExist) {
   MakeKVMap(kSampleSize_);
 
   OpenTtl();
@@ -558,18 +530,7 @@ TEST_F(TtlTest, KeyMayExist) {
   CloseTtl();
 }
 
-TEST_F(TtlTest, MultiGetTest) {
-  MakeKVMap(kSampleSize_);
-
-  OpenTtl();
-  PutValues(0, kSampleSize_, false);
-
-  SimpleMultiGetTest();
-
-  CloseTtl();
-}
-
-TEST_F(TtlTest, ColumnFamiliesTest) {
+TEST(TtlTest, ColumnFamiliesTest) {
   DB* db;
   Options options;
   options.create_if_missing = true;
@@ -630,16 +591,5 @@ TEST_F(TtlTest, ColumnFamiliesTest) {
 
 // A black-box test for the ttl wrapper around rocksdb
 int main(int argc, char** argv) {
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  return rocksdb::test::RunAllTests();
 }
-
-#else
-#include <stdio.h>
-
-int main(int argc, char** argv) {
-  fprintf(stderr, "SKIPPED as DBWithTTL is not supported in ROCKSDB_LITE\n");
-  return 0;
-}
-
-#endif  // !ROCKSDB_LITE

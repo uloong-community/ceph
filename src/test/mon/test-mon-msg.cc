@@ -59,7 +59,7 @@ protected:
 
 public:
 
-  explicit MonClientHelper(CephContext *cct_)
+  MonClientHelper(CephContext *cct_)
     : Dispatcher(cct_),
       cct(cct_),
       monc(cct_),

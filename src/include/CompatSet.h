@@ -29,26 +29,19 @@ struct CompatSet {
     Feature(uint64_t _id, const string& _name) : id(_id), name(_name) {}
   };
 
-  class FeatureSet {
+  struct FeatureSet {
     uint64_t mask;
     map <uint64_t,string> names;
 
-  public:
-    friend struct CompatSet;
-    friend class CephCompatSet_AllSet_Test;
-    friend class CephCompatSet_other_Test;
-    friend class CephCompatSet_merge_Test;
-    friend ostream& operator<<(ostream& out, const CompatSet::FeatureSet& fs);
-    friend ostream& operator<<(ostream& out, const CompatSet& compat);
     FeatureSet() : mask(1), names() {}
-    void insert(const Feature& f) {
+    void insert(Feature f) {
       assert(f.id > 0);
       assert(f.id < 64);
       mask |= ((uint64_t)1<<f.id);
       names[f.id] = f.name;
     }
 
-    bool contains(const Feature& f) const {
+    bool contains(Feature f) const {
       return names.count(f.id);
     }
     bool contains(uint64_t f) const {
@@ -62,14 +55,13 @@ struct CompatSet {
       assert(i != names.end());
       return i->second;
     }
-
     void remove(uint64_t f) {
       if (names.count(f)) {
 	names.erase(f);
 	mask &= ~((uint64_t)1<<f);
       }
     }
-    void remove(const Feature& f) {
+    void remove(Feature f) {
       remove(f.id);
     }
 
@@ -154,7 +146,7 @@ struct CompatSet {
    * -1: This CompatSet is missing at least one feature
    *     described in the other. It may still have more features, though.
    */
-  int compare(const CompatSet& other) {
+  int compare(CompatSet& other) {
     if ((other.compat.mask == compat.mask) &&
 	(other.ro_compat.mask == ro_compat.mask) &&
 	(other.incompat.mask == incompat.mask)) return 0;

@@ -14,7 +14,7 @@
 
 #include "CInode.h"
 #include "MDCache.h"
-#include "MDSRank.h"
+#include "MDS.h"
 #include "Locker.h"
 #include "osdc/Filer.h"
 
@@ -33,7 +33,7 @@ protected:
     rq->_recovered(in, r, size, mtime);
   }
 
-  MDSRank *get_mds() {
+  MDS *get_mds() {
     return rq->mds;
   }
 
@@ -45,11 +45,6 @@ public:
     assert(rq != NULL);
   }
 };
-
-
-RecoveryQueue::RecoveryQueue(MDSRank *mds_)
-  : mds(mds_), logger(NULL), filer(mds_->objecter, mds_->finisher)
-{}
 
 
 /**
@@ -98,9 +93,9 @@ void RecoveryQueue::_start(CInode *in)
     file_recovering.insert(in);
 
     C_MDC_Recover *fin = new C_MDC_Recover(this, in);
-    filer.probe(in->inode.ino, &in->inode.layout, in->last,
-		pi->get_max_size(), &fin->size, &fin->mtime, false,
-		0, fin);
+    mds->filer->probe(in->inode.ino, &in->inode.layout, in->last,
+		      pi->get_max_size(), &fin->size, &fin->mtime, false,
+		      0, fin);
   } else {
     dout(10) << "skipping " << in->inode.size << " " << *in << dendl;
     in->state_clear(CInode::STATE_RECOVERING);
@@ -159,7 +154,7 @@ void RecoveryQueue::_recovered(CInode *in, int r, uint64_t size, utime_t mtime)
   if (r != 0) {
     dout(0) << "recovery error! " << r << dendl;
     if (r == -EBLACKLISTED) {
-      mds->respawn();
+      mds->suicide();
       return;
     }
     assert(0 == "unexpected error from osd during recovery");

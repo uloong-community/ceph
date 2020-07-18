@@ -1,109 +1,36 @@
-  $ rbd create foo@snap
+  $ rbd resize --snap=snap1 img
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd flatten foo@snap
+  [1]
+  $ rbd resize img@snap
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd resize foo@snap
+  [1]
+  $ rbd import --snap=snap1 /bin/ls ls
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd rm foo@snap
+  [1]
+  $ rbd create --snap=snap img
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd import-diff /tmp/diff foo@snap
+  [1]
+  $ rbd rm --snap=snap img
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd mv foo@snap
+  [1]
+  $ rbd rename --snap=snap img
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd mv foo@snap bar
+  [1]
+  $ rbd ls --snap=snap rbd
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd mv foo@snap bar@snap
+  [1]
+  $ rbd snap ls --snap=snap img
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta list foo@snap
+  [1]
+  $ rbd watch --snap=snap img
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta get foo@snap
+  [1]
+  $ rbd lock list --snap=snap img
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta get foo@snap key
+  [1]
+  $ rbd lock add --snap=snap img id
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta set foo@snap
+  [1]
+  $ rbd lock remove --snap=snap img id client.1234
   rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta set foo@snap key
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta set foo@snap key val
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta remove foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd image-meta remove foo@snap key
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd snap ls foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd snap purge foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd watch foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd status foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd feature disable foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd feature disable foo@snap layering
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd feature enable foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd feature enable foo@snap layering
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd lock list foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd lock add foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd lock add foo@snap id
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd lock remove foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd lock remove foo@snap id
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd lock remove foo@snap id client.1234
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-  $ rbd bench-write foo@snap
-  rbd: snapname specified for a command that doesn't use it
-  [22]
-
-  $ rbd clone foo@snap bar@snap
-  rbd: destination snapname specified for a command that doesn't use it
-  [22]
-  $ rbd import /bin/ls ls@snap
-  rbd: destination snapname specified for a command that doesn't use it
-  [22]
-  $ rbd cp foo bar@snap
-  rbd: destination snapname specified for a command that doesn't use it
-  [22]
-  $ rbd cp foo@snap bar@snap
-  rbd: destination snapname specified for a command that doesn't use it
-  [22]
-  $ rbd mv foo bar@snap
-  rbd: destination snapname specified for a command that doesn't use it
-  [22]
+  [1]

@@ -1,4 +1,4 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*- 
 // vim: ts=8 sw=2 smarttab
 /*
  * Ceph - scalable distributed file system
@@ -7,9 +7,9 @@
  *
  * This is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
- * License version 2.1, as published by the Free Software
+ * License version 2.1, as published by the Free Software 
  * Foundation.  See file COPYING.
- *
+ * 
  */
 
 #include "Objecter.h"
@@ -46,17 +46,9 @@
 
 #include "common/config.h"
 #include "common/perf_counters.h"
-#include "common/scrub_types.h"
+#include "common/Finisher.h"
 #include "include/str_list.h"
 #include "common/errno.h"
-
-using ceph::real_time;
-using ceph::real_clock;
-
-using ceph::mono_clock;
-using ceph::mono_time;
-
-using ceph::timespan;
 
 
 #define dout_subsys ceph_subsys_objecter
@@ -137,11 +129,6 @@ enum {
   l_osdc_osd_session_open,
   l_osdc_osd_session_close,
   l_osdc_osd_laggy,
-
-  l_osdc_osdop_omap_wr,
-  l_osdc_osdop_omap_rd,
-  l_osdc_osdop_omap_del,
-
   l_osdc_last,
 };
 
@@ -153,18 +140,12 @@ static const char *config_keys[] = {
   NULL
 };
 
-Objecter::OSDSession::unique_completion_lock Objecter::OSDSession::get_lock(
-  object_t& oid)
+Mutex *Objecter::OSDSession::get_lock(object_t& oid)
 {
-  if (oid.name.empty())
-    return unique_completion_lock();
+#define HASH_PRIME 1021
+  uint32_t h = ceph_str_hash_linux(oid.name.c_str(), oid.name.size()) % HASH_PRIME;
 
-  static constexpr uint32_t HASH_PRIME = 1021;
-  uint32_t h = ceph_str_hash_linux(oid.name.c_str(), oid.name.size())
-    % HASH_PRIME;
-
-  return unique_completion_lock(completion_locks[h % num_locks],
-				std::defer_lock);
+  return completion_locks[h % num_locks];
 }
 
 const char** Objecter::get_tracked_conf_keys() const
@@ -177,24 +158,17 @@ void Objecter::handle_conf_change(const struct md_config_t *conf,
 				  const std::set <std::string> &changed)
 {
   if (changed.count("crush_location")) {
-    update_crush_location();
+    crush_location.clear();
+    vector<string> lvec;
+    get_str_vec(cct->_conf->crush_location, ";, \t", lvec);
+    int r = CrushWrapper::parse_loc_multimap(lvec, &crush_location);
+    if (r < 0) {
+      lderr(cct) << "warning: crush_location '" << cct->_conf->crush_location
+		 << "' does not parse" << dendl;
+    }
   }
 }
 
-void Objecter::update_crush_location()
-{
-  unique_lock wl(rwlock);
-  std::multimap<string,string> new_crush_location;
-  vector<string> lvec;
-  get_str_vec(cct->_conf->crush_location, ";, \t", lvec);
-  int r = CrushWrapper::parse_loc_multimap(lvec, &new_crush_location);
-  if (r < 0) {
-    lderr(cct) << "warning: crush_location '" << cct->_conf->crush_location
-	       << "' does not parse, leave origin crush_location untouched." << dendl;
-    return;
-  }
-  crush_location = new_crush_location;
-}
 
 // messages ------------------------------
 
@@ -208,127 +182,77 @@ void Objecter::init()
   if (!logger) {
     PerfCountersBuilder pcb(cct, "objecter", l_osdc_first, l_osdc_last);
 
-    pcb.add_u64(l_osdc_op_active, "op_active",
-		"Operations active", "actv");
-    pcb.add_u64(l_osdc_op_laggy, "op_laggy", "Laggy operations");
-    pcb.add_u64_counter(l_osdc_op_send, "op_send", "Sent operations");
-    pcb.add_u64_counter(l_osdc_op_send_bytes, "op_send_bytes", "Sent data");
-    pcb.add_u64_counter(l_osdc_op_resend, "op_resend", "Resent operations");
-    pcb.add_u64_counter(l_osdc_op_ack, "op_ack", "Commit callbacks");
-    pcb.add_u64_counter(l_osdc_op_commit, "op_commit", "Operation commits");
+    pcb.add_u64(l_osdc_op_active, "op_active");
+    pcb.add_u64(l_osdc_op_laggy, "op_laggy");
+    pcb.add_u64_counter(l_osdc_op_send, "op_send");
+    pcb.add_u64_counter(l_osdc_op_send_bytes, "op_send_bytes");
+    pcb.add_u64_counter(l_osdc_op_resend, "op_resend");
+    pcb.add_u64_counter(l_osdc_op_ack, "op_ack");
+    pcb.add_u64_counter(l_osdc_op_commit, "op_commit");
 
-    pcb.add_u64_counter(l_osdc_op, "op", "Operations");
-    pcb.add_u64_counter(l_osdc_op_r, "op_r",
-			"Read operations", "read");
-    pcb.add_u64_counter(l_osdc_op_w, "op_w",
-			"Write operations", "writ");
-    pcb.add_u64_counter(l_osdc_op_rmw, "op_rmw",
-			"Read-modify-write operations");
-    pcb.add_u64_counter(l_osdc_op_pg, "op_pg", "PG operation");
+    pcb.add_u64_counter(l_osdc_op, "op");
+    pcb.add_u64_counter(l_osdc_op_r, "op_r");
+    pcb.add_u64_counter(l_osdc_op_w, "op_w");
+    pcb.add_u64_counter(l_osdc_op_rmw, "op_rmw");
+    pcb.add_u64_counter(l_osdc_op_pg, "op_pg");
 
-    pcb.add_u64_counter(l_osdc_osdop_stat, "osdop_stat", "Stat operations");
-    pcb.add_u64_counter(l_osdc_osdop_create, "osdop_create",
-			"Create object operations");
-    pcb.add_u64_counter(l_osdc_osdop_read, "osdop_read", "Read operations");
-    pcb.add_u64_counter(l_osdc_osdop_write, "osdop_write", "Write operations");
-    pcb.add_u64_counter(l_osdc_osdop_writefull, "osdop_writefull",
-			"Write full object operations");
-    pcb.add_u64_counter(l_osdc_osdop_append, "osdop_append",
-			"Append operation");
-    pcb.add_u64_counter(l_osdc_osdop_zero, "osdop_zero",
-			"Set object to zero operations");
-    pcb.add_u64_counter(l_osdc_osdop_truncate, "osdop_truncate",
-			"Truncate object operations");
-    pcb.add_u64_counter(l_osdc_osdop_delete, "osdop_delete",
-			"Delete object operations");
-    pcb.add_u64_counter(l_osdc_osdop_mapext, "osdop_mapext",
-			"Map extent operations");
-    pcb.add_u64_counter(l_osdc_osdop_sparse_read, "osdop_sparse_read",
-			"Sparse read operations");
-    pcb.add_u64_counter(l_osdc_osdop_clonerange, "osdop_clonerange",
-			"Clone range operations");
-    pcb.add_u64_counter(l_osdc_osdop_getxattr, "osdop_getxattr",
-			"Get xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_setxattr, "osdop_setxattr",
-			"Set xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_cmpxattr, "osdop_cmpxattr",
-			"Xattr comparison operations");
-    pcb.add_u64_counter(l_osdc_osdop_rmxattr, "osdop_rmxattr",
-			"Remove xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_resetxattrs, "osdop_resetxattrs",
-			"Reset xattr operations");
-    pcb.add_u64_counter(l_osdc_osdop_tmap_up, "osdop_tmap_up",
-			"TMAP update operations");
-    pcb.add_u64_counter(l_osdc_osdop_tmap_put, "osdop_tmap_put",
-			"TMAP put operations");
-    pcb.add_u64_counter(l_osdc_osdop_tmap_get, "osdop_tmap_get",
-			"TMAP get operations");
-    pcb.add_u64_counter(l_osdc_osdop_call, "osdop_call",
-			"Call (execute) operations");
-    pcb.add_u64_counter(l_osdc_osdop_watch, "osdop_watch",
-			"Watch by object operations");
-    pcb.add_u64_counter(l_osdc_osdop_notify, "osdop_notify",
-			"Notify about object operations");
-    pcb.add_u64_counter(l_osdc_osdop_src_cmpxattr, "osdop_src_cmpxattr",
-			"Extended attribute comparison in multi operations");
+    pcb.add_u64_counter(l_osdc_osdop_stat, "osdop_stat");
+    pcb.add_u64_counter(l_osdc_osdop_create, "osdop_create");
+    pcb.add_u64_counter(l_osdc_osdop_read, "osdop_read");
+    pcb.add_u64_counter(l_osdc_osdop_write, "osdop_write");
+    pcb.add_u64_counter(l_osdc_osdop_writefull, "osdop_writefull");
+    pcb.add_u64_counter(l_osdc_osdop_append, "osdop_append");
+    pcb.add_u64_counter(l_osdc_osdop_zero, "osdop_zero");
+    pcb.add_u64_counter(l_osdc_osdop_truncate, "osdop_truncate");
+    pcb.add_u64_counter(l_osdc_osdop_delete, "osdop_delete");
+    pcb.add_u64_counter(l_osdc_osdop_mapext, "osdop_mapext");
+    pcb.add_u64_counter(l_osdc_osdop_sparse_read, "osdop_sparse_read");
+    pcb.add_u64_counter(l_osdc_osdop_clonerange, "osdop_clonerange");
+    pcb.add_u64_counter(l_osdc_osdop_getxattr, "osdop_getxattr");
+    pcb.add_u64_counter(l_osdc_osdop_setxattr, "osdop_setxattr");
+    pcb.add_u64_counter(l_osdc_osdop_cmpxattr, "osdop_cmpxattr");
+    pcb.add_u64_counter(l_osdc_osdop_rmxattr, "osdop_rmxattr");
+    pcb.add_u64_counter(l_osdc_osdop_resetxattrs, "osdop_resetxattrs");
+    pcb.add_u64_counter(l_osdc_osdop_tmap_up, "osdop_tmap_up");
+    pcb.add_u64_counter(l_osdc_osdop_tmap_put, "osdop_tmap_put");
+    pcb.add_u64_counter(l_osdc_osdop_tmap_get, "osdop_tmap_get");
+    pcb.add_u64_counter(l_osdc_osdop_call, "osdop_call");
+    pcb.add_u64_counter(l_osdc_osdop_watch, "osdop_watch");
+    pcb.add_u64_counter(l_osdc_osdop_notify, "osdop_notify");
+    pcb.add_u64_counter(l_osdc_osdop_src_cmpxattr, "osdop_src_cmpxattr");
     pcb.add_u64_counter(l_osdc_osdop_pgls, "osdop_pgls");
     pcb.add_u64_counter(l_osdc_osdop_pgls_filter, "osdop_pgls_filter");
-    pcb.add_u64_counter(l_osdc_osdop_other, "osdop_other", "Other operations");
+    pcb.add_u64_counter(l_osdc_osdop_other, "osdop_other");
 
-    pcb.add_u64(l_osdc_linger_active, "linger_active",
-		"Active lingering operations");
-    pcb.add_u64_counter(l_osdc_linger_send, "linger_send",
-			"Sent lingering operations");
-    pcb.add_u64_counter(l_osdc_linger_resend, "linger_resend",
-			"Resent lingering operations");
-    pcb.add_u64_counter(l_osdc_linger_ping, "linger_ping",
-			"Sent pings to lingering operations");
+    pcb.add_u64(l_osdc_linger_active, "linger_active");
+    pcb.add_u64_counter(l_osdc_linger_send, "linger_send");
+    pcb.add_u64_counter(l_osdc_linger_resend, "linger_resend");
+    pcb.add_u64_counter(l_osdc_linger_ping, "linger_ping");
 
-    pcb.add_u64(l_osdc_poolop_active, "poolop_active",
-		"Active pool operations");
-    pcb.add_u64_counter(l_osdc_poolop_send, "poolop_send",
-			"Sent pool operations");
-    pcb.add_u64_counter(l_osdc_poolop_resend, "poolop_resend",
-			"Resent pool operations");
+    pcb.add_u64(l_osdc_poolop_active, "poolop_active");
+    pcb.add_u64_counter(l_osdc_poolop_send, "poolop_send");
+    pcb.add_u64_counter(l_osdc_poolop_resend, "poolop_resend");
 
-    pcb.add_u64(l_osdc_poolstat_active, "poolstat_active",
-		"Active get pool stat operations");
-    pcb.add_u64_counter(l_osdc_poolstat_send, "poolstat_send",
-			"Pool stat operations sent");
-    pcb.add_u64_counter(l_osdc_poolstat_resend, "poolstat_resend",
-			"Resent pool stats");
+    pcb.add_u64(l_osdc_poolstat_active, "poolstat_active");
+    pcb.add_u64_counter(l_osdc_poolstat_send, "poolstat_send");
+    pcb.add_u64_counter(l_osdc_poolstat_resend, "poolstat_resend");
 
-    pcb.add_u64(l_osdc_statfs_active, "statfs_active", "Statfs operations");
-    pcb.add_u64_counter(l_osdc_statfs_send, "statfs_send", "Sent FS stats");
-    pcb.add_u64_counter(l_osdc_statfs_resend, "statfs_resend",
-			"Resent FS stats");
+    pcb.add_u64(l_osdc_statfs_active, "statfs_active");
+    pcb.add_u64_counter(l_osdc_statfs_send, "statfs_send");
+    pcb.add_u64_counter(l_osdc_statfs_resend, "statfs_resend");
 
-    pcb.add_u64(l_osdc_command_active, "command_active", "Active commands");
-    pcb.add_u64_counter(l_osdc_command_send, "command_send",
-			"Sent commands");
-    pcb.add_u64_counter(l_osdc_command_resend, "command_resend",
-			"Resent commands");
+    pcb.add_u64(l_osdc_command_active, "command_active");
+    pcb.add_u64_counter(l_osdc_command_send, "command_send");
+    pcb.add_u64_counter(l_osdc_command_resend, "command_resend");
 
-    pcb.add_u64(l_osdc_map_epoch, "map_epoch", "OSD map epoch");
-    pcb.add_u64_counter(l_osdc_map_full, "map_full",
-			"Full OSD maps received");
-    pcb.add_u64_counter(l_osdc_map_inc, "map_inc",
-			"Incremental OSD maps received");
+    pcb.add_u64(l_osdc_map_epoch, "map_epoch");
+    pcb.add_u64_counter(l_osdc_map_full, "map_full");
+    pcb.add_u64_counter(l_osdc_map_inc, "map_inc");
 
-    pcb.add_u64(l_osdc_osd_sessions, "osd_sessions",
-		"Open sessions");  // open sessions
-    pcb.add_u64_counter(l_osdc_osd_session_open, "osd_session_open",
-			"Sessions opened");
-    pcb.add_u64_counter(l_osdc_osd_session_close, "osd_session_close",
-			"Sessions closed");
-    pcb.add_u64(l_osdc_osd_laggy, "osd_laggy", "Laggy OSD sessions");
-
-    pcb.add_u64_counter(l_osdc_osdop_omap_wr, "omap_wr",
-			"OSD OMAP write operations");
-    pcb.add_u64_counter(l_osdc_osdop_omap_rd, "omap_rd",
-			"OSD OMAP read operations");
-    pcb.add_u64_counter(l_osdc_osdop_omap_del, "omap_del",
-			"OSD OMAP delete operations");
+    pcb.add_u64(l_osdc_osd_sessions, "osd_sessions");  // open sessions
+    pcb.add_u64_counter(l_osdc_osd_session_open, "osd_session_open");
+    pcb.add_u64_counter(l_osdc_osd_session_close, "osd_session_close");
+    pcb.add_u64(l_osdc_osd_laggy, "osd_laggy");
 
     logger = pcb.create_perf_counters();
     cct->get_perfcounters_collection()->add(logger);
@@ -348,9 +272,9 @@ void Objecter::init()
 	       << cpp_strerror(ret) << dendl;
   }
 
-  update_crush_location();
-
-  cct->_conf->add_observer(this);
+  timer_lock.Lock();
+  timer.init();
+  timer_lock.Unlock();
 
   initialized.set(1);
 }
@@ -360,9 +284,9 @@ void Objecter::init()
  */
 void Objecter::start()
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
 
-  start_tick();
+  schedule_tick();
   if (osdmap->get_epoch() == 0) {
     _maybe_request_map();
   }
@@ -372,11 +296,9 @@ void Objecter::shutdown()
 {
   assert(initialized.read());
 
-  unique_lock wl(rwlock);
+  rwlock.get_write();
 
   initialized.set(0);
-
-  cct->_conf->remove_observer(this);
 
   map<int,OSDSession*>::iterator p;
   while (!osd_sessions.empty()) {
@@ -397,8 +319,7 @@ void Objecter::shutdown()
   }
 
   while(!check_latest_map_commands.empty()) {
-    map<ceph_tid_t, CommandOp*>::iterator i
-      = check_latest_map_commands.begin();
+    map<ceph_tid_t, CommandOp*>::iterator i = check_latest_map_commands.begin();
     i->second->put();
     check_latest_map_commands.erase(i->first);
   }
@@ -423,12 +344,11 @@ void Objecter::shutdown()
 
   ldout(cct, 20) << __func__ << " clearing up homeless session..." << dendl;
   while(!homeless_session->linger_ops.empty()) {
-    std::map<uint64_t, LingerOp*>::iterator i
-      = homeless_session->linger_ops.begin();
+    std::map<uint64_t, LingerOp*>::iterator i = homeless_session->linger_ops.begin();
     ldout(cct, 10) << " linger_op " << i->first << dendl;
     LingerOp *lop = i->second;
     {
-      OSDSession::unique_lock swl(homeless_session->lock);
+      RWLock::WLocker wl(homeless_session->lock);
       _session_linger_op_remove(homeless_session, lop);
     }
     linger_ops.erase(lop->linger_id);
@@ -441,29 +361,36 @@ void Objecter::shutdown()
     ldout(cct, 10) << " op " << i->first << dendl;
     Op *op = i->second;
     {
-      OSDSession::unique_lock swl(homeless_session->lock);
+      RWLock::WLocker wl(homeless_session->lock);
       _session_op_remove(homeless_session, op);
     }
     op->put();
   }
 
   while(!homeless_session->command_ops.empty()) {
-    std::map<ceph_tid_t, CommandOp*>::iterator i
-      = homeless_session->command_ops.begin();
+    std::map<ceph_tid_t, CommandOp*>::iterator i = homeless_session->command_ops.begin();
     ldout(cct, 10) << " command_op " << i->first << dendl;
     CommandOp *cop = i->second;
     {
-      OSDSession::unique_lock swl(homeless_session->lock);
+      RWLock::WLocker wl(homeless_session->lock);
       _session_command_op_remove(homeless_session, cop);
     }
     cop->put();
   }
 
   if (tick_event) {
+    Mutex::Locker l(timer_lock);
     if (timer.cancel_event(tick_event)) {
       ldout(cct, 10) <<  " successfully canceled tick" << dendl;
+      tick_event = NULL;
     }
-    tick_event = 0;
+  }
+
+  if (m_request_state_hook) {
+    AdminSocket* admin_socket = cct->get_admin_socket();
+    admin_socket->unregister_command("objecter_requests");
+    delete m_request_state_hook;
+    m_request_state_hook = NULL;
   }
 
   if (logger) {
@@ -473,31 +400,28 @@ void Objecter::shutdown()
   }
 
   // Let go of Objecter write lock so timer thread can shutdown
-  wl.unlock();
+  rwlock.unlock();
 
-  // Outside of lock to avoid cycle WRT calls to RequestStateHook
-  // This is safe because we guarantee no concurrent calls to
-  // shutdown() with the ::initialized check at start.
-  if (m_request_state_hook) {
-    AdminSocket* admin_socket = cct->get_admin_socket();
-    admin_socket->unregister_command("objecter_requests");
-    delete m_request_state_hook;
-    m_request_state_hook = NULL;
+  {
+    Mutex::Locker l(timer_lock);
+    timer.shutdown();
   }
+
+  assert(tick_event == NULL);
 }
 
-void Objecter::_send_linger(LingerOp *info,
-			    shunique_lock& sul)
+void Objecter::_send_linger(LingerOp *info)
 {
-  assert(sul.owns_lock() && sul.mutex() == &rwlock);
+  assert(rwlock.is_wlocked());
+
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForWrite);
 
   vector<OSDOp> opv;
   Context *oncommit = NULL;
-  LingerOp::shared_lock watchl(info->watch_lock);
+  info->watch_lock.get_read(); // just to read registered status
   bufferlist *poutbl = NULL;
   if (info->registered && info->is_watch) {
-    ldout(cct, 15) << "send_linger " << info->linger_id << " reconnect"
-		   << dendl;
+    ldout(cct, 15) << "send_linger " << info->linger_id << " reconnect" << dendl;
     opv.push_back(OSDOp());
     opv.back().op.op = CEPH_OSD_OP_WATCH;
     opv.back().op.watch.cookie = info->get_cookie();
@@ -505,8 +429,7 @@ void Objecter::_send_linger(LingerOp *info,
     opv.back().op.watch.gen = ++info->register_gen;
     oncommit = new C_Linger_Reconnect(this, info);
   } else {
-    ldout(cct, 15) << "send_linger " << info->linger_id << " register"
-		   << dendl;
+    ldout(cct, 15) << "send_linger " << info->linger_id << " register" << dendl;
     opv = info->ops;
     C_Linger_Commit *c = new C_Linger_Commit(this, info);
     if (!info->is_watch) {
@@ -515,7 +438,7 @@ void Objecter::_send_linger(LingerOp *info,
     }
     oncommit = c;
   }
-  watchl.unlock();
+  info->watch_lock.put_read();
   Op *o = new Op(info->target.base_oid, info->target.base_oloc,
 		 opv, info->target.flags | CEPH_OSD_FLAG_READ,
 		 NULL, NULL,
@@ -534,18 +457,18 @@ void Objecter::_send_linger(LingerOp *info,
 
   if (info->register_tid) {
     // repeat send.  cancel old registeration op, if any.
-    OSDSession::unique_lock sl(info->session->lock);
+    info->session->lock.get_write();
     if (info->session->ops.count(info->register_tid)) {
       Op *o = info->session->ops[info->register_tid];
       _op_cancel_map_check(o);
       _cancel_linger_op(o);
     }
-    sl.unlock();
+    info->session->lock.unlock();
 
-    _op_submit(o, sul, &info->register_tid);
+    info->register_tid = _op_submit(o, lc);
   } else {
     // first send
-    _op_submit_with_budget(o, sul, &info->register_tid);
+    info->register_tid = _op_submit_with_budget(o, lc);
   }
 
   logger->inc(l_osdc_linger_send);
@@ -553,7 +476,7 @@ void Objecter::_send_linger(LingerOp *info,
 
 void Objecter::_linger_commit(LingerOp *info, int r, bufferlist& outbl)
 {
-  LingerOp::unique_lock wl(info->watch_lock);
+  RWLock::WLocker wl(info->watch_lock);
   ldout(cct, 10) << "_linger_commit " << info->linger_id << dendl;
   if (info->on_reg_commit) {
     info->on_reg_commit->complete(r);
@@ -569,8 +492,7 @@ void Objecter::_linger_commit(LingerOp *info, int r, bufferlist& outbl)
     bufferlist::iterator p = outbl.begin();
     try {
       ::decode(info->notify_id, p);
-      ldout(cct, 10) << "_linger_commit  notify_id=" << info->notify_id
-		     << dendl;
+      ldout(cct, 10) << "_linger_commit  notify_id=" << info->notify_id << dendl;
     }
     catch (buffer::error& e) {
     }
@@ -587,9 +509,9 @@ struct C_DoWatchError : public Context {
     info->_queued_async();
   }
   void finish(int r) {
-    Objecter::unique_lock wl(objecter->rwlock);
+    objecter->rwlock.get_read();
     bool canceled = info->canceled;
-    wl.unlock();
+    objecter->rwlock.put_read();
 
     if (!canceled) {
       info->watch_context->handle_error(info->get_cookie(), err);
@@ -597,6 +519,7 @@ struct C_DoWatchError : public Context {
 
     info->finished_async();
     info->put();
+    objecter->_linger_callback_finish();
   }
 };
 
@@ -615,26 +538,26 @@ void Objecter::_linger_reconnect(LingerOp *info, int r)
   ldout(cct, 10) << __func__ << " " << info->linger_id << " = " << r
 		 << " (last_error " << info->last_error << ")" << dendl;
   if (r < 0) {
-    LingerOp::unique_lock wl(info->watch_lock);
+    info->watch_lock.get_write();
     if (!info->last_error) {
       r = _normalize_watch_error(r);
       info->last_error = r;
       if (info->watch_context) {
 	finisher->queue(new C_DoWatchError(this, info, r));
+	_linger_callback_queue();
       }
     }
-    wl.unlock();
+    info->watch_lock.put_write();
   }
 }
 
 void Objecter::_send_linger_ping(LingerOp *info)
 {
-  // rwlock is locked unique
-  // info->session->lock is locked
+  assert(rwlock.is_locked());
+  assert(info->session->lock.is_locked());
 
   if (cct->_conf->objecter_inject_no_watch_ping) {
-    ldout(cct, 10) << __func__ << " " << info->linger_id << " SKIPPING"
-		   << dendl;
+    ldout(cct, 10) << __func__ << " " << info->linger_id << " SKIPPING" << dendl;
     return;
   }
   if (osdmap->test_flag(CEPH_OSDMAP_PAUSERD)) {
@@ -642,9 +565,8 @@ void Objecter::_send_linger_ping(LingerOp *info)
     return;
   }
 
-  ceph::mono_time now = ceph::mono_clock::now();
-  ldout(cct, 10) << __func__ << " " << info->linger_id << " now " << now
-		 << dendl;
+  utime_t now = ceph_clock_now(NULL);
+  ldout(cct, 10) << __func__ << " " << info->linger_id << " now " << now << dendl;
 
   vector<OSDOp> opv(1);
   opv[0].op.op = CEPH_OSD_OP_WATCH;
@@ -669,10 +591,10 @@ void Objecter::_send_linger_ping(LingerOp *info)
   logger->inc(l_osdc_linger_ping);
 }
 
-void Objecter::_linger_ping(LingerOp *info, int r, mono_time sent,
+void Objecter::_linger_ping(LingerOp *info, int r, utime_t sent,
 			    uint32_t register_gen)
 {
-  LingerOp::unique_lock l(info->watch_lock);
+  RWLock::WLocker l(info->watch_lock);
   ldout(cct, 10) << __func__ << " " << info->linger_id
 		 << " sent " << sent << " gen " << register_gen << " = " << r
 		 << " (last_error " << info->last_error
@@ -685,6 +607,7 @@ void Objecter::_linger_ping(LingerOp *info, int r, mono_time sent,
       info->last_error = r;
       if (info->watch_context) {
 	finisher->queue(new C_DoWatchError(this, info, r));
+	_linger_callback_queue();
       }
     }
   } else {
@@ -694,37 +617,37 @@ void Objecter::_linger_ping(LingerOp *info, int r, mono_time sent,
 
 int Objecter::linger_check(LingerOp *info)
 {
-  LingerOp::shared_lock l(info->watch_lock);
+  RWLock::RLocker l(info->watch_lock);
 
-  mono_time stamp = info->watch_valid_thru;
+  utime_t stamp = info->watch_valid_thru;
   if (!info->watch_pending_async.empty())
     stamp = MIN(info->watch_valid_thru, info->watch_pending_async.front());
-  auto age = mono_clock::now() - stamp;
+  utime_t age = ceph_clock_now(NULL) - stamp;
 
   ldout(cct, 10) << __func__ << " " << info->linger_id
 		 << " err " << info->last_error
 		 << " age " << age << dendl;
   if (info->last_error)
     return info->last_error;
-  return std::chrono::duration_cast<std::chrono::milliseconds>(age).count();
+  return age.to_msec();
 }
 
 void Objecter::linger_cancel(LingerOp *info)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   _linger_cancel(info);
   info->put();
 }
 
 void Objecter::_linger_cancel(LingerOp *info)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
   ldout(cct, 20) << __func__ << " linger_id=" << info->linger_id << dendl;
   if (!info->canceled) {
     OSDSession *s = info->session;
-    OSDSession::unique_lock sl(s->lock);
+    s->lock.get_write();
     _session_linger_op_remove(s, info);
-    sl.unlock();
+    s->lock.unlock();
 
     linger_ops.erase(info->linger_id);
     linger_ops_set.erase(info);
@@ -749,9 +672,9 @@ Objecter::LingerOp *Objecter::linger_register(const object_t& oid,
   if (info->target.base_oloc.key == oid)
     info->target.base_oloc.key.clear();
   info->target.flags = flags;
-  info->watch_valid_thru = mono_clock::now();
+  info->watch_valid_thru = ceph_clock_now(NULL);
 
-  unique_lock l(rwlock);
+  RWLock::WLocker l(rwlock);
 
   // Acquire linger ID
   info->linger_id = ++max_linger_id;
@@ -769,8 +692,7 @@ Objecter::LingerOp *Objecter::linger_register(const object_t& oid,
 
 ceph_tid_t Objecter::linger_watch(LingerOp *info,
 				  ObjectOperation& op,
-				  const SnapContext& snapc,
-				  real_time mtime,
+				  const SnapContext& snapc, utime_t mtime,
 				  bufferlist& inbl,
 				  Context *oncommit,
 				  version_t *objver)
@@ -785,8 +707,8 @@ ceph_tid_t Objecter::linger_watch(LingerOp *info,
   info->pobjver = objver;
   info->on_reg_commit = oncommit;
 
-  shunique_lock sul(rwlock, ceph::acquire_unique);
-  _linger_submit(info, sul);
+  RWLock::WLocker wl(rwlock);
+  _linger_submit(info);
   logger->inc(l_osdc_linger_active);
 
   return info->linger_id;
@@ -807,16 +729,18 @@ ceph_tid_t Objecter::linger_notify(LingerOp *info,
   info->pobjver = objver;
   info->on_reg_commit = onfinish;
 
-  shunique_lock sul(rwlock, ceph::acquire_unique);
-  _linger_submit(info, sul);
+  RWLock::WLocker wl(rwlock);
+  _linger_submit(info);
   logger->inc(l_osdc_linger_active);
 
   return info->linger_id;
 }
 
-void Objecter::_linger_submit(LingerOp *info, shunique_lock& sul)
+void Objecter::_linger_submit(LingerOp *info)
 {
-  assert(sul.owns_lock() && sul.mutex() == &rwlock);
+  assert(rwlock.is_wlocked());
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForWrite);
+
   assert(info->linger_id);
 
   // Populate Op::target
@@ -824,14 +748,14 @@ void Objecter::_linger_submit(LingerOp *info, shunique_lock& sul)
   _calc_target(&info->target, &info->last_force_resend);
 
   // Create LingerOp<->OSDSession relation
-  int r = _get_session(info->target.osd, &s, sul);
+  int r = _get_session(info->target.osd, &s, lc);
   assert(r == 0);
-  OSDSession::unique_lock sl(s->lock);
+  s->lock.get_write();
   _session_linger_op_assign(s, info);
-  sl.unlock();
+  s->lock.unlock();
   put_session(s);
 
-  _send_linger(info, sul);
+  _send_linger(info);
 }
 
 struct C_DoWatchNotify : public Context {
@@ -851,7 +775,7 @@ struct C_DoWatchNotify : public Context {
 
 void Objecter::handle_watch_notify(MWatchNotify *m)
 {
-  shared_lock l(rwlock);
+  RWLock::RLocker l(rwlock);
   if (!initialized.read()) {
     return;
   }
@@ -861,18 +785,18 @@ void Objecter::handle_watch_notify(MWatchNotify *m)
     ldout(cct, 7) << __func__ << " cookie " << m->cookie << " dne" << dendl;
     return;
   }
-  LingerOp::unique_lock wl(info->watch_lock);
+  RWLock::WLocker wl(info->watch_lock);
   if (m->opcode == CEPH_WATCH_EVENT_DISCONNECT) {
     if (!info->last_error) {
       info->last_error = -ENOTCONN;
       if (info->watch_context) {
 	finisher->queue(new C_DoWatchError(this, info, -ENOTCONN));
+	_linger_callback_queue();
       }
     }
   } else if (!info->is_watch) {
-    // we have CEPH_WATCH_EVENT_NOTIFY_COMPLETE; we can do this inline
-    // since we know the only user (librados) is safe to call in
-    // fast-dispatch context
+    // we have CEPH_WATCH_EVENT_NOTIFY_COMPLETE; we can do this inline since
+    // we know the only user (librados) is safe to call in fast-dispatch context
     if (info->notify_id &&
 	info->notify_id != m->notify_id) {
       ldout(cct, 10) << __func__ << " reply notify " << m->notify_id
@@ -887,6 +811,7 @@ void Objecter::handle_watch_notify(MWatchNotify *m)
     }
   } else {
     finisher->queue(new C_DoWatchNotify(this, info, m));
+    _linger_callback_queue();
   }
 }
 
@@ -894,11 +819,11 @@ void Objecter::_do_watch_notify(LingerOp *info, MWatchNotify *m)
 {
   ldout(cct, 10) << __func__ << " " << *m << dendl;
 
-  shared_lock l(rwlock);
+  rwlock.get_read();
   assert(initialized.read());
 
   if (info->canceled) {
-    l.unlock();
+    rwlock.put_read();
     goto out;
   }
 
@@ -907,7 +832,7 @@ void Objecter::_do_watch_notify(LingerOp *info, MWatchNotify *m)
   assert(info->watch_context);
   assert(m->opcode != CEPH_WATCH_EVENT_DISCONNECT);
 
-  l.unlock();
+  rwlock.put_read();
 
   switch (m->opcode) {
   case CEPH_WATCH_EVENT_NOTIFY:
@@ -920,6 +845,7 @@ void Objecter::_do_watch_notify(LingerOp *info, MWatchNotify *m)
   info->finished_async();
   info->put();
   m->put();
+  _linger_callback_finish();
 }
 
 bool Objecter::ms_dispatch(Message *m)
@@ -970,34 +896,29 @@ bool Objecter::ms_dispatch(Message *m)
 }
 
 void Objecter::_scan_requests(OSDSession *s,
-			      bool force_resend,
-			      bool cluster_full,
-			      map<int64_t, bool> *pool_full_map,
-			      map<ceph_tid_t, Op*>& need_resend,
-			      list<LingerOp*>& need_resend_linger,
-			      map<ceph_tid_t, CommandOp*>& need_resend_command,
-			      shunique_lock& sul)
+                             bool force_resend,
+			     bool force_resend_writes,
+			     map<ceph_tid_t, Op*>& need_resend,
+			     list<LingerOp*>& need_resend_linger,
+			     map<ceph_tid_t, CommandOp*>& need_resend_command)
 {
-  assert(sul.owns_lock() && sul.mutex() == &rwlock);
+  assert(rwlock.is_wlocked());
 
   list<LingerOp*> unregister_lingers;
 
-  OSDSession::unique_lock sl(s->lock);
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForWrite);
+
+  s->lock.get_write();
 
   // check for changed linger mappings (_before_ regular ops)
   map<ceph_tid_t,LingerOp*>::iterator lp = s->linger_ops.begin();
   while (lp != s->linger_ops.end()) {
     LingerOp *op = lp->second;
     assert(op->session == s);
-    // check_linger_pool_dne() may touch linger_ops; prevent iterator
-    // invalidation
-    ++lp;
+    ++lp;   // check_linger_pool_dne() may touch linger_ops; prevent iterator invalidation
     ldout(cct, 10) << " checking linger op " << op->linger_id << dendl;
-    bool unregister, force_resend_writes = cluster_full;
-    int r = _recalc_linger_op_target(op, sul);
-    if (pool_full_map)
-      force_resend_writes = force_resend_writes ||
-	(*pool_full_map)[op->target.base_oloc.pool];
+    bool unregister;
+    int r = _recalc_linger_op_target(op, lc);
     switch (r) {
     case RECALC_OP_TARGET_NO_ACTION:
       if (!force_resend && !force_resend_writes)
@@ -1010,10 +931,10 @@ void Objecter::_scan_requests(OSDSession *s,
     case RECALC_OP_TARGET_POOL_DNE:
       _check_linger_pool_dne(op, &unregister);
       if (unregister) {
-	ldout(cct, 10) << " need to unregister linger op "
+        ldout(cct, 10) << " need to unregister linger op "
 		       << op->linger_id << dendl;
 	op->get();
-	unregister_lingers.push_back(op);
+        unregister_lingers.push_back(op);
       }
       break;
     }
@@ -1025,10 +946,6 @@ void Objecter::_scan_requests(OSDSession *s,
     Op *op = p->second;
     ++p;   // check_op_pool_dne() may touch ops; prevent iterator invalidation
     ldout(cct, 10) << " checking op " << op->tid << dendl;
-    bool force_resend_writes = cluster_full;
-    if (pool_full_map)
-      force_resend_writes = force_resend_writes ||
-	(*pool_full_map)[op->target.base_oloc.pool];
     int r = _calc_target(&op->target, &op->last_force_resend);
     switch (r) {
     case RECALC_OP_TARGET_NO_ACTION:
@@ -1044,7 +961,7 @@ void Objecter::_scan_requests(OSDSession *s,
       _op_cancel_map_check(op);
       break;
     case RECALC_OP_TARGET_POOL_DNE:
-      _check_op_pool_dne(op, sl);
+      _check_op_pool_dne(op, true);
       break;
     }
   }
@@ -1055,11 +972,7 @@ void Objecter::_scan_requests(OSDSession *s,
     CommandOp *c = cp->second;
     ++cp;
     ldout(cct, 10) << " checking command " << c->tid << dendl;
-    bool force_resend_writes = cluster_full;
-    if (pool_full_map)
-      force_resend_writes = force_resend_writes ||
-	(*pool_full_map)[c->target_pg.pool()];
-    int r = _calc_command_target(c, sul);
+    int r = _calc_command_target(c);
     switch (r) {
     case RECALC_OP_TARGET_NO_ACTION:
       // resend if skipped map; otherwise do nothing.
@@ -1069,7 +982,7 @@ void Objecter::_scan_requests(OSDSession *s,
     case RECALC_OP_TARGET_NEED_RESEND:
       need_resend_command[c->tid] = c;
       if (c->session) {
-	_session_command_op_remove(c->session, c);
+        _session_command_op_remove(c->session, c);
       }
       _command_cancel_map_check(c);
       break;
@@ -1078,10 +991,10 @@ void Objecter::_scan_requests(OSDSession *s,
     case RECALC_OP_TARGET_OSD_DOWN:
       _check_command_map_dne(c);
       break;
-    }
+    }     
   }
 
-  sl.unlock();
+  s->lock.unlock();
 
   for (list<LingerOp*>::iterator iter = unregister_lingers.begin();
        iter != unregister_lingers.end();
@@ -1093,11 +1006,11 @@ void Objecter::_scan_requests(OSDSession *s,
 
 void Objecter::handle_osd_map(MOSDMap *m)
 {
-  shunique_lock sul(rwlock, acquire_unique);
+  RWLock::WLocker wl(rwlock);
   if (!initialized.read())
     return;
 
-  assert(osdmap);
+  assert(osdmap); 
 
   if (m->fsid != monc->get_fsid()) {
     ldout(cct, 0) << "handle_osd_map fsid " << m->fsid
@@ -1106,28 +1019,22 @@ void Objecter::handle_osd_map(MOSDMap *m)
   }
 
   bool was_pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
-  bool cluster_full = _osdmap_full_flag();
-  bool was_pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || cluster_full ||
-    _osdmap_has_pool_full();
-  map<int64_t, bool> pool_full_map;
-  for (map<int64_t, pg_pool_t>::const_iterator it
-	 = osdmap->get_pools().begin();
-       it != osdmap->get_pools().end(); ++it)
-    pool_full_map[it->first] = _osdmap_pool_full(it->second);
-
+  bool was_full = _osdmap_full_flag();
+  bool was_pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || was_full;
 
   list<LingerOp*> need_resend_linger;
   map<ceph_tid_t, Op*> need_resend;
   map<ceph_tid_t, CommandOp*> need_resend_command;
 
   if (m->get_last() <= osdmap->get_epoch()) {
-    ldout(cct, 3) << "handle_osd_map ignoring epochs ["
-		  << m->get_first() << "," << m->get_last()
-		  << "] <= " << osdmap->get_epoch() << dendl;
+    ldout(cct, 3) << "handle_osd_map ignoring epochs [" 
+            << m->get_first() << "," << m->get_last() 
+            << "] <= " << osdmap->get_epoch() << dendl;
   } else {
-    ldout(cct, 3) << "handle_osd_map got epochs ["
-		  << m->get_first() << "," << m->get_last()
-		  << "] > " << osdmap->get_epoch() << dendl;
+    ldout(cct, 3) << "handle_osd_map got epochs [" 
+            << m->get_first() << "," << m->get_last() 
+            << "] > " << osdmap->get_epoch()
+            << dendl;
 
     if (osdmap->get_epoch()) {
       bool skipped_map = false;
@@ -1135,7 +1042,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
       for (epoch_t e = osdmap->get_epoch() + 1;
 	   e <= m->get_last();
 	   e++) {
-
+ 
 	if (osdmap->get_epoch() == e-1 &&
 	    m->incremental_maps.count(e)) {
 	  ldout(cct, 3) << "handle_osd_map decoding incremental epoch " << e
@@ -1165,19 +1072,18 @@ void Objecter::handle_osd_map(MOSDMap *m)
 	}
 	logger->set(l_osdc_map_epoch, osdmap->get_epoch());
 
-	cluster_full = cluster_full || _osdmap_full_flag();
-	update_pool_full_map(pool_full_map);
-	_scan_requests(homeless_session, skipped_map, cluster_full,
-		       &pool_full_map, need_resend,
-		       need_resend_linger, need_resend_command, sul);
+	was_full = was_full || _osdmap_full_flag();
+	_scan_requests(homeless_session, skipped_map, was_full,
+		       need_resend, need_resend_linger,
+		       need_resend_command);
 
 	// osd addr changes?
 	for (map<int,OSDSession*>::iterator p = osd_sessions.begin();
 	     p != osd_sessions.end(); ) {
 	  OSDSession *s = p->second;
-	  _scan_requests(s, skipped_map, cluster_full,
-			 &pool_full_map, need_resend,
-			 need_resend_linger, need_resend_command, sul);
+	  _scan_requests(s, skipped_map, was_full,
+			 need_resend, need_resend_linger,
+			 need_resend_command);
 	  ++p;
 	  if (!osdmap->is_up(s->osd) ||
 	      (s->con &&
@@ -1188,23 +1094,23 @@ void Objecter::handle_osd_map(MOSDMap *m)
 
 	assert(e == osdmap->get_epoch());
       }
-
+      
     } else {
       // first map.  we want the full thing.
       if (m->maps.count(m->get_last())) {
-	for (map<int,OSDSession*>::iterator p = osd_sessions.begin();
+        for (map<int,OSDSession*>::iterator p = osd_sessions.begin();
 	     p != osd_sessions.end(); ++p) {
 	  OSDSession *s = p->second;
-	  _scan_requests(s, false, false, NULL, need_resend,
-			 need_resend_linger, need_resend_command, sul);
-	}
+	  _scan_requests(s, false, false, need_resend, need_resend_linger,
+			 need_resend_command);
+        }
 	ldout(cct, 3) << "handle_osd_map decoding full epoch "
 		      << m->get_last() << dendl;
 	osdmap->decode(m->maps[m->get_last()]);
 
-	_scan_requests(homeless_session, false, false, NULL,
+	_scan_requests(homeless_session, false, false,
 		       need_resend, need_resend_linger,
-		       need_resend_command, sul);
+		       need_resend_command);
       } else {
 	ldout(cct, 3) << "handle_osd_map hmm, i want a full map, requesting"
 		      << dendl;
@@ -1215,14 +1121,14 @@ void Objecter::handle_osd_map(MOSDMap *m)
   }
 
   bool pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
-  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || _osdmap_full_flag()
-    || _osdmap_has_pool_full();
+  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || _osdmap_full_flag();
 
   // was/is paused?
-  if (was_pauserd || was_pausewr || pauserd || pausewr ||
-      osdmap->get_epoch() < epoch_barrier) {
+  if (was_pauserd || was_pausewr || pauserd || pausewr || osdmap->get_epoch() < epoch_barrier) {
     _maybe_request_map();
   }
+
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForWrite);
 
   // resend requests
   for (map<ceph_tid_t, Op*>::iterator p = need_resend.begin();
@@ -1231,13 +1137,13 @@ void Objecter::handle_osd_map(MOSDMap *m)
     OSDSession *s = op->session;
     bool mapped_session = false;
     if (!s) {
-      int r = _map_session(&op->target, &s, sul);
+      int r = _map_session(&op->target, &s, lc);
       assert(r == 0);
       mapped_session = true;
     } else {
       get_session(s);
     }
-    OSDSession::unique_lock sl(s->lock);
+    s->lock.get_write();
     if (mapped_session) {
       _session_op_assign(s, op);
     }
@@ -1250,7 +1156,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
       _op_cancel_map_check(op);
       _cancel_linger_op(op);
     }
-    sl.unlock();
+    s->lock.unlock();
     put_session(s);
   }
   for (list<LingerOp*>::iterator p = need_resend_linger.begin();
@@ -1259,7 +1165,7 @@ void Objecter::handle_osd_map(MOSDMap *m)
     if (!op->session) {
       _calc_target(&op->target, &op->last_force_resend);
       OSDSession *s = NULL;
-      int const r = _get_session(op->target.osd, &s, sul);
+      int const r = _get_session(op->target.osd, &s, lc);
       assert(r == 0);
       assert(s != NULL);
       op->session = s;
@@ -1267,20 +1173,20 @@ void Objecter::handle_osd_map(MOSDMap *m)
     }
     if (!op->session->is_homeless()) {
       logger->inc(l_osdc_linger_resend);
-      _send_linger(op, sul);
+      _send_linger(op);
     }
   }
   for (map<ceph_tid_t,CommandOp*>::iterator p = need_resend_command.begin();
        p != need_resend_command.end(); ++p) {
     CommandOp *c = p->second;
-    _assign_command_session(c, sul);
+    _assign_command_session(c);
     if (c->session && !c->session->is_homeless()) {
       _send_command(c);
     }
   }
 
   _dump_active();
-
+  
   // finish any Contexts that were waiting on a map update
   map<epoch_t,list< pair< Context*, int > > >::iterator p =
     waiting_for_map.begin();
@@ -1308,39 +1214,34 @@ void Objecter::C_Op_Map_Latest::finish(int r)
   if (r == -EAGAIN || r == -ECANCELED)
     return;
 
-  lgeneric_subdout(objecter->cct, objecter, 10)
-    << "op_map_latest r=" << r << " tid=" << tid
-    << " latest " << latest << dendl;
+  lgeneric_subdout(objecter->cct, objecter, 10) << "op_map_latest r=" << r << " tid=" << tid
+						<< " latest " << latest << dendl;
 
-  Objecter::unique_lock wl(objecter->rwlock);
+  RWLock::WLocker wl(objecter->rwlock);
 
   map<ceph_tid_t, Op*>::iterator iter =
     objecter->check_latest_map_ops.find(tid);
   if (iter == objecter->check_latest_map_ops.end()) {
-    lgeneric_subdout(objecter->cct, objecter, 10)
-      << "op_map_latest op "<< tid << " not found" << dendl;
+    lgeneric_subdout(objecter->cct, objecter, 10) << "op_map_latest op " << tid << " not found" << dendl;
     return;
   }
 
   Op *op = iter->second;
   objecter->check_latest_map_ops.erase(iter);
 
-  lgeneric_subdout(objecter->cct, objecter, 20)
-    << "op_map_latest op "<< op << dendl;
+  lgeneric_subdout(objecter->cct, objecter, 20) << "op_map_latest op " << op << dendl;
 
   if (op->map_dne_bound == 0)
     op->map_dne_bound = latest;
 
-  OSDSession::unique_lock sl(op->session->lock, defer_lock);
-  objecter->_check_op_pool_dne(op, sl);
+  objecter->_check_op_pool_dne(op, false);
 
   op->put();
 }
 
-int Objecter::pool_snap_by_name(int64_t poolid, const char *snap_name,
-				snapid_t *snap)
+int Objecter::pool_snap_by_name(int64_t poolid, const char *snap_name, snapid_t *snap)
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
 
   const map<int64_t, pg_pool_t>& pools = osdmap->get_pools();
   map<int64_t, pg_pool_t>::const_iterator iter = pools.find(poolid);
@@ -1360,10 +1261,9 @@ int Objecter::pool_snap_by_name(int64_t poolid, const char *snap_name,
   return -ENOENT;
 }
 
-int Objecter::pool_snap_get_info(int64_t poolid, snapid_t snap,
-				 pool_snap_info_t *info)
+int Objecter::pool_snap_get_info(int64_t poolid, snapid_t snap, pool_snap_info_t *info)
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
 
   const map<int64_t, pg_pool_t>& pools = osdmap->get_pools();
   map<int64_t, pg_pool_t>::const_iterator iter = pools.find(poolid);
@@ -1381,7 +1281,7 @@ int Objecter::pool_snap_get_info(int64_t poolid, snapid_t snap,
 
 int Objecter::pool_snap_list(int64_t poolid, vector<uint64_t> *snaps)
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
 
   const pg_pool_t *pi = osdmap->get_pg_pool(poolid);
   if (!pi)
@@ -1394,10 +1294,9 @@ int Objecter::pool_snap_list(int64_t poolid, vector<uint64_t> *snaps)
   return 0;
 }
 
-// sl may be unlocked.
-void Objecter::_check_op_pool_dne(Op *op, unique_lock& sl)
+void Objecter::_check_op_pool_dne(Op *op, bool session_locked)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   if (op->attempts) {
     // we send a reply earlier, which means that previously the pool
@@ -1430,15 +1329,13 @@ void Objecter::_check_op_pool_dne(Op *op, unique_lock& sl)
 
       OSDSession *s = op->session;
       assert(s != NULL);
-      assert(sl.mutex() == &s->lock);
 
-      bool session_locked = sl.owns_lock();
       if (!session_locked) {
-	sl.lock();
+        s->lock.get_write();
       }
       _finish_op(op, 0);
       if (!session_locked) {
-	sl.unlock();
+        s->lock.unlock();
       }
     }
   } else {
@@ -1448,7 +1345,7 @@ void Objecter::_check_op_pool_dne(Op *op, unique_lock& sl)
 
 void Objecter::_send_op_map_check(Op *op)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
   // ask the monitor
   if (check_latest_map_ops.count(op->tid) == 0) {
     op->get();
@@ -1460,7 +1357,7 @@ void Objecter::_send_op_map_check(Op *op)
 
 void Objecter::_op_cancel_map_check(Op *op)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
   map<ceph_tid_t, Op*>::iterator iter =
     check_latest_map_ops.find(op->tid);
   if (iter != check_latest_map_ops.end()) {
@@ -1479,7 +1376,7 @@ void Objecter::C_Linger_Map_Latest::finish(int r)
     return;
   }
 
-  unique_lock wl(objecter->rwlock);
+  RWLock::WLocker wl(objecter->rwlock);
 
   map<uint64_t, LingerOp*>::iterator iter =
     objecter->check_latest_map_lingers.find(linger_id);
@@ -1505,7 +1402,7 @@ void Objecter::C_Linger_Map_Latest::finish(int r)
 
 void Objecter::_check_linger_pool_dne(LingerOp *op, bool *need_unregister)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   *need_unregister = false;
 
@@ -1545,7 +1442,7 @@ void Objecter::_send_linger_map_check(LingerOp *op)
 
 void Objecter::_linger_cancel_map_check(LingerOp *op)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   map<uint64_t, LingerOp*>::iterator iter =
     check_latest_map_lingers.find(op->linger_id);
@@ -1565,7 +1462,7 @@ void Objecter::C_Command_Map_Latest::finish(int r)
     return;
   }
 
-  unique_lock wl(objecter->rwlock);
+  RWLock::WLocker wl(objecter->rwlock);
 
   map<uint64_t, CommandOp*>::iterator iter =
     objecter->check_latest_map_commands.find(tid);
@@ -1586,7 +1483,7 @@ void Objecter::C_Command_Map_Latest::finish(int r)
 
 void Objecter::_check_command_map_dne(CommandOp *c)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   ldout(cct, 10) << "_check_command_map_dne tid " << c->tid
 		 << " current " << osdmap->get_epoch()
@@ -1603,7 +1500,7 @@ void Objecter::_check_command_map_dne(CommandOp *c)
 
 void Objecter::_send_command_map_check(CommandOp *c)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   // ask the monitor
   if (check_latest_map_commands.count(c->tid) == 0) {
@@ -1616,7 +1513,7 @@ void Objecter::_send_command_map_check(CommandOp *c)
 
 void Objecter::_command_cancel_map_check(CommandOp *c)
 {
-  // rwlock is locked uniqe
+  assert(rwlock.is_wlocked());
 
   map<uint64_t, CommandOp*>::iterator iter =
     check_latest_map_commands.find(c->tid);
@@ -1631,17 +1528,15 @@ void Objecter::_command_cancel_map_check(CommandOp *c)
 /**
  * Look up OSDSession by OSD id.
  *
- * @returns 0 on success, or -EAGAIN if the lock context requires
- * promotion to write.
+ * @returns 0 on success, or -EAGAIN if the lock context requires promotion to write.
  */
-int Objecter::_get_session(int osd, OSDSession **session, shunique_lock& sul)
+int Objecter::_get_session(int osd, OSDSession **session, RWLock::Context& lc)
 {
-  assert(sul && sul.mutex() == &rwlock);
+  assert(rwlock.is_locked());
 
   if (osd < 0) {
     *session = homeless_session;
-    ldout(cct, 20) << __func__ << " osd=" << osd << " returning homeless"
-		   << dendl;
+    ldout(cct, 20) << __func__ << " osd=" << osd << " returning homeless" << dendl;
     return 0;
   }
 
@@ -1650,11 +1545,10 @@ int Objecter::_get_session(int osd, OSDSession **session, shunique_lock& sul)
     OSDSession *s = p->second;
     s->get();
     *session = s;
-    ldout(cct, 20) << __func__ << " s=" << s << " osd=" << osd << " "
-		   << s->get_nref() << dendl;
+    ldout(cct, 20) << __func__ << " s=" << s << " osd=" << osd << " " << s->get_nref() << dendl;
     return 0;
   }
-  if (!sul.owns_lock()) {
+  if (!lc.is_wlocked()) {
     return -EAGAIN;
   }
   OSDSession *s = new OSDSession(cct, osd);
@@ -1664,16 +1558,14 @@ int Objecter::_get_session(int osd, OSDSession **session, shunique_lock& sul)
   logger->inc(l_osdc_osd_sessions, osd_sessions.size());
   s->get();
   *session = s;
-  ldout(cct, 20) << __func__ << " s=" << s << " osd=" << osd << " "
-		 << s->get_nref() << dendl;
+  ldout(cct, 20) << __func__ << " s=" << s << " osd=" << osd << " " << s->get_nref() << dendl;
   return 0;
 }
 
 void Objecter::put_session(Objecter::OSDSession *s)
 {
   if (s && !s->is_homeless()) {
-    ldout(cct, 20) << __func__ << " s=" << s << " osd=" << s->osd << " "
-		   << s->get_nref() << dendl;
+    ldout(cct, 20) << __func__ << " s=" << s << " osd=" << s->osd << " " << s->get_nref() << dendl;
     s->put();
   }
 }
@@ -1683,19 +1575,17 @@ void Objecter::get_session(Objecter::OSDSession *s)
   assert(s != NULL);
 
   if (!s->is_homeless()) {
-    ldout(cct, 20) << __func__ << " s=" << s << " osd=" << s->osd << " "
-		   << s->get_nref() << dendl;
+    ldout(cct, 20) << __func__ << " s=" << s << " osd=" << s->osd << " " << s->get_nref() << dendl;
     s->get();
   }
 }
 
 void Objecter::_reopen_session(OSDSession *s)
 {
-  // s->lock is locked
+  assert(s->lock.is_locked());
 
   entity_inst_t inst = osdmap->get_inst(s->osd);
-  ldout(cct, 10) << "reopen_session osd." << s->osd << " session, addr now "
-		 << inst << dendl;
+  ldout(cct, 10) << "reopen_session osd." << s->osd << " session, addr now " << inst << dendl;
   if (s->con) {
     s->con->mark_down();
     logger->inc(l_osdc_osd_session_close);
@@ -1707,14 +1597,14 @@ void Objecter::_reopen_session(OSDSession *s)
 
 void Objecter::close_session(OSDSession *s)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   ldout(cct, 10) << "close_session for osd." << s->osd << dendl;
   if (s->con) {
     s->con->mark_down();
     logger->inc(l_osdc_osd_session_close);
   }
-  OSDSession::unique_lock sl(s->lock);
+  s->lock.get_write();
 
   std::list<LingerOp*> homeless_lingers;
   std::list<CommandOp*> homeless_commands;
@@ -1742,22 +1632,22 @@ void Objecter::close_session(OSDSession *s)
   }
 
   osd_sessions.erase(s->osd);
-  sl.unlock();
+  s->lock.unlock();
   put_session(s);
 
   // Assign any leftover ops to the homeless session
   {
-    OSDSession::unique_lock hsl(homeless_session->lock);
+    RWLock::WLocker wl(homeless_session->lock);
     for (std::list<LingerOp*>::iterator i = homeless_lingers.begin();
-	 i != homeless_lingers.end(); ++i) {
+         i != homeless_lingers.end(); ++i) {
       _session_linger_op_assign(homeless_session, *i);
     }
     for (std::list<Op*>::iterator i = homeless_ops.begin();
-	 i != homeless_ops.end(); ++i) {
+         i != homeless_ops.end(); ++i) {
       _session_op_assign(homeless_session, *i);
     }
     for (std::list<CommandOp*>::iterator i = homeless_commands.begin();
-	 i != homeless_commands.end(); ++i) {
+         i != homeless_commands.end(); ++i) {
       _session_command_op_assign(homeless_session, *i);
     }
   }
@@ -1767,20 +1657,19 @@ void Objecter::close_session(OSDSession *s)
 
 void Objecter::wait_for_osd_map()
 {
-  unique_lock l(rwlock);
+  rwlock.get_write();
   if (osdmap->get_epoch()) {
-    l.unlock();
+    rwlock.put_write();
     return;
   }
 
-  // Leave this since it goes with C_SafeCond
   Mutex lock("");
   Cond cond;
   bool done;
   lock.Lock();
   C_SafeCond *context = new C_SafeCond(&lock, &cond, &done, NULL);
   waiting_for_map[0].push_back(pair<Context*, int>(context, 0));
-  l.unlock();
+  rwlock.put_write();
   while (!done)
     cond.Wait(lock);
   lock.Unlock();
@@ -1813,14 +1702,13 @@ void Objecter::wait_for_latest_osdmap(Context *fin)
 
 void Objecter::get_latest_version(epoch_t oldest, epoch_t newest, Context *fin)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   _get_latest_version(oldest, newest, fin);
 }
 
-void Objecter::_get_latest_version(epoch_t oldest, epoch_t newest,
-				   Context *fin)
+void Objecter::_get_latest_version(epoch_t oldest, epoch_t newest, Context *fin)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
   if (osdmap->get_epoch() >= newest) {
   ldout(cct, 10) << __func__ << " latest " << newest << ", have it" << dendl;
     if (fin)
@@ -1834,22 +1722,20 @@ void Objecter::_get_latest_version(epoch_t oldest, epoch_t newest,
 
 void Objecter::maybe_request_map()
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
   _maybe_request_map();
 }
 
 void Objecter::_maybe_request_map()
 {
-  // rwlock is locked
+  assert(rwlock.is_locked());
   int flag = 0;
   if (_osdmap_full_flag()
       || osdmap->test_flag(CEPH_OSDMAP_PAUSERD)
       || osdmap->test_flag(CEPH_OSDMAP_PAUSEWR)) {
-    ldout(cct, 10) << "_maybe_request_map subscribing (continuous) to next "
-      "osd map (FULL flag is set)" << dendl;
+    ldout(cct, 10) << "_maybe_request_map subscribing (continuous) to next osd map (FULL flag is set)" << dendl;
   } else {
-    ldout(cct, 10)
-      << "_maybe_request_map subscribing (onetime) to next osd map" << dendl;
+    ldout(cct, 10) << "_maybe_request_map subscribing (onetime) to next osd map" << dendl;
     flag = CEPH_SUBSCRIBE_ONETIME;
   }
   epoch_t epoch = osdmap->get_epoch() ? osdmap->get_epoch()+1 : 0;
@@ -1860,7 +1746,7 @@ void Objecter::_maybe_request_map()
 
 void Objecter::_wait_for_new_map(Context *c, epoch_t epoch, int err)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
   waiting_for_map[epoch].push_back(pair<Context *, int>(c, err));
   _maybe_request_map();
 }
@@ -1868,17 +1754,17 @@ void Objecter::_wait_for_new_map(Context *c, epoch_t epoch, int err)
 
 /**
  * Use this together with wait_for_map: this is a pre-check to avoid
- * allocating a Context for wait_for_map if we can see that we
- * definitely already have the epoch.
+ * allocating a Context for wait_for_map if we can see that we definitely
+ * already have the epoch.
  *
- * This does *not* replace the need to handle the return value of
- * wait_for_map: just because we don't have it in this pre-check
- * doesn't mean we won't have it when calling back into wait_for_map,
- * since the objecter lock is dropped in between.
+ * This does *not* replace the need to handle the return value of wait_for_map:
+ * just because we don't have it in this pre-check doesn't mean we won't
+ * have it when calling back into wait_for_map, since the objecter lock
+ * is dropped in between.
  */
 bool Objecter::have_map(const epoch_t epoch)
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
   if (osdmap->get_epoch() >= epoch) {
     return true;
   } else {
@@ -1888,7 +1774,7 @@ bool Objecter::have_map(const epoch_t epoch)
 
 bool Objecter::wait_for_map(epoch_t epoch, Context *c, int err)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   if (osdmap->get_epoch() >= epoch) {
     return true;
   }
@@ -1901,24 +1787,22 @@ void Objecter::kick_requests(OSDSession *session)
   ldout(cct, 10) << "kick_requests for osd." << session->osd << dendl;
 
   map<uint64_t, LingerOp *> lresend;
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
-  OSDSession::unique_lock sl(session->lock);
+  session->lock.get_write();
   _kick_requests(session, lresend);
-  sl.unlock();
+  session->lock.unlock();
 
-  _linger_ops_resend(lresend, wl);
+  _linger_ops_resend(lresend);
 }
 
-void Objecter::_kick_requests(OSDSession *session,
-			      map<uint64_t, LingerOp *>& lresend)
+void Objecter::_kick_requests(OSDSession *session, map<uint64_t, LingerOp *>& lresend)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   // resend ops
   map<ceph_tid_t,Op*> resend;  // resend in tid order
-  for (map<ceph_tid_t, Op*>::iterator p = session->ops.begin();
-       p != session->ops.end();) {
+  for (map<ceph_tid_t, Op*>::iterator p = session->ops.begin(); p != session->ops.end();) {
     Op *op = p->second;
     ++p;
     logger->inc(l_osdc_op_resend);
@@ -1937,8 +1821,7 @@ void Objecter::_kick_requests(OSDSession *session,
   }
 
   // resend lingers
-  for (map<ceph_tid_t, LingerOp*>::iterator j = session->linger_ops.begin();
-       j != session->linger_ops.end(); ++j) {
+  for (map<ceph_tid_t, LingerOp*>::iterator j = session->linger_ops.begin(); j != session->linger_ops.end(); ++j) {
     LingerOp *op = j->second;
     op->get();
     logger->inc(l_osdc_linger_resend);
@@ -1948,8 +1831,7 @@ void Objecter::_kick_requests(OSDSession *session,
 
   // resend commands
   map<uint64_t,CommandOp*> cresend;  // resend in order
-  for (map<ceph_tid_t, CommandOp*>::iterator k = session->command_ops.begin();
-       k != session->command_ops.end(); ++k) {
+  for (map<ceph_tid_t, CommandOp*>::iterator k = session->command_ops.begin(); k != session->command_ops.end(); ++k) {
     logger->inc(l_osdc_command_resend);
     cresend[k->first] = k->second;
   }
@@ -1959,38 +1841,37 @@ void Objecter::_kick_requests(OSDSession *session,
   }
 }
 
-void Objecter::_linger_ops_resend(map<uint64_t, LingerOp *>& lresend,
-				  unique_lock& ul)
+void Objecter::_linger_ops_resend(map<uint64_t, LingerOp *>& lresend)
 {
-  assert(ul.owns_lock());
-  shunique_lock sul(std::move(ul));
+  assert(rwlock.is_wlocked());
+
   while (!lresend.empty()) {
     LingerOp *op = lresend.begin()->second;
     if (!op->canceled) {
-      _send_linger(op, sul);
+      _send_linger(op);
     }
     op->put();
     lresend.erase(lresend.begin());
   }
-  ul = unique_lock(sul.release_to_unique());
 }
 
-void Objecter::start_tick()
+void Objecter::schedule_tick()
 {
-  assert(tick_event == 0);
-  tick_event =
-    timer.add_event(ceph::make_timespan(cct->_conf->objecter_tick_interval),
-		    &Objecter::tick, this);
+  Mutex::Locker l(timer_lock);
+  assert(tick_event == NULL);
+  tick_event = new C_Tick(this);
+  timer.add_event_after(cct->_conf->objecter_tick_interval, tick_event);
 }
 
 void Objecter::tick()
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
 
   ldout(cct, 10) << "tick" << dendl;
 
   // we are only called by C_Tick
-  tick_event = 0;
+  assert(tick_event);
+  tick_event = NULL;
 
   if (!initialized.read()) {
     // we raced with shutdown
@@ -2002,15 +1883,14 @@ void Objecter::tick()
 
 
   // look for laggy requests
-  auto cutoff = ceph::mono_clock::now();
-  cutoff -= ceph::make_timespan(cct->_conf->objecter_timeout);  // timeout
+  utime_t cutoff = ceph_clock_now(cct);
+  cutoff -= cct->_conf->objecter_timeout;  // timeout
 
   unsigned laggy_ops = 0;
 
-  for (map<int,OSDSession*>::iterator siter = osd_sessions.begin();
-       siter != osd_sessions.end(); ++siter) {
+  for (map<int,OSDSession*>::iterator siter = osd_sessions.begin(); siter != osd_sessions.end(); ++siter) {
     OSDSession *s = siter->second;
-    OSDSession::lock_guard l(s->lock);
+    RWLock::RLocker l(s->lock);
     bool found = false;
     for (map<ceph_tid_t,Op*>::iterator p = s->ops.begin();
 	p != s->ops.end();
@@ -2018,8 +1898,7 @@ void Objecter::tick()
       Op *op = p->second;
       assert(op->session);
       if (op->stamp < cutoff) {
-	ldout(cct, 2) << " tid " << p->first << " on osd." << op->session->osd
-		      << " is laggy" << dendl;
+	ldout(cct, 2) << " tid " << p->first << " on osd." << op->session->osd << " is laggy" << dendl;
 	found = true;
 	++laggy_ops;
       }
@@ -2028,10 +1907,9 @@ void Objecter::tick()
 	p != s->linger_ops.end();
 	++p) {
       LingerOp *op = p->second;
-      LingerOp::unique_lock wl(op->watch_lock);
+      RWLock::WLocker wl(op->watch_lock);
       assert(op->session);
-      ldout(cct, 10) << " pinging osd that serves lingering tid " << p->first
-		     << " (osd." << op->session->osd << ")" << dendl;
+      ldout(cct, 10) << " pinging osd that serves lingering tid " << p->first << " (osd." << op->session->osd << ")" << dendl;
       found = true;
       if (op->is_watch && op->registered && !op->last_error)
 	_send_linger_ping(op);
@@ -2041,8 +1919,7 @@ void Objecter::tick()
 	++p) {
       CommandOp *op = p->second;
       assert(op->session);
-      ldout(cct, 10) << " pinging osd that serves command tid " << p->first
-		     << " (osd." << op->session->osd << ")" << dendl;
+      ldout(cct, 10) << " pinging osd that serves command tid " << p->first << " (osd." << op->session->osd << ")" << dendl;
       found = true;
     }
     if (found)
@@ -2065,36 +1942,27 @@ void Objecter::tick()
     }
   }
 
-  // Make sure we don't resechedule if we wake up after shutdown
-  if (initialized.read()) {
-    tick_event = timer.reschedule_me(ceph::make_timespan(
-				       cct->_conf->objecter_tick_interval));
-  }
+  // reschedule
+  schedule_tick();
 }
 
 void Objecter::resend_mon_ops()
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
   ldout(cct, 10) << "resend_mon_ops" << dendl;
 
-  for (map<ceph_tid_t,PoolStatOp*>::iterator p = poolstat_ops.begin();
-       p != poolstat_ops.end();
-       ++p) {
+  for (map<ceph_tid_t,PoolStatOp*>::iterator p = poolstat_ops.begin(); p!=poolstat_ops.end(); ++p) {
     _poolstat_submit(p->second);
     logger->inc(l_osdc_poolstat_resend);
   }
 
-  for (map<ceph_tid_t,StatfsOp*>::iterator p = statfs_ops.begin();
-       p != statfs_ops.end();
-       ++p) {
+  for (map<ceph_tid_t,StatfsOp*>::iterator p = statfs_ops.begin(); p!=statfs_ops.end(); ++p) {
     _fs_stats_submit(p->second);
     logger->inc(l_osdc_statfs_resend);
   }
 
-  for (map<ceph_tid_t,PoolOp*>::iterator p = pool_ops.begin();
-       p != pool_ops.end();
-       ++p) {
+  for (map<ceph_tid_t,PoolOp*>::iterator p = pool_ops.begin(); p!=pool_ops.end(); ++p) {
     _pool_op_submit(p->second);
     logger->inc(l_osdc_poolop_resend);
   }
@@ -2109,13 +1977,11 @@ void Objecter::resend_mon_ops()
   for (map<uint64_t, LingerOp*>::iterator p = check_latest_map_lingers.begin();
        p != check_latest_map_lingers.end();
        ++p) {
-    C_Linger_Map_Latest *c
-      = new C_Linger_Map_Latest(this, p->second->linger_id);
+    C_Linger_Map_Latest *c = new C_Linger_Map_Latest(this, p->second->linger_id);
     monc->get_version("osdmap", &c->latest, NULL, c);
   }
 
-  for (map<uint64_t, CommandOp*>::iterator p
-	 = check_latest_map_commands.begin();
+  for (map<uint64_t, CommandOp*>::iterator p = check_latest_map_commands.begin();
        p != check_latest_map_commands.end();
        ++p) {
     C_Command_Map_Latest *c = new C_Command_Map_Latest(this, p->second->tid);
@@ -2123,20 +1989,29 @@ void Objecter::resend_mon_ops()
   }
 }
 
+
+
 // read | write ---------------------------
 
-void Objecter::op_submit(Op *op, ceph_tid_t *ptid, int *ctx_budget)
+class C_CancelOp : public Context
 {
-  shunique_lock rl(rwlock, ceph::acquire_shared);
-  ceph_tid_t tid = 0;
-  if (!ptid)
-    ptid = &tid;
-  _op_submit_with_budget(op, rl, ptid, ctx_budget);
+  ceph_tid_t tid;
+  Objecter *objecter;
+public:
+  C_CancelOp(ceph_tid_t tid, Objecter *objecter) : tid(tid), objecter(objecter) {}
+  void finish(int r) {
+    objecter->op_cancel(tid, -ETIMEDOUT);
+  }
+};
+
+ceph_tid_t Objecter::op_submit(Op *op, int *ctx_budget)
+{
+  RWLock::RLocker rl(rwlock);
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForRead);
+  return _op_submit_with_budget(op, lc, ctx_budget);
 }
 
-void Objecter::_op_submit_with_budget(Op *op, shunique_lock& sul,
-				      ceph_tid_t *ptid,
-				      int *ctx_budget)
+ceph_tid_t Objecter::_op_submit_with_budget(Op *op, RWLock::Context& lc, int *ctx_budget)
 {
   assert(initialized.read());
 
@@ -2145,9 +2020,9 @@ void Objecter::_op_submit_with_budget(Op *op, shunique_lock& sul,
   assert(op->ops.size() == op->out_handler.size());
 
   // throttle.  before we look at any state, because
-  // _take_op_budget() may drop our lock while it blocks.
+  // take_op_budget() may drop our lock while it blocks.
   if (!op->ctx_budgeted || (ctx_budget && (*ctx_budget == -1))) {
-    int op_budget = _take_op_budget(op, sul);
+    int op_budget = _take_op_budget(op);
     // take and pass out the budget for the first OP
     // in the context session
     if (ctx_budget && (*ctx_budget == -1)) {
@@ -2155,16 +2030,15 @@ void Objecter::_op_submit_with_budget(Op *op, shunique_lock& sul,
     }
   }
 
-  if (osd_timeout > timespan(0)) {
+  if (osd_timeout > 0) {
     if (op->tid == 0)
       op->tid = last_tid.inc();
-    auto tid = op->tid;
-    op->ontimeout = timer.add_event(osd_timeout,
-				    [this, tid]() {
-				      op_cancel(tid, -ETIMEDOUT); });
+    op->ontimeout = new C_CancelOp(op->tid, this);
+    Mutex::Locker l(timer_lock);
+    timer.add_event_after(osd_timeout, op->ontimeout);
   }
 
-  _op_submit(op, sul, ptid);
+  return _op_submit(op, lc);
 }
 
 void Objecter::_send_op_account(Op *op)
@@ -2186,8 +2060,7 @@ void Objecter::_send_op_account(Op *op)
   logger->inc(l_osdc_op_active);
   logger->inc(l_osdc_op);
 
-  if ((op->target.flags & (CEPH_OSD_FLAG_READ | CEPH_OSD_FLAG_WRITE)) ==
-      (CEPH_OSD_FLAG_READ|CEPH_OSD_FLAG_WRITE))
+  if ((op->target.flags & (CEPH_OSD_FLAG_READ|CEPH_OSD_FLAG_WRITE)) == (CEPH_OSD_FLAG_READ|CEPH_OSD_FLAG_WRITE))
     logger->inc(l_osdc_op_rmw);
   else if (op->target.flags & CEPH_OSD_FLAG_WRITE)
     logger->inc(l_osdc_op_w);
@@ -2220,22 +2093,6 @@ void Objecter::_send_op_account(Op *op)
     case CEPH_OSD_OP_TMAPUP: code = l_osdc_osdop_tmap_up; break;
     case CEPH_OSD_OP_TMAPPUT: code = l_osdc_osdop_tmap_put; break;
     case CEPH_OSD_OP_TMAPGET: code = l_osdc_osdop_tmap_get; break;
-
-    // OMAP read operations
-    case CEPH_OSD_OP_OMAPGETVALS:
-    case CEPH_OSD_OP_OMAPGETKEYS:
-    case CEPH_OSD_OP_OMAPGETHEADER:
-    case CEPH_OSD_OP_OMAPGETVALSBYKEYS:
-    case CEPH_OSD_OP_OMAP_CMP: code = l_osdc_osdop_omap_rd; break;
-
-    // OMAP write operations
-    case CEPH_OSD_OP_OMAPSETVALS:
-    case CEPH_OSD_OP_OMAPSETHEADER: code = l_osdc_osdop_omap_wr; break;
-
-    // OMAP del operations
-    case CEPH_OSD_OP_OMAPCLEAR:
-    case CEPH_OSD_OP_OMAPRMKEYS: code = l_osdc_osdop_omap_del; break;
-
     case CEPH_OSD_OP_CALL: code = l_osdc_osdop_call; break;
     case CEPH_OSD_OP_WATCH: code = l_osdc_osdop_watch; break;
     case CEPH_OSD_OP_NOTIFY: code = l_osdc_osdop_notify; break;
@@ -2246,9 +2103,9 @@ void Objecter::_send_op_account(Op *op)
   }
 }
 
-void Objecter::_op_submit(Op *op, shunique_lock& sul, ceph_tid_t *ptid)
+ceph_tid_t Objecter::_op_submit(Op *op, RWLock::Context& lc)
 {
-  // rwlock is locked
+  assert(rwlock.is_locked());
 
   ldout(cct, 10) << __func__ << " op " << op << dendl;
 
@@ -2256,30 +2113,31 @@ void Objecter::_op_submit(Op *op, shunique_lock& sul, ceph_tid_t *ptid)
   assert(op->session == NULL);
   OSDSession *s = NULL;
 
-  bool const check_for_latest_map = _calc_target(&op->target,
-						 &op->last_force_resend)
-    == RECALC_OP_TARGET_POOL_DNE;
+  bool const check_for_latest_map = _calc_target(&op->target, &op->last_force_resend) == RECALC_OP_TARGET_POOL_DNE;
 
   // Try to get a session, including a retry if we need to take write lock
-  int r = _get_session(op->target.osd, &s, sul);
+  int r = _get_session(op->target.osd, &s, lc);
   if (r == -EAGAIN) {
     assert(s == NULL);
-    sul.unlock();
-    sul.lock();
-    r = _get_session(op->target.osd, &s, sul);
+    lc.promote();
+    r = _get_session(op->target.osd, &s, lc);
   }
   assert(r == 0);
   assert(s);  // may be homeless
 
   // We may need to take wlock if we will need to _set_op_map_check later.
-  if (check_for_latest_map && sul.owns_lock_shared()) {
-    sul.unlock();
-    sul.lock();
+  if (check_for_latest_map && !lc.is_wlocked()) {
+    lc.promote();
   }
 
   _send_op_account(op);
 
   // send?
+  ldout(cct, 10) << "_op_submit oid " << op->target.base_oid
+           << " " << op->target.base_oloc << " " << op->target.target_oloc
+	   << " " << op->ops << " tid " << op->tid
+           << " osd." << (!s->is_homeless() ? s->osd : -1)
+           << dendl;
 
   assert(op->target.flags & (CEPH_OSD_FLAG_READ|CEPH_OSD_FLAG_WRITE));
 
@@ -2287,23 +2145,16 @@ void Objecter::_op_submit(Op *op, shunique_lock& sul, ceph_tid_t *ptid)
 
   if ((op->target.flags & CEPH_OSD_FLAG_WRITE) &&
       osdmap->test_flag(CEPH_OSDMAP_PAUSEWR)) {
-    ldout(cct, 10) << " paused modify " << op << " tid " << op->tid
-		   << dendl;
+    ldout(cct, 10) << " paused modify " << op << " tid " << last_tid.read() << dendl;
     op->target.paused = true;
     _maybe_request_map();
   } else if ((op->target.flags & CEPH_OSD_FLAG_READ) &&
 	     osdmap->test_flag(CEPH_OSDMAP_PAUSERD)) {
-    ldout(cct, 10) << " paused read " << op << " tid " << op->tid
-		   << dendl;
+    ldout(cct, 10) << " paused read " << op << " tid " << last_tid.read() << dendl;
     op->target.paused = true;
     _maybe_request_map();
-  } else if ((op->target.flags & CEPH_OSD_FLAG_WRITE) &&
-	     !(op->target.flags & (CEPH_OSD_FLAG_FULL_TRY |
-				   CEPH_OSD_FLAG_FULL_FORCE)) &&
-	     (_osdmap_full_flag() ||
-	      _osdmap_pool_full(op->target.base_oloc.pool))) {
-    ldout(cct, 0) << " FULL, paused modify " << op << " tid "
-		  << op->tid << dendl;
+  } else if ((op->target.flags & CEPH_OSD_FLAG_WRITE) && _osdmap_full_flag()) {
+    ldout(cct, 0) << " FULL, paused modify " << op << " tid " << last_tid.read() << dendl;
     op->target.paused = true;
     _maybe_request_map();
   } else if (!s->is_homeless()) {
@@ -2317,49 +2168,40 @@ void Objecter::_op_submit(Op *op, shunique_lock& sul, ceph_tid_t *ptid)
     m = _prepare_osd_op(op);
   }
 
-  OSDSession::unique_lock sl(s->lock);
+  s->lock.get_write();
   if (op->tid == 0)
     op->tid = last_tid.inc();
-
-  ldout(cct, 10) << "_op_submit oid " << op->target.base_oid
-		 << " '" << op->target.base_oloc << "' '"
-		 << op->target.target_oloc << "' " << op->ops << " tid "
-		 << op->tid << " osd." << (!s->is_homeless() ? s->osd : -1)
-		 << dendl;
-
   _session_op_assign(s, op);
 
   if (need_send) {
     _send_op(op, m);
   }
 
-  // Last chance to touch Op here, after giving up session lock it can
-  // be freed at any time by response handler.
+  // Last chance to touch Op here, after giving up session lock it can be
+  // freed at any time by response handler.
   ceph_tid_t tid = op->tid;
   if (check_for_latest_map) {
     _send_op_map_check(op);
   }
-  if (ptid)
-    *ptid = tid;
   op = NULL;
 
-  sl.unlock();
+  s->lock.unlock();
   put_session(s);
 
-  ldout(cct, 5) << num_unacked.read() << " unacked, " << num_uncommitted.read()
-		<< " uncommitted" << dendl;
+  ldout(cct, 5) << num_unacked.read() << " unacked, " << num_uncommitted.read() << " uncommitted" << dendl;
+
+  return tid;
 }
 
 int Objecter::op_cancel(OSDSession *s, ceph_tid_t tid, int r)
 {
   assert(initialized.read());
 
-  OSDSession::unique_lock sl(s->lock);
+  s->lock.get_write();
 
   map<ceph_tid_t, Op*>::iterator p = s->ops.find(tid);
   if (p == s->ops.end()) {
-    ldout(cct, 10) << __func__ << " tid " << tid << " dne in session "
-		   << s->osd << dendl;
+    ldout(cct, 10) << __func__ << " tid " << tid << " dne in session " << s->osd << dendl;
     return -ENOENT;
   }
 
@@ -2369,8 +2211,7 @@ int Objecter::op_cancel(OSDSession *s, ceph_tid_t tid, int r)
     s->con->revoke_rx_buffer(tid);
   }
 
-  ldout(cct, 10) << __func__ << " tid " << tid << " in session " << s->osd
-		 << dendl;
+  ldout(cct, 10) << __func__ << " tid " << tid << " in session " << s->osd << dendl;
   Op *op = p->second;
   if (op->onack) {
     op->onack->complete(r);
@@ -2389,7 +2230,7 @@ int Objecter::op_cancel(OSDSession *s, ceph_tid_t tid, int r)
   }
   _op_cancel_map_check(op);
   _finish_op(op, r);
-  sl.unlock();
+  s->lock.unlock();
 
   return 0;
 }
@@ -2398,8 +2239,9 @@ int Objecter::op_cancel(ceph_tid_t tid, int r)
 {
   int ret = 0;
 
-  unique_lock wl(rwlock);
+  rwlock.get_write();
   ret = _op_cancel(tid, r);
+  rwlock.unlock();
 
   return ret;
 }
@@ -2408,33 +2250,31 @@ int Objecter::_op_cancel(ceph_tid_t tid, int r)
 {
   int ret = 0;
 
-  ldout(cct, 5) << __func__ << ": cancelling tid " << tid << " r=" << r
-		<< dendl;
+  ldout(cct, 5) << __func__ << ": cancelling tid " << tid << " r=" << r << dendl;
 
 start:
 
-  for (map<int, OSDSession *>::iterator siter = osd_sessions.begin();
-       siter != osd_sessions.end(); ++siter) {
+  for (map<int, OSDSession *>::iterator siter = osd_sessions.begin(); siter != osd_sessions.end(); ++siter) {
     OSDSession *s = siter->second;
-    OSDSession::shared_lock sl(s->lock);
+    s->lock.get_read();
     if (s->ops.find(tid) != s->ops.end()) {
-      sl.unlock();
+      s->lock.unlock();
       ret = op_cancel(s, tid, r);
       if (ret == -ENOENT) {
-	/* oh no! raced, maybe tid moved to another session, restarting */
-	goto start;
+        /* oh no! raced, maybe tid moved to another session, restarting */
+        goto start;
       }
       return ret;
     }
+    s->lock.unlock();
   }
 
-  ldout(cct, 5) << __func__ << ": tid " << tid
-		<< " not found in live sessions" << dendl;
+  ldout(cct, 5) << __func__ << ": tid " << tid << " not found in live sessions" << dendl;
 
   // Handle case where the op is in homeless session
-  OSDSession::shared_lock sl(homeless_session->lock);
+  homeless_session->lock.get_read();
   if (homeless_session->ops.find(tid) != homeless_session->ops.end()) {
-    sl.unlock();
+    homeless_session->lock.unlock();
     ret = op_cancel(homeless_session, tid, r);
     if (ret == -ENOENT) {
       /* oh no! raced, maybe tid moved to another session, restarting */
@@ -2443,42 +2283,41 @@ start:
       return ret;
     }
   } else {
-    sl.unlock();
+    homeless_session->lock.unlock();
   }
 
-  ldout(cct, 5) << __func__ << ": tid " << tid
-		<< " not found in homeless session" << dendl;
+  ldout(cct, 5) << __func__ << ": tid " << tid << " not found in homeless session" << dendl;
 
   return ret;
 }
 
-
-epoch_t Objecter::op_cancel_writes(int r, int64_t pool)
+/**
+ * Any write op which is in progress at the start of this call shall no longer
+ * be in progress when this call ends.  Operations started after the start
+ * of this call may still be in progress when this call ends.
+ *
+ * @return the latest possible epoch in which a cancelled op could have existed
+ */
+epoch_t Objecter::op_cancel_writes(int r)
 {
-  unique_lock wl(rwlock);
+  rwlock.get_write();
 
   std::vector<ceph_tid_t> to_cancel;
   bool found = false;
 
-  for (map<int, OSDSession *>::iterator siter = osd_sessions.begin();
-       siter != osd_sessions.end(); ++siter) {
+  for (map<int, OSDSession *>::iterator siter = osd_sessions.begin(); siter != osd_sessions.end(); ++siter) {
     OSDSession *s = siter->second;
-    OSDSession::shared_lock sl(s->lock);
-    for (map<ceph_tid_t, Op*>::iterator op_i = s->ops.begin();
-	 op_i != s->ops.end(); ++op_i) {
-      if (op_i->second->target.flags & CEPH_OSD_FLAG_WRITE
-	  && (pool == -1 || op_i->second->target.target_oloc.pool == pool)) {
-	to_cancel.push_back(op_i->first);
+    s->lock.get_read();
+    for (map<ceph_tid_t, Op*>::iterator op_i = s->ops.begin(); op_i != s->ops.end(); ++op_i) {
+      if (op_i->second->target.flags & CEPH_OSD_FLAG_WRITE) {
+        to_cancel.push_back(op_i->first);
       }
     }
-    sl.unlock();
+    s->lock.unlock();
 
-    for (std::vector<ceph_tid_t>::iterator titer = to_cancel.begin();
-	 titer != to_cancel.end();
-	 ++titer) {
+    for (std::vector<ceph_tid_t>::iterator titer = to_cancel.begin(); titer != to_cancel.end(); ++titer) {
       int cancel_result = op_cancel(s, *titer, r);
-      // We hold rwlock across search and cancellation, so cancels
-      // should always succeed
+      // We hold rwlock across search and cancellation, so cancels should always succeed
       assert(cancel_result == 0);
     }
     if (!found && to_cancel.size())
@@ -2488,7 +2327,7 @@ epoch_t Objecter::op_cancel_writes(int r, int64_t pool)
 
   const epoch_t epoch = osdmap->get_epoch();
 
-  wl.unlock();
+  rwlock.unlock();
 
   if (found) {
     return epoch;
@@ -2517,14 +2356,12 @@ bool Objecter::is_pg_changed(
 
 bool Objecter::target_should_be_paused(op_target_t *t)
 {
-  const pg_pool_t *pi = osdmap->get_pg_pool(t->base_oloc.pool);
   bool pauserd = osdmap->test_flag(CEPH_OSDMAP_PAUSERD);
-  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) ||
-    _osdmap_full_flag() || _osdmap_pool_full(*pi);
+  bool pausewr = osdmap->test_flag(CEPH_OSDMAP_PAUSEWR) || _osdmap_full_flag();
 
   return (t->flags & CEPH_OSD_FLAG_READ && pauserd) ||
-    (t->flags & CEPH_OSD_FLAG_WRITE && pausewr) ||
-    (osdmap->get_epoch() < epoch_barrier);
+         (t->flags & CEPH_OSD_FLAG_WRITE && pausewr) ||
+         (osdmap->get_epoch() < epoch_barrier);
 }
 
 /**
@@ -2532,47 +2369,9 @@ bool Objecter::target_should_be_paused(op_target_t *t)
  */
 bool Objecter::osdmap_full_flag() const
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
 
   return _osdmap_full_flag();
-}
-
-bool Objecter::osdmap_pool_full(const int64_t pool_id) const
-{
-  shared_lock rl(rwlock);
-
-  if (_osdmap_full_flag()) {
-    return true;
-  }
-
-  return _osdmap_pool_full(pool_id);
-}
-
-bool Objecter::_osdmap_pool_full(const int64_t pool_id) const
-{
-  const pg_pool_t *pool = osdmap->get_pg_pool(pool_id);
-  if (pool == NULL) {
-    ldout(cct, 4) << __func__ << ": DNE pool " << pool_id << dendl;
-    return false;
-  }
-
-  return _osdmap_pool_full(*pool);
-}
-
-bool Objecter::_osdmap_has_pool_full() const
-{
-  for (map<int64_t, pg_pool_t>::const_iterator it
-	 = osdmap->get_pools().begin();
-       it != osdmap->get_pools().end(); ++it) {
-    if (_osdmap_pool_full(it->second))
-      return true;
-  }
-  return false;
-}
-
-bool Objecter::_osdmap_pool_full(const pg_pool_t &p) const
-{
-  return p.has_flag(pg_pool_t::FLAG_FULL) && honor_osdmap_full;
 }
 
 /**
@@ -2584,24 +2383,10 @@ bool Objecter::_osdmap_full_flag() const
   return osdmap->test_flag(CEPH_OSDMAP_FULL) && honor_osdmap_full;
 }
 
-void Objecter::update_pool_full_map(map<int64_t, bool>& pool_full_map)
-{
-  for (map<int64_t, pg_pool_t>::const_iterator it
-	 = osdmap->get_pools().begin();
-       it != osdmap->get_pools().end(); ++it) {
-    if (pool_full_map.find(it->first) == pool_full_map.end()) {
-      pool_full_map[it->first] = _osdmap_pool_full(it->second);
-    } else {
-      pool_full_map[it->first] = _osdmap_pool_full(it->second) ||
-	pool_full_map[it->first];
-    }
-  }
-}
 
 int64_t Objecter::get_object_hash_position(int64_t pool, const string& key,
 					   const string& ns)
 {
-  shared_lock rl(rwlock);
   const pg_pool_t *p = osdmap->get_pg_pool(pool);
   if (!p)
     return -ENOENT;
@@ -2611,17 +2396,15 @@ int64_t Objecter::get_object_hash_position(int64_t pool, const string& key,
 int64_t Objecter::get_object_pg_hash_position(int64_t pool, const string& key,
 					      const string& ns)
 {
-  shared_lock rl(rwlock);
   const pg_pool_t *p = osdmap->get_pg_pool(pool);
   if (!p)
     return -ENOENT;
   return p->raw_hash_to_pg(p->hash_key(key, ns));
 }
 
-int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,
-			   bool any_change)
+int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,  bool any_change)
 {
-  // rwlock is locked
+  assert(rwlock.is_locked());
 
   bool is_read = t->flags & CEPH_OSD_FLAG_READ;
   bool is_write = t->flags & CEPH_OSD_FLAG_WRITE;
@@ -2649,7 +2432,7 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,
     t->target_oloc = t->base_oloc;
     need_check_tiering = true;
   }
-
+  
   if (need_check_tiering &&
       (t->flags & CEPH_OSD_FLAG_IGNORE_OVERLAY) == 0) {
     if (is_read && pi->has_read_tier())
@@ -2667,15 +2450,7 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,
       t->osd = -1;
       return RECALC_OP_TARGET_POOL_DNE;
     }
-    if (osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE)) {
-      // if the SORTBITWISE flag is set, we know all OSDs are running
-      // jewel+.
-      pgid = t->base_pgid;
-    } else {
-      // legacy behavior.  pre-jewel OSDs will fail if we send a
-      // full-hash pgid value.
-      pgid = osdmap->raw_pg_to_pg(t->base_pgid);
-    }
+    pgid = osdmap->raw_pg_to_pg(t->base_pgid);
   } else {
     int ret = osdmap->object_locator_to_pg(t->target_oid, t->target_oloc,
 					   pgid);
@@ -2692,26 +2467,23 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,
   vector<int> up, acting;
   osdmap->pg_to_up_acting_osds(pgid, &up, &up_primary,
 			       &acting, &acting_primary);
-  bool sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
   unsigned prev_seed = ceph_stable_mod(pgid.ps(), t->pg_num, t->pg_num_mask);
   if (any_change && pg_interval_t::is_new_interval(
-	t->acting_primary,
-	acting_primary,
-	t->acting,
-	acting,
-	t->up_primary,
-	up_primary,
-	t->up,
-	up,
-	t->size,
-	size,
-	t->min_size,
-	min_size,
-	t->pg_num,
-	pg_num,
-	t->sort_bitwise,
-	sort_bitwise,
-	pg_t(prev_seed, pgid.pool(), pgid.preferred()))) {
+          t->acting_primary,
+	  acting_primary,
+	  t->acting,
+	  acting,
+	  t->up_primary,
+	  up_primary,
+	  t->up,
+	  up,
+	  t->size,
+	  size,
+	  t->min_size,
+	  min_size,
+	  t->pg_num,
+	  pg_num,
+	  pg_t(prev_seed, pgid.pool(), pgid.preferred()))) {
     force_resend = true;
   }
 
@@ -2737,7 +2509,6 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,
     t->min_size = min_size;
     t->pg_num = pg_num;
     t->pg_num_mask = pi->get_pg_num_mask();
-    t->sort_bitwise = sort_bitwise;
     ldout(cct, 10) << __func__ << " "
 		   << " pgid " << pgid << " acting " << acting << dendl;
     t->used_replica = false;
@@ -2751,8 +2522,7 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,
 	if (p)
 	  t->used_replica = true;
 	osd = acting[p];
-	ldout(cct, 10) << " chose random osd." << osd << " of " << acting
-		       << dendl;
+	ldout(cct, 10) << " chose random osd." << osd << " of " << acting << dendl;
       } else if (read && (t->flags & CEPH_OSD_FLAG_LOCALIZE_READS) &&
 		 acting.size() > 1) {
 	// look for a local replica.  prefer the primary if the
@@ -2791,15 +2561,15 @@ int Objecter::_calc_target(op_target_t *t, epoch_t *last_force_resend,
 }
 
 int Objecter::_map_session(op_target_t *target, OSDSession **s,
-			   shunique_lock& sul)
+			   RWLock::Context& lc)
 {
   _calc_target(target);
-  return _get_session(target->osd, s, sul);
+  return _get_session(target->osd, s, lc);
 }
 
 void Objecter::_session_op_assign(OSDSession *to, Op *op)
 {
-  // to->lock is locked
+  assert(to->lock.is_locked());
   assert(op->session == NULL);
   assert(op->tid);
 
@@ -2817,7 +2587,7 @@ void Objecter::_session_op_assign(OSDSession *to, Op *op)
 void Objecter::_session_op_remove(OSDSession *from, Op *op)
 {
   assert(op->session == from);
-  // from->lock is locked
+  assert(from->lock.is_locked());
 
   if (from->is_homeless()) {
     num_homeless_ops.dec();
@@ -2832,7 +2602,7 @@ void Objecter::_session_op_remove(OSDSession *from, Op *op)
 
 void Objecter::_session_linger_op_assign(OSDSession *to, LingerOp *op)
 {
-  // to lock is locked unique
+  assert(to->lock.is_wlocked());
   assert(op->session == NULL);
 
   if (to->is_homeless()) {
@@ -2843,14 +2613,13 @@ void Objecter::_session_linger_op_assign(OSDSession *to, LingerOp *op)
   op->session = to;
   to->linger_ops[op->linger_id] = op;
 
-  ldout(cct, 15) << __func__ << " " << to->osd << " " << op->linger_id
-		 << dendl;
+  ldout(cct, 15) << __func__ << " " << to->osd << " " << op->linger_id << dendl;
 }
 
 void Objecter::_session_linger_op_remove(OSDSession *from, LingerOp *op)
 {
   assert(from == op->session);
-  // from->lock is locked unique
+  assert(from->lock.is_wlocked());
 
   if (from->is_homeless()) {
     num_homeless_ops.dec();
@@ -2860,14 +2629,13 @@ void Objecter::_session_linger_op_remove(OSDSession *from, LingerOp *op)
   put_session(from);
   op->session = NULL;
 
-  ldout(cct, 15) << __func__ << " " << from->osd << " " << op->linger_id
-		 << dendl;
+  ldout(cct, 15) << __func__ << " " << from->osd << " " << op->linger_id << dendl;
 }
 
 void Objecter::_session_command_op_remove(OSDSession *from, CommandOp *op)
 {
   assert(from == op->session);
-  // from->lock is locked
+  assert(from->lock.is_locked());
 
   if (from->is_homeless()) {
     num_homeless_ops.dec();
@@ -2882,7 +2650,7 @@ void Objecter::_session_command_op_remove(OSDSession *from, CommandOp *op)
 
 void Objecter::_session_command_op_assign(OSDSession *to, CommandOp *op)
 {
-  // to->lock is locked
+  assert(to->lock.is_locked());
   assert(op->session == NULL);
   assert(op->tid);
 
@@ -2897,30 +2665,28 @@ void Objecter::_session_command_op_assign(OSDSession *to, CommandOp *op)
   ldout(cct, 15) << __func__ << " " << to->osd << " " << op->tid << dendl;
 }
 
-int Objecter::_recalc_linger_op_target(LingerOp *linger_op,
-				       shunique_lock& sul)
+int Objecter::_recalc_linger_op_target(LingerOp *linger_op, RWLock::Context& lc)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
-  int r = _calc_target(&linger_op->target, &linger_op->last_force_resend,
-		       true);
+  int r = _calc_target(&linger_op->target, &linger_op->last_force_resend, true);
   if (r == RECALC_OP_TARGET_NEED_RESEND) {
     ldout(cct, 10) << "recalc_linger_op_target tid " << linger_op->linger_id
 		   << " pgid " << linger_op->target.pgid
 		   << " acting " << linger_op->target.acting << dendl;
-
+    
     OSDSession *s = NULL;
-    r = _get_session(linger_op->target.osd, &s, sul);
+    r = _get_session(linger_op->target.osd, &s, lc);
     assert(r == 0);
 
     if (linger_op->session != s) {
-      // NB locking two sessions (s and linger_op->session) at the
-      // same time here is only safe because we are the only one that
-      // takes two, and we are holding rwlock for write.  Disable
-      // lockdep because it doesn't know that.
-      OSDSession::unique_lock sl(s->lock);
+      // NB locking two sessions (s and linger_op->session) at the same time here
+      // is only safe because we are the only one that takes two, and we are
+      // holding rwlock for write.  Disable lockdep because it doesn't know that.
+      s->lock.get_write(false);
       _session_linger_op_remove(linger_op->session, linger_op);
       _session_linger_op_assign(s, linger_op);
+      s->lock.unlock(false);
     }
 
     put_session(s);
@@ -2951,13 +2717,15 @@ void Objecter::_finish_op(Op *op, int r)
 {
   ldout(cct, 15) << "finish_op " << op->tid << dendl;
 
-  // op->session->lock is locked unique
+  assert(op->session->lock.is_wlocked());
 
   if (!op->ctx_budgeted && op->budgeted)
     put_op_budget(op);
 
-  if (op->ontimeout && r != -ETIMEDOUT)
+  if (op->ontimeout && r != -ETIMEDOUT) {
+    Mutex::Locker l(timer_lock);
     timer.cancel_event(op->ontimeout);
+  }
 
   _session_op_remove(op->session, op);
 
@@ -2973,9 +2741,9 @@ void Objecter::_finish_op(Op *op, int r)
 void Objecter::finish_op(OSDSession *session, ceph_tid_t tid)
 {
   ldout(cct, 15) << "finish_op " << tid << dendl;
-  shared_lock rl(rwlock);
-
-  OSDSession::unique_lock wl(session->lock);
+  RWLock::RLocker rl(rwlock);
+  
+  RWLock::WLocker wl(session->lock);
 
   map<ceph_tid_t, Op *>::iterator iter = session->ops.find(tid);
   if (iter == session->ops.end())
@@ -2988,7 +2756,7 @@ void Objecter::finish_op(OSDSession *session, ceph_tid_t tid)
 
 MOSDOp *Objecter::_prepare_osd_op(Op *op)
 {
-  // rwlock is locked
+  assert(rwlock.is_locked());
 
   int flags = op->target.flags;
   flags |= CEPH_OSD_FLAG_KNOWN_REDIR;
@@ -2997,13 +2765,10 @@ MOSDOp *Objecter::_prepare_osd_op(Op *op)
   if (op->onack)
     flags |= CEPH_OSD_FLAG_ACK;
 
-  if (!honor_osdmap_full)
-    flags |= CEPH_OSD_FLAG_FULL_FORCE;
-
   op->target.paused = false;
-  op->stamp = ceph::mono_clock::now();
+  op->stamp = ceph_clock_now(cct);
 
-  MOSDOp *m = new MOSDOp(client_inc.read(), op->tid,
+  MOSDOp *m = new MOSDOp(client_inc.read(), op->tid, 
 			 op->target.target_oid, op->target.target_oloc,
 			 op->target.pgid,
 			 osdmap->get_epoch(),
@@ -3025,10 +2790,6 @@ MOSDOp *Objecter::_prepare_osd_op(Op *op)
   else
     m->set_priority(cct->_conf->osd_client_op_priority);
 
-  if (op->reqid != osd_reqid_t()) {
-    m->set_reqid(op->reqid);
-  }
-
   logger->inc(l_osdc_op_send);
   logger->inc(l_osdc_op_send_bytes, m->get_data().length());
 
@@ -3037,31 +2798,28 @@ MOSDOp *Objecter::_prepare_osd_op(Op *op)
 
 void Objecter::_send_op(Op *op, MOSDOp *m)
 {
-  // rwlock is locked
-  // op->session->lock is locked
+  assert(rwlock.is_locked());
+  assert(op->session->lock.is_locked());
 
   if (!m) {
     assert(op->tid > 0);
     m = _prepare_osd_op(op);
   }
 
-  ldout(cct, 15) << "_send_op " << op->tid << " to osd." << op->session->osd
-		 << dendl;
+  ldout(cct, 15) << "_send_op " << op->tid << " to osd." << op->session->osd << dendl;
 
   ConnectionRef con = op->session->con;
   assert(con);
 
   // preallocated rx buffer?
   if (op->con) {
-    ldout(cct, 20) << " revoking rx buffer for " << op->tid << " on "
-		   << op->con << dendl;
+    ldout(cct, 20) << " revoking rx buffer for " << op->tid << " on " << op->con << dendl;
     op->con->revoke_rx_buffer(op->tid);
   }
   if (op->outbl &&
-      op->ontimeout == 0 &&  // only post rx_buffer if no timeout; see #9582
+      op->ontimeout == NULL &&  // only post rx_buffer if no timeout; see #9582
       op->outbl->length()) {
-    ldout(cct, 20) << " posting rx buffer for " << op->tid << " on " << con
-		   << dendl;
+    ldout(cct, 20) << " posting rx buffer for " << op->tid << " on " << con << dendl;
     op->con = con;
     op->con->post_rx_buffer(op->tid, *op->outbl);
   }
@@ -3083,48 +2841,41 @@ int Objecter::calc_op_budget(Op *op)
       op_budget += i->indata.length();
     } else if (ceph_osd_op_mode_read(i->op.op)) {
       if (ceph_osd_op_type_data(i->op.op)) {
-	if ((int64_t)i->op.extent.length > 0)
+        if ((int64_t)i->op.extent.length > 0)
 	  op_budget += (int64_t)i->op.extent.length;
       } else if (ceph_osd_op_type_attr(i->op.op)) {
-	op_budget += i->op.xattr.name_len + i->op.xattr.value_len;
+        op_budget += i->op.xattr.name_len + i->op.xattr.value_len;
       }
     }
   }
   return op_budget;
 }
 
-void Objecter::_throttle_op(Op *op,
-			    shunique_lock& sul,
-			    int op_budget)
+void Objecter::_throttle_op(Op *op, int op_budget)
 {
-  assert(sul && sul.mutex() == &rwlock);
-  bool locked_for_write = sul.owns_lock();
+  assert(rwlock.is_locked());
+
+  bool locked_for_write = rwlock.is_wlocked();
 
   if (!op_budget)
     op_budget = calc_op_budget(op);
   if (!op_throttle_bytes.get_or_fail(op_budget)) { //couldn't take right now
-    sul.unlock();
+    rwlock.unlock();
     op_throttle_bytes.get(op_budget);
-    if (locked_for_write)
-      sul.lock();
-    else
-      sul.lock_shared();
+    rwlock.get(locked_for_write);
   }
   if (!op_throttle_ops.get_or_fail(1)) { //couldn't take right now
-    sul.unlock();
+    rwlock.unlock();
     op_throttle_ops.get(1);
-    if (locked_for_write)
-      sul.lock();
-    else
-      sul.lock_shared();
+    rwlock.get(locked_for_write);
   }
 }
 
 void Objecter::unregister_op(Op *op)
 {
-  OSDSession::unique_lock sl(op->session->lock);
+  op->session->lock.get_write();
   op->session->ops.erase(op->tid);
-  sl.unlock();
+  op->session->lock.unlock();
   put_session(op->session);
   op->session = NULL;
 
@@ -3141,11 +2892,12 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
 
   int osd_num = (int)m->get_source().num();
 
-  shunique_lock sul(rwlock, ceph::acquire_shared);
+  RWLock::RLocker l(rwlock);
   if (!initialized.read()) {
     m->put();
     return;
   }
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForRead);
 
   map<int, OSDSession *>::iterator siter = osd_sessions.find(osd_num);
   if (siter == osd_sessions.end()) {
@@ -3160,25 +2912,22 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
   OSDSession *s = siter->second;
   get_session(s);
 
-  OSDSession::unique_lock sl(s->lock);
+  s->lock.get_write();
 
   map<ceph_tid_t, Op *>::iterator iter = s->ops.find(tid);
   if (iter == s->ops.end()) {
     ldout(cct, 7) << "handle_osd_op_reply " << tid
-		  << (m->is_ondisk() ? " ondisk" : (m->is_onnvram() ?
-						    " onnvram" : " ack"))
-		  << " ... stray" << dendl;
-    sl.unlock();
+	    << (m->is_ondisk() ? " ondisk":(m->is_onnvram() ? " onnvram":" ack"))
+	    << " ... stray" << dendl;
+    s->lock.unlock();
     put_session(s);
     m->put();
     return;
   }
 
   ldout(cct, 7) << "handle_osd_op_reply " << tid
-		<< (m->is_ondisk() ? " ondisk" :
-		    (m->is_onnvram() ? " onnvram" : " ack"))
-		<< " v " << m->get_replay_version() << " uv "
-		<< m->get_user_version()
+		<< (m->is_ondisk() ? " ondisk":(m->is_onnvram() ? " onnvram":" ack"))
+		<< " v " << m->get_replay_version() << " uv " << m->get_user_version()
 		<< " in " << m->get_pg()
 		<< " attempt " << m->get_retry_attempt()
 		<< dendl;
@@ -3186,13 +2935,12 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
 
   if (m->get_retry_attempt() >= 0) {
     if (m->get_retry_attempt() != (op->attempts - 1)) {
-      ldout(cct, 7) << " ignoring reply from attempt "
-		    << m->get_retry_attempt()
+      ldout(cct, 7) << " ignoring reply from attempt " << m->get_retry_attempt()
 		    << " from " << m->get_source_inst()
 		    << "; last attempt " << (op->attempts - 1) << " sent to "
 		    << op->session->con->get_peer_addr() << dendl;
       m->put();
-      sl.unlock();
+      s->lock.unlock();
       put_session(s);
       return;
     }
@@ -3214,7 +2962,7 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     if (op->oncommit || op->oncommit_sync)
       num_uncommitted.dec();
     _session_op_remove(s, op);
-    sl.unlock();
+    s->lock.unlock();
     put_session(s);
 
     // FIXME: two redirects could race and reorder
@@ -3223,7 +2971,7 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     m->get_redirect().combine_with_locator(op->target.target_oloc,
 					   op->target.target_oid.name);
     op->target.flags |= CEPH_OSD_FLAG_REDIRECTED;
-    _op_submit(op, sul, NULL);
+    _op_submit(op, lc);
     m->put();
     return;
   }
@@ -3236,13 +2984,14 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     op->tid = last_tid.inc();
 
     _send_op(op);
-    sl.unlock();
+    s->lock.unlock();
     put_session(s);
     m->put();
     return;
   }
 
-  sul.unlock();
+  l.unlock();
+  lc.set_state(RWLock::Context::Untaken);
 
   if (op->objver)
     *op->objver = m->get_user_version();
@@ -3262,7 +3011,7 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
   // per-op result demuxing
   vector<OSDOp> out_ops;
   m->claim_ops(out_ops);
-
+  
   if (out_ops.size() != op->ops.size())
     ldout(cct, 0) << "WARNING: tid " << op->tid << " reply ops " << out_ops
 		  << " != request ops " << op->ops
@@ -3284,10 +3033,10 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     // set rval before running handlers so that handlers
     // can change it if e.g. decoding fails
     if (*pr)
-      **pr = ceph_to_host_errno(p->rval);
+      **pr = p->rval;
     if (*ph) {
       ldout(cct, 10) << " op " << i << " handler " << *ph << dendl;
-      (*ph)->complete(ceph_to_host_errno(p->rval));
+      (*ph)->complete(p->rval);
       *ph = NULL;
     }
   }
@@ -3319,9 +3068,7 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
   }
 
   /* get it before we call _finish_op() */
-  auto completion_lock =
-    (op->target.base_oid.name.size() ? s->get_lock(op->target.base_oid) :
-     OSDSession::unique_completion_lock());
+  Mutex *completion_lock = (op->target.base_oid.name.size() ? s->get_lock(op->target.base_oid) : NULL);
 
   // done with this tid?
   if (!op->onack && !op->oncommit && !op->oncommit_sync) {
@@ -3329,14 +3076,13 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
     _finish_op(op, 0);
   }
 
-  ldout(cct, 5) << num_unacked.read() << " unacked, " << num_uncommitted.read()
-		<< " uncommitted" << dendl;
+  ldout(cct, 5) << num_unacked.read() << " unacked, " << num_uncommitted.read() << " uncommitted" << dendl;
 
   // serialize completions
-  if (completion_lock.mutex()) {
-    completion_lock.lock();
+  if (completion_lock) {
+    completion_lock->Lock();
   }
-  sl.unlock();
+  s->lock.unlock();
 
   // do callbacks
   if (onack) {
@@ -3345,8 +3091,8 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
   if (oncommit) {
     oncommit->complete(rc);
   }
-  if (completion_lock.mutex()) {
-    completion_lock.unlock();
+  if (completion_lock) {
+    completion_lock->Unlock();
   }
 
   m->put();
@@ -3355,9 +3101,9 @@ void Objecter::handle_osd_op_reply(MOSDOpReply *m)
 
 
 uint32_t Objecter::list_nobjects_seek(NListContext *list_context,
-				      uint32_t pos)
+				     uint32_t pos)
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
   pg_t actual = osdmap->raw_pg_to_pg(pg_t(pos, list_context->pool_id));
   ldout(cct, 10) << "list_objects_seek " << list_context
 		 << " pos " << pos << " -> " << actual << dendl;
@@ -3389,40 +3135,26 @@ void Objecter::list_nobjects(NListContext *list_context, Context *onfinish)
       list_context->at_end_of_pool = true;
       ldout(cct, 20) << " no more pgs; reached end of pool" << dendl;
     } else {
-      ldout(cct, 20) << " move to next pg " << list_context->current_pg
-		     << dendl;
+      ldout(cct, 20) << " move to next pg " << list_context->current_pg << dendl;
     }
   }
   if (list_context->at_end_of_pool) {
     // release the listing context's budget once all
     // OPs (in the session) are finished
     put_nlist_context_budget(list_context);
+
     onfinish->complete(0);
     return;
   }
 
-  shared_lock rl(rwlock);
+  rwlock.get_read();
   const pg_pool_t *pool = osdmap->get_pg_pool(list_context->pool_id);
-  if (!pool) { // pool is gone
-    rl.unlock();
-    put_nlist_context_budget(list_context);
-    onfinish->complete(-ENOENT);
-    return;
-  }
   int pg_num = pool->get_pg_num();
-  rl.unlock();
+  rwlock.unlock();
 
   if (list_context->starting_pg_num == 0) {     // there can't be zero pgs!
     list_context->starting_pg_num = pg_num;
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
     ldout(cct, 20) << pg_num << " placement groups" << dendl;
-  }
-  if (list_context->sort_bitwise !=
-      osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE)) {
-    ldout(cct, 10) << " hobject sort order changed, restarting this pg"
-		   << dendl;
-    list_context->cookie = collection_list_handle_t();
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
   }
   if (list_context->starting_pg_num != pg_num) {
     // start reading from the beginning; the pgs have changed
@@ -3435,19 +3167,18 @@ void Objecter::list_nobjects(NListContext *list_context, Context *onfinish)
   assert(list_context->current_pg <= pg_num);
 
   ObjectOperation op;
-  op.pg_nls(list_context->max_entries, list_context->filter,
-	    list_context->cookie, list_context->current_pg_epoch);
+  op.pg_nls(list_context->max_entries, list_context->filter, list_context->cookie,
+	     list_context->current_pg_epoch);
   list_context->bl.clear();
   C_NList *onack = new C_NList(list_context, onfinish, this);
   object_locator_t oloc(list_context->pool_id, list_context->nspace);
 
   pg_read(list_context->current_pg, oloc, op,
-	  &list_context->bl, 0, onack, &onack->epoch,
-	  &list_context->ctx_budget);
+	  &list_context->bl, 0, onack, &onack->epoch, &list_context->ctx_budget);
 }
 
 void Objecter::_nlist_reply(NListContext *list_context, int r,
-			    Context *final_finish, epoch_t reply_epoch)
+			   Context *final_finish, epoch_t reply_epoch)
 {
   ldout(cct, 10) << "_list_reply" << dendl;
 
@@ -3468,16 +3199,15 @@ void Objecter::_nlist_reply(NListContext *list_context, int r,
 
   int response_size = response.entries.size();
   ldout(cct, 20) << " response.entries.size " << response_size
-		 << ", response.entries " << response.entries
-		 << ", handle " << response.handle << dendl;
+		 << ", response.entries " << response.entries << dendl;
   list_context->extra_info.append(extra_info);
   if (response_size) {
     list_context->list.merge(response.entries);
   }
 
-  // if the osd returns 1 (newer code), or handle MAX, it means we
+  // if the osd returns 1 (newer code), or no entries, it means we
   // hit the end of the pg.
-  if (response.handle.is_max() || r == 1) {
+  if (response_size == 0 || r == 1) {
     ldout(cct, 20) << " at end of pg" << dendl;
     list_context->at_end_of_pg = true;
   } else {
@@ -3503,8 +3233,7 @@ void Objecter::_nlist_reply(NListContext *list_context, int r,
 
 void Objecter::put_nlist_context_budget(NListContext *list_context) {
     if (list_context->ctx_budget >= 0) {
-      ldout(cct, 10) << " release listing context's budget " <<
-	list_context->ctx_budget << dendl;
+      ldout(cct, 10) << " release listing context's budget " << list_context->ctx_budget << dendl;
       put_op_budget_bytes(list_context->ctx_budget);
       list_context->ctx_budget = -1;
     }
@@ -3513,7 +3242,7 @@ void Objecter::put_nlist_context_budget(NListContext *list_context) {
 uint32_t Objecter::list_objects_seek(ListContext *list_context,
 				     uint32_t pos)
 {
-  shared_lock rl(rwlock);
+  RWLock::RLocker rl(rwlock);
   pg_t actual = osdmap->raw_pg_to_pg(pg_t(pos, list_context->pool_id));
   ldout(cct, 10) << "list_objects_seek " << list_context
 		 << " pos " << pos << " -> " << actual << dendl;
@@ -3545,40 +3274,26 @@ void Objecter::list_objects(ListContext *list_context, Context *onfinish)
       list_context->at_end_of_pool = true;
       ldout(cct, 20) << " no more pgs; reached end of pool" << dendl;
     } else {
-      ldout(cct, 20) << " move to next pg " << list_context->current_pg
-		     << dendl;
+      ldout(cct, 20) << " move to next pg " << list_context->current_pg << dendl;
     }
   }
   if (list_context->at_end_of_pool) {
     // release the listing context's budget once all
     // OPs (in the session) are finished
     put_list_context_budget(list_context);
+
     onfinish->complete(0);
     return;
   }
 
-  shared_lock rl(rwlock);
+  rwlock.get_read();
   const pg_pool_t *pool = osdmap->get_pg_pool(list_context->pool_id);
-  if (!pool) { // pool is gone
-    rl.unlock();
-    put_list_context_budget(list_context);
-    onfinish->complete(-ENOENT);
-    return;
-  }
   int pg_num = pool->get_pg_num();
-  rl.unlock();
+  rwlock.unlock();
 
   if (list_context->starting_pg_num == 0) {     // there can't be zero pgs!
     list_context->starting_pg_num = pg_num;
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
     ldout(cct, 20) << pg_num << " placement groups" << dendl;
-  }
-  if (list_context->sort_bitwise !=
-      osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE)) {
-    ldout(cct, 10) << " hobject sort order changed, restarting this pg"
-		   << dendl;
-    list_context->cookie = collection_list_handle_t();
-    list_context->sort_bitwise = osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE);
   }
   if (list_context->starting_pg_num != pg_num) {
     // start reading from the beginning; the pgs have changed
@@ -3591,14 +3306,14 @@ void Objecter::list_objects(ListContext *list_context, Context *onfinish)
   assert(list_context->current_pg <= pg_num);
 
   ObjectOperation op;
-  op.pg_ls(list_context->max_entries, list_context->filter,
-	   list_context->cookie, list_context->current_pg_epoch);
+  op.pg_ls(list_context->max_entries, list_context->filter, list_context->cookie,
+	   list_context->current_pg_epoch);
   list_context->bl.clear();
   C_List *onack = new C_List(list_context, onfinish, this);
   object_locator_t oloc(list_context->pool_id, list_context->nspace);
 
-  pg_read(list_context->current_pg, oloc, op, &list_context->bl, 0, onack,
-	  &onack->epoch, &list_context->ctx_budget);
+  pg_read(list_context->current_pg, oloc, op,
+	  &list_context->bl, 0, onack, &onack->epoch, &list_context->ctx_budget);
 }
 
 void Objecter::_list_reply(ListContext *list_context, int r,
@@ -3623,16 +3338,15 @@ void Objecter::_list_reply(ListContext *list_context, int r,
 
   int response_size = response.entries.size();
   ldout(cct, 20) << " response.entries.size " << response_size
-		 << ", response.entries " << response.entries
-		 << ", handle " << response.handle << dendl;
+		 << ", response.entries " << response.entries << dendl;
   list_context->extra_info.append(extra_info);
   if (response_size) {
     list_context->list.merge(response.entries);
   }
 
-  // if the osd returns 1 (newer code), or handle == MAX, it means we
+  // if the osd returns 1 (newer code), or no entries, it means we
   // hit the end of the pg.
-  if (response.handle.is_max() || r == 1) {
+  if (response_size == 0 || r == 1) {
     ldout(cct, 20) << " at end of pg" << dendl;
     list_context->at_end_of_pg = true;
   } else {
@@ -3658,22 +3372,19 @@ void Objecter::_list_reply(ListContext *list_context, int r,
 
 void Objecter::put_list_context_budget(ListContext *list_context) {
     if (list_context->ctx_budget >= 0) {
-      ldout(cct, 10) << " release listing context's budget "
-		     << list_context->ctx_budget << dendl;
+      ldout(cct, 10) << " release listing context's budget " << list_context->ctx_budget << dendl;
       put_op_budget_bytes(list_context->ctx_budget);
       list_context->ctx_budget = -1;
     }
   }
 
 
-// snapshots
+//snapshots
 
-int Objecter::create_pool_snap(int64_t pool, string& snap_name,
-			       Context *onfinish)
+int Objecter::create_pool_snap(int64_t pool, string& snap_name, Context *onfinish)
 {
-  unique_lock wl(rwlock);
-  ldout(cct, 10) << "create_pool_snap; pool: " << pool << "; snap: "
-		 << snap_name << dendl;
+  RWLock::WLocker wl(rwlock);
+  ldout(cct, 10) << "create_pool_snap; pool: " << pool << "; snap: " << snap_name << dendl;
 
   const pg_pool_t *p = osdmap->get_pg_pool(pool);
   if (!p)
@@ -3713,7 +3424,7 @@ struct C_SelfmanagedSnap : public Context {
 int Objecter::allocate_selfmanaged_snap(int64_t pool, snapid_t *psnapid,
 					Context *onfinish)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   ldout(cct, 10) << "allocate_selfmanaged_snap; pool: " << pool << dendl;
   PoolOp *op = new PoolOp;
   if (!op) return -ENOMEM;
@@ -3729,12 +3440,10 @@ int Objecter::allocate_selfmanaged_snap(int64_t pool, snapid_t *psnapid,
   return 0;
 }
 
-int Objecter::delete_pool_snap(int64_t pool, string& snap_name,
-			       Context *onfinish)
+int Objecter::delete_pool_snap(int64_t pool, string& snap_name, Context *onfinish)
 {
-  unique_lock wl(rwlock);
-  ldout(cct, 10) << "delete_pool_snap; pool: " << pool << "; snap: "
-		 << snap_name << dendl;
+  RWLock::WLocker wl(rwlock);
+  ldout(cct, 10) << "delete_pool_snap; pool: " << pool << "; snap: " << snap_name << dendl;
 
   const pg_pool_t *p = osdmap->get_pg_pool(pool);
   if (!p)
@@ -3751,18 +3460,18 @@ int Objecter::delete_pool_snap(int64_t pool, string& snap_name,
   op->onfinish = onfinish;
   op->pool_op = POOL_OP_DELETE_SNAP;
   pool_ops[op->tid] = op;
-
+  
   pool_op_submit(op);
-
+  
   return 0;
 }
 
 int Objecter::delete_selfmanaged_snap(int64_t pool, snapid_t snap,
 				      Context *onfinish)
 {
-  unique_lock wl(rwlock);
-  ldout(cct, 10) << "delete_selfmanaged_snap; pool: " << pool << "; snap: "
-		 << snap << dendl;
+  RWLock::WLocker wl(rwlock);
+  ldout(cct, 10) << "delete_selfmanaged_snap; pool: " << pool << "; snap: " 
+	   << snap << dendl;
   PoolOp *op = new PoolOp;
   if (!op) return -ENOMEM;
   op->tid = last_tid.inc();
@@ -3780,7 +3489,7 @@ int Objecter::delete_selfmanaged_snap(int64_t pool, snapid_t snap,
 int Objecter::create_pool(string& name, Context *onfinish, uint64_t auid,
 			  int crush_rule)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   ldout(cct, 10) << "create_pool name=" << name << dendl;
 
   if (osdmap->lookup_pg_pool_name(name.c_str()) >= 0)
@@ -3805,7 +3514,7 @@ int Objecter::create_pool(string& name, Context *onfinish, uint64_t auid,
 
 int Objecter::delete_pool(int64_t pool, Context *onfinish)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   ldout(cct, 10) << "delete_pool " << pool << dendl;
 
   if (!osdmap->have_pg_pool(pool))
@@ -3817,7 +3526,7 @@ int Objecter::delete_pool(int64_t pool, Context *onfinish)
 
 int Objecter::delete_pool(const string &pool_name, Context *onfinish)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   ldout(cct, 10) << "delete_pool " << pool_name << dendl;
 
   int64_t pool = osdmap->lookup_pg_pool_name(pool_name);
@@ -3848,7 +3557,7 @@ void Objecter::_do_delete_pool(int64_t pool, Context *onfinish)
  */
 int Objecter::change_pool_auid(int64_t pool, Context *onfinish, uint64_t auid)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   ldout(cct, 10) << "change_pool_auid " << pool << " to " << auid << dendl;
   PoolOp *op = new PoolOp;
   if (!op) return -ENOMEM;
@@ -3866,20 +3575,32 @@ int Objecter::change_pool_auid(int64_t pool, Context *onfinish, uint64_t auid)
   return 0;
 }
 
+class C_CancelPoolOp : public Context
+{
+  ceph_tid_t tid;
+  Objecter *objecter;
+public:
+  C_CancelPoolOp(ceph_tid_t tid, Objecter *objecter) : tid(tid),
+						       objecter(objecter) {}
+  void finish(int r) {
+    objecter->pool_op_cancel(tid, -ETIMEDOUT);
+  }
+};
+
 void Objecter::pool_op_submit(PoolOp *op)
 {
-  // rwlock is locked
-  if (mon_timeout > timespan(0)) {
-    op->ontimeout = timer.add_event(mon_timeout,
-				    [this, op]() {
-				      pool_op_cancel(op->tid, -ETIMEDOUT); });
+  assert(rwlock.is_locked());
+  if (mon_timeout > 0) {
+    Mutex::Locker l(timer_lock);
+    op->ontimeout = new C_CancelPoolOp(op->tid, this);
+    timer.add_event_after(mon_timeout, op->ontimeout);
   }
   _pool_op_submit(op);
 }
 
 void Objecter::_pool_op_submit(PoolOp *op)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   ldout(cct, 10) << "pool_op_submit " << op->tid << dendl;
   MPoolOp *m = new MPoolOp(monc->get_fsid(), op->tid, op->pool,
@@ -3888,7 +3609,7 @@ void Objecter::_pool_op_submit(PoolOp *op)
   if (op->snapid) m->snapid = op->snapid;
   if (op->crush_rule) m->crush_rule = op->crush_rule;
   monc->send_mon_message(m);
-  op->last_submit = ceph::mono_clock::now();
+  op->last_submit = ceph_clock_now(cct);
 
   logger->inc(l_osdc_poolop_send);
 }
@@ -3902,9 +3623,9 @@ void Objecter::_pool_op_submit(PoolOp *op)
  */
 void Objecter::handle_pool_op_reply(MPoolOpReply *m)
 {
-  shunique_lock sul(rwlock, acquire_shared);
+  rwlock.get_read();
   if (!initialized.read()) {
-    sul.unlock();
+    rwlock.put_read();
     m->put();
     return;
   }
@@ -3914,39 +3635,38 @@ void Objecter::handle_pool_op_reply(MPoolOpReply *m)
   map<ceph_tid_t, PoolOp *>::iterator iter = pool_ops.find(tid);
   if (iter != pool_ops.end()) {
     PoolOp *op = iter->second;
-    ldout(cct, 10) << "have request " << tid << " at " << op << " Op: "
-		   << ceph_pool_op_name(op->pool_op) << dendl;
+    ldout(cct, 10) << "have request " << tid << " at " << op << " Op: " << ceph_pool_op_name(op->pool_op) << dendl;
     if (op->blp)
       op->blp->claim(m->response_data);
     if (m->version > last_seen_osdmap_version)
       last_seen_osdmap_version = m->version;
     if (osdmap->get_epoch() < m->epoch) {
-      sul.unlock();
-      sul.lock();
+      rwlock.unlock();
+      rwlock.get_write();
       // recheck op existence since we have let go of rwlock
       // (for promotion) above.
       iter = pool_ops.find(tid);
       if (iter == pool_ops.end())
-	goto done; // op is gone.
+        goto done; // op is gone.
       if (osdmap->get_epoch() < m->epoch) {
-	ldout(cct, 20) << "waiting for client to reach epoch " << m->epoch
-		       << " before calling back" << dendl;
-	_wait_for_new_map(op->onfinish, m->epoch, m->replyCode);
+        ldout(cct, 20) << "waiting for client to reach epoch " << m->epoch << " before calling back" << dendl;
+        _wait_for_new_map(op->onfinish, m->epoch, m->replyCode);
       } else {
 	// map epoch changed, probably because a MOSDMap message
 	// sneaked in. Do caller-specified callback now or else
 	// we lose it forever.
 	assert(op->onfinish);
-	op->onfinish->complete(m->replyCode);
+	op->onfinish->complete(m->replyCode);	
       }
-    } else {
+    }
+    else {
       assert(op->onfinish);
       op->onfinish->complete(m->replyCode);
     }
     op->onfinish = NULL;
-    if (!sul.owns_lock()) {
-      sul.unlock();
-      sul.lock();
+    if (!rwlock.is_wlocked()) {
+      rwlock.unlock();
+      rwlock.get_write();
     }
     iter = pool_ops.find(tid);
     if (iter != pool_ops.end()) {
@@ -3957,8 +3677,7 @@ void Objecter::handle_pool_op_reply(MPoolOpReply *m)
   }
 
 done:
-  // Not strictly necessary, since we'll release it on return.
-  sul.unlock();
+  rwlock.unlock();
 
   ldout(cct, 10) << "done" << dendl;
   m->put();
@@ -3968,7 +3687,7 @@ int Objecter::pool_op_cancel(ceph_tid_t tid, int r)
 {
   assert(initialized.read());
 
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
   map<ceph_tid_t, PoolOp*>::iterator it = pool_ops.find(tid);
   if (it == pool_ops.end()) {
@@ -3988,11 +3707,12 @@ int Objecter::pool_op_cancel(ceph_tid_t tid, int r)
 
 void Objecter::_finish_pool_op(PoolOp *op, int r)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
   pool_ops.erase(op->tid);
   logger->set(l_osdc_poolop_active, pool_ops.size());
 
   if (op->ontimeout && r != -ETIMEDOUT) {
+    Mutex::Locker l(timer_lock);
     timer.cancel_event(op->ontimeout);
   }
 
@@ -4001,8 +3721,20 @@ void Objecter::_finish_pool_op(PoolOp *op, int r)
 
 // pool stats
 
-void Objecter::get_pool_stats(list<string>& pools,
-			      map<string,pool_stat_t> *result,
+class C_CancelPoolStatOp : public Context
+{
+  ceph_tid_t tid;
+  Objecter *objecter;
+public:
+  C_CancelPoolStatOp(ceph_tid_t tid, Objecter *objecter) : tid(tid),
+						           objecter(objecter) {}
+  void finish(int r) {
+    // note that objecter lock == timer lock, and is already held
+    objecter->pool_stat_op_cancel(tid, -ETIMEDOUT);
+  }
+};
+
+void Objecter::get_pool_stats(list<string>& pools, map<string,pool_stat_t> *result,
 			      Context *onfinish)
 {
   ldout(cct, 10) << "get_pool_stats " << pools << dendl;
@@ -4012,16 +3744,14 @@ void Objecter::get_pool_stats(list<string>& pools,
   op->pools = pools;
   op->pool_stats = result;
   op->onfinish = onfinish;
-  if (mon_timeout > timespan(0)) {
-    op->ontimeout = timer.add_event(mon_timeout,
-				    [this, op]() {
-				      pool_stat_op_cancel(op->tid,
-							  -ETIMEDOUT); });
-  } else {
-    op->ontimeout = 0;
+  op->ontimeout = NULL;
+  if (mon_timeout > 0) {
+    Mutex::Locker l(timer_lock);
+    op->ontimeout = new C_CancelPoolStatOp(op->tid, this);
+    timer.add_event_after(mon_timeout, op->ontimeout);
   }
 
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
   poolstat_ops[op->tid] = op;
 
@@ -4033,10 +3763,8 @@ void Objecter::get_pool_stats(list<string>& pools,
 void Objecter::_poolstat_submit(PoolStatOp *op)
 {
   ldout(cct, 10) << "_poolstat_submit " << op->tid << dendl;
-  monc->send_mon_message(new MGetPoolStats(monc->get_fsid(), op->tid,
-					   op->pools,
-					   last_seen_pgmap_version));
-  op->last_submit = ceph::mono_clock::now();
+  monc->send_mon_message(new MGetPoolStats(monc->get_fsid(), op->tid, op->pools, last_seen_pgmap_version));
+  op->last_submit = ceph_clock_now(cct);
 
   logger->inc(l_osdc_poolstat_send);
 }
@@ -4046,7 +3774,7 @@ void Objecter::handle_get_pool_stats_reply(MGetPoolStatsReply *m)
   ldout(cct, 10) << "handle_get_pool_stats_reply " << *m << dendl;
   ceph_tid_t tid = m->get_tid();
 
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   if (!initialized.read()) {
     m->put();
     return;
@@ -4064,7 +3792,7 @@ void Objecter::handle_get_pool_stats_reply(MGetPoolStatsReply *m)
     _finish_pool_stat_op(op, 0);
   } else {
     ldout(cct, 10) << "unknown request " << tid << dendl;
-  }
+  } 
   ldout(cct, 10) << "done" << dendl;
   m->put();
 }
@@ -4073,7 +3801,7 @@ int Objecter::pool_stat_op_cancel(ceph_tid_t tid, int r)
 {
   assert(initialized.read());
 
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
   map<ceph_tid_t, PoolStatOp*>::iterator it = poolstat_ops.find(tid);
   if (it == poolstat_ops.end()) {
@@ -4092,33 +3820,45 @@ int Objecter::pool_stat_op_cancel(ceph_tid_t tid, int r)
 
 void Objecter::_finish_pool_stat_op(PoolStatOp *op, int r)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   poolstat_ops.erase(op->tid);
   logger->set(l_osdc_poolstat_active, poolstat_ops.size());
 
-  if (op->ontimeout && r != -ETIMEDOUT)
+  if (op->ontimeout && r != -ETIMEDOUT) {
+    Mutex::Locker l(timer_lock);
     timer.cancel_event(op->ontimeout);
+  }
 
   delete op;
 }
 
+class C_CancelStatfsOp : public Context
+{
+  ceph_tid_t tid;
+  Objecter *objecter;
+public:
+  C_CancelStatfsOp(ceph_tid_t tid, Objecter *objecter) : tid(tid),
+							 objecter(objecter) {}
+  void finish(int r) {
+    objecter->statfs_op_cancel(tid, -ETIMEDOUT);
+  }
+};
+
 void Objecter::get_fs_stats(ceph_statfs& result, Context *onfinish)
 {
   ldout(cct, 10) << "get_fs_stats" << dendl;
-  unique_lock l(rwlock);
+  RWLock::WLocker l(rwlock);
 
   StatfsOp *op = new StatfsOp;
   op->tid = last_tid.inc();
   op->stats = &result;
   op->onfinish = onfinish;
-  if (mon_timeout > timespan(0)) {
-    op->ontimeout = timer.add_event(mon_timeout,
-				    [this, op]() {
-				      statfs_op_cancel(op->tid,
-						       -ETIMEDOUT); });
-  } else {
-    op->ontimeout = 0;
+  op->ontimeout = NULL;
+  if (mon_timeout > 0) {
+    Mutex::Locker l(timer_lock);
+    op->ontimeout = new C_CancelStatfsOp(op->tid, this);
+    timer.add_event_after(mon_timeout, op->ontimeout);
   }
   statfs_ops[op->tid] = op;
 
@@ -4129,19 +3869,18 @@ void Objecter::get_fs_stats(ceph_statfs& result, Context *onfinish)
 
 void Objecter::_fs_stats_submit(StatfsOp *op)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   ldout(cct, 10) << "fs_stats_submit" << op->tid << dendl;
-  monc->send_mon_message(new MStatfs(monc->get_fsid(), op->tid,
-				     last_seen_pgmap_version));
-  op->last_submit = ceph::mono_clock::now();
+  monc->send_mon_message(new MStatfs(monc->get_fsid(), op->tid, last_seen_pgmap_version));
+  op->last_submit = ceph_clock_now(cct);
 
   logger->inc(l_osdc_statfs_send);
 }
 
 void Objecter::handle_fs_stats_reply(MStatfsReply *m)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   if (!initialized.read()) {
     m->put();
     return;
@@ -4169,7 +3908,7 @@ int Objecter::statfs_op_cancel(ceph_tid_t tid, int r)
 {
   assert(initialized.read());
 
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
   map<ceph_tid_t, StatfsOp*>::iterator it = statfs_ops.find(tid);
   if (it == statfs_ops.end()) {
@@ -4188,21 +3927,22 @@ int Objecter::statfs_op_cancel(ceph_tid_t tid, int r)
 
 void Objecter::_finish_statfs_op(StatfsOp *op, int r)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
   statfs_ops.erase(op->tid);
   logger->set(l_osdc_statfs_active, statfs_ops.size());
 
-  if (op->ontimeout && r != -ETIMEDOUT)
+  if (op->ontimeout && r != -ETIMEDOUT) {
+    Mutex::Locker l(timer_lock);
     timer.cancel_event(op->ontimeout);
+  }
 
   delete op;
 }
 
 // scatter/gather
 
-void Objecter::_sg_read_finish(vector<ObjectExtent>& extents,
-			       vector<bufferlist>& resultbl,
+void Objecter::_sg_read_finish(vector<ObjectExtent>& extents, vector<bufferlist>& resultbl, 
 			       bufferlist *bl, Context *onfinish)
 {
   // all done
@@ -4248,31 +3988,31 @@ bool Objecter::ms_handle_reset(Connection *con)
   if (!initialized.read())
     return false;
   if (con->get_peer_type() == CEPH_ENTITY_TYPE_OSD) {
+    //
     int osd = osdmap->identify_osd(con->get_peer_addr());
     if (osd >= 0) {
       ldout(cct, 1) << "ms_handle_reset on osd." << osd << dendl;
-      unique_lock wl(rwlock);
+      rwlock.get_write();
       if (!initialized.read()) {
-	wl.unlock();
+	rwlock.put_write();
 	return false;
       }
       map<int,OSDSession*>::iterator p = osd_sessions.find(osd);
       if (p != osd_sessions.end()) {
 	OSDSession *session = p->second;
-	map<uint64_t, LingerOp *> lresend;
-	OSDSession::unique_lock sl(session->lock);
+        map<uint64_t, LingerOp *> lresend;
+        session->lock.get_write();
 	_reopen_session(session);
 	_kick_requests(session, lresend);
-	sl.unlock();
-	_linger_ops_resend(lresend, wl);
-	wl.unlock();
+        session->lock.unlock();
+        _linger_ops_resend(lresend);
+        rwlock.unlock();
 	maybe_request_map();
       } else {
-	wl.unlock();
+        rwlock.unlock();
       }
     } else {
-      ldout(cct, 10) << "ms_handle_reset on unknown osd addr "
-		     << con->get_peer_addr() << dendl;
+      ldout(cct, 10) << "ms_handle_reset on unknown osd addr " << con->get_peer_addr() << dendl;
     }
     return true;
   }
@@ -4315,9 +4055,7 @@ void Objecter::op_target_t::dump(Formatter *f) const
 
 void Objecter::_dump_active(OSDSession *s)
 {
-  for (map<ceph_tid_t,Op*>::iterator p = s->ops.begin();
-       p != s->ops.end();
-       ++p) {
+  for (map<ceph_tid_t,Op*>::iterator p = s->ops.begin(); p != s->ops.end(); ++p) {
     Op *op = p->second;
     ldout(cct, 20) << op->tid << "\t" << op->target.pgid
 		   << "\tosd." << (op->session ? op->session->osd : -1)
@@ -4328,28 +4066,25 @@ void Objecter::_dump_active(OSDSession *s)
 
 void Objecter::_dump_active()
 {
-  ldout(cct, 20) << "dump_active .. " << num_homeless_ops.read() << " homeless"
-		 << dendl;
-  for (map<int, OSDSession *>::iterator siter = osd_sessions.begin();
-       siter != osd_sessions.end(); ++siter) {
+  ldout(cct, 20) << "dump_active .. " << num_homeless_ops.read() << " homeless" << dendl;
+  for (map<int, OSDSession *>::iterator siter = osd_sessions.begin(); siter != osd_sessions.end(); ++siter) {
     OSDSession *s = siter->second;
-    OSDSession::shared_lock sl(s->lock);
+    s->lock.get_read();
     _dump_active(s);
-    sl.unlock();
+    s->lock.unlock();
   }
   _dump_active(homeless_session);
 }
 
 void Objecter::dump_active()
 {
-  shared_lock rl(rwlock);
+  rwlock.get_read();
   _dump_active();
-  rl.unlock();
+  rwlock.unlock();
 }
 
 void Objecter::dump_requests(Formatter *fmt)
 {
-  // Read-lock on Objecter held here
   fmt->open_object_section("requests");
   dump_ops(fmt);
   dump_linger_ops(fmt);
@@ -4389,15 +4124,15 @@ void Objecter::_dump_ops(const OSDSession *s, Formatter *fmt)
 
 void Objecter::dump_ops(Formatter *fmt)
 {
-  // Read-lock on Objecter held
   fmt->open_array_section("ops");
-  for (map<int, OSDSession *>::const_iterator siter = osd_sessions.begin();
-       siter != osd_sessions.end(); ++siter) {
+  rwlock.get_read();
+  for (map<int, OSDSession *>::const_iterator siter = osd_sessions.begin(); siter != osd_sessions.end(); ++siter) {
     OSDSession *s = siter->second;
-    OSDSession::shared_lock sl(s->lock);
+    s->lock.get_read();
     _dump_ops(s, fmt);
-    sl.unlock();
+    s->lock.unlock();
   }
+  rwlock.unlock();
   _dump_ops(homeless_session, fmt);
   fmt->close_section(); // ops array
 }
@@ -4419,15 +4154,15 @@ void Objecter::_dump_linger_ops(const OSDSession *s, Formatter *fmt)
 
 void Objecter::dump_linger_ops(Formatter *fmt)
 {
-  // We have a read-lock on the objecter
   fmt->open_array_section("linger_ops");
-  for (map<int, OSDSession *>::const_iterator siter = osd_sessions.begin();
-       siter != osd_sessions.end(); ++siter) {
+  rwlock.get_read();
+  for (map<int, OSDSession *>::const_iterator siter = osd_sessions.begin(); siter != osd_sessions.end(); ++siter) {
     OSDSession *s = siter->second;
-    OSDSession::shared_lock sl(s->lock);
+    s->lock.get_read();
     _dump_linger_ops(s, fmt);
-    sl.unlock();
+    s->lock.unlock();
   }
+  rwlock.unlock();
   _dump_linger_ops(homeless_session, fmt);
   fmt->close_section(); // linger_ops array
 }
@@ -4442,8 +4177,7 @@ void Objecter::_dump_command_ops(const OSDSession *s, Formatter *fmt)
     fmt->dump_unsigned("command_id", op->tid);
     fmt->dump_int("osd", op->session ? op->session->osd : -1);
     fmt->open_array_section("command");
-    for (vector<string>::const_iterator q = op->cmd.begin();
-	 q != op->cmd.end(); ++q)
+    for (vector<string>::const_iterator q = op->cmd.begin(); q != op->cmd.end(); ++q)
       fmt->dump_string("word", *q);
     fmt->close_section();
     if (op->target_osd >= 0)
@@ -4456,15 +4190,15 @@ void Objecter::_dump_command_ops(const OSDSession *s, Formatter *fmt)
 
 void Objecter::dump_command_ops(Formatter *fmt)
 {
-  // We have a read-lock on the Objecter here
   fmt->open_array_section("command_ops");
-  for (map<int, OSDSession *>::const_iterator siter = osd_sessions.begin();
-       siter != osd_sessions.end(); ++siter) {
+  rwlock.get_read();
+  for (map<int, OSDSession *>::const_iterator siter = osd_sessions.begin(); siter != osd_sessions.end(); ++siter) {
     OSDSession *s = siter->second;
-    OSDSession::shared_lock sl(s->lock);
+    s->lock.get_read();
     _dump_command_ops(s, fmt);
-    sl.unlock();
+    s->lock.unlock();
   }
+  rwlock.unlock();
   _dump_command_ops(homeless_session, fmt);
   fmt->close_section(); // command_ops array
 }
@@ -4507,7 +4241,7 @@ void Objecter::dump_pool_stat_ops(Formatter *fmt) const
 	 ++it) {
       fmt->dump_string("pool", *it);
     }
-    fmt->close_section(); // pools array
+    fmt->close_section(); // pool_op object
 
     fmt->close_section(); // pool_stat_op object
   }
@@ -4524,9 +4258,9 @@ void Objecter::dump_statfs_ops(Formatter *fmt) const
     fmt->open_object_section("statfs_op");
     fmt->dump_unsigned("tid", op->tid);
     fmt->dump_stream("last_sent") << op->last_submit;
-    fmt->close_section(); // statfs_op object
+    fmt->close_section(); // pool_stat_op object
   }
-  fmt->close_section(); // statfs_ops array
+  fmt->close_section(); // pool_stat_ops array
 }
 
 Objecter::RequestStateHook::RequestStateHook(Objecter *objecter) :
@@ -4538,7 +4272,7 @@ bool Objecter::RequestStateHook::call(std::string command, cmdmap_t& cmdmap,
 				      std::string format, bufferlist& out)
 {
   Formatter *f = Formatter::create(format, "json-pretty", "json-pretty");
-  shared_lock rl(m_objecter->rwlock);
+  RWLock::RLocker rl(m_objecter->rwlock);
   m_objecter->dump_requests(f);
   f->flush(out);
   delete f;
@@ -4552,7 +4286,7 @@ void Objecter::blacklist_self(bool set)
   vector<string> cmd;
   cmd.push_back("{\"prefix\":\"osd blacklist\", ");
   if (set)
-    cmd.push_back("\"blacklistop\":\"add\",");
+    cmd.push_back("\"blacklistop\":\"add\","); 
   else
     cmd.push_back("\"blacklistop\":\"rm\",");
   stringstream ss;
@@ -4571,7 +4305,7 @@ void Objecter::handle_command_reply(MCommandReply *m)
 {
   int osd_num = (int)m->get_source().num();
 
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
   if (!initialized.read()) {
     m->put();
     return;
@@ -4579,65 +4313,75 @@ void Objecter::handle_command_reply(MCommandReply *m)
 
   map<int, OSDSession *>::iterator siter = osd_sessions.find(osd_num);
   if (siter == osd_sessions.end()) {
-    ldout(cct, 10) << "handle_command_reply tid " << m->get_tid()
-		   << " osd not found" << dendl;
+    ldout(cct, 10) << "handle_command_reply tid " << m->get_tid() << " osd not found" << dendl;
     m->put();
     return;
   }
 
   OSDSession *s = siter->second;
 
-  OSDSession::shared_lock sl(s->lock);
+  s->lock.get_read();
   map<ceph_tid_t,CommandOp*>::iterator p = s->command_ops.find(m->get_tid());
   if (p == s->command_ops.end()) {
-    ldout(cct, 10) << "handle_command_reply tid " << m->get_tid()
-		   << " not found" << dendl;
+    ldout(cct, 10) << "handle_command_reply tid " << m->get_tid() << " not found" << dendl;
     m->put();
-    sl.unlock();
+    s->lock.unlock();
     return;
   }
 
   CommandOp *c = p->second;
   if (!c->session ||
       m->get_connection() != c->session->con) {
-    ldout(cct, 10) << "handle_command_reply tid " << m->get_tid()
-		   << " got reply from wrong connection "
-		   << m->get_connection() << " " << m->get_source_inst()
-		   << dendl;
+    ldout(cct, 10) << "handle_command_reply tid " << m->get_tid() << " got reply from wrong connection "
+		   << m->get_connection() << " " << m->get_source_inst() << dendl;
     m->put();
-    sl.unlock();
+    s->lock.unlock();
     return;
   }
   if (c->poutbl)
     c->poutbl->claim(m->get_data());
 
-  sl.unlock();
+  s->lock.unlock();
 
 
   _finish_command(c, m->r, m->rs);
   m->put();
 }
 
+class C_CancelCommandOp : public Context
+{
+  Objecter::OSDSession *s;
+  ceph_tid_t tid;
+  Objecter *objecter;
+public:
+  C_CancelCommandOp(Objecter::OSDSession *s, ceph_tid_t tid, Objecter *objecter) : s(s), tid(tid),
+						     objecter(objecter) {}
+  void finish(int r) {
+    objecter->command_op_cancel(s, tid, -ETIMEDOUT);
+  }
+};
+
 int Objecter::submit_command(CommandOp *c, ceph_tid_t *ptid)
 {
-  shunique_lock sul(rwlock, ceph::acquire_unique);
+  RWLock::WLocker wl(rwlock);
+
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForWrite);
 
   ceph_tid_t tid = last_tid.inc();
   ldout(cct, 10) << "_submit_command " << tid << " " << c->cmd << dendl;
   c->tid = tid;
 
   {
-    OSDSession::unique_lock hs_wl(homeless_session->lock);
-    _session_command_op_assign(homeless_session, c);
+   RWLock::WLocker hs_wl(homeless_session->lock);
+  _session_command_op_assign(homeless_session, c);
   }
 
-  _calc_command_target(c, sul);
-  _assign_command_session(c, sul);
-  if (osd_timeout > timespan(0)) {
-    c->ontimeout = timer.add_event(osd_timeout,
-				   [this, c, tid]() {
-				     command_op_cancel(c->session, tid,
-						       -ETIMEDOUT); });
+  (void)_calc_command_target(c);
+  _assign_command_session(c);
+  if (osd_timeout > 0) {
+    Mutex::Locker l(timer_lock);
+    c->ontimeout = new C_CancelCommandOp(c->session, tid, this);
+    timer.add_event_after(osd_timeout, c->ontimeout);
   }
 
   if (!c->session->is_homeless()) {
@@ -4654,9 +4398,11 @@ int Objecter::submit_command(CommandOp *c, ceph_tid_t *ptid)
   return 0;
 }
 
-int Objecter::_calc_command_target(CommandOp *c, shunique_lock& sul)
+int Objecter::_calc_command_target(CommandOp *c)
 {
-  assert(sul.owns_lock() && sul.mutex() == &rwlock);
+  assert(rwlock.is_wlocked());
+
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForWrite);
 
   c->map_check_error = 0;
 
@@ -4683,7 +4429,7 @@ int Objecter::_calc_command_target(CommandOp *c, shunique_lock& sul)
   }
 
   OSDSession *s;
-  int r = _get_session(c->osd, &s, sul);
+  int r = _get_session(c->osd, &s, lc);
   assert(r != -EAGAIN); /* shouldn't happen as we're holding the write lock */
 
   if (c->session != s) {
@@ -4693,30 +4439,31 @@ int Objecter::_calc_command_target(CommandOp *c, shunique_lock& sul)
 
   put_session(s);
 
-  ldout(cct, 20) << "_recalc_command_target " << c->tid << " no change, "
-		 << c->session << dendl;
+  ldout(cct, 20) << "_recalc_command_target " << c->tid << " no change, " << c->session << dendl;
 
   return RECALC_OP_TARGET_NO_ACTION;
 }
 
-void Objecter::_assign_command_session(CommandOp *c,
-				       shunique_lock& sul)
+void Objecter::_assign_command_session(CommandOp *c)
 {
-  assert(sul.owns_lock() && sul.mutex() == &rwlock);
+  assert(rwlock.is_wlocked());
+
+  RWLock::Context lc(rwlock, RWLock::Context::TakenForWrite);
 
   OSDSession *s;
-  int r = _get_session(c->osd, &s, sul);
+  int r = _get_session(c->osd, &s, lc);
   assert(r != -EAGAIN); /* shouldn't happen as we're holding the write lock */
 
   if (c->session != s) {
     if (c->session) {
       OSDSession *cs = c->session;
-      OSDSession::unique_lock csl(cs->lock);
+      cs->lock.get_write();
       _session_command_op_remove(c->session, c);
-      csl.unlock();
+      cs->lock.unlock();
     }
-    OSDSession::unique_lock sl(s->lock);
+    s->lock.get_write();
     _session_command_op_assign(s, c);
+    s->lock.unlock();
   }
 
   put_session(s);
@@ -4739,7 +4486,7 @@ int Objecter::command_op_cancel(OSDSession *s, ceph_tid_t tid, int r)
 {
   assert(initialized.read());
 
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
   map<ceph_tid_t, CommandOp*>::iterator it = s->command_ops.find(tid);
   if (it == s->command_ops.end()) {
@@ -4757,22 +4504,23 @@ int Objecter::command_op_cancel(OSDSession *s, ceph_tid_t tid, int r)
 
 void Objecter::_finish_command(CommandOp *c, int r, string rs)
 {
-  // rwlock is locked unique
+  assert(rwlock.is_wlocked());
 
-  ldout(cct, 10) << "_finish_command " << c->tid << " = " << r << " "
-		 << rs << dendl;
+  ldout(cct, 10) << "_finish_command " << c->tid << " = " << r << " " << rs << dendl;
   if (c->prs)
     *c->prs = rs;
   if (c->onfinish)
     c->onfinish->complete(r);
 
-  if (c->ontimeout && r != -ETIMEDOUT)
+  if (c->ontimeout && r != -ETIMEDOUT) {
+    Mutex::Locker l(timer_lock);
     timer.cancel_event(c->ontimeout);
+  }
 
   OSDSession *s = c->session;
-  OSDSession::unique_lock sl(s->lock);
+  s->lock.get_write();
   _session_command_op_remove(c->session, c);
-  sl.unlock();
+  s->lock.unlock();
 
   c->put();
 
@@ -4786,6 +4534,11 @@ Objecter::OSDSession::~OSDSession()
   assert(ops.empty());
   assert(linger_ops.empty());
   assert(command_ops.empty());
+
+  for (int i = 0; i < num_locks; i++) {
+    delete completion_locks[i];
+  }
+  delete[] completion_locks;
 }
 
 Objecter::~Objecter()
@@ -4806,6 +4559,7 @@ Objecter::~Objecter()
   assert(check_latest_map_ops.empty());
   assert(check_latest_map_commands.empty());
 
+  assert(!tick_event);
   assert(!m_request_state_hook);
   assert(!logger);
 }
@@ -4819,297 +4573,13 @@ Objecter::~Objecter()
  */
 void Objecter::set_epoch_barrier(epoch_t epoch)
 {
-  unique_lock wl(rwlock);
+  RWLock::WLocker wl(rwlock);
 
-  ldout(cct, 7) << __func__ << ": barrier " << epoch << " (was "
-		<< epoch_barrier << ") current epoch " << osdmap->get_epoch()
-		<< dendl;
+  ldout(cct, 7) << __func__ << ": barrier " << epoch << " (was " << epoch_barrier
+                << ") current epoch " << osdmap->get_epoch() << dendl;
   if (epoch >= epoch_barrier) {
     epoch_barrier = epoch;
     _maybe_request_map();
   }
 }
 
-
-
-hobject_t Objecter::enumerate_objects_begin()
-{
-  return hobject_t();
-}
-
-hobject_t Objecter::enumerate_objects_end()
-{
-  return hobject_t::get_max();
-}
-
-struct C_EnumerateReply : public Context {
-  bufferlist bl;
-
-  Objecter *objecter;
-  hobject_t *next;
-  std::list<librados::ListObjectImpl> *result;
-  const hobject_t end;
-  const int64_t pool_id;
-  Context *on_finish;
-
-  epoch_t epoch;
-  int budget;
-
-  C_EnumerateReply(Objecter *objecter_, hobject_t *next_,
-      std::list<librados::ListObjectImpl> *result_,
-      const hobject_t end_, const int64_t pool_id_, Context *on_finish_) :
-    objecter(objecter_), next(next_), result(result_),
-    end(end_), pool_id(pool_id_), on_finish(on_finish_),
-    epoch(0), budget(0)
-  {}
-
-  void finish(int r) {
-    objecter->_enumerate_reply(
-      bl, r, end, pool_id, budget, epoch, result, next, on_finish);
-  }
-};
-
-void Objecter::enumerate_objects(
-    int64_t pool_id,
-    const std::string &ns,
-    const hobject_t &start,
-    const hobject_t &end,
-    const uint32_t max,
-    const bufferlist &filter_bl,
-    std::list<librados::ListObjectImpl> *result, 
-    hobject_t *next,
-    Context *on_finish)
-{
-  assert(result);
-
-  if (!end.is_max() && cmp_bitwise(start, end) > 0) {
-    lderr(cct) << __func__ << ": start " << start << " > end " << end << dendl;
-    on_finish->complete(-EINVAL);
-    return;
-  }
-
-  if (max < 1) {
-    lderr(cct) << __func__ << ": result size may not be zero" << dendl;
-    on_finish->complete(-EINVAL);
-    return;
-  }
-
-  if (start.is_max()) {
-    on_finish->complete(0);
-    return;
-  }
-
-  shared_lock rl(rwlock);
-  assert(osdmap->get_epoch());
-  if (!osdmap->test_flag(CEPH_OSDMAP_SORTBITWISE)) {
-    rl.unlock();
-    lderr(cct) << __func__ << ": SORTBITWISE cluster flag not set" << dendl;
-    on_finish->complete(-EOPNOTSUPP);
-    return;
-  }
-  const pg_pool_t *p = osdmap->get_pg_pool(pool_id);
-  if (!p) {
-    lderr(cct) << __func__ << ": pool " << pool_id << " DNE in osd epoch "
-	       << osdmap->get_epoch() << dendl;
-    rl.unlock();
-    on_finish->complete(-ENOENT);
-    return;
-  } else {
-    rl.unlock();
-  }
-
-  ldout(cct, 20) << __func__ << ": start=" << start << " end=" << end << dendl;
-
-  // Stash completion state
-  C_EnumerateReply *on_ack = new C_EnumerateReply(
-      this, next, result, end, pool_id, on_finish);
-
-  ObjectOperation op;
-  op.pg_nls(max, filter_bl, start, 0);
-
-  // Issue.  See you later in _enumerate_reply
-  object_locator_t oloc(pool_id, ns);
-  pg_read(start.get_hash(), oloc, op,
-	  &on_ack->bl, 0, on_ack, &on_ack->epoch, &on_ack->budget);
-}
-
-void Objecter::_enumerate_reply(
-    bufferlist &bl,
-    int r,
-    const hobject_t &end,
-    const int64_t pool_id,
-    int budget,
-    epoch_t reply_epoch,
-    std::list<librados::ListObjectImpl> *result,
-    hobject_t *next,
-    Context *on_finish)
-{
-  if (budget > 0) {
-    put_op_budget_bytes(budget);
-  }
-
-  if (r < 0) {
-    ldout(cct, 4) << __func__ << ": remote error " << r << dendl;
-    on_finish->complete(r);
-    return;
-  }
-
-  assert(next != NULL);
-
-  // Decode the results
-  bufferlist::iterator iter = bl.begin();
-  pg_nls_response_t response;
-
-  // XXX extra_info doesn't seem used anywhere?
-  bufferlist extra_info;
-  ::decode(response, iter);
-  if (!iter.end()) {
-    ::decode(extra_info, iter);
-  }
-
-  ldout(cct, 10) << __func__ << ": got " << response.entries.size()
-		 << " handle " << response.handle
-		 << " reply_epoch " << reply_epoch << dendl;
-  ldout(cct, 20) << __func__ << ": response.entries.size "
-		 << response.entries.size() << ", response.entries "
-		 << response.entries << dendl;
-  if (cmp_bitwise(response.handle, end) <= 0) {
-    *next = response.handle;
-  } else {
-    ldout(cct, 10) << __func__ << ": adjusted next down to end " << end
-		   << dendl;
-    *next = end;
-
-    // drop anything after 'end'
-    shared_lock rl(rwlock);
-    const pg_pool_t *pool = osdmap->get_pg_pool(pool_id);
-    if (!pool) {
-      // pool is gone, drop any results which are now meaningless.
-      rl.unlock();
-      on_finish->complete(-ENOENT);
-      return;
-    }
-    while (!response.entries.empty()) {
-      uint32_t hash = response.entries.back().locator.empty() ?
-	pool->hash_key(response.entries.back().oid,
-		       response.entries.back().nspace) :
-	pool->hash_key(response.entries.back().locator,
-		       response.entries.back().nspace);
-      hobject_t last(response.entries.back().oid,
-		     response.entries.back().locator,
-		     CEPH_NOSNAP,
-		     hash,
-		     pool_id,
-		     response.entries.back().nspace);
-      if (cmp_bitwise(last, end) < 0)
-	break;
-      ldout(cct, 20) << __func__ << " dropping item " << last
-		     << " >= end " << end << dendl;
-      response.entries.pop_back();
-    }
-    rl.unlock();
-  }
-  if (!response.entries.empty()) {
-    result->merge(response.entries);
-  }
-
-  // release the listing context's budget once all
-  // OPs (in the session) are finished
-#if 0
-  put_nlist_context_budget(list_context);
-#endif
-  on_finish->complete(r);
-  return;
-}
-
-namespace {
-  using namespace librados;
-
-  template <typename T>
-  void do_decode(std::vector<T>& items, std::vector<bufferlist>& bls)
-  {
-    for (auto bl : bls) {
-      auto p = bl.begin();
-      T t;
-      decode(t, p);
-      items.push_back(t);
-    }
-  }
-
-  struct C_ObjectOperation_scrub_ls : public Context {
-    bufferlist bl;
-    uint32_t *interval;
-    std::vector<inconsistent_obj_t> *objects = nullptr;
-    std::vector<inconsistent_snapset_t> *snapsets = nullptr;
-    int *rval;
-
-    C_ObjectOperation_scrub_ls(uint32_t *interval,
-			       std::vector<inconsistent_obj_t> *objects,
-			       int *rval)
-      : interval(interval), objects(objects), rval(rval) {}
-    C_ObjectOperation_scrub_ls(uint32_t *interval,
-			       std::vector<inconsistent_snapset_t> *snapsets,
-			       int *rval)
-      : interval(interval), snapsets(snapsets), rval(rval) {}
-    void finish(int r) override {
-      if (r < 0 && r != -EAGAIN)
-	return;
-      try {
-	decode();
-      } catch (buffer::error&) {
-	if (rval)
-	  *rval = -EIO;
-      }
-    }
-  private:
-    void decode() {
-      scrub_ls_result_t result;
-      auto p = bl.begin();
-      result.decode(p);
-      *interval = result.interval;
-      if (objects) {
-	do_decode(*objects, result.vals);
-      } else {
-	do_decode(*snapsets, result.vals);
-      }
-    }
-  };
-
-  template <typename T>
-  void do_scrub_ls(::ObjectOperation *op,
-		   const scrub_ls_arg_t& arg,
-		   std::vector<T> *items,
-		   uint32_t *interval,
-		   int *rval)
-  {
-    OSDOp& osd_op = op->add_op(CEPH_OSD_OP_SCRUBLS);
-    op->flags |= CEPH_OSD_FLAG_PGOP;
-    assert(interval);
-    arg.encode(osd_op.indata);
-    unsigned p = op->ops.size() - 1;
-    auto *h = new C_ObjectOperation_scrub_ls{interval, items, rval};
-    op->out_handler[p] = h;
-    op->out_bl[p] = &h->bl;
-    op->out_rval[p] = rval;
-  }
-}
-
-void ::ObjectOperation::scrub_ls(const librados::object_id_t& start_after,
-				 uint64_t max_to_get,
-				 std::vector<librados::inconsistent_obj_t> *objects,
-				 uint32_t *interval,
-				 int *rval)
-{
-  scrub_ls_arg_t arg = {*interval, 0, start_after, max_to_get};
-  do_scrub_ls(this, arg, objects, interval, rval);
-}
-
-void ::ObjectOperation::scrub_ls(const librados::object_id_t& start_after,
-				 uint64_t max_to_get,
-				 std::vector<librados::inconsistent_snapset_t> *snapsets,
-				 uint32_t *interval,
-				 int *rval)
-{
-  scrub_ls_arg_t arg = {*interval, 1, start_after, max_to_get};
-  do_scrub_ls(this, arg, snapsets, interval, rval);
-}

@@ -25,7 +25,6 @@ private:
   InodeRef _inode, _old_inode, _other_inode;
   Dentry *_dentry; //associated with path
   Dentry *_old_dentry; //associated with path2
-  int abort_rc;
 public:
   uint64_t tid;
   utime_t  op_stamp;
@@ -53,7 +52,7 @@ public:
   
   MClientReply *reply;         // the reply
   bool kick;
-  bool success;
+  bool aborted;
   
   // readdir result
   frag_t readdir_frag;
@@ -71,17 +70,15 @@ public:
 
   xlist<MetaRequest*>::item item;
   xlist<MetaRequest*>::item unsafe_item;
-  xlist<MetaRequest*>::item unsafe_dir_item;
-  xlist<MetaRequest*>::item unsafe_target_item;
+  Mutex lock; //for get/set sync
 
   Cond  *caller_cond;          // who to take up
   Cond  *dispatch_cond;        // who to kick back
-  list<Cond*> waitfor_safe;
 
   InodeRef target;
 
-  explicit MetaRequest(int op) :
-    _dentry(NULL), _old_dentry(NULL), abort_rc(0),
+  MetaRequest(int op) :
+    _dentry(NULL), _old_dentry(NULL),
     tid(0),
     inode_drop(0), inode_unless(0),
     old_inode_drop(0), old_inode_unless(0),
@@ -92,42 +89,15 @@ public:
     mds(-1), resend_mds(-1), send_to_auth(false), sent_on_mseq(0),
     num_fwd(0), retry_attempt(0),
     ref(1), reply(0), 
-    kick(false), success(false),
+    kick(false), aborted(false),
     readdir_offset(0), readdir_end(false), readdir_num(0),
     got_unsafe(false), item(this), unsafe_item(this),
-    unsafe_dir_item(this), unsafe_target_item(this),
+    lock("MetaRequest lock"),
     caller_cond(0), dispatch_cond(0) {
     memset(&head, 0, sizeof(ceph_mds_request_head));
     head.op = op;
   }
   ~MetaRequest();
-
-  /**
-   * Prematurely terminate the request, such that callers
-   * to make_request will receive `rc` as their result.
-   */
-  void abort(int rc)
-  {
-    assert(rc != 0);
-    abort_rc = rc;
-  }
-
-  /**
-   * Whether abort() has been called for this request
-   */
-  inline bool aborted() const
-  {
-    return abort_rc != 0;
-  }
-
-  /**
-   * Given that abort() has been called for this request, what `rc` was
-   * passed into it?
-   */
-  int get_abort_code() const
-  {
-    return abort_rc;
-  }
 
   void set_inode(Inode *in) {
     _inode = in;
@@ -194,16 +164,21 @@ public:
   bool is_write() {
     return
       (head.op & CEPH_MDS_OP_WRITE) || 
-      (head.op == CEPH_MDS_OP_OPEN && (head.args.open.flags & (O_CREAT|O_TRUNC)));
+      (head.op == CEPH_MDS_OP_OPEN && !(head.args.open.flags & (O_CREAT|O_TRUNC))) ||
+      (head.op == CEPH_MDS_OP_CREATE && !(head.args.open.flags & (O_CREAT|O_TRUNC)));
   }
   bool can_forward() {
-    if ((head.op & CEPH_MDS_OP_WRITE) ||
-	head.op == CEPH_MDS_OP_OPEN)   // do not forward _any_ open request.
+    if (is_write() ||
+	head.op == CEPH_MDS_OP_OPEN ||   // do not forward _any_ open request.
+	head.op == CEPH_MDS_OP_CREATE)   // do not forward _any_ open request.
       return false;
     return true;
   }
   bool auth_is_best() {
-    if ((head.op & CEPH_MDS_OP_WRITE) || head.op == CEPH_MDS_OP_OPEN ||
+    if (is_write()) 
+      return true;
+    if (head.op == CEPH_MDS_OP_OPEN ||
+	head.op == CEPH_MDS_OP_CREATE ||
 	head.op == CEPH_MDS_OP_READDIR) 
       return true;
     return false;    

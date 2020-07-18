@@ -6,15 +6,16 @@
 #include "include/int_types.h"
 
 #include <deque>
-#include <iosfwd>
+#include <iostream>
 #include <list>
 #include <vector>
+#include <ostream>
 #include <sstream>
 #include <stdarg.h>
 #include <string>
 #include <map>
 
-#include "include/buffer_fwd.h"
+#include "include/buffer.h"
 
 namespace ceph {
 
@@ -41,12 +42,13 @@ namespace ceph {
     virtual ~Formatter();
 
     virtual void flush(std::ostream& os) = 0;
-    void flush(bufferlist &bl);
+    void flush(bufferlist &bl)
+    {
+      std::stringstream os;
+      flush(os);
+      bl.append(os.str());
+    }
     virtual void reset() = 0;
-
-    virtual void set_status(int status, const char* status_name) = 0;
-    virtual void output_header() = 0;
-    virtual void output_footer() = 0;
 
     virtual void open_array_section(const char *name) = 0;
     virtual void open_array_section_in_ns(const char *name, const char *ns) = 0;
@@ -60,12 +62,6 @@ namespace ceph {
     virtual void dump_bool(const char *name, bool b)
     {
       dump_format_unquoted(name, "%s", (b ? "true" : "false"));
-    }
-    template<typename T>
-    void dump_object(const char *name, const T& foo) {
-      open_object_section(name);
-      foo.dump(this);
-      close_section();
     }
     virtual std::ostream& dump_stream(const char *name) = 0;
     virtual void dump_format_va(const char *name, const char *ns, bool quoted, const char *fmt, va_list ap) = 0;
@@ -91,13 +87,9 @@ namespace ceph {
 
   class JSONFormatter : public Formatter {
   public:
-    explicit JSONFormatter(bool p = false);
+    JSONFormatter(bool p = false);
 
-    virtual void set_status(int status, const char* status_name) {};
-    virtual void output_header() {};
-    virtual void output_footer() {};
     void flush(std::ostream& os);
-    using Formatter::flush; // don't hide Formatter::flush(bufferlist &bl)
     void reset();
     virtual void open_array_section(const char *name);
     void open_array_section_in_ns(const char *name, const char *ns);
@@ -136,14 +128,9 @@ namespace ceph {
   class XMLFormatter : public Formatter {
   public:
     static const char *XML_1_DTD;
-    XMLFormatter(bool pretty = false, bool lowercased_underscored = false);
-
-    virtual void set_status(int status, const char* status_name) {}
-    virtual void output_header();
-    virtual void output_footer();
+    XMLFormatter(bool pretty = false);
 
     void flush(std::ostream& os);
-    using Formatter::flush; // don't hide Formatter::flush(bufferlist &bl)
     void reset();
     void open_array_section(const char *name);
     void open_array_section_in_ns(const char *name, const char *ns);
@@ -163,7 +150,7 @@ namespace ceph {
     void open_array_section_with_attrs(const char *name, const FormatterAttrs& attrs);
     void open_object_section_with_attrs(const char *name, const FormatterAttrs& attrs);
     void dump_string_with_attrs(const char *name, const std::string& s, const FormatterAttrs& attrs);
-  protected:
+  private:
     void open_section_in_ns(const char *name, const char *ns, const FormatterAttrs *attrs);
     void finish_pending_string();
     void print_spaces();
@@ -173,20 +160,14 @@ namespace ceph {
     std::stringstream m_ss, m_pending_string;
     std::deque<std::string> m_sections;
     bool m_pretty;
-    bool m_lowercased_underscored;
     std::string m_pending_string_name;
-    bool m_header_done;
   };
 
   class TableFormatter : public Formatter {
   public:
-    explicit TableFormatter(bool keyval = false);
+    TableFormatter(bool keyval = false);
 
-    virtual void set_status(int status, const char* status_name) {};
-    virtual void output_header() {};
-    virtual void output_footer() {};
     void flush(std::ostream& os);
-    using Formatter::flush; // don't hide Formatter::flush(bufferlist &bl)
     void reset();
     virtual void open_array_section(const char *name);
     void open_array_section_in_ns(const char *name, const char *ns);

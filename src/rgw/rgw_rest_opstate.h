@@ -11,9 +11,8 @@
  * Foundation. See file COPYING.
  *
  */
-
-#ifndef RGW_REST_OPSTATE_H
-#define RGW_REST_OPSTATE_H
+#ifndef CEPH_RGW_REST_OPSTATE_H
+#define CEPH_RGW_REST_OPSTATE_H
 
 class RGWOp_Opstate_List : public RGWRESTOp {
   bool sent_header;
@@ -25,7 +24,7 @@ public:
     return caps.check_cap("opstate", RGW_CAP_READ);
   }
   int verify_permission() {
-    return check_caps(s->user->caps);
+    return check_caps(s->user.caps);
   }
   void execute();
   virtual void send_response();
@@ -101,9 +100,10 @@ public:
   RGWRESTMgr_Opstate() {}
   virtual ~RGWRESTMgr_Opstate() {}
 
-  virtual RGWHandler_REST* get_handler(struct req_state *s){
+  virtual RGWHandler *get_handler(struct req_state *s){
     return new RGWHandler_Opstate;
   }
 };
 
-#endif /*!RGW_REST_OPSTATE_H*/
+#endif /*!CEPH_RGW_REST_OPSTATE_H*/
+

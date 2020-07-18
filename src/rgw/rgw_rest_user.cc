@@ -8,7 +8,6 @@
 #include "rgw_rest_user.h"
 
 #include "include/str_list.h"
-#include "include/assert.h"
 
 #define dout_subsys ceph_subsys_rgw
 
@@ -30,12 +29,10 @@ void RGWOp_User_Info::execute()
 {
   RGWUserAdminOpState op_state;
 
-  std::string uid_str;
+  std::string uid;
   bool fetch_stats;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_bool(s, "stats", false, &fetch_stats);
 
   op_state.set_user_id(uid);
@@ -60,7 +57,7 @@ public:
 
 void RGWOp_User_Create::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string display_name;
   std::string email;
   std::string access_key;
@@ -78,9 +75,7 @@ void RGWOp_User_Create::execute()
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "display-name", display_name, &display_name);
   RESTArgs::get_string(s, "email", email, &email);
   RESTArgs::get_string(s, "access-key", access_key, &access_key);
@@ -93,7 +88,7 @@ void RGWOp_User_Create::execute()
   RESTArgs::get_bool(s, "system", false, &system);
   RESTArgs::get_bool(s, "exclusive", false, &exclusive);
 
-  if (!s->user->system && system) {
+  if (!s->user.system && system) {
     ldout(s->cct, 0) << "cannot set system flag by non-system user" << dendl;
     http_ret = -EINVAL;
     return;
@@ -162,7 +157,7 @@ public:
 
 void RGWOp_User_Modify::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string display_name;
   std::string email;
   std::string access_key;
@@ -178,9 +173,7 @@ void RGWOp_User_Modify::execute()
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "display-name", display_name, &display_name);
   RESTArgs::get_string(s, "email", email, &email);
   RESTArgs::get_string(s, "access-key", access_key, &access_key);
@@ -193,7 +186,7 @@ void RGWOp_User_Modify::execute()
 
   RESTArgs::get_bool(s, "system", false, &system);
 
-  if (!s->user->system && system) {
+  if (!s->user.system && system) {
     ldout(s->cct, 0) << "cannot set system flag by non-system user" << dendl;
     http_ret = -EINVAL;
     return;
@@ -258,14 +251,12 @@ public:
 
 void RGWOp_User_Remove::execute()
 {
-  std::string uid_str;
+  std::string uid;
   bool purge_data;
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_bool(s, "purge-data", false, &purge_data);
 
   // FIXME: no double checking
@@ -293,7 +284,7 @@ public:
 
 void RGWOp_Subuser_Create::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string subuser;
   std::string secret_key;
   std::string perm_str;
@@ -307,9 +298,7 @@ void RGWOp_Subuser_Create::execute()
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "subuser", subuser, &subuser);
   RESTArgs::get_string(s, "secret-key", secret_key, &secret_key);
   RESTArgs::get_string(s, "access", perm_str, &perm_str);
@@ -318,7 +307,6 @@ void RGWOp_Subuser_Create::execute()
   RESTArgs::get_bool(s, "generate-secret", false, &gen_secret);
 
   perm_mask = rgw_str_to_perm(perm_str.c_str());
-  op_state.set_perm(perm_mask);
 
   // FIXME: no double checking
   if (!uid.empty())
@@ -329,6 +317,9 @@ void RGWOp_Subuser_Create::execute()
 
   if (!secret_key.empty())
     op_state.set_secret_key(secret_key);
+
+  if (perm_mask != 0)
+    op_state.set_perm(perm_mask);
 
   op_state.set_generate_subuser(gen_subuser);
 
@@ -362,7 +353,7 @@ public:
 
 void RGWOp_Subuser_Modify::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string subuser;
   std::string secret_key;
   std::string key_type_str;
@@ -375,9 +366,7 @@ void RGWOp_Subuser_Modify::execute()
 
   bool gen_secret;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "subuser", subuser, &subuser);
   RESTArgs::get_string(s, "secret-key", secret_key, &secret_key);
   RESTArgs::get_string(s, "access", perm_str, &perm_str);
@@ -385,7 +374,6 @@ void RGWOp_Subuser_Modify::execute()
   RESTArgs::get_bool(s, "generate-secret", false, &gen_secret);
 
   perm_mask = rgw_str_to_perm(perm_str.c_str());
-  op_state.set_perm(perm_mask);
 
   // FIXME: no double checking
   if (!uid.empty())
@@ -399,6 +387,9 @@ void RGWOp_Subuser_Modify::execute()
 
   if (gen_secret)
     op_state.set_gen_secret();
+
+  if (perm_mask != 0)
+    op_state.set_perm(perm_mask);
 
   if (!key_type_str.empty()) {
     if (key_type_str.compare("swift") == 0)
@@ -427,15 +418,13 @@ public:
 
 void RGWOp_Subuser_Remove::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string subuser;
   bool purge_keys;
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "subuser", subuser, &subuser);
   RESTArgs::get_bool(s, "purge-keys", true, &purge_keys);
 
@@ -468,7 +457,7 @@ public:
 
 void RGWOp_Key_Create::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string subuser;
   std::string access_key;
   std::string secret_key;
@@ -478,9 +467,7 @@ void RGWOp_Key_Create::execute()
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "subuser", subuser, &subuser);
   RESTArgs::get_string(s, "access-key", access_key, &access_key);
   RESTArgs::get_string(s, "secret-key", secret_key, &secret_key);
@@ -532,16 +519,14 @@ public:
 
 void RGWOp_Key_Remove::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string subuser;
   std::string access_key;
   std::string key_type_str;
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "subuser", subuser, &subuser);
   RESTArgs::get_string(s, "access-key", access_key, &access_key);
   RESTArgs::get_string(s, "key-type", key_type_str, &key_type_str);
@@ -585,14 +570,12 @@ public:
 
 void RGWOp_Caps_Add::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string caps;
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "user-caps", caps, &caps);
 
   // FIXME: no double checking
@@ -621,14 +604,12 @@ public:
 
 void RGWOp_Caps_Remove::execute()
 {
-  std::string uid_str;
+  std::string uid;
   std::string caps;
 
   RGWUserAdminOpState op_state;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
-  rgw_user uid(uid_str);
-
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "user-caps", caps, &caps);
 
   // FIXME: no double checking
@@ -647,9 +628,10 @@ struct UserQuotas {
 
   UserQuotas() {}
 
-  explicit UserQuotas(RGWUserInfo& info) : bucket_quota(info.bucket_quota), 
-				  user_quota(info.user_quota) {}
-
+  UserQuotas(RGWUserInfo& info) {
+    bucket_quota = info.bucket_quota;
+    user_quota = info.user_quota;
+  }
   void dump(Formatter *f) const {
     encode_json("bucket_quota", bucket_quota, f);
     encode_json("user_quota", user_quota, f);
@@ -679,18 +661,16 @@ void RGWOp_Quota_Info::execute()
 {
   RGWUserAdminOpState op_state;
 
-  std::string uid_str;
+  std::string uid;
   std::string quota_type;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "quota-type", quota_type, &quota_type);
 
-  if (uid_str.empty()) {
+  if (uid.empty()) {
     http_ret = -EINVAL;
     return;
   }
-
-  rgw_user uid(uid_str);
 
   bool show_all = quota_type.empty();
   bool show_bucket = show_all || (quota_type == "bucket");
@@ -793,18 +773,16 @@ void RGWOp_Quota_Set::execute()
 {
   RGWUserAdminOpState op_state;
 
-  std::string uid_str;
+  std::string uid;
   std::string quota_type;
 
-  RESTArgs::get_string(s, "uid", uid_str, &uid_str);
+  RESTArgs::get_string(s, "uid", uid, &uid);
   RESTArgs::get_string(s, "quota-type", quota_type, &quota_type);
 
-  if (uid_str.empty()) {
+  if (uid.empty()) {
     http_ret = -EINVAL;
     return;
   }
-
-  rgw_user uid(uid_str);
 
   bool set_all = quota_type.empty();
   bool set_bucket = set_all || (quota_type == "bucket");

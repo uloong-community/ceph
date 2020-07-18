@@ -56,7 +56,18 @@ using std::pair;
 using std::set;
 using std::string;
 
-const char *CEPH_CONF_FILE_DEFAULT = "$data_dir/config, /etc/ceph/$cluster.conf, ~/.ceph/$cluster.conf, $cluster.conf";
+const char *CEPH_CONF_FILE_DEFAULT = "/etc/ceph/$cluster.conf, ~/.ceph/$cluster.conf, $cluster.conf";
+
+// file layouts
+struct ceph_file_layout g_default_file_layout = {
+ fl_stripe_unit: init_le32(1<<22),
+ fl_stripe_count: init_le32(1),
+ fl_object_size: init_le32(1<<22),
+ fl_cas_hash: init_le32(0),
+ fl_object_stripe_unit: init_le32(0),
+ fl_unused: init_le32(-1),
+ fl_pg_pool : init_le32(-1),
+};
 
 #define _STR(x) #x
 #define STRINGIFY(x) _STR(x)
@@ -87,30 +98,28 @@ struct config_option config_optionsp[] = {
 
 const int NUM_CONFIG_OPTIONS = sizeof(config_optionsp) / sizeof(config_option);
 
-int ceph_resolve_file_search(const std::string& filename_list,
-			     std::string& result)
+bool ceph_resolve_file_search(const std::string& filename_list,
+			      std::string& result)
 {
   list<string> ls;
   get_str_list(filename_list, ls);
 
-  int ret = -ENOENT;
   list<string>::iterator iter;
   for (iter = ls.begin(); iter != ls.end(); ++iter) {
     int fd = ::open(iter->c_str(), O_RDONLY);
-    if (fd < 0) {
-      ret = -errno;
+    if (fd < 0)
       continue;
-    }
+
     close(fd);
     result = *iter;
-    return 0;
+    return true;
   }
 
-  return ret;
+  return false;
 }
 
 md_config_t::md_config_t()
-  : cluster(""),
+  : cluster("ceph"),
 
 #define OPTION_OPT_INT(name, def_val) name(def_val),
 #define OPTION_OPT_LONGLONG(name, def_val) name((1LL) * def_val),
@@ -188,22 +197,13 @@ void md_config_t::remove_observer(md_config_obs_t* observer_)
 }
 
 int md_config_t::parse_config_files(const char *conf_files,
+				    std::deque<std::string> *parse_errors,
 				    std::ostream *warnings,
 				    int flags)
 {
   Mutex::Locker l(lock);
-
   if (internal_safe_to_start_threads)
     return -ENOSYS;
-
-  if (!cluster.size() && !conf_files) {
-    /*
-     * set the cluster name to 'ceph' when neither cluster name nor
-     * configuration file are specified.
-     */
-    cluster = "ceph";
-  }
-
   if (!conf_files) {
     const char *c = getenv("CEPH_CONF");
     if (c) {
@@ -215,30 +215,13 @@ int md_config_t::parse_config_files(const char *conf_files,
       conf_files = CEPH_CONF_FILE_DEFAULT;
     }
   }
-
   std::list<std::string> cfl;
   get_str_list(conf_files, cfl);
-
-  auto p = cfl.begin();
-  while (p != cfl.end()) {
-    // expand $data_dir?
-    string &s = *p;
-    if (s.find("$data_dir") != string::npos) {
-      if (data_dir_option.length()) {
-	list<config_option*> stack;
-	expand_meta(s, NULL, stack, warnings);
-	p++;
-      } else {
-	cfl.erase(p++);  // ignore this item
-      }
-    } else {
-      ++p;
-    }
-  }
-  return parse_config_files_impl(cfl, warnings);
+  return parse_config_files_impl(cfl, parse_errors, warnings);
 }
 
 int md_config_t::parse_config_files_impl(const std::list<std::string> &conf_files,
+					 std::deque<std::string> *parse_errors,
 					 std::ostream *warnings)
 {
   assert(lock.is_locked());
@@ -249,7 +232,7 @@ int md_config_t::parse_config_files_impl(const std::list<std::string> &conf_file
     cf.clear();
     string fn = *c;
     expand_meta(fn, warnings);
-    int ret = cf.parse_file(fn.c_str(), &parse_errors, warnings);
+    int ret = cf.parse_file(fn.c_str(), parse_errors, warnings);
     if (ret == 0)
       break;
     else if (ret != -ENOENT)
@@ -257,26 +240,6 @@ int md_config_t::parse_config_files_impl(const std::list<std::string> &conf_file
   }
   if (c == conf_files.end())
     return -EINVAL;
-
-  if (cluster.size() == 0) {
-    /*
-     * If cluster name is not set yet, use the prefix of the
-     * basename of configuration file as cluster name.
-     */
-    const char *fn = c->c_str();
-    std::string name(basename(fn));
-    int pos = name.find(".conf");
-    if (pos < 0) {
-      /*
-       * If the configuration file does not follow $cluster.conf
-       * convention, we do the last try and assign the cluster to
-       * 'ceph'.
-       */
-      cluster = "ceph";
-    } else {
-      cluster = name.substr(0, pos);      
-    }
-  }
 
   std::vector <std::string> my_sections;
   _get_my_sections(my_sections);
@@ -320,14 +283,15 @@ int md_config_t::parse_config_files_impl(const std::list<std::string> &conf_file
   }
   if (!old_style_section_names.empty()) {
     ostringstream oss;
-    cerr << "ERROR! old-style section name(s) found: ";
+    oss << "ERROR! old-style section name(s) found: ";
     string sep;
     for (std::deque < std::string >::const_iterator os = old_style_section_names.begin();
 	 os != old_style_section_names.end(); ++os) {
-      cerr << sep << *os;
+      oss << sep << *os;
       sep = ", ";
     }
-    cerr << ". Please use the new style section names that include a period.";
+    oss << ". Please use the new style section names that include a period.";
+    parse_errors->push_back(oss.str());
   }
   return 0;
 }
@@ -520,7 +484,6 @@ int md_config_t::parse_option(std::vector<const char*>& args,
   }
 
   for (o = 0; o < NUM_CONFIG_OPTIONS; ++o) {
-    ostringstream err;
     const config_option *opt = config_optionsp + o;
     std::string as_option("--");
     as_option += opt->name;
@@ -544,13 +507,8 @@ int md_config_t::parse_option(std::vector<const char*>& args,
 	}
       }
     }
-    else if (ceph_argparse_witharg(args, i, &val, err,
+    else if (ceph_argparse_witharg(args, i, &val,
 				   as_option.c_str(), (char*)NULL)) {
-      if (!err.str().empty()) {
-	*oss << err.str();
-	ret = -EINVAL;
-	break;
-      }
       if (oss && (
 		  ((opt->type == OPT_STR) || (opt->type == OPT_ADDR) ||
 		   (opt->type == OPT_UUID)) &&
@@ -597,11 +555,7 @@ int md_config_t::parse_injectargs(std::vector<const char*>& args,
 void md_config_t::apply_changes(std::ostream *oss)
 {
   Mutex::Locker l(lock);
-  /*
-   * apply changes until the cluster name is assigned
-   */
-  if (cluster.size())
-    _apply_changes(oss);
+  _apply_changes(oss);
 }
 
 bool md_config_t::_internal_field(const string& s)
@@ -628,16 +582,13 @@ void md_config_t::_apply_changes(std::ostream *oss)
   for (changed_set_t::const_iterator c = changed.begin();
        c != changed.end(); ++c) {
     const std::string &key(*c);
-    pair < obs_map_t::iterator, obs_map_t::iterator >
-      range(observers.equal_range(key));
     if ((oss) &&
 	(!_get_val(key.c_str(), &bufptr, sizeof(buf))) &&
 	!_internal_field(key)) {
       (*oss) << key << " = '" << buf << "' ";
-      if (range.first == range.second) {
-	(*oss) << "(unchangeable) ";
-      }
     }
+    pair < obs_map_t::iterator, obs_map_t::iterator >
+      range(observers.equal_range(key));
     for (obs_map_t::iterator r = range.first; r != range.second; ++r) {
       rev_obs_map_t::value_type robs_val(r->second, empty_set);
       pair < rev_obs_map_t::iterator, bool > robs_ret(robs.insert(robs_val));
@@ -657,21 +608,17 @@ void md_config_t::_apply_changes(std::ostream *oss)
 
 void md_config_t::call_all_observers()
 {
+  Mutex::Locker l(lock);
+
+  expand_all_meta();
+
   std::map<md_config_obs_t*,std::set<std::string> > obs;
-  {
-    Mutex::Locker l(lock);
-
-    expand_all_meta();
-
-    for (obs_map_t::iterator r = observers.begin(); r != observers.end(); ++r) {
-      obs[r->second].insert(r->first);
-    }
-  }
+  for (obs_map_t::iterator r = observers.begin(); r != observers.end(); ++r)
+    obs[r->second].insert(r->first);
   for (std::map<md_config_obs_t*,std::set<std::string> >::iterator p = obs.begin();
        p != obs.end();
-       ++p) {
+       ++p)
     p->first->handle_conf_change(this, p->second);
-  }
 }
 
 int md_config_t::injectargs(const std::string& s, std::ostream *oss)
@@ -856,22 +803,6 @@ int md_config_t::_get_val(const char *key, char **buf, int len) const
   return -ENOENT;
 }
 
-void md_config_t::get_all_keys(std::vector<std::string> *keys) const {
-  const std::string negative_flag_prefix("no_");
-
-  keys->clear();
-  keys->reserve(NUM_CONFIG_OPTIONS);
-  for (size_t i = 0; i < NUM_CONFIG_OPTIONS; ++i) {
-    keys->push_back(config_optionsp[i].name);
-    if (config_optionsp[i].type == OPT_BOOL) {
-      keys->push_back(negative_flag_prefix + config_optionsp[i].name);
-    }
-  }
-  for (int i = 0; i < subsys.get_num(); ++i) {
-    keys->push_back("debug_" + subsys.get_name(i));
-  }
-}
-
 /* The order of the sections here is important.  The first section in the
  * vector is the "highest priority" section; if we find it there, we'll stop
  * looking. The lowest priority section is the one we look in only if all
@@ -1025,10 +956,8 @@ int md_config_t::set_val_raw(const char *val, const config_option *opt)
   return -ENOSYS;
 }
 
-static const char *CONF_METAVARIABLES[] = {
-  "data_dir", // put this first: it may contain some of the others
-  "cluster", "type", "name", "host", "num", "id", "pid", "cctid"
-};
+static const char *CONF_METAVARIABLES[] =
+  { "cluster", "type", "name", "host", "num", "id", "pid", "cctid" };
 static const int NUM_CONF_METAVARIABLES =
       (sizeof(CONF_METAVARIABLES) / sizeof(CONF_METAVARIABLES[0]));
 
@@ -1142,20 +1071,7 @@ bool md_config_t::expand_meta(std::string &origval,
 	  out += stringify(getpid());
 	else if (var == "cctid")
 	  out += stringify((unsigned long long)this);
-	else if (var == "data_dir") {
-	  if (data_dir_option.length()) {
-	    char *vv = NULL;
-	    _get_val(data_dir_option.c_str(), &vv, -1);
-	    string tmp = vv;
-	    free(vv);
-	    expand_meta(tmp, NULL, stack, oss);
-	    out += tmp;
-	  } else {
-	    // this isn't really right, but it'll result in a mangled
-	    // non-existent path that will fail any search list
-	    out += "$data_dir";
-	  }
-	} else
+	else
 	  assert(0); // unreachable
 	expanded = true;
       }
@@ -1227,7 +1143,7 @@ void md_config_t::diff(
   }
 }
 
-void md_config_t::complain_about_parse_errors(CephContext *cct)
+md_config_obs_t::
+~md_config_obs_t()
 {
-  ::complain_about_parse_errors(cct, &parse_errors);
 }

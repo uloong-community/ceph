@@ -10,7 +10,7 @@
 class RadosBackend : public Backend {
   librados::IoCtx *ioctx;
 public:
-  explicit RadosBackend(
+  RadosBackend(
     librados::IoCtx *ioctx)
     : ioctx(ioctx) {}
   void write(

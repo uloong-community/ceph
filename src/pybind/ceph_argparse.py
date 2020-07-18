@@ -10,7 +10,6 @@ Copyright (C) 2013 Inktank Storage, Inc.
 LGPL2.  See file COPYING.
 """
 import copy
-import errno
 import json
 import os
 import pprint
@@ -18,10 +17,8 @@ import re
 import socket
 import stat
 import sys
-import threading
 import types
 import uuid
-
 
 class ArgumentError(Exception):
     """
@@ -29,13 +26,11 @@ class ArgumentError(Exception):
     """
     pass
 
-
 class ArgumentNumber(ArgumentError):
     """
     Wrong number of a repeated argument
     """
     pass
-
 
 class ArgumentFormat(ArgumentError):
     """
@@ -43,13 +38,11 @@ class ArgumentFormat(ArgumentError):
     """
     pass
 
-
 class ArgumentValid(ArgumentError):
     """
     Argument value is otherwise invalid (doesn't match choices, for instance)
     """
     pass
-
 
 class ArgumentTooFew(ArgumentError):
     """
@@ -57,20 +50,17 @@ class ArgumentTooFew(ArgumentError):
     the search, so gets a special exception type
     """
 
-
 class ArgumentPrefix(ArgumentError):
     """
     Special for mismatched prefix; less severe, don't report by default
     """
     pass
 
-
 class JsonFormat(Exception):
     """
     some syntactic or semantic issue with the JSON
     """
     pass
-
 
 class CephArgtype(object):
     """
@@ -119,10 +109,6 @@ class CephArgtype(object):
         as it would be useful in a command usage message.
         """
         return '<{0}>'.format(self.__class__.__name__)
-
-    def complete(self, s):
-        return []
-
 
 class CephInt(CephArgtype):
     """
@@ -192,7 +178,6 @@ class CephFloat(CephArgtype):
             r = '[{0}-{1}]'.format(self.range[0], self.range[1])
         return '<float{0}>'.format(r)
 
-
 class CephString(CephArgtype):
     """
     String; pretty generic.  goodchars is a RE char class of valid chars
@@ -202,8 +187,8 @@ class CephString(CephArgtype):
         try:
             re.compile(goodchars)
         except:
-            raise ValueError('CephString(): "{0}" is not a valid RE'.
-                             format(goodchars))
+            raise ValueError('CephString(): "{0}" is not a valid RE'.\
+                format(goodchars))
         self.goodchars = goodchars
         self.goodset = frozenset(
             [c for c in printable if re.match(goodchars, c)]
@@ -212,8 +197,8 @@ class CephString(CephArgtype):
     def valid(self, s, partial=False):
         sset = set(s)
         if self.goodset and not sset <= self.goodset:
-            raise ArgumentFormat("invalid chars {0} in {1}".
-                                 format(''.join(sset - self.goodset), s))
+            raise ArgumentFormat("invalid chars {0} in {1}".\
+                format(''.join(sset - self.goodset), s))
         self.val = s
 
     def __str__(self):
@@ -221,13 +206,6 @@ class CephString(CephArgtype):
         if self.goodchars:
             b += '(goodchars {0})'.format(self.goodchars)
         return '<string{0}>'.format(b)
-
-    def complete(self, s):
-        if s == '':
-            return []
-        else:
-            return [s]
-
 
 class CephSocketpath(CephArgtype):
     """
@@ -241,7 +219,6 @@ class CephSocketpath(CephArgtype):
 
     def __str__(self):
         return '<admin-socket-path>'
-
 
 class CephIPAddr(CephArgtype):
     """
@@ -258,7 +235,7 @@ class CephIPAddr(CephArgtype):
             port = s.find(':')
             if (port != -1):
                 a = s[:port]
-                p = s[port + 1:]
+                p = s[port+1:]
                 if int(p) > 65535:
                     raise ArgumentValid('{0}: invalid IPv4 port'.format(p))
             else:
@@ -274,9 +251,9 @@ class CephIPAddr(CephArgtype):
                 end = s.find(']')
                 if end == -1:
                     raise ArgumentFormat('{0} missing terminating ]'.format(s))
-                if s[end + 1] == ':':
+                if s[end+1] == ':':
                     try:
-                        p = int(s[end + 2])
+                        p = int(s[end+2])
                     except:
                         raise ArgumentValid('{0}: bad port number'.format(s))
                 a = s[1:end]
@@ -295,7 +272,6 @@ class CephIPAddr(CephArgtype):
 
     def __str__(self):
         return '<IPaddr[:port]>'
-
 
 class CephEntityAddr(CephIPAddr):
     """
@@ -316,7 +292,7 @@ class CephEntityAddr(CephIPAddr):
                 pass
             if nonce_long is None or nonce_long < 0:
                 raise ArgumentValid(
-                    '{0}: invalid entity, nonce {1} not integer > 0'.
+                    '{0}: invalid entity, nonce {1} not integer > 0'.\
                     format(s, nonce)
                 )
         self.val = s
@@ -324,14 +300,12 @@ class CephEntityAddr(CephIPAddr):
     def __str__(self):
         return '<EntityAddr>'
 
-
 class CephPoolname(CephArgtype):
     """
     Pool name; very little utility
     """
     def __str__(self):
         return '<poolname>'
-
 
 class CephObjectname(CephArgtype):
     """
@@ -341,7 +315,6 @@ class CephObjectname(CephArgtype):
     def __str__(self):
         return '<objectname>'
 
-
 class CephPgid(CephArgtype):
     """
     pgid, in form N.xxx (N = pool number, xxx = hex pgnum)
@@ -349,18 +322,17 @@ class CephPgid(CephArgtype):
     def valid(self, s, partial=False):
         if s.find('.') == -1:
             raise ArgumentFormat('pgid has no .')
-        poolid, pgnum = s.split('.', 1)
+        poolid, pgnum = s.split('.')
         if poolid < 0:
             raise ArgumentFormat('pool {0} < 0'.format(poolid))
         try:
             pgnum = int(pgnum, 16)
-        except ValueError:
+        except:
             raise ArgumentFormat('pgnum {0} not hex integer'.format(pgnum))
         self.val = s
 
     def __str__(self):
         return '<pgid>'
-
 
 class CephName(CephArgtype):
     """
@@ -381,8 +353,8 @@ class CephName(CephArgtype):
         if s.find('.') == -1:
             raise ArgumentFormat('CephName: no . in {0}'.format(s))
         else:
-            t, i = s.split('.', 1)
-            if t not in ('osd', 'mon', 'client', 'mds'):
+            t, i = s.split('.')
+            if not t in ('osd', 'mon', 'client', 'mds'):
                 raise ArgumentValid('unknown type ' + t)
             if t == 'osd':
                 if i != '*':
@@ -396,7 +368,6 @@ class CephName(CephArgtype):
 
     def __str__(self):
         return '<name (type.id)>'
-
 
 class CephOsdName(CephArgtype):
     """
@@ -413,7 +384,7 @@ class CephOsdName(CephArgtype):
             self.val = s
             return
         if s.find('.') != -1:
-            t, i = s.split('.', 1)
+            t, i = s.split('.')
             if t != 'osd':
                 raise ArgumentValid('unknown type ' + t)
         else:
@@ -430,7 +401,6 @@ class CephOsdName(CephArgtype):
     def __str__(self):
         return '<osdname (id|osd.id)>'
 
-
 class CephChoices(CephArgtype):
     """
     Set of string literals; init with valid choices
@@ -440,7 +410,7 @@ class CephChoices(CephArgtype):
 
     def valid(self, s, partial=False):
         if not partial:
-            if s not in self.strings:
+            if not s in self.strings:
                 # show as __str__ does: {s1|s2..}
                 raise ArgumentValid("{0} not in {1}".format(s, self))
             self.val = s
@@ -459,11 +429,6 @@ class CephChoices(CephArgtype):
         else:
             return '{0}'.format('|'.join(self.strings))
 
-    def complete(self, s):
-        all_elems = [token for token in self.strings if token.startswith(s)]
-        return all_elems
-
-
 class CephFilepath(CephArgtype):
     """
     Openable file
@@ -478,7 +443,6 @@ class CephFilepath(CephArgtype):
 
     def __str__(self):
         return '<outfilename>'
-
 
 class CephFragment(CephArgtype):
     """
@@ -528,13 +492,6 @@ class CephPrefix(CephArgtype):
         self.prefix = prefix
 
     def valid(self, s, partial=False):
-        try:
-            # `prefix` can always be converted into unicode when being compared,
-            # but `s` could be anything passed by user.
-            s = unicode(s)
-        except UnicodeDecodeError:
-            raise ArgumentPrefix("no match for {0}".format(s))
-
         if partial:
             if self.prefix.startswith(s):
                 self.val = s
@@ -548,12 +505,6 @@ class CephPrefix(CephArgtype):
 
     def __str__(self):
         return self.prefix
-
-    def complete(self, s):
-        if self.prefix.startswith(s):
-            return [self.prefix.rstrip(' ')]
-        else:
-            return []
 
 
 class argdesc(object):
@@ -579,7 +530,7 @@ class argdesc(object):
     def __init__(self, t, name=None, n=1, req=True, **kwargs):
         if isinstance(t, types.StringTypes):
             self.t = CephPrefix
-            self.typeargs = {'prefix': t}
+            self.typeargs = {'prefix':t}
             self.req = True
         else:
             self.t = t
@@ -611,7 +562,7 @@ class argdesc(object):
 
     def __str__(self):
         if ((self.t == CephChoices and len(self.instance.strings) == 1)
-           or (self.t == CephPrefix)):
+            or (self.t == CephPrefix)):
             s = str(self.instance)
         else:
             s = '{0}({1})'.format(self.name, str(self.instance))
@@ -637,16 +588,11 @@ class argdesc(object):
             s = '{' + s + '}'
         return s
 
-    def complete(self, s):
-        return self.instance.complete(s)
-
-
 def concise_sig(sig):
     """
     Return string representation of sig useful for syntax reference in help
     """
     return ' '.join([d.helpstr() for d in sig])
-
 
 def descsort(sh1, sh2):
     """
@@ -654,7 +600,6 @@ def descsort(sh1, sh2):
     strings in the descriptor; this works out to just the leading strings.
     """
     return cmp(concise_sig(sh1['sig']), concise_sig(sh2['sig']))
-
 
 def parse_funcsig(sig):
     """
@@ -667,10 +612,10 @@ def parse_funcsig(sig):
         argnum += 1
         if isinstance(desc, types.StringTypes):
             t = CephPrefix
-            desc = {'type': t, 'name': 'prefix', 'prefix': desc}
+            desc = {'type':t, 'name':'prefix', 'prefix':desc}
         else:
             # not a simple string, must be dict
-            if 'type' not in desc:
+            if not 'type' in desc:
                 s = 'JSON descriptor {0} has no type'.format(sig)
                 raise JsonFormat(s)
             # look up type string in our globals() dict; if it's an
@@ -678,7 +623,7 @@ def parse_funcsig(sig):
             # locally-defined class. otherwise, we haven't a clue.
             if desc['type'] in globals():
                 t = globals()[desc['type']]
-                if not isinstance(t, types.TypeType):
+                if type(t) != types.TypeType:
                     s = 'unknown type {0}'.format(desc['type'])
                     raise JsonFormat(s)
             else:
@@ -735,19 +680,18 @@ def parse_json_funcsigs(s, consumer):
         raise e
     sigdict = {}
     for cmdtag, cmd in overall.iteritems():
-        if 'sig' not in cmd:
+        if not 'sig' in cmd:
             s = "JSON descriptor {0} has no 'sig'".format(cmdtag)
             raise JsonFormat(s)
         # check 'avail' and possibly ignore this command
         if 'avail' in cmd:
-            if consumer not in cmd['avail']:
+            if not consumer in cmd['avail']:
                 continue
         # rewrite the 'sig' item with the argdesc-ized version, and...
         cmd['sig'] = parse_funcsig(cmd['sig'])
         # just take everything else as given
         sigdict[cmdtag] = cmd
     return sigdict
-
 
 def validate_one(word, desc, partial=False):
     """
@@ -762,7 +706,6 @@ def validate_one(word, desc, partial=False):
     desc.numseen += 1
     if desc.N:
         desc.n = desc.numseen + 1
-
 
 def matchnum(args, signature, partial=False):
     """
@@ -805,7 +748,6 @@ def matchnum(args, signature, partial=False):
             matchcnt += 1
     return matchcnt
 
-
 def get_next_arg(desc, args):
     '''
     Get either the value matching key 'desc.name' or the next arg in
@@ -831,7 +773,6 @@ def get_next_arg(desc, args):
             arg = arg[0]
     return arg
 
-
 def store_arg(desc, d):
     '''
     Store argument described by, and held in, thanks to valid(),
@@ -855,7 +796,6 @@ def store_arg(desc, d):
     else:
         # if first CephPrefix or any other type, just set it
         d[desc.name] = desc.instance.val
-
 
 def validate(args, signature, partial=False):
     """
@@ -899,8 +839,8 @@ def validate(args, signature, partial=False):
                     if partial:
                         return d
                     raise ArgumentNumber(
-                        'saw {0} of {1}, expected at least 1'.
-                        format(desc.numseen, desc)
+                        'saw {0} of {1}, expected at least 1'.\
+                         format(desc.numseen, desc)
                     )
                 elif not desc.N and desc.numseen < desc.n:
                     # wanted n, got too few
@@ -912,7 +852,7 @@ def validate(args, signature, partial=False):
                             'missing required parameter {0}'.format(desc)
                         )
                     raise ArgumentNumber(
-                        'saw {0} of {1}, expected {2}'.
+                        'saw {0} of {1}, expected {2}'.\
                         format(desc.numseen, desc, desc.n)
                     )
                 break
@@ -955,12 +895,10 @@ def validate(args, signature, partial=False):
     # Finally, success
     return d
 
-
 def cmdsiglen(sig):
     sigdict = sig.values()
     assert len(sigdict) == 1
     return len(sig.values()[0]['sig'])
-
 
 def validate_command(sigdict, args, verbose=False):
     """
@@ -983,23 +921,21 @@ def validate_command(sigdict, args, verbose=False):
             if (matched > best_match_cnt):
                 if verbose:
                     print >> sys.stderr, \
-                        "better match: {0} > {1}: {2}:{3} ".\
-                        format(matched, best_match_cnt, cmdtag,
-                               concise_sig(sig))
+                        "better match: {0} > {1}: {2}:{3} ".format(matched,
+                                      best_match_cnt, cmdtag, concise_sig(sig))
                 best_match_cnt = matched
-                bestcmds = [{cmdtag: cmd}]
+                bestcmds = [{cmdtag:cmd}]
             elif matched == best_match_cnt:
                 if verbose:
                     print >> sys.stderr, \
-                        "equal match: {0} > {1}: {2}:{3} ".\
-                        format(matched, best_match_cnt, cmdtag,
-                               concise_sig(sig))
-                bestcmds.append({cmdtag: cmd})
+                        "equal match: {0} > {1}: {2}:{3} ".format(matched,
+                                      best_match_cnt, cmdtag, concise_sig(sig))
+                bestcmds.append({cmdtag:cmd})
 
         # Sort bestcmds by number of args so we can try shortest first
         # (relies on a cmdsig being key,val where val is a list of len 1)
         bestcmds_sorted = sorted(bestcmds,
-                                 cmp=lambda x, y: cmp(cmdsiglen(x), cmdsiglen(y)))
+                                 cmp=lambda x,y:cmp(cmdsiglen(x), cmdsiglen(y)))
 
         if verbose:
             print >> sys.stderr, "bestcmds_sorted: "
@@ -1024,7 +960,7 @@ def validate_command(sigdict, args, verbose=False):
                     # the next one matches completely.  Whine, but pass.
                     if verbose:
                         print >> sys.stderr, 'Not enough args supplied for ', \
-                            concise_sig(sig)
+                                              concise_sig(sig)
                 except ArgumentError as e:
                     # Solid mismatch on an arg (type, range, etc.)
                     # Stop now, because we have the right command but
@@ -1044,7 +980,6 @@ def validate_command(sigdict, args, verbose=False):
 
         return valid_dict
 
-
 def find_cmd_target(childargs):
     """
     Using a minimal validation, figure out whether the command
@@ -1053,7 +988,7 @@ def find_cmd_target(childargs):
     right daemon.
     Returns ('osd', osdid), ('pg', pgid), or ('mon', '')
     """
-    sig = parse_funcsig(['tell', {'name': 'target', 'type': 'CephName'}])
+    sig = parse_funcsig(['tell', {'name':'target', 'type':'CephName'}])
     try:
         valid_dict = validate(childargs, sig, partial=True)
     except ArgumentError:
@@ -1067,7 +1002,7 @@ def find_cmd_target(childargs):
             name.valid(valid_dict['target'])
             return name.nametype, name.nameid
 
-    sig = parse_funcsig(['tell', {'name': 'pgid', 'type': 'CephPgid'}])
+    sig = parse_funcsig(['tell', {'name':'pgid', 'type':'CephPgid'}])
     try:
         valid_dict = validate(childargs, sig, partial=True)
     except ArgumentError:
@@ -1101,7 +1036,7 @@ def find_cmd_target(childargs):
         name.valid(childargs[1])
         return name.nametype, name.nameid
 
-    sig = parse_funcsig(['pg', {'name': 'pgid', 'type': 'CephPgid'}])
+    sig = parse_funcsig(['pg', {'name':'pgid', 'type':'CephPgid'}])
     try:
         valid_dict = validate(childargs, sig, partial=True)
     except ArgumentError:
@@ -1111,64 +1046,6 @@ def find_cmd_target(childargs):
             return 'pg', valid_dict['pgid']
 
     return 'mon', ''
-
-
-class RadosThread(threading.Thread):
-    def __init__(self, target, *args, **kwargs):
-        self.args = args
-        self.kwargs = kwargs
-        self.target = target
-	self.exception = None
-        threading.Thread.__init__(self)
-
-    def run(self):
-        try:
-		self.retval = self.target(*self.args, **self.kwargs)
-	except Exception as e:
-		self.exception = e
-
-
-# time in seconds between each call to t.join() for child thread
-POLL_TIME_INCR = 0.5
-
-
-def run_in_thread(target, *args, **kwargs):
-    interrupt = False
-    timeout = kwargs.pop('timeout', 0)
-    countdown = timeout
-    t = RadosThread(target, *args, **kwargs)
-
-    # allow the main thread to exit (presumably, avoid a join() on this
-    # subthread) before this thread terminates.  This allows SIGINT
-    # exit of a blocked call.  See below.
-    t.daemon = True
-
-    t.start()
-    try:
-        # poll for thread exit
-        while t.is_alive():
-            t.join(POLL_TIME_INCR)
-            if timeout and t.is_alive():
-                countdown = countdown - POLL_TIME_INCR
-                if countdown <= 0:
-                    raise KeyboardInterrupt
-
-        t.join()        # in case t exits before reaching the join() above
-    except KeyboardInterrupt:
-        # ..but allow SIGINT to terminate the waiting.  Note: this
-        # relies on the Linux kernel behavior of delivering the signal
-        # to the main thread in preference to any subthread (all that's
-        # strictly guaranteed is that *some* thread that has the signal
-        # unblocked will receive it).  But there doesn't seem to be
-        # any interface to create t with SIGINT blocked.
-        interrupt = True
-
-    if interrupt:
-        t.retval = -errno.EINTR
-    if t.exception:
-        raise t.exception
-    return t.retval
-
 
 def send_command(cluster, target=('mon', ''), cmd=None, inbuf='', timeout=0,
                  verbose=False):
@@ -1191,8 +1068,8 @@ def send_command(cluster, target=('mon', ''), cmd=None, inbuf='', timeout=0,
             if verbose:
                 print >> sys.stderr, 'submit {0} to osd.{1}'.\
                     format(cmd, osdid)
-            ret, outbuf, outs = run_in_thread(
-                cluster.osd_command, osdid, cmd, inbuf, timeout)
+            ret, outbuf, outs = \
+                cluster.osd_command(osdid, cmd, inbuf, timeout)
 
         elif target[0] == 'pg':
             pgid = target[1]
@@ -1207,19 +1084,17 @@ def send_command(cluster, target=('mon', ''), cmd=None, inbuf='', timeout=0,
             if verbose:
                 print >> sys.stderr, 'submit {0} for pgid {1}'.\
                     format(cmd, pgid)
-            ret, outbuf, outs = run_in_thread(
-                cluster.pg_command, pgid, cmd, inbuf, timeout)
+            ret, outbuf, outs = \
+                cluster.pg_command(pgid, cmd, inbuf, timeout)
 
         elif target[0] == 'mon':
             if verbose:
                 print >> sys.stderr, '{0} to {1}'.\
                     format(cmd, target[0])
             if target[1] == '':
-                ret, outbuf, outs = run_in_thread(
-                    cluster.mon_command, cmd, inbuf, timeout)
+                ret, outbuf, outs = cluster.mon_command(cmd, inbuf, timeout)
             else:
-                ret, outbuf, outs = run_in_thread(
-                    cluster.mon_command, cmd, inbuf, timeout, target[1])
+                ret, outbuf, outs = cluster.mon_command(cmd, inbuf, timeout, target[1])
         elif target[0] == 'mds':
             mds_spec = target[1]
 
@@ -1250,7 +1125,6 @@ def send_command(cluster, target=('mon', ''), cmd=None, inbuf='', timeout=0,
 
     return ret, outbuf, outs
 
-
 def json_command(cluster, target=('mon', ''), prefix=None, argdict=None,
                  inbuf='', timeout=0, verbose=False):
     """
@@ -1262,7 +1136,7 @@ def json_command(cluster, target=('mon', ''), prefix=None, argdict=None,
     """
     cmddict = {}
     if prefix:
-        cmddict.update({'prefix': prefix})
+        cmddict.update({'prefix':prefix})
     if argdict:
         cmddict.update(argdict)
 
@@ -1293,4 +1167,5 @@ def json_command(cluster, target=('mon', ''), prefix=None, argdict=None,
             raise
 
     return ret, outbuf, outs
+
 

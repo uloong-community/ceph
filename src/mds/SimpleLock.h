@@ -16,7 +16,6 @@
 #ifndef CEPH_SIMPLELOCK_H
 #define CEPH_SIMPLELOCK_H
 
-#include "mdstypes.h"
 #include "MDSContext.h"
 
 // -- lock types --
@@ -58,7 +57,7 @@ struct LockType {
   int type;
   const sm_t *sm;
 
-  explicit LockType(int t) : type(t) {
+  LockType(int t) : type(t) {
     switch (type) {
     case CEPH_LOCK_DN:
     case CEPH_LOCK_IAUTH:
@@ -368,8 +367,8 @@ public:
   }
 
   void init_gather() {
-    for (compact_map<mds_rank_t,unsigned>::iterator p = parent->replicas_begin();
-	 p != parent->replicas_end();
+    for (map<mds_rank_t,unsigned>::const_iterator p = parent->replicas_begin();
+	 p != parent->replicas_end(); 
 	 ++p)
       more()->gather_set.insert(p->first);
   }
@@ -669,12 +668,6 @@ public:
       out << " unstable";
     */
   }
-
-  /**
-   * Write bare values (caller must be in an object section)
-   * to formatter, or nothing if is_sync_and_unlocked.
-   */
-  void dump(Formatter *f) const;
 
   virtual void print(ostream& out) const {
     out << "(";

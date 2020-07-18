@@ -102,16 +102,16 @@ protected:
    * instance of this class onto the Paxos::wait_for_readable function, and
    * we will retry the whole dispatch again once the callback is fired.
    */
-  class C_RetryMessage : public C_MonOp {
+  class C_RetryMessage : public Context {
     PaxosService *svc;
+    PaxosServiceMessage *m;
   public:
-    C_RetryMessage(PaxosService *s, MonOpRequestRef op_) :
-      C_MonOp(op_), svc(s) { }
-    void _finish(int r) {
+    C_RetryMessage(PaxosService *s, PaxosServiceMessage *m_) : svc(s), m(m_) {}
+    void finish(int r) {
       if (r == -EAGAIN || r >= 0)
-	svc->dispatch(op);
+	svc->dispatch(m);
       else if (r == -ECANCELED)
-        return;
+	m->put();
       else
 	assert(0 == "bad C_RetryMessage return value");
     }
@@ -128,7 +128,7 @@ protected:
   class C_Active : public Context {
     PaxosService *svc;
   public:
-    explicit C_Active(PaxosService *s) : svc(s) {}
+    C_Active(PaxosService *s) : svc(s) {}
     void finish(int r) {
       if (r >= 0)
 	svc->_active();
@@ -142,7 +142,7 @@ protected:
   class C_Propose : public Context {
     PaxosService *ps;
   public:
-    explicit C_Propose(PaxosService *p) : ps(p) { }
+    C_Propose(PaxosService *p) : ps(p) { }
     void finish(int r) {
       ps->proposal_timer = 0;
       if (r >= 0)
@@ -167,7 +167,7 @@ protected:
   class C_Committed : public Context {
     PaxosService *ps;
   public:
-    explicit C_Committed(PaxosService *p) : ps(p) { }
+    C_Committed(PaxosService *p) : ps(p) { }
     void finish(int r) {
       ps->proposing = false;
       if (r >= 0)
@@ -188,7 +188,7 @@ public:
   /**
    * @param mn A Monitor instance
    * @param p A Paxos instance
-   * @param name Our service's name.
+   * @parem name Our service's name.
    */
   PaxosService(Monitor *mn, Paxos *p, string name) 
     : mon(mn), paxos(p), service_name(name),
@@ -257,6 +257,11 @@ private:
    *	   active
    */
   void _active();
+  /**
+   * Scrub our versions after we convert the store from the old layout to
+   * the new k/v store.
+   */
+  void remove_legacy_versions();
 
 public:
   /**
@@ -314,7 +319,7 @@ public:
    * @param m A message
    * @returns 'true' on successful dispatch; 'false' otherwise.
    */
-  bool dispatch(MonOpRequestRef op);
+  bool dispatch(PaxosServiceMessage *m);
 
   void refresh(bool *need_bootstrap);
   void post_refresh();
@@ -338,6 +343,8 @@ public:
   /**
    * Query the Paxos system for the latest state and apply it if it's newer
    * than the current Monitor state.
+   *
+   * @returns 'true' on success; 'false' otherwise.
    */
   virtual void update_from_paxos(bool *need_bootstrap) = 0;
 
@@ -396,7 +403,7 @@ public:
    *	      answered, was a state change that has no effect); 'false' 
    *	      otherwise.
    */
-  virtual bool preprocess_query(MonOpRequestRef op) = 0;
+  virtual bool preprocess_query(PaxosServiceMessage *m) = 0;
 
   /**
    * Apply the message to the pending state.
@@ -407,7 +414,7 @@ public:
    * @returns 'true' if the update message was handled (e.g., a command that
    *	      went through); 'false' otherwise.
    */
-  virtual bool prepare_update(MonOpRequestRef op) = 0;
+  virtual bool prepare_update(PaxosServiceMessage *m) = 0;
   /**
    * @}
    */
@@ -480,8 +487,7 @@ public:
    * @param detail optional list of detailed problem reports; may be NULL
    */
   virtual void get_health(list<pair<health_status_t,string> >& summary,
-			  list<pair<health_status_t,string> > *detail,
-			  CephContext *cct) const { }
+			  list<pair<health_status_t,string> > *detail) const { }
 
  private:
   /**
@@ -603,14 +609,8 @@ public:
    *
    * @param c The callback to be awaken once the proposal is finished.
    */
-  void wait_for_finished_proposal(MonOpRequestRef op, Context *c) {
-    if (op)
-      op->mark_event(service_name + ":wait_for_finished_proposal");
+  void wait_for_finished_proposal(Context *c) {
     waiting_for_finished_proposal.push_back(c);
-  }
-  void wait_for_finished_proposal_ctx(Context *c) {
-    MonOpRequestRef o;
-    wait_for_finished_proposal(o, c);
   }
 
   /**
@@ -618,19 +618,12 @@ public:
    *
    * @param c The callback to be awaken once we become active.
    */
-  void wait_for_active(MonOpRequestRef op, Context *c) {
-    if (op)
-      op->mark_event(service_name + ":wait_for_active");
-
+  void wait_for_active(Context *c) {
     if (!is_proposing()) {
-      paxos->wait_for_active(op, c);
+      paxos->wait_for_active(c);
       return;
     }
-    wait_for_finished_proposal(op, c);
-  }
-  void wait_for_active_ctx(Context *c) {
-    MonOpRequestRef o;
-    wait_for_active(o, c);
+    wait_for_finished_proposal(c);
   }
 
   /**
@@ -639,31 +632,19 @@ public:
    * @param c The callback to be awaken once we become active.
    * @param ver The version we want to wait on.
    */
-  void wait_for_readable(MonOpRequestRef op, Context *c, version_t ver = 0) {
+  void wait_for_readable(Context *c, version_t ver = 0) {
     /* This is somewhat of a hack. We only do check if a version is readable on
      * PaxosService::dispatch(), but, nonetheless, we must make sure that if that
      * is why we are not readable, then we must wait on PaxosService and not on
      * Paxos; otherwise, we may assert on Paxos::wait_for_readable() if it
      * happens to be readable at that specific point in time.
      */
-    if (op)
-      op->mark_event(service_name + ":wait_for_readable");
-
     if (is_proposing() ||
 	ver > get_last_committed() ||
 	get_last_committed() == 0)
-      wait_for_finished_proposal(op, c);
-    else {
-      if (op)
-        op->mark_event(service_name + ":wait_for_readable/paxos");
-
-      paxos->wait_for_readable(op, c);
-    }
-  }
-
-  void wait_for_readable_ctx(Context *c, version_t ver = 0) {
-    MonOpRequestRef o; // will initialize the shared_ptr to NULL
-    wait_for_readable(o, c, ver);
+      wait_for_finished_proposal(c);
+    else
+      paxos->wait_for_readable(c);
   }
 
   /**
@@ -671,25 +652,17 @@ public:
    *
    * @param c The callback to be awaken once we become writeable.
    */
-  void wait_for_writeable(MonOpRequestRef op, Context *c) {
-    if (op)
-      op->mark_event(service_name + ":wait_for_writeable");
-
+  void wait_for_writeable(Context *c) {
     if (is_proposing())
-      wait_for_finished_proposal(op, c);
+      wait_for_finished_proposal(c);
     else if (!is_write_ready())
-      wait_for_active(op, c);
+      wait_for_active(c);
     else
-      paxos->wait_for_writeable(op, c);
-  }
-  void wait_for_writeable_ctx(Context *c) {
-    MonOpRequestRef o;
-    wait_for_writeable(o, c);
+      paxos->wait_for_writeable(c);
   }
 
-  
   /**
-   * @defgroup PaxosService_h_Trim Functions for trimming states
+   * @defgroup PaxosService_h_Trim
    * @{
    */
   /**
@@ -700,8 +673,8 @@ public:
   void maybe_trim();
 
   /**
-   * Auxiliary function to trim our state from version @p from to version
-   * @p to, not including; i.e., the interval [from, to[
+   * Auxiliary function to trim our state from version @from to version @to,
+   * not including; i.e., the interval [from, to[
    *
    * @param t The transaction to which we will add the trim operations.
    * @param from the lower limit of the interval to be trimmed
@@ -863,7 +836,7 @@ public:
    *
    * @returns Our first committed version (that is available)
    */
-  version_t get_first_committed() const{
+  version_t get_first_committed() {
     return cached_first_committed;
   }
   /**
@@ -871,7 +844,7 @@ public:
    *
    * @returns Our last committed version
    */
-  version_t get_last_committed() const{
+  version_t get_last_committed() {
     return cached_last_committed;
   }
 

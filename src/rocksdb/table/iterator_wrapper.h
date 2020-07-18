@@ -8,9 +8,6 @@
 // found in the LICENSE file. See the AUTHORS file for names of contributors.
 
 #pragma once
-
-#include "table/internal_iterator.h"
-
 namespace rocksdb {
 
 // A internal wrapper class with an interface similar to Iterator that
@@ -20,17 +17,17 @@ namespace rocksdb {
 class IteratorWrapper {
  public:
   IteratorWrapper(): iter_(nullptr), valid_(false) { }
-  explicit IteratorWrapper(InternalIterator* _iter) : iter_(nullptr) {
-    Set(_iter);
+  explicit IteratorWrapper(Iterator* iter): iter_(nullptr) {
+    Set(iter);
   }
-  ~IteratorWrapper() {}
-  InternalIterator* iter() const { return iter_; }
+  ~IteratorWrapper() { delete iter_; }
+  Iterator* iter() const { return iter_; }
 
   // Takes ownership of "iter" and will delete it when destroyed, or
   // when Set() is invoked again.
-  void Set(InternalIterator* _iter) {
+  void Set(Iterator* iter) {
     delete iter_;
-    iter_ = _iter;
+    iter_ = iter;
     if (iter_ == nullptr) {
       valid_ = false;
     } else {
@@ -38,13 +35,6 @@ class IteratorWrapper {
     }
   }
 
-  void DeleteIter(bool is_arena_mode) {
-    if (!is_arena_mode) {
-      delete iter_;
-    } else {
-      iter_->~InternalIterator();
-    }
-  }
 
   // Iterator interface methods
   bool Valid() const        { return valid_; }
@@ -66,17 +56,9 @@ class IteratorWrapper {
     }
   }
 
-  InternalIterator* iter_;
+  Iterator* iter_;
   bool valid_;
   Slice key_;
 };
-
-class Arena;
-// Return an empty iterator (yields nothing) allocated from arena.
-extern InternalIterator* NewEmptyInternalIterator(Arena* arena);
-
-// Return an empty iterator with the specified status, allocated arena.
-extern InternalIterator* NewErrorInternalIterator(const Status& status,
-                                                  Arena* arena);
 
 }  // namespace rocksdb

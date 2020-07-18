@@ -32,10 +32,9 @@ class ErasureCodeBench {
   string plugin;
 
   bool exhaustive_erasures;
-  vector<int> erased;
   string workload;
 
-  ErasureCodeProfile profile;
+  map<string,string> parameters;
 
   bool verbose;
 public:

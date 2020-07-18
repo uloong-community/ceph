@@ -18,13 +18,13 @@
 #include <signal.h>
 #include <limits.h>
 #include <cstring>
-#include <boost/scope_exit.hpp>
 
 #include "Monitor.h"
 #include "common/version.h"
 
 #include "osd/OSDMap.h"
 
+#include "MonitorStore.h"
 #include "MonitorDBStore.h"
 
 #include "msg/Messenger.h"
@@ -37,7 +37,6 @@
 #include "messages/MGenericMessage.h"
 #include "messages/MMonCommand.h"
 #include "messages/MMonCommandAck.h"
-#include "messages/MMonMetadata.h"
 #include "messages/MMonSync.h"
 #include "messages/MMonScrub.h"
 #include "messages/MMonProbe.h"
@@ -62,8 +61,6 @@
 #include "common/errno.h"
 #include "common/perf_counters.h"
 #include "common/admin_socket.h"
-
-#include "global/signal_handler.h"
 
 #include "include/color.h"
 #include "include/ceph_fs.h"
@@ -99,15 +96,13 @@ const string Monitor::MONITOR_NAME = "monitor";
 const string Monitor::MONITOR_STORE_PREFIX = "monitor_store";
 
 
-#undef FLAG
 #undef COMMAND
 #undef COMMAND_WITH_FLAG
 MonCommand mon_commands[] = {
-#define FLAG(f) (MonCommand::FLAG_##f)
 #define COMMAND(parsesig, helptext, modulename, req_perms, avail)	\
-  {parsesig, helptext, modulename, req_perms, avail, FLAG(NONE)},
-#define COMMAND_WITH_FLAG(parsesig, helptext, modulename, req_perms, avail, flags) \
-  {parsesig, helptext, modulename, req_perms, avail, flags},
+  {parsesig, helptext, modulename, req_perms, avail, 0},
+#define COMMAND_WITH_FLAG(parsesig, helptext, modulename, req_perms, avail, flag) \
+  {parsesig, helptext, modulename, req_perms, avail, MonCommand::FLAG_##flag},
 #include <mon/MonCommands.h>
 };
 #undef COMMAND
@@ -171,10 +166,7 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorDBStore *s,
   required_features(0),
   leader(0),
   quorum_features(0),
-  // scrub
   scrub_version(0),
-  scrub_event(NULL),
-  scrub_timeout_event(NULL),
 
   // sync state
   sync_provider_count(0),
@@ -195,9 +187,10 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorDBStore *s,
   admin_hook(NULL),
   health_tick_event(NULL),
   health_interval_event(NULL),
-  routed_request_tid(0),
-  op_tracker(cct, true, 1)
+  routed_request_tid(0)
 {
+  rank = -1;
+
   clog = log_client.create_channel(CLOG_CHANNEL_CLUSTER);
   audit_clog = log_client.create_channel(CLOG_CHANNEL_AUDIT);
 
@@ -207,7 +200,7 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorDBStore *s,
 
   paxos_service[PAXOS_MDSMAP] = new MDSMonitor(this, paxos, "mdsmap");
   paxos_service[PAXOS_MONMAP] = new MonmapMonitor(this, paxos, "monmap");
-  paxos_service[PAXOS_OSDMAP] = new OSDMonitor(cct, this, paxos, "osdmap");
+  paxos_service[PAXOS_OSDMAP] = new OSDMonitor(this, paxos, "osdmap");
   paxos_service[PAXOS_PGMAP] = new PGMonitor(this, paxos, "pgmap");
   paxos_service[PAXOS_LOG] = new LogMonitor(this, paxos, "logm");
   paxos_service[PAXOS_AUTH] = new AuthMonitor(this, paxos, "auth");
@@ -268,7 +261,7 @@ Monitor::~Monitor()
 class AdminHook : public AdminSocketHook {
   Monitor *mon;
 public:
-  explicit AdminHook(Monitor *m) : mon(m) {}
+  AdminHook(Monitor *m) : mon(m) {}
   bool call(std::string command, cmdmap_t& cmdmap, std::string format,
 	    bufferlist& out) {
     stringstream ss;
@@ -296,10 +289,10 @@ void Monitor::do_admin_command(string command, cmdmap_t& cmdmap, string format,
   }
   args = "[" + args + "]";
  
-  bool read_only = (command == "mon_status" ||
-                    command == "mon metadata" ||
-                    command == "quorum_status" ||
-                    command == "ops");
+  bool read_only = false;
+  if (command == "mon_status" || command == "quorum_status") {
+    read_only = true;
+  }
 
   (read_only ? audit_clog->debug() : audit_clog->info())
     << "from='admin socket' entity='admin socket' "
@@ -321,7 +314,7 @@ void Monitor::do_admin_command(string command, cmdmap_t& cmdmap, string format,
       goto abort;
     }
     sync_force(f.get(), ss);
-  } else if (command.compare(0, 23, "add_bootstrap_peer_hint") == 0) {
+  } else if (command.find("add_bootstrap_peer_hint") == 0) {
     if (!_add_bootstrap_peer_hint(command, cmdmap, ss))
       goto abort;
   } else if (command == "quorum enter") {
@@ -332,11 +325,6 @@ void Monitor::do_admin_command(string command, cmdmap_t& cmdmap, string format,
     start_election();
     elector.stop_participating();
     ss << "stopped responding to quorum, initiated new election";
-  } else if (command == "ops") {
-    (void)op_tracker.dump_ops_in_flight(f.get());
-    if (f) {
-      f->flush(ss);
-    }
   } else {
     assert(0 == "bad AdminSocket command binding");
   }
@@ -358,7 +346,7 @@ abort:
 void Monitor::handle_signal(int signum)
 {
   assert(signum == SIGINT || signum == SIGTERM);
-  derr << "*** Got Signal " << sig_str(signum) << " ***" << dendl;
+  derr << "*** Got Signal " << sys_siglist[signum] << " ***" << dendl;
   shutdown();
 }
 
@@ -379,7 +367,6 @@ CompatSet Monitor::get_supported_features()
   compat.incompat.insert(CEPH_MON_FEATURE_INCOMPAT_OSD_ERASURE_CODES);
   compat.incompat.insert(CEPH_MON_FEATURE_INCOMPAT_OSDMAP_ENC);
   compat.incompat.insert(CEPH_MON_FEATURE_INCOMPAT_ERASURE_CODE_PLUGINS_V2);
-  compat.incompat.insert(CEPH_MON_FEATURE_INCOMPAT_ERASURE_CODE_PLUGINS_V3);
   return compat;
 }
 
@@ -421,9 +408,10 @@ void Monitor::read_features_off_disk(MonitorDBStore *store, CompatSet *features)
     //be made smarter.
     *features = get_legacy_features();
 
-    features->encode(featuresbl);
+    bufferlist bl;
+    features->encode(bl);
     MonitorDBStore::TransactionRef t(new MonitorDBStore::Transaction);
-    t->put(MONITOR_NAME, COMPAT_SET_LOC, featuresbl);
+    t->put(MONITOR_NAME, COMPAT_SET_LOC, bl);
     store->apply_transaction(t);
   } else {
     bufferlist::iterator it = featuresbl.begin();
@@ -451,26 +439,18 @@ const char** Monitor::get_tracked_conf_keys() const
 {
   static const char* KEYS[] = {
     "crushtool", // helpful for testing
-    "mon_election_timeout",
     "mon_lease",
-    "mon_lease_renew_interval_factor",
-    "mon_lease_ack_timeout_factor",
-    "mon_accept_timeout_factor",
+    "mon_lease_renew_interval",
+    "mon_lease_ack_timeout",
     // clog & admin clog
     "clog_to_monitors",
     "clog_to_syslog",
     "clog_to_syslog_facility",
     "clog_to_syslog_level",
-    "clog_to_graylog",
-    "clog_to_graylog_host",
-    "clog_to_graylog_port",
-    "fsid",
     // periodic health to clog
     "mon_health_to_clog",
     "mon_health_to_clog_interval",
     "mon_health_to_clog_tick_interval",
-    // scrub interval
-    "mon_scrub_interval",
     NULL
   };
   return KEYS;
@@ -486,12 +466,7 @@ void Monitor::handle_conf_change(const struct md_config_t *conf,
   if (changed.count("clog_to_monitors") ||
       changed.count("clog_to_syslog") ||
       changed.count("clog_to_syslog_level") ||
-      changed.count("clog_to_syslog_facility") ||
-      changed.count("clog_to_graylog") ||
-      changed.count("clog_to_graylog_host") ||
-      changed.count("clog_to_graylog_port") ||
-      changed.count("host") ||
-      changed.count("fsid")) {
+      changed.count("clog_to_syslog_facility")) {
     update_log_clients();
   }
 
@@ -499,10 +474,6 @@ void Monitor::handle_conf_change(const struct md_config_t *conf,
       changed.count("mon_health_to_clog_interval") ||
       changed.count("mon_health_to_clog_tick_interval")) {
     health_to_clog_update_conf(changed);
-  }
-
-  if (changed.count("mon_scrub_interval")) {
-    scrub_update_interval(conf->mon_scrub_interval);
   }
 }
 
@@ -512,27 +483,15 @@ void Monitor::update_log_clients()
   map<string,string> log_to_syslog;
   map<string,string> log_channel;
   map<string,string> log_prio;
-  map<string,string> log_to_graylog;
-  map<string,string> log_to_graylog_host;
-  map<string,string> log_to_graylog_port;
-  uuid_d fsid;
-  string host;
 
   if (parse_log_client_options(g_ceph_context, log_to_monitors, log_to_syslog,
-			       log_channel, log_prio, log_to_graylog,
-			       log_to_graylog_host, log_to_graylog_port,
-			       fsid, host))
+			       log_channel, log_prio))
     return;
 
   clog->update_config(log_to_monitors, log_to_syslog,
-		      log_channel, log_prio, log_to_graylog,
-		      log_to_graylog_host, log_to_graylog_port,
-		      fsid, host);
-
+		      log_channel, log_prio);
   audit_clog->update_config(log_to_monitors, log_to_syslog,
-			    log_channel, log_prio, log_to_graylog,
-			    log_to_graylog_host, log_to_graylog_port,
-			    fsid, host);
+			    log_channel, log_prio);
 }
 
 int Monitor::sanitize_options()
@@ -541,10 +500,11 @@ int Monitor::sanitize_options()
 
   // mon_lease must be greater than mon_lease_renewal; otherwise we
   // may incur in leases expiring before they are renewed.
-  if (g_conf->mon_lease_renew_interval_factor >= 1.0) {
-    clog->error() << "mon_lease_renew_interval_factor ("
-		  << g_conf->mon_lease_renew_interval_factor
-		  << ") must be less than 1.0";
+  if (g_conf->mon_lease <= g_conf->mon_lease_renew_interval) {
+    clog->error() << "mon_lease (" << g_conf->mon_lease
+                 << ") must be greater "
+                 << "than mon_lease_renew_interval ("
+                 << g_conf->mon_lease_renew_interval << ")";
     r = -EINVAL;
   }
 
@@ -553,13 +513,13 @@ int Monitor::sanitize_options()
   // with the same value, for a given small vale, could mean timing out if
   // the monitors happened to be overloaded -- or even under normal load for
   // a small enough value.
-  if (g_conf->mon_lease_ack_timeout_factor <= 1.0) {
-    clog->error() << "mon_lease_ack_timeout_factor ("
-		  << g_conf->mon_lease_ack_timeout_factor
-		  << ") must be greater than 1.0";
+  if (g_conf->mon_lease_ack_timeout <= g_conf->mon_lease) {
+    clog->error() << "mon_lease_ack_timeout ("
+                 << g_conf->mon_lease_ack_timeout
+                 << ") must be greater than mon_lease ("
+                 << g_conf->mon_lease << ")";
     r = -EINVAL;
   }
-
   return r;
 }
 
@@ -572,21 +532,20 @@ int Monitor::preinit()
   int r = sanitize_options();
   if (r < 0) {
     derr << "option sanitization failed!" << dendl;
-    lock.Unlock();
     return r;
   }
 
   assert(!logger);
   {
     PerfCountersBuilder pcb(g_ceph_context, "mon", l_mon_first, l_mon_last);
-    pcb.add_u64(l_mon_num_sessions, "num_sessions", "Open sessions", "sess");
-    pcb.add_u64_counter(l_mon_session_add, "session_add", "Created sessions", "sadd");
-    pcb.add_u64_counter(l_mon_session_rm, "session_rm", "Removed sessions", "srm");
-    pcb.add_u64_counter(l_mon_session_trim, "session_trim", "Trimmed sessions");
-    pcb.add_u64_counter(l_mon_num_elections, "num_elections", "Elections participated in");
-    pcb.add_u64_counter(l_mon_election_call, "election_call", "Elections started");
-    pcb.add_u64_counter(l_mon_election_win, "election_win", "Elections won");
-    pcb.add_u64_counter(l_mon_election_lose, "election_lose", "Elections lost");
+    pcb.add_u64(l_mon_num_sessions, "num_sessions");
+    pcb.add_u64_counter(l_mon_session_add, "session_add");
+    pcb.add_u64_counter(l_mon_session_rm, "session_rm");
+    pcb.add_u64_counter(l_mon_session_trim, "session_trim");
+    pcb.add_u64_counter(l_mon_num_elections, "num_elections");
+    pcb.add_u64_counter(l_mon_election_call, "election_call");
+    pcb.add_u64_counter(l_mon_election_win, "election_win");
+    pcb.add_u64_counter(l_mon_election_lose, "election_lose");
     logger = pcb.create_perf_counters();
     cct->get_perfcounters_collection()->add(logger);
   }
@@ -594,29 +553,29 @@ int Monitor::preinit()
   assert(!cluster_logger);
   {
     PerfCountersBuilder pcb(g_ceph_context, "cluster", l_cluster_first, l_cluster_last);
-    pcb.add_u64(l_cluster_num_mon, "num_mon", "Monitors");
-    pcb.add_u64(l_cluster_num_mon_quorum, "num_mon_quorum", "Monitors in quorum");
-    pcb.add_u64(l_cluster_num_osd, "num_osd", "OSDs");
-    pcb.add_u64(l_cluster_num_osd_up, "num_osd_up", "OSDs that are up");
-    pcb.add_u64(l_cluster_num_osd_in, "num_osd_in", "OSD in state \"in\" (they are in cluster)");
-    pcb.add_u64(l_cluster_osd_epoch, "osd_epoch", "Current epoch of OSD map");
-    pcb.add_u64(l_cluster_osd_bytes, "osd_bytes", "Total capacity of cluster");
-    pcb.add_u64(l_cluster_osd_bytes_used, "osd_bytes_used", "Used space");
-    pcb.add_u64(l_cluster_osd_bytes_avail, "osd_bytes_avail", "Available space");
-    pcb.add_u64(l_cluster_num_pool, "num_pool", "Pools");
-    pcb.add_u64(l_cluster_num_pg, "num_pg", "Placement groups");
-    pcb.add_u64(l_cluster_num_pg_active_clean, "num_pg_active_clean", "Placement groups in active+clean state");
-    pcb.add_u64(l_cluster_num_pg_active, "num_pg_active", "Placement groups in active state");
-    pcb.add_u64(l_cluster_num_pg_peering, "num_pg_peering", "Placement groups in peering state");
-    pcb.add_u64(l_cluster_num_object, "num_object", "Objects");
-    pcb.add_u64(l_cluster_num_object_degraded, "num_object_degraded", "Degraded (missing replicas) objects");
-    pcb.add_u64(l_cluster_num_object_misplaced, "num_object_misplaced", "Misplaced (wrong location in the cluster) objects");
-    pcb.add_u64(l_cluster_num_object_unfound, "num_object_unfound", "Unfound objects");
-    pcb.add_u64(l_cluster_num_bytes, "num_bytes", "Size of all objects");
-    pcb.add_u64(l_cluster_num_mds_up, "num_mds_up", "MDSs that are up");
-    pcb.add_u64(l_cluster_num_mds_in, "num_mds_in", "MDS in state \"in\" (they are in cluster)");
-    pcb.add_u64(l_cluster_num_mds_failed, "num_mds_failed", "Failed MDS");
-    pcb.add_u64(l_cluster_mds_epoch, "mds_epoch", "Current epoch of MDS map");
+    pcb.add_u64(l_cluster_num_mon, "num_mon");
+    pcb.add_u64(l_cluster_num_mon_quorum, "num_mon_quorum");
+    pcb.add_u64(l_cluster_num_osd, "num_osd");
+    pcb.add_u64(l_cluster_num_osd_up, "num_osd_up");
+    pcb.add_u64(l_cluster_num_osd_in, "num_osd_in");
+    pcb.add_u64(l_cluster_osd_epoch, "osd_epoch");
+    pcb.add_u64(l_cluster_osd_bytes, "osd_bytes");
+    pcb.add_u64(l_cluster_osd_bytes_used, "osd_bytes_used");
+    pcb.add_u64(l_cluster_osd_bytes_avail, "osd_bytes_avail");
+    pcb.add_u64(l_cluster_num_pool, "num_pool");
+    pcb.add_u64(l_cluster_num_pg, "num_pg");
+    pcb.add_u64(l_cluster_num_pg_active_clean, "num_pg_active_clean");
+    pcb.add_u64(l_cluster_num_pg_active, "num_pg_active");
+    pcb.add_u64(l_cluster_num_pg_peering, "num_pg_peering");
+    pcb.add_u64(l_cluster_num_object, "num_object");
+    pcb.add_u64(l_cluster_num_object_degraded, "num_object_degraded");
+    pcb.add_u64(l_cluster_num_object_misplaced, "num_object_misplaced");
+    pcb.add_u64(l_cluster_num_object_unfound, "num_object_unfound");
+    pcb.add_u64(l_cluster_num_bytes, "num_bytes");
+    pcb.add_u64(l_cluster_num_mds_up, "num_mds_up");
+    pcb.add_u64(l_cluster_num_mds_in, "num_mds_in");
+    pcb.add_u64(l_cluster_num_mds_failed, "num_mds_failed");
+    pcb.add_u64(l_cluster_mds_epoch, "mds_epoch");
     cluster_logger = pcb.create_perf_counters();
   }
 
@@ -662,7 +621,6 @@ int Monitor::preinit()
               << "'mon_force_quorum_join' is set -- allowing boot" << dendl;
     } else {
       derr << "commit suicide!" << dendl;
-      lock.Unlock();
       return -ENOENT;
     }
   }
@@ -700,14 +658,11 @@ int Monitor::preinit()
     if (authmon()->get_last_committed() == 0) {
       dout(10) << "loading initial keyring to bootstrap authentication for mkfs" << dendl;
       bufferlist bl;
-      int err = store->get("mkfs", "keyring", bl);
-      if (err == 0 && bl.length() > 0) {
-        // Attempt to decode and extract keyring only if it is found.
-        KeyRing keyring;
-        bufferlist::iterator p = bl.begin();
-        ::decode(keyring, p);
-        extract_save_mon_key(keyring);
-      }
+      store->get("mkfs", "keyring", bl);
+      KeyRing keyring;
+      bufferlist::iterator p = bl.begin();
+      ::decode(keyring, p);
+      extract_save_mon_key(keyring);
     }
 
     string keyring_loc = g_conf->mon_data + "/keyring";
@@ -764,11 +719,6 @@ int Monitor::preinit()
                                      admin_hook,
                                      "force monitor out of the quorum");
   assert(r == 0);
-  r = admin_socket->register_command("ops",
-                                     "ops",
-                                     admin_hook,
-                                     "show the ops currently in flight");
-  assert(r == 0);
   lock.Lock();
 
   // add ourselves as a conf observer
@@ -789,7 +739,6 @@ int Monitor::init()
 
   // i'm ready!
   messenger->add_dispatcher_tail(this);
-
 
   bootstrap();
 
@@ -881,17 +830,12 @@ void Monitor::shutdown()
 
   state = STATE_SHUTDOWN;
 
-  g_conf->remove_observer(this);
-
   if (admin_hook) {
     AdminSocket* admin_socket = cct->get_admin_socket();
     admin_socket->unregister_command("mon_status");
     admin_socket->unregister_command("quorum_status");
     admin_socket->unregister_command("sync_force");
     admin_socket->unregister_command("add_bootstrap_peer_hint");
-    admin_socket->unregister_command("quorum enter");
-    admin_socket->unregister_command("quorum exit");
-    admin_socket->unregister_command("ops");
     delete admin_hook;
     admin_hook = NULL;
   }
@@ -1051,7 +995,6 @@ void Monitor::_reset()
   cancel_probe_timeout();
   timecheck_finish();
   health_events_cleanup();
-  scrub_event_cancel();
 
   leader_since = utime_t();
   if (!quorum.empty()) {
@@ -1118,6 +1061,7 @@ void Monitor::sync_obtain_latest_monmap(bufferlist &bl)
     bufferlist backup_bl;
     int err = store->get("mon_sync", "latest_monmap", backup_bl);
     if (err < 0) {
+      assert(err != -ENOENT);
       derr << __func__
            << " something wrong happened while reading the store: "
            << cpp_strerror(err) << dendl;
@@ -1273,9 +1217,8 @@ void Monitor::sync_finish(version_t last_committed)
   bootstrap();
 }
 
-void Monitor::handle_sync(MonOpRequestRef op)
+void Monitor::handle_sync(MMonSync *m)
 {
-  MMonSync *m = static_cast<MMonSync*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
   switch (m->op) {
 
@@ -1283,46 +1226,45 @@ void Monitor::handle_sync(MonOpRequestRef op)
 
   case MMonSync::OP_GET_COOKIE_FULL:
   case MMonSync::OP_GET_COOKIE_RECENT:
-    handle_sync_get_cookie(op);
+    handle_sync_get_cookie(m);
     break;
   case MMonSync::OP_GET_CHUNK:
-    handle_sync_get_chunk(op);
+    handle_sync_get_chunk(m);
     break;
 
     // client -----------
 
   case MMonSync::OP_COOKIE:
-    handle_sync_cookie(op);
+    handle_sync_cookie(m);
     break;
 
   case MMonSync::OP_CHUNK:
   case MMonSync::OP_LAST_CHUNK:
-    handle_sync_chunk(op);
+    handle_sync_chunk(m);
     break;
   case MMonSync::OP_NO_COOKIE:
-    handle_sync_no_cookie(op);
+    handle_sync_no_cookie(m);
     break;
 
   default:
     dout(0) << __func__ << " unknown op " << m->op << dendl;
     assert(0 == "unknown op");
   }
+  m->put();
 }
 
 // leader
 
-void Monitor::_sync_reply_no_cookie(MonOpRequestRef op)
+void Monitor::_sync_reply_no_cookie(MMonSync *m)
 {
-  MMonSync *m = static_cast<MMonSync*>(op->get_req());
   MMonSync *reply = new MMonSync(MMonSync::OP_NO_COOKIE, m->cookie);
   m->get_connection()->send_message(reply);
 }
 
-void Monitor::handle_sync_get_cookie(MonOpRequestRef op)
+void Monitor::handle_sync_get_cookie(MMonSync *m)
 {
-  MMonSync *m = static_cast<MMonSync*>(op->get_req());
   if (is_synchronizing()) {
-    _sync_reply_no_cookie(op);
+    _sync_reply_no_cookie(m);
     return;
   }
 
@@ -1371,14 +1313,13 @@ void Monitor::handle_sync_get_cookie(MonOpRequestRef op)
   m->get_connection()->send_message(reply);
 }
 
-void Monitor::handle_sync_get_chunk(MonOpRequestRef op)
+void Monitor::handle_sync_get_chunk(MMonSync *m)
 {
-  MMonSync *m = static_cast<MMonSync*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
 
   if (sync_providers.count(m->cookie) == 0) {
     dout(10) << __func__ << " no cookie " << m->cookie << dendl;
-    _sync_reply_no_cookie(op);
+    _sync_reply_no_cookie(m);
     return;
   }
 
@@ -1392,7 +1333,7 @@ void Monitor::handle_sync_get_chunk(MonOpRequestRef op)
     dout(10) << __func__ << " sync requester fell behind paxos, their lc " << sp.last_committed
 	     << " < our fc " << paxos->get_first_committed() << dendl;
     sync_providers.erase(m->cookie);
-    _sync_reply_no_cookie(op);
+    _sync_reply_no_cookie(m);
     return;
   }
 
@@ -1404,7 +1345,6 @@ void Monitor::handle_sync_get_chunk(MonOpRequestRef op)
     bufferlist bl;
     sp.last_committed++;
     store->get(paxos->get_name(), sp.last_committed, bl);
-    // TODO: what if store->get returns error or empty bl?
     tx->put(paxos->get_name(), sp.last_committed, bl);
     left -= bl.length();
     dout(20) << __func__ << " including paxos state " << sp.last_committed
@@ -1440,9 +1380,8 @@ void Monitor::handle_sync_get_chunk(MonOpRequestRef op)
 
 // requester
 
-void Monitor::handle_sync_cookie(MonOpRequestRef op)
+void Monitor::handle_sync_cookie(MMonSync *m)
 {
-  MMonSync *m = static_cast<MMonSync*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
   if (sync_cookie) {
     dout(10) << __func__ << " already have a cookie, ignoring" << dendl;
@@ -1474,9 +1413,8 @@ void Monitor::sync_get_next_chunk()
   assert(g_conf->mon_sync_requester_kill_at != 4);
 }
 
-void Monitor::handle_sync_chunk(MonOpRequestRef op)
+void Monitor::handle_sync_chunk(MMonSync *m)
 {
-  MMonSync *m = static_cast<MMonSync*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
 
   if (m->cookie != sync_cookie) {
@@ -1529,7 +1467,7 @@ void Monitor::handle_sync_chunk(MonOpRequestRef op)
   }
 }
 
-void Monitor::handle_sync_no_cookie(MonOpRequestRef op)
+void Monitor::handle_sync_no_cookie(MMonSync *m)
 {
   dout(10) << __func__ << dendl;
   bootstrap();
@@ -1583,23 +1521,23 @@ void Monitor::probe_timeout(int r)
   bootstrap();
 }
 
-void Monitor::handle_probe(MonOpRequestRef op)
+void Monitor::handle_probe(MMonProbe *m)
 {
-  MMonProbe *m = static_cast<MMonProbe*>(op->get_req());
   dout(10) << "handle_probe " << *m << dendl;
 
   if (m->fsid != monmap->fsid) {
     dout(0) << "handle_probe ignoring fsid " << m->fsid << " != " << monmap->fsid << dendl;
+    m->put();
     return;
   }
 
   switch (m->op) {
   case MMonProbe::OP_PROBE:
-    handle_probe_probe(op);
+    handle_probe_probe(m);
     break;
 
   case MMonProbe::OP_REPLY:
-    handle_probe_reply(op);
+    handle_probe_reply(m);
     break;
 
   case MMonProbe::OP_MISSING_FEATURES:
@@ -1608,15 +1546,18 @@ void Monitor::handle_probe(MonOpRequestRef op)
 	 << ", missing " << (required_features & ~CEPH_FEATURES_ALL)
 	 << dendl;
     break;
+
+  default:
+    m->put();
   }
 }
 
 /**
  * @todo fix this. This is going to cause trouble.
  */
-void Monitor::handle_probe_probe(MonOpRequestRef op)
+void Monitor::handle_probe_probe(MMonProbe *m)
 {
-  MMonProbe *m = static_cast<MMonProbe*>(op->get_req());
+  MMonProbe *r;
 
   dout(10) << "handle_probe_probe " << m->get_source_inst() << *m
 	   << " features " << m->get_connection()->get_features() << dendl;
@@ -1648,8 +1589,7 @@ void Monitor::handle_probe_probe(MonOpRequestRef op)
 
     }
   }
-  
-  MMonProbe *r;
+
   r = new MMonProbe(monmap->fsid, MMonProbe::OP_REPLY, name, has_ever_joined);
   r->name = name;
   r->quorum = quorum;
@@ -1666,17 +1606,17 @@ void Monitor::handle_probe_probe(MonOpRequestRef op)
   }
 
  out:
-  return;
+  m->put();
 }
 
-void Monitor::handle_probe_reply(MonOpRequestRef op)
+void Monitor::handle_probe_reply(MMonProbe *m)
 {
-  MMonProbe *m = static_cast<MMonProbe*>(op->get_req());
   dout(10) << "handle_probe_reply " << m->get_source_inst() << *m << dendl;
   dout(10) << " monmap is " << *monmap << dendl;
 
   // discover name and addrs during probing or electing states.
   if (!is_probing() && !is_electing()) {
+    m->put();
     return;
   }
 
@@ -1694,6 +1634,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
 	       << ", mine was " << monmap->get_epoch() << dendl;
       delete newmap;
       monmap->decode(m->monmap_bl);
+      m->put();
 
       bootstrap();
       return;
@@ -1703,13 +1644,14 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
 
   // rename peer?
   string peer_name = monmap->get_name(m->get_source_addr());
-  if (monmap->get_epoch() == 0 && peer_name.compare(0, 7, "noname-") == 0) {
+  if (monmap->get_epoch() == 0 && peer_name.find("noname-") == 0) {
     dout(10) << " renaming peer " << m->get_source_addr() << " "
 	     << peer_name << " -> " << m->name << " in my monmap"
 	     << dendl;
     monmap->rename(peer_name, m->name);
 
     if (is_electing()) {
+      m->put();
       bootstrap();
       return;
     }
@@ -1723,6 +1665,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
       monmap->get_addr(m->name).is_blank_ip()) {
     dout(1) << " learned initial mon " << m->name << " addr " << m->get_source_addr() << dendl;
     monmap->set_addr(m->name, m->get_source_addr());
+    m->put();
 
     bootstrap();
     return;
@@ -1730,6 +1673,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
 
   // end discover phase
   if (!is_probing()) {
+    m->put();
     return;
   }
 
@@ -1737,6 +1681,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
 
   if (is_synchronizing()) {
     dout(10) << " currently syncing" << dendl;
+    m->put();
     return;
   }
 
@@ -1757,6 +1702,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
 	       << dendl;
       cancel_probe_timeout();
       sync_start(other, true);
+      m->put();
       return;
     }
     if (paxos->get_version() + g_conf->paxos_max_join_drift < m->paxos_last_version) {
@@ -1766,6 +1712,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
 	       << dendl;
       cancel_probe_timeout();
       sync_start(other, false);
+      m->put();
       return;
     }
   }
@@ -1794,6 +1741,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
       outside_quorum.insert(m->name);
     } else {
       dout(10) << " mostly ignoring mon." << m->name << ", not part of monmap" << dendl;
+      m->put();
       return;
     }
 
@@ -1810,6 +1758,7 @@ void Monitor::handle_probe_reply(MonOpRequestRef op)
       dout(10) << " that's not yet enough for a new quorum, waiting" << dendl;
     }
   }
+  m->put();
 }
 
 void Monitor::join_election()
@@ -1844,7 +1793,6 @@ void Monitor::win_standalone_election()
 
   // bump election epoch, in case the previous epoch included other
   // monitors; we need to be able to make the distinction.
-  elector.init();
   elector.advance_epoch();
 
   rank = monmap->get_rank(name);
@@ -1855,7 +1803,7 @@ void Monitor::win_standalone_election()
   const MonCommand *my_cmds;
   int cmdsize;
   get_locally_supported_monitor_commands(&my_cmds, &cmdsize);
-  win_election(elector.get_epoch(), q, CEPH_FEATURES_ALL, my_cmds, cmdsize, NULL);
+  win_election(1, q, CEPH_FEATURES_ALL, my_cmds, cmdsize, NULL);
 }
 
 const utime_t& Monitor::get_leader_since() const
@@ -1912,9 +1860,7 @@ void Monitor::win_election(epoch_t epoch, set<int>& active, uint64_t features,
     timecheck_start();
     health_tick_start();
     do_health_to_clog_interval();
-    scrub_event_start();
   }
-  collect_sys_info(&metadata[rank], g_ceph_context);
 }
 
 void Monitor::lose_election(epoch_t epoch, set<int> &q, int l, uint64_t features) 
@@ -1933,16 +1879,9 @@ void Monitor::lose_election(epoch_t epoch, set<int> &q, int l, uint64_t features
     (*p)->election_finished();
   health_monitor->start(epoch);
 
-  logger->inc(l_mon_election_lose);
+  logger->inc(l_mon_election_win);
 
   finish_election();
-
-  if (quorum_features & CEPH_FEATURE_MON_METADATA) {
-    Metadata sys_info;
-    collect_sys_info(&sys_info, g_ceph_context);
-    messenger->send_message(new MMonMetadata(sys_info),
-			    monmap->get_inst(get_leader()));
-  }
 }
 
 void Monitor::finish_election()
@@ -1977,9 +1916,6 @@ void Monitor::apply_quorum_to_compatset_features()
   if (quorum_features & CEPH_FEATURE_ERASURE_CODE_PLUGINS_V2) {
     new_features.incompat.insert(CEPH_MON_FEATURE_INCOMPAT_ERASURE_CODE_PLUGINS_V2);
   }
-  if (quorum_features & CEPH_FEATURE_ERASURE_CODE_PLUGINS_V3) {
-    new_features.incompat.insert(CEPH_MON_FEATURE_INCOMPAT_ERASURE_CODE_PLUGINS_V3);
-  }
   if (new_features.compare(features) != 0) {
     CompatSet diff = features.unsupported(new_features);
     dout(1) << __func__ << " enabling new quorum features: " << diff << dendl;
@@ -2004,9 +1940,6 @@ void Monitor::apply_compatset_features_to_quorum_requirements()
   }
   if (features.incompat.contains(CEPH_MON_FEATURE_INCOMPAT_ERASURE_CODE_PLUGINS_V2)) {
     required_features |= CEPH_FEATURE_ERASURE_CODE_PLUGINS_V2;
-  }
-  if (features.incompat.contains(CEPH_MON_FEATURE_INCOMPAT_ERASURE_CODE_PLUGINS_V3)) {
-    required_features |= CEPH_FEATURE_ERASURE_CODE_PLUGINS_V3;
   }
   dout(10) << __func__ << " required_features " << required_features << dendl;
 }
@@ -2318,7 +2251,7 @@ health_status_t Monitor::get_health(list<string>& status,
        p != paxos_service.end();
        ++p) {
     PaxosService *s = *p;
-    s->get_health(summary, detailbl ? &detail : NULL, cct);
+    s->get_health(summary, detailbl ? &detail : NULL);
   }
 
   health_monitor->get_health(f, summary, (detailbl ? &detail : NULL));
@@ -2462,8 +2395,8 @@ void Monitor::get_cluster_status(stringstream &ss, Formatter *f)
     f->open_object_section("pgmap");
     pgmon()->pg_map.print_summary(f, NULL);
     f->close_section();
-    f->open_object_section("fsmap");
-    mdsmon()->fsmap.print_summary(f, NULL);
+    f->open_object_section("mdsmap");
+    mdsmon()->mdsmap.print_summary(f, NULL);
     f->close_section();
     f->close_section();
   } else {
@@ -2473,10 +2406,8 @@ void Monitor::get_cluster_status(stringstream &ss, Formatter *f)
     ss << "     monmap " << *monmap << "\n";
     ss << "            election epoch " << get_epoch()
        << ", quorum " << get_quorum() << " " << get_quorum_names() << "\n";
-    if (mdsmon()->fsmap.any_filesystems()) {
-      ss << "      fsmap " << mdsmon()->fsmap << "\n";
-    }
-
+    if (mdsmon()->mdsmap.get_enabled())
+      ss << "     mdsmap " << mdsmon()->mdsmap << "\n";
     osdmon()->osdmap.print_summary(NULL, ss);
     pgmon()->pg_map.print_summary(NULL, &ss);
   }
@@ -2563,6 +2494,11 @@ void Monitor::get_locally_supported_monitor_commands(const MonCommand **cmds,
   *cmds = mon_commands;
   *count = ARRAY_SIZE(mon_commands);
 }
+void Monitor::get_leader_supported_commands(const MonCommand **cmds, int *count)
+{
+  *cmds = leader_supported_mon_commands;
+  *count = leader_supported_mon_commands_size;
+}
 void Monitor::get_classic_monitor_commands(const MonCommand **cmds, int *count)
 {
   *cmds = classic_mon_commands;
@@ -2588,29 +2524,24 @@ bool Monitor::is_keyring_required()
     auth_cluster_required == "cephx";
 }
 
-void Monitor::handle_command(MonOpRequestRef op)
+void Monitor::handle_command(MMonCommand *m)
 {
-  assert(op->is_type_command());
-  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
   if (m->fsid != monmap->fsid) {
     dout(0) << "handle_command on fsid " << m->fsid << " != " << monmap->fsid << dendl;
-    reply_command(op, -EPERM, "wrong fsid", 0);
+    reply_command(m, -EPERM, "wrong fsid", 0);
     return;
   }
 
-  MonSession *session = static_cast<MonSession *>(
-    m->get_connection()->get_priv());
+  MonSession *session = m->get_session();
   if (!session) {
-    dout(5) << __func__ << " dropping stray message " << *m << dendl;
+    string rs = "Access denied";
+    reply_command(m, -EACCES, rs, 0);
     return;
   }
-  BOOST_SCOPE_EXIT_ALL(=) {
-    session->put();
-  };
 
   if (m->cmd.empty()) {
     string rs = "No command supplied";
-    reply_command(op, -EINVAL, rs, 0);
+    reply_command(m, -EINVAL, rs, 0);
     return;
   }
 
@@ -2628,7 +2559,9 @@ void Monitor::handle_command(MonOpRequestRef op)
     r = -EINVAL;
     rs = ss.str();
     if (!m->get_source().is_mon())  // don't reply to mon->mon commands
-      reply_command(op, r, rs, 0);
+      reply_command(m, r, rs, 0);
+    else
+      m->put();
     return;
   }
 
@@ -2639,7 +2572,7 @@ void Monitor::handle_command(MonOpRequestRef op)
     format_command_descriptions(leader_supported_mon_commands,
 				leader_supported_mon_commands_size, f, &rdata);
     delete f;
-    reply_command(op, 0, "", rdata, 0);
+    reply_command(m, 0, "", rdata, 0);
     return;
   }
 
@@ -2663,7 +2596,7 @@ void Monitor::handle_command(MonOpRequestRef op)
                                const_cast<MonCommand*>(leader_supported_mon_commands),
                                leader_supported_mon_commands_size);
   if (!leader_cmd) {
-    reply_command(op, -EINVAL, "command not known", 0);
+    reply_command(m, -EINVAL, "command not known", 0);
     return;
   }
   // validate command is in our map & matches, or forward if it is allowed
@@ -2671,42 +2604,33 @@ void Monitor::handle_command(MonOpRequestRef op)
                                               ARRAY_SIZE(mon_commands));
   if (!is_leader()) {
     if (!mon_cmd) {
-      if (leader_cmd->is_noforward()) {
-	reply_command(op, -EINVAL,
+      if (leader_cmd->has_flag(MonCommand::FLAG_NOFORWARD)) {
+	reply_command(m, -EINVAL,
 		      "command not locally supported and not allowed to forward",
 		      0);
 	return;
       }
       dout(10) << "Command not locally supported, forwarding request "
 	       << m << dendl;
-      forward_request_leader(op);
+      forward_request_leader(m);
       return;
     } else if (!mon_cmd->is_compat(leader_cmd)) {
-      if (mon_cmd->is_noforward()) {
-	reply_command(op, -EINVAL,
+      if (mon_cmd->has_flag(MonCommand::FLAG_NOFORWARD)) {
+	reply_command(m, -EINVAL,
 		      "command not compatible with leader and not allowed to forward",
 		      0);
 	return;
       }
       dout(10) << "Command not compatible with leader, forwarding request "
 	       << m << dendl;
-      forward_request_leader(op);
+      forward_request_leader(m);
       return;
     }
   }
 
-  if (mon_cmd->is_obsolete() ||
-      (cct->_conf->mon_debug_deprecated_as_obsolete
-       && mon_cmd->is_deprecated())) {
-    reply_command(op, -ENOTSUP,
-                  "command is obsolete; please check usage and/or man page",
-                  0);
-    return;
-  }
-
-  if (session->proxy_con && mon_cmd->is_noforward()) {
+  if (session->proxy_con && mon_cmd->has_flag(MonCommand::FLAG_NOFORWARD)) {
     dout(10) << "Got forward for noforward command " << m << dendl;
-    reply_command(op, -EINVAL, "forward for noforward command", rdata, 0);
+    reply_command(m, -EINVAL, "forward for noforward command", rdata, 0);
     return;
   }
 
@@ -2730,7 +2654,7 @@ void Monitor::handle_command(MonOpRequestRef op)
       << "from='" << session->inst << "' "
       << "entity='" << session->entity_name << "' "
       << "cmd=" << m->cmd << ":  access denied";
-    reply_command(op, -EACCES, "access denied", 0);
+    reply_command(m, -EACCES, "access denied", 0);
     return;
   }
 
@@ -2740,42 +2664,33 @@ void Monitor::handle_command(MonOpRequestRef op)
     << "cmd=" << m->cmd << ": dispatch";
 
   if (module == "mds" || module == "fs") {
-    mdsmon()->dispatch(op);
+    mdsmon()->dispatch(m);
     return;
   }
   if (module == "osd") {
-    osdmon()->dispatch(op);
+    osdmon()->dispatch(m);
     return;
   }
 
   if (module == "pg") {
-    pgmon()->dispatch(op);
+    pgmon()->dispatch(m);
     return;
   }
-  if (module == "mon" &&
-      /* Let the Monitor class handle the following commands:
-       *  'mon compact'
-       *  'mon scrub'
-       *  'mon sync force'
-       */
-      prefix != "mon compact" &&
-      prefix != "mon scrub" &&
-      prefix != "mon sync force" &&
-      prefix != "mon metadata") {
-    monmon()->dispatch(op);
+  if (module == "mon") {
+    monmon()->dispatch(m);
     return;
   }
   if (module == "auth") {
-    authmon()->dispatch(op);
+    authmon()->dispatch(m);
     return;
   }
   if (module == "log") {
-    logmon()->dispatch(op);
+    logmon()->dispatch(m);
     return;
   }
 
   if (module == "config-key") {
-    config_key_service->dispatch(op);
+    config_key_service->dispatch(m);
     return;
   }
 
@@ -2789,24 +2704,24 @@ void Monitor::handle_command(MonOpRequestRef op)
       ds << monmap->fsid;
       rdata.append(ds);
     }
-    reply_command(op, 0, "", rdata, 0);
+    reply_command(m, 0, "", rdata, 0);
     return;
   }
 
-  if (prefix == "scrub" || prefix == "mon scrub") {
+  if (prefix == "scrub") {
     wait_for_paxos_write();
     if (is_leader()) {
-      int r = scrub_start();
-      reply_command(op, r, "", rdata, 0);
+      int r = scrub();
+      reply_command(m, r, "", rdata, 0);
     } else if (is_peon()) {
-      forward_request_leader(op);
+      forward_request_leader(m);
     } else {
-      reply_command(op, -EAGAIN, "no quorum", rdata, 0);
+      reply_command(m, -EAGAIN, "no quorum", rdata, 0);
     }
     return;
   }
 
-  if (prefix == "compact" || prefix == "mon compact") {
+  if (prefix == "compact") {
     dout(1) << "triggering manual compaction" << dendl;
     utime_t start = ceph_clock_now(g_ceph_context);
     store->compact();
@@ -2926,50 +2841,11 @@ void Monitor::handle_command(MonOpRequestRef op)
     ss2 << "report " << rdata.crc32c(6789);
     rs = ss2.str();
     r = 0;
-  } else if (prefix == "node ls") {
-    string node_type("all");
-    cmd_getval(g_ceph_context, cmdmap, "type", node_type);
-    if (!f)
-      f.reset(Formatter::create("json-pretty"));
-    if (node_type == "all") {
-      f->open_object_section("nodes");
-      print_nodes(f.get(), ds);
-      osdmon()->print_nodes(f.get());
-      mdsmon()->print_nodes(f.get());
-      f->close_section();
-    } else if (node_type == "mon") {
-      print_nodes(f.get(), ds);
-    } else if (node_type == "osd") {
-      osdmon()->print_nodes(f.get());
-    } else if (node_type == "mds") {
-      mdsmon()->print_nodes(f.get());
-    }
-    f->flush(ds);
-    rdata.append(ds);
-    rs = "";
-    r = 0;
-  } else if (prefix == "mon metadata") {
-    string name;
-    cmd_getval(g_ceph_context, cmdmap, "id", name);
-    int mon = monmap->get_rank(name);
-    if (mon < 0) {
-      rs = "requested mon not found";
-      r = -ENOENT;
-      goto out;
-    }
-    if (!f)
-      f.reset(Formatter::create("json-pretty"));
-    f->open_object_section("mon_metadata");
-    r = get_mon_metadata(mon, f.get(), ds);
-    f->close_section();
-    f->flush(ds);
-    rdata.append(ds);
-    rs = "";
   } else if (prefix == "quorum_status") {
     // make sure our map is readable and up to date
     if (!is_leader() && !is_peon()) {
       dout(10) << " waiting for quorum" << dendl;
-      waitfor_quorum.push_back(new C_RetryMessage(this, op));
+      waitfor_quorum.push_back(new C_RetryMessage(this, m));
       return;
     }
     _quorum_status(f.get(), ds);
@@ -2983,8 +2859,7 @@ void Monitor::handle_command(MonOpRequestRef op)
     rdata.append(ds);
     rs = "";
     r = 0;
-  } else if (prefix == "sync force" ||
-             prefix == "mon sync force") {
+  } else if (prefix == "sync force") {
     string validate1, validate2;
     cmd_getval(g_ceph_context, cmdmap, "validate1", validate1);
     cmd_getval(g_ceph_context, cmdmap, "validate2", validate2);
@@ -3046,24 +2921,24 @@ void Monitor::handle_command(MonOpRequestRef op)
 
  out:
   if (!m->get_source().is_mon())  // don't reply to mon->mon commands
-    reply_command(op, r, rs, rdata, 0);
+    reply_command(m, r, rs, rdata, 0);
+  else
+    m->put();
 }
 
-void Monitor::reply_command(MonOpRequestRef op, int rc, const string &rs, version_t version)
+void Monitor::reply_command(MMonCommand *m, int rc, const string &rs, version_t version)
 {
   bufferlist rdata;
-  reply_command(op, rc, rs, rdata, version);
+  reply_command(m, rc, rs, rdata, version);
 }
 
-void Monitor::reply_command(MonOpRequestRef op, int rc, const string &rs,
-                            bufferlist& rdata, version_t version)
+void Monitor::reply_command(MMonCommand *m, int rc, const string &rs, bufferlist& rdata, version_t version)
 {
-  MMonCommand *m = static_cast<MMonCommand*>(op->get_req());
-  assert(m->get_type() == MSG_MON_COMMAND);
   MMonCommandAck *reply = new MMonCommandAck(m->cmd, rc, rs, version);
   reply->set_tid(m->get_tid());
   reply->set_data(rdata);
-  send_reply(op, reply);
+  send_reply(m, reply);
+  m->put();
 }
 
 
@@ -3075,19 +2950,19 @@ void Monitor::reply_command(MonOpRequestRef op, int rc, const string &rs,
 // back via the correct monitor and back to them.  (the monitor will not
 // initiate any connections.)
 
-void Monitor::forward_request_leader(MonOpRequestRef op)
+void Monitor::forward_request_leader(PaxosServiceMessage *req)
 {
-  op->mark_event(__func__);
-
   int mon = get_leader();
-  MonSession *session = op->get_session();
-  PaxosServiceMessage *req = op->get_req<PaxosServiceMessage>();
-  
+  MonSession *session = 0;
+  if (req->get_connection())
+    session = static_cast<MonSession *>(req->get_connection()->get_priv());
   if (req->get_source().is_mon() && req->get_source_addr() != messenger->get_myaddr()) {
     dout(10) << "forward_request won't forward (non-local) mon request " << *req << dendl;
-  } else if (session->proxy_con) {
+    req->put();
+  } else if (session && session->proxy_con) {
     dout(10) << "forward_request won't double fwd request " << *req << dendl;
-  } else if (!session->closed) {
+    req->put();
+  } else if (session && !session->closed) {
     RoutedRequest *rr = new RoutedRequest;
     rr->tid = ++routed_request_tid;
     rr->client_inst = req->get_source_inst();
@@ -3095,15 +2970,13 @@ void Monitor::forward_request_leader(MonOpRequestRef op)
     rr->con_features = rr->con->get_features();
     encode_message(req, CEPH_FEATURES_ALL, rr->request_bl);   // for my use only; use all features
     rr->session = static_cast<MonSession *>(session->get());
-    rr->op = op;
     routed_requests[rr->tid] = rr;
     session->routed_request_tids.insert(rr->tid);
     
     dout(10) << "forward_request " << rr->tid << " request " << *req
 	     << " features " << rr->con_features << dendl;
 
-    MForward *forward = new MForward(rr->tid,
-                                     req,
+    MForward *forward = new MForward(rr->tid, req,
 				     rr->con_features,
 				     rr->session->caps);
     forward->set_priority(req->get_priority());
@@ -3113,39 +2986,39 @@ void Monitor::forward_request_leader(MonOpRequestRef op)
       forward->entity_name.set_type(CEPH_ENTITY_TYPE_MON);
     }
     messenger->send_message(forward, monmap->get_inst(mon));
-    op->mark_forwarded();
-    assert(op->get_req()->get_type() != 0);
   } else {
     dout(10) << "forward_request no session for request " << *req << dendl;
+    req->put();
   }
+  if (session)
+    session->put();
 }
 
 // fake connection attached to forwarded messages
 struct AnonConnection : public Connection {
-  explicit AnonConnection(CephContext *cct) : Connection(cct, NULL) {}
+  AnonConnection(CephContext *cct) : Connection(cct, NULL) {}
 
-  int send_message(Message *m) override {
+  int send_message(Message *m) {
     assert(!"send_message on anonymous connection");
   }
-  void send_keepalive() override {
+  void send_keepalive() {
     assert(!"send_keepalive on anonymous connection");
   }
-  void mark_down() override {
+  void mark_down() {
     // silently ignore
   }
-  void mark_disposable() override {
+  void mark_disposable() {
     // silengtly ignore
   }
-  bool is_connected() override { return false; }
+  bool is_connected() { return false; }
 };
 
 //extract the original message and put it into the regular dispatch function
-void Monitor::handle_forward(MonOpRequestRef op)
+void Monitor::handle_forward(MForward *m)
 {
-  MForward *m = static_cast<MForward*>(op->get_req());
   dout(10) << "received forwarded message from " << m->client
 	   << " via " << m->get_source_inst() << dendl;
-  MonSession *session = op->get_session();
+  MonSession *session = static_cast<MonSession *>(m->get_connection()->get_priv());
   assert(session);
 
   if (!session->is_capable("mon", MON_CAP_X)) {
@@ -3154,11 +3027,8 @@ void Monitor::handle_forward(MonOpRequestRef op)
   } else {
     // see PaxosService::dispatch(); we rely on this being anon
     // (c->msgr == NULL)
-    PaxosServiceMessage *req = m->claim_message();
-    assert(req != NULL);
-
     ConnectionRef c(new AnonConnection(cct));
-    MonSession *s = new MonSession(req->get_source_inst(),
+    MonSession *s = new MonSession(m->msg->get_source_inst(),
 				   static_cast<Connection*>(c.get()));
     c->set_priv(s->get());
     c->set_peer_addr(m->client.addr);
@@ -3173,6 +3043,8 @@ void Monitor::handle_forward(MonOpRequestRef op)
     s->proxy_con = m->get_connection();
     s->proxy_tid = m->tid;
 
+    PaxosServiceMessage *req = m->msg;
+    m->msg = NULL;  // so ~MForward doesn't delete it
     req->set_connection(c);
 
     // not super accurate, but better than nothing.
@@ -3199,6 +3071,8 @@ void Monitor::handle_forward(MonOpRequestRef op)
     _ms_dispatch(req);
     s->put();
   }
+  session->put();
+  m->put();
 }
 
 void Monitor::try_send_message(Message *m, const entity_inst_t& to)
@@ -3216,72 +3090,66 @@ void Monitor::try_send_message(Message *m, const entity_inst_t& to)
   }
 }
 
-void Monitor::send_reply(MonOpRequestRef op, Message *reply)
+void Monitor::send_reply(PaxosServiceMessage *req, Message *reply)
 {
-  op->mark_event(__func__);
-
-  MonSession *session = op->get_session();
-  assert(session);
-  Message *req = op->get_req();
-  ConnectionRef con = op->get_connection();
-
-  reply->set_cct(g_ceph_context);
-  dout(2) << __func__ << " " << op << " " << reply << " " << *reply << dendl;
-
-  if (!con) {
+  ConnectionRef connection = req->get_connection();
+  if (!connection) {
     dout(2) << "send_reply no connection, dropping reply " << *reply
 	    << " to " << req << " " << *req << dendl;
     reply->put();
-    op->mark_event("reply: no connection");
     return;
   }
-
-  if (!session->con && !session->proxy_con) {
-    dout(2) << "send_reply no connection, dropping reply " << *reply
+  MonSession *session = static_cast<MonSession*>(connection->get_priv());
+  if (!session) {
+    dout(2) << "send_reply no session, dropping reply " << *reply
 	    << " to " << req << " " << *req << dendl;
     reply->put();
-    op->mark_event("reply: no connection");
     return;
   }
-
   if (session->proxy_con) {
-    dout(15) << "send_reply routing reply to " << con->get_peer_addr()
+    dout(15) << "send_reply routing reply to " << req->get_connection()->get_peer_addr()
 	     << " via " << session->proxy_con->get_peer_addr()
 	     << " for request " << *req << dendl;
     session->proxy_con->send_message(new MRoute(session->proxy_tid, reply));
-    op->mark_event("reply: send routed request");
   } else {
     session->con->send_message(reply);
-    op->mark_event("reply: send");
   }
+  session->put();
 }
 
-void Monitor::no_reply(MonOpRequestRef op)
+void Monitor::no_reply(PaxosServiceMessage *req)
 {
-  MonSession *session = op->get_session();
-  Message *req = op->get_req();
-
+  MonSession *session = static_cast<MonSession*>(req->get_connection()->get_priv());
+  if (!session) {
+    dout(2) << "no_reply no session, dropping non-reply to " << req << " " << *req << dendl;
+    return;
+  }
   if (session->proxy_con) {
-    dout(10) << "no_reply to " << req->get_source_inst()
-	     << " via " << session->proxy_con->get_peer_addr()
-	     << " for request " << *req << dendl;
-    session->proxy_con->send_message(new MRoute(session->proxy_tid, NULL));
-    op->mark_event("no_reply: send routed request");
+    if (get_quorum_features() & CEPH_FEATURE_MON_NULLROUTE) {
+      dout(10) << "no_reply to " << req->get_source_inst()
+	       << " via " << session->proxy_con->get_peer_addr()
+	       << " for request " << *req << dendl;
+      session->proxy_con->send_message(new MRoute(session->proxy_tid, NULL));
+    } else {
+      dout(10) << "no_reply no quorum nullroute feature for " << req->get_source_inst()
+	       << " via " << session->proxy_con->get_peer_addr()
+	       << " for request " << *req << dendl;
+    }
   } else {
-    dout(10) << "no_reply to " << req->get_source_inst()
-             << " " << *req << dendl;
-    op->mark_event("no_reply");
+    dout(10) << "no_reply to " << req->get_source_inst() << " " << *req << dendl;
   }
+  session->put();
 }
 
-void Monitor::handle_route(MonOpRequestRef op)
+void Monitor::handle_route(MRoute *m)
 {
-  MRoute *m = static_cast<MRoute*>(op->get_req());
-  MonSession *session = op->get_session();
+  MonSession *session = static_cast<MonSession *>(m->get_connection()->get_priv());
   //check privileges
-  if (!session->is_capable("mon", MON_CAP_X)) {
+  if (session && !session->is_capable("mon", MON_CAP_X)) {
     dout(0) << "MRoute received from entity without appropriate perms! "
 	    << dendl;
+    session->put();
+    m->put();
     return;
   }
   if (m->msg)
@@ -3300,14 +3168,8 @@ void Monitor::handle_route(MonOpRequestRef op)
 	rr->con->send_message(m->msg);
 	m->msg = NULL;
       }
-      if (m->send_osdmap_first) {
-	dout(10) << " sending osdmaps from " << m->send_osdmap_first << dendl;
-	osdmon()->send_incremental(m->send_osdmap_first, rr->session,
-				   true, MonOpRequestRef());
-      }
-      assert(rr->tid == m->session_mon_tid && rr->session->routed_request_tids.count(m->session_mon_tid));
       routed_requests.erase(m->session_mon_tid);
-      rr->session->routed_request_tids.erase(m->session_mon_tid);
+      rr->session->routed_request_tids.insert(rr->tid);
       delete rr;
     } else {
       dout(10) << " don't have routed request tid " << m->session_mon_tid << dendl;
@@ -3319,6 +3181,9 @@ void Monitor::handle_route(MonOpRequestRef op)
       m->msg = NULL;
     }
   }
+  m->put();
+  if (session)
+    session->put();
 }
 
 void Monitor::resend_routed_requests()
@@ -3331,23 +3196,18 @@ void Monitor::resend_routed_requests()
        ++p) {
     RoutedRequest *rr = p->second;
 
+    bufferlist::iterator q = rr->request_bl.begin();
+    PaxosServiceMessage *req = (PaxosServiceMessage *)decode_message(cct, 0, q);
+
     if (mon == rank) {
-      dout(10) << " requeue for self tid " << rr->tid << dendl;
-      rr->op->mark_event("retry routed request");
-      retry.push_back(new C_RetryMessage(this, rr->op));
-      if (rr->session) {
-        assert(rr->session->routed_request_tids.count(p->first));
-        rr->session->routed_request_tids.erase(p->first);
-      }
+      dout(10) << " requeue for self tid " << rr->tid << " " << *req << dendl;
+      req->set_connection(rr->con);
+      retry.push_back(new C_RetryMessage(this, req));
       delete rr;
     } else {
-      bufferlist::iterator q = rr->request_bl.begin();
-      PaxosServiceMessage *req = (PaxosServiceMessage *)decode_message(cct, 0, q);
-      rr->op->mark_event("resend forwarded message to leader");
       dout(10) << " resend to mon." << mon << " tid " << rr->tid << " " << *req << dendl;
       MForward *forward = new MForward(rr->tid, req, rr->con_features,
 				       rr->session->caps);
-      req->put();  // forward takes its own ref; drop ours.
       forward->client = rr->client_inst;
       forward->set_priority(req->get_priority());
       messenger->send_message(forward, monmap->get_inst(mon));
@@ -3362,18 +3222,17 @@ void Monitor::resend_routed_requests()
 void Monitor::remove_session(MonSession *s)
 {
   dout(10) << "remove_session " << s << " " << s->inst << dendl;
-  assert(s->con);
   assert(!s->closed);
   for (set<uint64_t>::iterator p = s->routed_request_tids.begin();
        p != s->routed_request_tids.end();
        ++p) {
-    assert(routed_requests.count(*p));
-    RoutedRequest *rr = routed_requests[*p];
-    dout(10) << " dropping routed request " << rr->tid << dendl;
-    delete rr;
-    routed_requests.erase(*p);
+    if (routed_requests.count(*p)) {
+      RoutedRequest *rr = routed_requests[*p];
+      dout(10) << " dropping routed request " << rr->tid << dendl;
+      delete rr;
+      routed_requests.erase(*p);
+    }
   }
-  s->routed_request_tids.clear();
   s->con->set_priv(NULL);
   session_map.remove_session(s);
   logger->set(l_mon_num_sessions, session_map.get_size());
@@ -3385,11 +3244,9 @@ void Monitor::remove_all_sessions()
   while (!session_map.sessions.empty()) {
     MonSession *s = session_map.sessions.front();
     remove_session(s);
-    if (logger)
-      logger->inc(l_mon_session_rm);
+    logger->inc(l_mon_session_rm);
   }
-  if (logger)
-    logger->set(l_mon_num_sessions, session_map.get_size());
+  logger->set(l_mon_num_sessions, session_map.get_size());
 }
 
 void Monitor::send_command(const entity_inst_t& inst,
@@ -3401,7 +3258,7 @@ void Monitor::send_command(const entity_inst_t& inst,
   try_send_message(c, inst);
 }
 
-void Monitor::waitlist_or_zap_client(MonOpRequestRef op)
+void Monitor::waitlist_or_zap_client(Message *m)
 {
   /**
    * Wait list the new session until we're in the quorum, assuming it's
@@ -3416,24 +3273,17 @@ void Monitor::waitlist_or_zap_client(MonOpRequestRef op)
    * 3) command messages. We want to accept these under all possible
    * circumstances.
    */
-  Message *m = op->get_req();
-  MonSession *s = op->get_session();
-  ConnectionRef con = op->get_connection();
+  ConnectionRef con = m->get_connection();
   utime_t too_old = ceph_clock_now(g_ceph_context);
   too_old -= g_ceph_context->_conf->mon_lease;
   if (m->get_recv_stamp() > too_old &&
       con->is_connected()) {
     dout(5) << "waitlisting message " << *m << dendl;
-    maybe_wait_for_quorum.push_back(new C_RetryMessage(this, op));
-    op->mark_wait_for_quorum();
+    maybe_wait_for_quorum.push_back(new C_RetryMessage(this, m));
   } else {
     dout(5) << "discarding message " << *m << " and sending client elsewhere" << dendl;
     con->mark_down();
-    // proxied sessions aren't registered and don't have a con; don't remove
-    // those.
-    if (!s->proxy_con)
-      remove_session(s);
-    op->mark_zap();
+    m->put();
   }
 }
 
@@ -3444,12 +3294,26 @@ void Monitor::_ms_dispatch(Message *m)
     return;
   }
 
-  MonOpRequestRef op = op_tracker.create_request<MonOpRequest>(m);
-  bool src_is_mon = op->is_src_mon();
-  op->mark_event("mon:_ms_dispatch");
-  MonSession *s = op->get_session();
+  ConnectionRef connection = m->get_connection();
+  MonSession *s = NULL;
+  MonCap caps;
+  bool src_is_mon;
+
+  // regardless of who we are or who the sender is, the message must
+  // have a connection associated.  If it doesn't then something fishy
+  // is going on.
+  assert(connection);
+
+  src_is_mon = (connection->get_peer_type() & CEPH_ENTITY_TYPE_MON);
+
+  bool reuse_caps = false;
+  dout(20) << "have connection" << dendl;
+  s = static_cast<MonSession *>(connection->get_priv());
   if (s && s->closed) {
-    return;
+    caps = s->caps;
+    reuse_caps = true;
+    s->put();
+    s = NULL;
   }
   if (!s) {
     // if the sender is not a monitor, make sure their first message for a
@@ -3458,81 +3322,81 @@ void Monitor::_ms_dispatch(Message *m)
     // assume that the sender hasn't authenticated yet, so we have no way
     // of assessing whether we should handle it or not.
     if (!src_is_mon && (m->get_type() != CEPH_MSG_AUTH &&
-			m->get_type() != CEPH_MSG_MON_GET_MAP &&
-			m->get_type() != CEPH_MSG_PING)) {
+			m->get_type() != CEPH_MSG_MON_GET_MAP)) {
+      if (m->get_type() == CEPH_MSG_PING) {
+        // let it go through and be dispatched immediately!
+        return dispatch(s, m, false);
+      }
       dout(1) << __func__ << " dropping stray message " << *m
 	      << " from " << m->get_source_inst() << dendl;
+      m->put();
       return;
     }
 
-    ConnectionRef con = m->get_connection();
-    s = session_map.new_session(m->get_source_inst(), con.get());
-    assert(s);
-    con->set_priv(s->get());
-    dout(10) << __func__ << " new session " << s << " " << *s << dendl;
-    op->set_session(s);
+    if (!exited_quorum.is_zero() && !src_is_mon) {
+      waitlist_or_zap_client(m);
+      return;
+    }
+
+    dout(10) << "do not have session, making new one" << dendl;
+    s = session_map.new_session(m->get_source_inst(), m->get_connection().get());
+    m->get_connection()->set_priv(s->get());
+    dout(10) << "ms_dispatch new session " << s << " for " << s->inst << dendl;
 
     logger->set(l_mon_num_sessions, session_map.get_size());
     logger->inc(l_mon_session_add);
 
-    if (src_is_mon) {
-      // give it monitor caps; the peer type has been authenticated
-      dout(5) << __func__ << " setting monitor caps on this connection" << dendl;
-      if (!s->caps.is_allow_all()) // but no need to repeatedly copy
+    if (!src_is_mon) {
+      dout(10) << "setting timeout on session" << dendl;
+      // set an initial timeout here, so we will trim this session even if they don't
+      // do anything.
+      s->until = ceph_clock_now(g_ceph_context);
+      s->until += g_conf->mon_subscribe_interval;
+    } else {
+      //give it monitor caps; the peer type has been authenticated
+      reuse_caps = false;
+      dout(5) << "setting monitor caps on this connection" << dendl;
+      if (!s->caps.is_allow_all()) //but no need to repeatedly copy
         s->caps = *mon_caps;
     }
-    s->put();
+    if (reuse_caps)
+      s->caps = caps;
   } else {
-    dout(20) << __func__ << " existing session " << s << " for " << s->inst
-	     << dendl;
+    dout(20) << "ms_dispatch existing session " << s << " for " << s->inst << dendl;
   }
 
   assert(s);
-
-  s->session_timeout = ceph_clock_now(NULL);
-  s->session_timeout += g_conf->mon_session_timeout;
-
   if (s->auth_handler) {
     s->entity_name = s->auth_handler->get_entity_name();
   }
   dout(20) << " caps " << s->caps.get_str() << dendl;
 
-  if ((is_synchronizing() ||
-       (s->global_id == 0 && !exited_quorum.is_zero())) &&
-      !src_is_mon &&
-      m->get_type() != CEPH_MSG_PING) {
-    waitlist_or_zap_client(op);
-  } else {
-    dispatch_op(op);
-  }
-  return;
-}
-
-void Monitor::dispatch_op(MonOpRequestRef op)
-{
-  op->mark_event("mon:dispatch_op");
-  MonSession *s = op->get_session();
-  assert(s);
-  if (s->closed) {
-    dout(10) << " session closed, dropping " << op->get_req() << dendl;
+  if (is_synchronizing() && !src_is_mon) {
+    waitlist_or_zap_client(m);
     return;
   }
 
-  /* we will consider the default type as being 'monitor' until proven wrong */
-  op->set_type_monitor();
+  dispatch(s, m, src_is_mon);
+  s->put();
+  return;
+}
+
+void Monitor::dispatch(MonSession *s, Message *m, const bool src_is_mon)
+{
+  assert(m != NULL);
+
   /* deal with all messages that do not necessarily need caps */
   bool dealt_with = true;
-  switch (op->get_req()->get_type()) {
+  switch (m->get_type()) {
     // auth
     case MSG_MON_GLOBAL_ID:
     case CEPH_MSG_AUTH:
-      op->set_type_service();
       /* no need to check caps here */
-      paxos_service[PAXOS_AUTH]->dispatch(op);
+      paxos_service[PAXOS_AUTH]->dispatch((PaxosServiceMessage*)m);
       break;
 
     case CEPH_MSG_PING:
-      handle_ping(op);
+      handle_ping(static_cast<MPing*>(m));
       break;
 
     /* MMonGetMap may be used by clients to obtain a monmap *before*
@@ -3543,11 +3407,8 @@ void Monitor::dispatch_op(MonOpRequestRef op)
      * not authenticate when obtaining a monmap.
      */
     case CEPH_MSG_MON_GET_MAP:
-      handle_mon_get_map(op);
+      handle_mon_get_map(static_cast<MMonGetMap*>(m));
       break;
-
-    case CEPH_MSG_MON_METADATA:
-      return handle_mon_metadata(op);
 
     default:
       dealt_with = false;
@@ -3556,11 +3417,9 @@ void Monitor::dispatch_op(MonOpRequestRef op)
   if (dealt_with)
     return;
 
-  /* well, maybe the op belongs to a service... */
-  op->set_type_service();
   /* deal with all messages which caps should be checked somewhere else */
   dealt_with = true;
-  switch (op->get_req()->get_type()) {
+  switch (m->get_type()) {
 
     // OSDs
     case CEPH_MSG_MON_GET_OSDMAP:
@@ -3570,13 +3429,13 @@ void Monitor::dispatch_op(MonOpRequestRef op)
     case MSG_OSD_ALIVE:
     case MSG_OSD_PGTEMP:
     case MSG_REMOVE_SNAPS:
-      paxos_service[PAXOS_OSDMAP]->dispatch(op);
+      paxos_service[PAXOS_OSDMAP]->dispatch((PaxosServiceMessage*)m);
       break;
 
     // MDSs
     case MSG_MDS_BEACON:
     case MSG_MDS_OFFLOAD_TARGETS:
-      paxos_service[PAXOS_MDSMAP]->dispatch(op);
+      paxos_service[PAXOS_MDSMAP]->dispatch((PaxosServiceMessage*)m);
       break;
 
 
@@ -3584,22 +3443,21 @@ void Monitor::dispatch_op(MonOpRequestRef op)
     case CEPH_MSG_STATFS:
     case MSG_PGSTATS:
     case MSG_GETPOOLSTATS:
-      paxos_service[PAXOS_PGMAP]->dispatch(op);
+      paxos_service[PAXOS_PGMAP]->dispatch((PaxosServiceMessage*)m);
       break;
 
     case CEPH_MSG_POOLOP:
-      paxos_service[PAXOS_OSDMAP]->dispatch(op);
+      paxos_service[PAXOS_OSDMAP]->dispatch((PaxosServiceMessage*)m);
       break;
 
     // log
     case MSG_LOG:
-      paxos_service[PAXOS_LOG]->dispatch(op);
+      paxos_service[PAXOS_LOG]->dispatch((PaxosServiceMessage*)m);
       break;
 
     // handle_command() does its own caps checking
     case MSG_MON_COMMAND:
-      op->set_type_command();
-      handle_command(op);
+      handle_command(static_cast<MMonCommand*>(m));
       break;
 
     default:
@@ -3609,30 +3467,27 @@ void Monitor::dispatch_op(MonOpRequestRef op)
   if (dealt_with)
     return;
 
-  /* nop, looks like it's not a service message; revert back to monitor */
-  op->set_type_monitor();
-
   /* messages we, the Monitor class, need to deal with
    * but may be sent by clients. */
 
-  if (!op->get_session()->is_capable("mon", MON_CAP_R)) {
-    dout(5) << __func__ << " " << op->get_req()->get_source_inst()
-            << " not enough caps for " << *(op->get_req()) << " -- dropping"
+  if (!s->is_capable("mon", MON_CAP_R)) {
+    dout(5) << __func__ << " " << m->get_source_inst()
+            << " not enough caps for " << *m << " -- dropping"
             << dendl;
     goto drop;
   }
 
   dealt_with = true;
-  switch (op->get_req()->get_type()) {
+  switch (m->get_type()) {
 
     // misc
     case CEPH_MSG_MON_GET_VERSION:
-      handle_get_version(op);
+      handle_get_version(static_cast<MMonGetVersion*>(m));
       break;
 
     case CEPH_MSG_MON_SUBSCRIBE:
       /* FIXME: check what's being subscribed, filter accordingly */
-      handle_subscribe(op);
+      handle_subscribe(static_cast<MMonSubscribe*>(m));
       break;
 
     default:
@@ -3642,53 +3497,53 @@ void Monitor::dispatch_op(MonOpRequestRef op)
   if (dealt_with)
     return;
 
-  if (!op->is_src_mon()) {
+  if (!src_is_mon) {
     dout(1) << __func__ << " unexpected monitor message from"
-            << " non-monitor entity " << op->get_req()->get_source_inst()
-            << " " << *(op->get_req()) << " -- dropping" << dendl;
+            << " non-monitor entity " << m->get_source_inst()
+            << " " << *m << " -- dropping" << dendl;
     goto drop;
   }
 
   /* messages that should only be sent by another monitor */
   dealt_with = true;
-  switch (op->get_req()->get_type()) {
+  switch (m->get_type()) {
 
     case MSG_ROUTE:
-      handle_route(op);
+      handle_route(static_cast<MRoute*>(m));
       break;
 
     case MSG_MON_PROBE:
-      handle_probe(op);
+      handle_probe(static_cast<MMonProbe*>(m));
       break;
 
     // Sync (i.e., the new slurp, but on steroids)
     case MSG_MON_SYNC:
-      handle_sync(op);
+      handle_sync(static_cast<MMonSync*>(m));
       break;
     case MSG_MON_SCRUB:
-      handle_scrub(op);
+      handle_scrub(static_cast<MMonScrub*>(m));
       break;
 
     /* log acks are sent from a monitor we sent the MLog to, and are
        never sent by clients to us. */
     case MSG_LOGACK:
-      log_client.handle_log_ack((MLogAck*)op->get_req());
+      log_client.handle_log_ack((MLogAck*)m);
+      m->put();
       break;
 
     // monmap
     case MSG_MON_JOIN:
-      op->set_type_service();
-      paxos_service[PAXOS_MONMAP]->dispatch(op);
+      paxos_service[PAXOS_MONMAP]->dispatch((PaxosServiceMessage*)m);
       break;
 
     // paxos
     case MSG_MON_PAXOS:
       {
-        op->set_type_paxos();
-        MMonPaxos *pm = static_cast<MMonPaxos*>(op->get_req());
-        if (!op->is_src_mon() ||
-            !op->get_session()->is_capable("mon", MON_CAP_X)) {
+        MMonPaxos *pm = static_cast<MMonPaxos*>(m);
+        if (!src_is_mon ||
+            !s->is_capable("mon", MON_CAP_X)) {
           //can't send these!
+          pm->put();
           break;
         }
 
@@ -3697,46 +3552,52 @@ void Monitor::dispatch_op(MonOpRequestRef op)
           // good, thus just drop them and ignore them.
           dout(10) << __func__ << " ignore paxos msg from "
             << pm->get_source_inst() << dendl;
+          pm->put();
           break;
         }
 
         // sanitize
         if (pm->epoch > get_epoch()) {
           bootstrap();
+          pm->put();
           break;
         }
         if (pm->epoch != get_epoch()) {
+          pm->put();
           break;
         }
 
-        paxos->dispatch(op);
+        paxos->dispatch((PaxosServiceMessage*)m);
       }
       break;
 
     // elector messages
     case MSG_MON_ELECTION:
-      op->set_type_election();
       //check privileges here for simplicity
-      if (!op->get_session()->is_capable("mon", MON_CAP_X)) {
+      if (s &&
+          !s->is_capable("mon", MON_CAP_X)) {
         dout(0) << "MMonElection received from entity without enough caps!"
-          << op->get_session()->caps << dendl;
+          << s->caps << dendl;
+        m->put();
         break;
       }
       if (!is_probing() && !is_synchronizing()) {
-        elector.dispatch(op);
+        elector.dispatch(m);
+      } else {
+        m->put();
       }
       break;
 
     case MSG_FORWARD:
-      handle_forward(op);
+      handle_forward(static_cast<MForward *>(m));
       break;
 
     case MSG_TIMECHECK:
-      handle_timecheck(op);
+      handle_timecheck(static_cast<MTimeCheck *>(m));
       break;
 
     case MSG_MON_HEALTH:
-      health_monitor->dispatch(op);
+      health_monitor->dispatch(static_cast<MMonHealth *>(m));
       break;
 
     default:
@@ -3744,18 +3605,17 @@ void Monitor::dispatch_op(MonOpRequestRef op)
       break;
   }
   if (!dealt_with) {
-    dout(1) << "dropping unexpected " << *(op->get_req()) << dendl;
+    dout(1) << "dropping unexpected " << *m << dendl;
     goto drop;
   }
   return;
 
 drop:
-  return;
+  m->put();
 }
 
-void Monitor::handle_ping(MonOpRequestRef op)
+void Monitor::handle_ping(MPing *m)
 {
-  MPing *m = static_cast<MPing*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
   MPing *reply = new MPing;
   entity_inst_t inst = m->get_source_inst();
@@ -3777,6 +3637,7 @@ void Monitor::handle_ping(MonOpRequestRef op)
   reply->set_payload(payload);
   dout(10) << __func__ << " reply payload len " << reply->get_payload().length() << dendl;
   messenger->send_message(reply, inst);
+  m->put();
 }
 
 void Monitor::timecheck_start()
@@ -4030,9 +3891,8 @@ health_status_t Monitor::timecheck_status(ostringstream &ss,
   return status;
 }
 
-void Monitor::handle_timecheck_leader(MonOpRequestRef op)
+void Monitor::handle_timecheck_leader(MTimeCheck *m)
 {
-  MTimeCheck *m = static_cast<MTimeCheck*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
   /* handles PONG's */
   assert(m->op == MTimeCheck::OP_PONG);
@@ -4149,9 +4009,8 @@ void Monitor::handle_timecheck_leader(MonOpRequestRef op)
   }
 }
 
-void Monitor::handle_timecheck_peon(MonOpRequestRef op)
+void Monitor::handle_timecheck_peon(MTimeCheck *m)
 {
-  MTimeCheck *m = static_cast<MTimeCheck*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
 
   assert(is_peon());
@@ -4191,38 +4050,43 @@ void Monitor::handle_timecheck_peon(MonOpRequestRef op)
   m->get_connection()->send_message(reply);
 }
 
-void Monitor::handle_timecheck(MonOpRequestRef op)
+void Monitor::handle_timecheck(MTimeCheck *m)
 {
-  MTimeCheck *m = static_cast<MTimeCheck*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
 
   if (is_leader()) {
     if (m->op != MTimeCheck::OP_PONG) {
       dout(1) << __func__ << " drop unexpected msg (not pong)" << dendl;
     } else {
-      handle_timecheck_leader(op);
+      handle_timecheck_leader(m);
     }
   } else if (is_peon()) {
     if (m->op != MTimeCheck::OP_PING && m->op != MTimeCheck::OP_REPORT) {
       dout(1) << __func__ << " drop unexpected msg (not ping or report)" << dendl;
     } else {
-      handle_timecheck_peon(op);
+      handle_timecheck_peon(m);
     }
   } else {
     dout(1) << __func__ << " drop unexpected msg" << dendl;
   }
+  m->put();
 }
 
-void Monitor::handle_subscribe(MonOpRequestRef op)
+void Monitor::handle_subscribe(MMonSubscribe *m)
 {
-  MMonSubscribe *m = static_cast<MMonSubscribe*>(op->get_req());
   dout(10) << "handle_subscribe " << *m << dendl;
   
   bool reply = false;
 
-  MonSession *s = op->get_session();
-  assert(s);
+  MonSession *s = static_cast<MonSession *>(m->get_connection()->get_priv());
+  if (!s) {
+    dout(10) << " no session, dropping" << dendl;
+    m->put();
+    return;
+  }
 
+  s->until = ceph_clock_now(g_ceph_context);
+  s->until += g_conf->mon_subscribe_interval;
   for (map<string,ceph_mon_subscribe_item>::iterator p = m->what.begin();
        p != m->what.end();
        ++p) {
@@ -4230,28 +4094,13 @@ void Monitor::handle_subscribe(MonOpRequestRef op)
     if ((p->second.flags & CEPH_SUBSCRIBE_ONETIME) == 0)
       reply = true;
 
-    // remove conflicting subscribes
-    if (logmon()->sub_name_to_id(p->first) >= 0) {
-      for (map<string, Subscription*>::iterator it = s->sub_map.begin();
-	   it != s->sub_map.end(); ) {
-	if (it->first != p->first && logmon()->sub_name_to_id(it->first) >= 0) {
-	  session_map.remove_sub((it++)->second);
-	} else {
-	  ++it;
-	}
-      }
-    }
-
     session_map.add_update_sub(s, p->first, p->second.start, 
 			       p->second.flags & CEPH_SUBSCRIBE_ONETIME,
 			       m->get_connection()->has_feature(CEPH_FEATURE_INCSUBOSDMAP));
 
-    if (p->first.find("mdsmap") == 0 || p->first == "fsmap") {
-      dout(10) << __func__ << ": MDS sub '" << p->first << "'" << dendl;
+    if (p->first == "mdsmap") {
       if ((int)s->is_capable("mds", MON_CAP_R)) {
-        Subscription *sub = s->sub_map[p->first];
-        assert(sub != nullptr);
-        mdsmon()->check_sub(sub);
+        mdsmon()->check_sub(s->sub_map["mdsmap"]);
       }
     } else if (p->first == "osdmap") {
       if ((int)s->is_capable("osd", MON_CAP_R)) {
@@ -4272,35 +4121,34 @@ void Monitor::handle_subscribe(MonOpRequestRef op)
     }
   }
 
-  if (reply) {
-    // we only need to reply if the client is old enough to think it
-    // has to send renewals.
-    ConnectionRef con = m->get_connection();
-    if (!con->has_feature(CEPH_FEATURE_MON_STATEFUL_SUB))
-      m->get_connection()->send_message(new MMonSubscribeAck(
-	monmap->get_fsid(), (int)g_conf->mon_subscribe_interval));
-  }
+  // ???
 
+  if (reply)
+    m->get_connection()->send_message(new MMonSubscribeAck(monmap->get_fsid(), (int)g_conf->mon_subscribe_interval));
+
+  s->put();
+  m->put();
 }
 
-void Monitor::handle_get_version(MonOpRequestRef op)
+void Monitor::handle_get_version(MMonGetVersion *m)
 {
-  MMonGetVersion *m = static_cast<MMonGetVersion*>(op->get_req());
   dout(10) << "handle_get_version " << *m << dendl;
   PaxosService *svc = NULL;
 
-  MonSession *s = op->get_session();
-  assert(s);
+  MonSession *s = static_cast<MonSession *>(m->get_connection()->get_priv());
+  if (!s) {
+    dout(10) << " no session, dropping" << dendl;
+    m->put();
+    return;
+  }
 
   if (!is_leader() && !is_peon()) {
     dout(10) << " waiting for quorum" << dendl;
-    waitfor_quorum.push_back(new C_RetryMessage(this, op));
+    waitfor_quorum.push_back(new C_RetryMessage(this, m));
     goto out;
   }
 
   if (m->what == "mdsmap") {
-    svc = mdsmon();
-  } else if (m->what == "fsmap") {
     svc = mdsmon();
   } else if (m->what == "osdmap") {
     svc = osdmon();
@@ -4312,7 +4160,7 @@ void Monitor::handle_get_version(MonOpRequestRef op)
 
   if (svc) {
     if (!svc->is_readable()) {
-      svc->wait_for_readable(op, new C_RetryMessage(this, op));
+      svc->wait_for_readable(new C_RetryMessage(this, m));
       goto out;
     }
 
@@ -4324,8 +4172,11 @@ void Monitor::handle_get_version(MonOpRequestRef op)
 
     m->get_connection()->send_message(reply);
   }
+
+  m->put();
+
  out:
-  return;
+  s->put();
 }
 
 bool Monitor::ms_handle_reset(Connection *con)
@@ -4390,183 +4241,66 @@ void Monitor::send_latest_monmap(Connection *con)
   con->send_message(new MMonMap(bl));
 }
 
-void Monitor::handle_mon_get_map(MonOpRequestRef op)
+void Monitor::handle_mon_get_map(MMonGetMap *m)
 {
-  MMonGetMap *m = static_cast<MMonGetMap*>(op->get_req());
   dout(10) << "handle_mon_get_map" << dendl;
   send_latest_monmap(m->get_connection().get());
+  m->put();
 }
 
-void Monitor::handle_mon_metadata(MonOpRequestRef op)
-{
-  MMonMetadata *m = static_cast<MMonMetadata*>(op->get_req());
-  if (is_leader()) {
-    dout(10) << __func__ << dendl;
-    update_mon_metadata(m->get_source().num(), m->data);
-  }
-}
 
-void Monitor::update_mon_metadata(int from, const Metadata& m)
-{
-  metadata[from] = m;
-
-  bufferlist bl;
-  int err = store->get(MONITOR_STORE_PREFIX, "last_metadata", bl);
-  map<int, Metadata> last_metadata;
-  if (!err) {
-    bufferlist::iterator iter = bl.begin();
-    ::decode(last_metadata, iter);
-    metadata.insert(last_metadata.begin(), last_metadata.end());
-  }
-
-  MonitorDBStore::TransactionRef t = paxos->get_pending_transaction();
-  bl.clear();
-  ::encode(metadata, bl);
-  t->put(MONITOR_STORE_PREFIX, "last_metadata", bl);
-  paxos->trigger_propose();
-}
-
-int Monitor::load_metadata(map<int, Metadata>& metadata)
-{
-  bufferlist bl;
-  int r = store->get(MONITOR_STORE_PREFIX, "last_metadata", bl);
-  if (r)
-    return r;
-  bufferlist::iterator it = bl.begin();
-  ::decode(metadata, it);
-  return 0;
-}
-
-int Monitor::get_mon_metadata(int mon, Formatter *f, ostream& err)
-{
-  assert(f);
-  map<int, Metadata> last_metadata;
-  if (int r = load_metadata(last_metadata)) {
-    err << "Unable to load metadata: " << cpp_strerror(r);
-    return r;
-  }
-  if (!last_metadata.count(mon)) {
-    err << "mon." << mon << " not found";
-    return -EINVAL;
-  }
-  const Metadata& m = last_metadata[mon];
-  for (Metadata::const_iterator p = m.begin(); p != m.end(); ++p) {
-    f->dump_string(p->first.c_str(), p->second);
-  }
-  return 0;
-}
-
-int Monitor::print_nodes(Formatter *f, ostream& err)
-{
-  map<int, Metadata> metadata;
-  if (int r = load_metadata(metadata)) {
-    err << "Unable to load metadata.\n";
-    return r;
-  }
-
-  map<string, list<int> > mons;	// hostname => mon
-  for (map<int, Metadata>::iterator it = metadata.begin();
-       it != metadata.end(); ++it) {
-    const Metadata& m = it->second;
-    Metadata::const_iterator hostname = m.find("hostname");
-    if (hostname == m.end()) {
-      // not likely though
-      continue;
-    }
-    mons[hostname->second].push_back(it->first);
-  }
-
-  dump_services(f, mons, "mon");
-  return 0;
-}
 
 // ----------------------------------------------
 // scrub
 
-int Monitor::scrub_start()
+int Monitor::scrub()
 {
   dout(10) << __func__ << dendl;
   assert(is_leader());
+
+  if ((get_quorum_features() & CEPH_FEATURE_MON_SCRUB) == 0) {
+    clog->warn() << "scrub not supported by entire quorum\n";
+    return -EOPNOTSUPP;
+  }
 
   if (!scrub_result.empty()) {
     clog->info() << "scrub already in progress\n";
     return -EBUSY;
   }
 
-  scrub_event_cancel();
   scrub_result.clear();
-  scrub_state.reset(new ScrubState);
-
-  scrub();
-  return 0;
-}
-
-int Monitor::scrub()
-{
-  assert(is_leader());
-  assert(scrub_state);
-
-  scrub_cancel_timeout();
-  wait_for_paxos_write();
   scrub_version = paxos->get_version();
-
-
-  // scrub all keys if we're the only monitor in the quorum
-  int32_t num_keys =
-    (quorum.size() == 1 ? -1 : cct->_conf->mon_scrub_max_keys);
 
   for (set<int>::iterator p = quorum.begin();
        p != quorum.end();
        ++p) {
     if (*p == rank)
       continue;
-    MMonScrub *r = new MMonScrub(MMonScrub::OP_SCRUB, scrub_version,
-                                 num_keys);
-    r->key = scrub_state->last_key;
+    MMonScrub *r = new MMonScrub(MMonScrub::OP_SCRUB, scrub_version);
     messenger->send_message(r, monmap->get_inst(*p));
   }
 
   // scrub my keys
-  bool r = _scrub(&scrub_result[rank],
-                  &scrub_state->last_key,
-                  &num_keys);
+  _scrub(&scrub_result[rank]);
 
-  scrub_state->finished = !r;
-
-  // only after we got our scrub results do we really care whether the
-  // other monitors are late on their results.  Also, this way we avoid
-  // triggering the timeout if we end up getting stuck in _scrub() for
-  // longer than the duration of the timeout.
-  scrub_reset_timeout();
-
-  if (quorum.size() == 1) {
-    assert(scrub_state->finished == true);
+  if (scrub_result.size() == quorum.size())
     scrub_finish();
-  }
+
   return 0;
 }
 
-void Monitor::handle_scrub(MonOpRequestRef op)
+void Monitor::handle_scrub(MMonScrub *m)
 {
-  MMonScrub *m = static_cast<MMonScrub*>(op->get_req());
   dout(10) << __func__ << " " << *m << dendl;
   switch (m->op) {
   case MMonScrub::OP_SCRUB:
     {
       if (!is_peon())
 	break;
-
-      wait_for_paxos_write();
-
       if (m->version != paxos->get_version())
 	break;
-
-      MMonScrub *reply = new MMonScrub(MMonScrub::OP_RESULT,
-                                       m->version,
-                                       m->num_keys);
-
-      reply->key = m->key;
-      _scrub(&reply->result, &reply->key, &reply->num_keys);
+      MMonScrub *reply = new MMonScrub(MMonScrub::OP_RESULT, m->version);
+      _scrub(&reply->result);
       m->get_connection()->send_message(reply);
     }
     break;
@@ -4577,93 +4311,41 @@ void Monitor::handle_scrub(MonOpRequestRef op)
 	break;
       if (m->version != scrub_version)
 	break;
-      // reset the timeout each time we get a result
-      scrub_reset_timeout();
-
       int from = m->get_source().num();
       assert(scrub_result.count(from) == 0);
       scrub_result[from] = m->result;
 
-      if (scrub_result.size() == quorum.size()) {
-        scrub_check_results();
-        scrub_result.clear();
-        if (scrub_state->finished)
-          scrub_finish();
-        else
-          scrub();
-      }
+      if (scrub_result.size() == quorum.size())
+	scrub_finish();
     }
     break;
   }
+  m->put();
 }
 
-bool Monitor::_scrub(ScrubResult *r,
-                     pair<string,string> *start,
-                     int *num_keys)
+void Monitor::_scrub(ScrubResult *r)
 {
-  assert(r != NULL);
-  assert(start != NULL);
-  assert(num_keys != NULL);
-
   set<string> prefixes = get_sync_targets_names();
   prefixes.erase("paxos");  // exclude paxos, as this one may have extra states for proposals, etc.
 
-  dout(10) << __func__ << " start (" << *start << ")"
-           << " num_keys " << *num_keys << dendl;
+  dout(10) << __func__ << " prefixes " << prefixes << dendl;
 
-  MonitorDBStore::Synchronizer it = store->get_synchronizer(*start, prefixes);
+  pair<string,string> start;
+  MonitorDBStore::Synchronizer synchronizer = store->get_synchronizer(start, prefixes);
 
-  int scrubbed_keys = 0;
-  pair<string,string> last_key;
-
-  while (it->has_next_chunk()) {
-
-    if (*num_keys > 0 && scrubbed_keys == *num_keys)
-      break;
-
-    pair<string,string> k = it->get_next_key();
-    if (prefixes.count(k.first) == 0)
-      continue;
-
-    if (cct->_conf->mon_scrub_inject_missing_keys > 0.0 &&
-        (rand() % 10000 < cct->_conf->mon_scrub_inject_missing_keys*10000.0)) {
-      dout(10) << __func__ << " inject missing key, skipping (" << k << ")"
-               << dendl;
-      continue;
-    }
-
+  while (synchronizer->has_next_chunk()) {
+    pair<string,string> k = synchronizer->get_next_key();
     bufferlist bl;
-    //TODO: what when store->get returns error or empty bl?
     store->get(k.first, k.second, bl);
-    uint32_t key_crc = bl.crc32c(0);
-    dout(30) << __func__ << " " << k << " bl " << bl.length() << " bytes"
-                                     << " crc " << key_crc << dendl;
+    dout(30) << __func__ << " " << k << " bl " << bl.length() << " bytes crc " << bl.crc32c(0) << dendl;
     r->prefix_keys[k.first]++;
     if (r->prefix_crc.count(k.first) == 0)
       r->prefix_crc[k.first] = 0;
     r->prefix_crc[k.first] = bl.crc32c(r->prefix_crc[k.first]);
-
-    if (cct->_conf->mon_scrub_inject_crc_mismatch > 0.0 &&
-        (rand() % 10000 < cct->_conf->mon_scrub_inject_crc_mismatch*10000.0)) {
-      dout(10) << __func__ << " inject failure at (" << k << ")" << dendl;
-      r->prefix_crc[k.first] += 1;
-    }
-
-    ++scrubbed_keys;
-    last_key = k;
   }
-
-  dout(20) << __func__ << " last_key (" << last_key << ")"
-                       << " scrubbed_keys " << scrubbed_keys
-                       << " has_next " << it->has_next_chunk() << dendl;
-
-  *start = last_key;
-  *num_keys = scrubbed_keys;
-
-  return it->has_next_chunk();
 }
 
-void Monitor::scrub_check_results()
+void Monitor::scrub_finish()
 {
   dout(10) << __func__ << dendl;
 
@@ -4684,98 +4366,25 @@ void Monitor::scrub_check_results()
   }
   if (!errors)
     clog->info() << "scrub ok on " << quorum << ": " << mine << "\n";
-}
 
-inline void Monitor::scrub_timeout()
-{
-  dout(1) << __func__ << " restarting scrub" << dendl;
   scrub_reset();
-  scrub_start();
-}
-
-void Monitor::scrub_finish()
-{
-  dout(10) << __func__ << dendl;
-  scrub_reset();
-  scrub_event_start();
 }
 
 void Monitor::scrub_reset()
 {
   dout(10) << __func__ << dendl;
-  scrub_cancel_timeout();
   scrub_version = 0;
   scrub_result.clear();
-  scrub_state.reset();
 }
 
-inline void Monitor::scrub_update_interval(int secs)
-{
-  // we don't care about changes if we are not the leader.
-  // changes will be visible if we become the leader.
-  if (!is_leader())
-    return;
 
-  dout(1) << __func__ << " new interval = " << secs << dendl;
-
-  // if scrub already in progress, all changes will already be visible during
-  // the next round.  Nothing to do.
-  if (scrub_state != NULL)
-    return;
-
-  scrub_event_cancel();
-  scrub_event_start();
-}
-
-void Monitor::scrub_event_start()
-{
-  dout(10) << __func__ << dendl;
-
-  if (scrub_event)
-    scrub_event_cancel();
-
-  if (cct->_conf->mon_scrub_interval <= 0) {
-    dout(1) << __func__ << " scrub event is disabled"
-            << " (mon_scrub_interval = " << cct->_conf->mon_scrub_interval
-            << ")" << dendl;
-    return;
-  }
-
-  scrub_event = new C_Scrub(this);
-  timer.add_event_after(cct->_conf->mon_scrub_interval, scrub_event);
-}
-
-void Monitor::scrub_event_cancel()
-{
-  dout(10) << __func__ << dendl;
-  if (scrub_event) {
-    timer.cancel_event(scrub_event);
-    scrub_event = NULL;
-  }
-}
-
-inline void Monitor::scrub_cancel_timeout()
-{
-  if (scrub_timeout_event) {
-    timer.cancel_event(scrub_timeout_event);
-    scrub_timeout_event = NULL;
-  }
-}
-
-void Monitor::scrub_reset_timeout()
-{
-  dout(15) << __func__ << " reset timeout event" << dendl;
-  scrub_cancel_timeout();
-  scrub_timeout_event = new C_ScrubTimeout(this);
-  timer.add_event_after(g_conf->mon_scrub_timeout, scrub_timeout_event);
-}
 
 /************ TICK ***************/
 
 class C_Mon_Tick : public Context {
   Monitor *mon;
 public:
-  explicit C_Mon_Tick(Monitor *m) : mon(m) {}
+  C_Mon_Tick(Monitor *m) : mon(m) {}
   void finish(int r) {
     mon->tick();
   }
@@ -4810,17 +4419,11 @@ void Monitor::tick()
     
     // don't trim monitors
     if (s->inst.name.is_mon())
-      continue;
+      continue; 
 
-    if (s->session_timeout < now && s->con) {
-      // check keepalive, too
-      s->session_timeout = s->con->get_last_keepalive();
-      s->session_timeout += g_conf->mon_session_timeout;
-    }
-    if (s->session_timeout < now) {
+    if (!s->until.is_zero() && s->until < now) {
       dout(10) << " trimming session " << s->con << " " << s->inst
-	       << " (timeout " << s->session_timeout
-	       << " < now " << now << ")" << dendl;
+	       << " (until " << s->until << " < now " << now << ")" << dendl;
     } else if (out_for_too_long) {
       // boot the client Session because we've taken too long getting back in
       dout(10) << " trimming session " << s->con << " " << s->inst
@@ -4863,10 +4466,11 @@ void Monitor::prepare_new_fingerprint(MonitorDBStore::TransactionRef t)
 
 int Monitor::check_fsid()
 {
+  if (!store->exists(MONITOR_NAME, "cluster_uuid"))
+    return -ENOENT;
+
   bufferlist ebl;
   int r = store->get(MONITOR_NAME, "cluster_uuid", ebl);
-  if (r == -ENOENT)
-    return r;
   assert(r == 0);
 
   string es(ebl.c_str(), ebl.length());
@@ -4957,11 +4561,8 @@ int Monitor::mkfs(bufferlist& osdmapbl)
   if (is_keyring_required()) {
     KeyRing keyring;
     string keyring_filename;
-
-    r = ceph_resolve_file_search(g_conf->keyring, keyring_filename);
-    if (r) {
-      derr << "unable to find a keyring file on " << g_conf->keyring
-	   << ": " << cpp_strerror(r) << dendl;
+    if (!ceph_resolve_file_search(g_conf->keyring, keyring_filename)) {
+      derr << "unable to find a keyring file on " << g_conf->keyring << dendl;
       if (g_conf->key != "") {
 	string keyring_plaintext = "[mon.]\n\tkey = " + g_conf->key +
 	  "\n\tcaps mon = \"allow *\"\n";

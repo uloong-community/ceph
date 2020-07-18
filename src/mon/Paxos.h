@@ -122,7 +122,6 @@ e 12v
 #include <errno.h>
 
 #include "MonitorDBStore.h"
-#include "mon/MonOpRequest.h"
 
 class Monitor;
 class MMonPaxos;
@@ -282,7 +281,7 @@ public:
    *
    * @return 'true' if we are on the Recovering state; 'false' otherwise.
    */
-  bool is_recovering() const { return (state == STATE_RECOVERING); }
+  bool is_recovering() const { return (state & STATE_RECOVERING); }
   /**
    * Check if we are active.
    *
@@ -454,7 +453,7 @@ private:
    *
    * We use this variable to assess if the Leader should take into consideration
    * an uncommitted value sent by a Peon. Given that the Peon will send back to
-   * the Leader the last Proposal Number it accepted, the Leader will be able
+   * the Leader the last Proposal Number he accepted, the Leader will be able
    * to infer if this value is more recent than the one the Leader has, thus
    * more relevant.
    */
@@ -464,7 +463,7 @@ private:
    *
    * If the system fails in-between the accept replies from the Peons and the
    * instruction to commit from the Leader, then we may end up with accepted
-   * but yet-uncommitted values. During the Leader's recovery, it will attempt
+   * but yet-uncommitted values. During the Leader's recovery, he will attempt
    * to bring the whole system to the latest state, and that means committing
    * past accepted but uncommitted values.
    *
@@ -629,7 +628,7 @@ private:
   class C_CollectTimeout : public Context {
     Paxos *paxos;
   public:
-    explicit C_CollectTimeout(Paxos *p) : paxos(p) {}
+    C_CollectTimeout(Paxos *p) : paxos(p) {}
     void finish(int r) {
       if (r == -ECANCELED)
 	return;
@@ -643,7 +642,7 @@ private:
   class C_AcceptTimeout : public Context {
     Paxos *paxos;
   public:
-    explicit C_AcceptTimeout(Paxos *p) : paxos(p) {}
+    C_AcceptTimeout(Paxos *p) : paxos(p) {}
     void finish(int r) {
       if (r == -ECANCELED)
 	return;
@@ -657,7 +656,7 @@ private:
   class C_LeaseAckTimeout : public Context {
     Paxos *paxos;
   public:
-    explicit C_LeaseAckTimeout(Paxos *p) : paxos(p) {}
+    C_LeaseAckTimeout(Paxos *p) : paxos(p) {}
     void finish(int r) {
       if (r == -ECANCELED)
 	return;
@@ -671,7 +670,7 @@ private:
   class C_LeaseTimeout : public Context {
     Paxos *paxos;
   public:
-    explicit C_LeaseTimeout(Paxos *p) : paxos(p) {}
+    C_LeaseTimeout(Paxos *p) : paxos(p) {}
     void finish(int r) {
       if (r == -ECANCELED)
 	return;
@@ -685,7 +684,7 @@ private:
   class C_LeaseRenew : public Context {
     Paxos *paxos;
   public:
-    explicit C_LeaseRenew(Paxos *p) : paxos(p) {}
+    C_LeaseRenew(Paxos *p) : paxos(p) {}
     void finish(int r) {
       if (r == -ECANCELED)
 	return;
@@ -696,7 +695,7 @@ private:
   class C_Trimmed : public Context {
     Paxos *paxos;
   public:
-    explicit C_Trimmed(Paxos *p) : paxos(p) { }
+    C_Trimmed(Paxos *p) : paxos(p) { }
     void finish(int r) {
       paxos->trimming = false;
     }
@@ -765,18 +764,18 @@ private:
    *
    * Once a Peon receives a collect message from the Leader it will reply
    * with its first and last committed versions, as well as information so
-   * the Leader may know if its Proposal Number was, or was not, accepted by
+   * the Leader may know if his Proposal Number was, or was not, accepted by
    * the Peon. The Peon will accept the Leader's Proposal Number iif it is
    * higher than the Peon's currently accepted Proposal Number. The Peon may
    * also inform the Leader of accepted but uncommitted values.
    *
    * @invariant The message is an operation of type OP_COLLECT.
    * @pre We are a Peon.
-   * @post Replied to the Leader, accepting or not accepting its PN.
+   * @post Replied to the Leader, accepting or not accepting his PN.
    *
    * @param collect The collect message sent by the Leader to the Peon.
    */
-  void handle_collect(MonOpRequestRef op);
+  void handle_collect(MMonPaxos *collect);
   /**
    * Handle a response from a Peon to the Leader's collect phase.
    *
@@ -807,7 +806,7 @@ private:
    *
    * @param last The message sent by the Peon to the Leader.
    */
-  void handle_last(MonOpRequestRef op);
+  void handle_last(MMonPaxos *last);
   /**
    * The Recovery Phase timed out, meaning that a significant part of the
    * quorum does not believe we are the Leader, and we thus should trigger new
@@ -860,7 +859,7 @@ private:
    * @pre We are a Peon
    * @pre We are on STATE_ACTIVE
    * @post We are on STATE_UPDATING iif we accept the Leader's proposal
-   * @post We send a reply message to the Leader iif we accept its proposal
+   * @post We send a reply message to the Leader iif we accept his proposal
    *
    * @invariant The received message is an operation of type OP_BEGIN
    *
@@ -868,7 +867,7 @@ private:
    *		  Paxos::begin function
    *
    */
-  void handle_begin(MonOpRequestRef op);
+  void handle_begin(MMonPaxos *begin);
   /**
    * Handle an Accept message sent by a Peon.
    *
@@ -893,7 +892,7 @@ private:
    * @param accept The message sent by the Peons to the Leader during the
    *		   Paxos::handle_begin function
    */
-  void handle_accept(MonOpRequestRef op);
+  void handle_accept(MMonPaxos *accept);
   /**
    * Trigger a fresh election.
    *
@@ -947,7 +946,7 @@ private:
    * @param commit The message sent by the Leader to the Peon during
    *		   Paxos::commit
    */
-  void handle_commit(MonOpRequestRef op);
+  void handle_commit(MMonPaxos *commit);
   /**
    * Extend the system's lease.
    *
@@ -988,10 +987,10 @@ private:
    *
    * @invariant The received message is an operation of type OP_LEASE
    *
-   * @param lease The message sent by the Leader to the Peon during the
+   * @param The message sent by the Leader to the Peon during the
    *	    Paxos::extend_lease function
    */
-  void handle_lease(MonOpRequestRef op);
+  void handle_lease(MMonPaxos *lease);
   /**
    * Account for all the Lease Acks the Leader receives from the Peons.
    *
@@ -1008,7 +1007,7 @@ private:
    * @param ack The message sent by a Peon to the Leader during the
    *		Paxos::handle_lease function
    */
-  void handle_lease_ack(MonOpRequestRef op);
+  void handle_lease_ack(MMonPaxos *ack);
   /**
    * Call fresh elections because at least one Peon didn't acked our lease.
    *
@@ -1085,8 +1084,7 @@ private:
 public:
   /**
    * @param m A monitor
-   * @param name A name for the paxos service. It serves as the naming space
-   * of the underlying persistent storage for this service.
+   * @param mid A machine id
    */
   Paxos(Monitor *m, const string &name) 
 		 : mon(m),
@@ -1112,7 +1110,7 @@ public:
     return paxos_name;
   }
 
-  void dispatch(MonOpRequestRef op);
+  void dispatch(PaxosServiceMessage *m);
 
   void read_and_prepare_transactions(MonitorDBStore::TransactionRef tx,
 				     version_t from, version_t last);
@@ -1153,7 +1151,7 @@ public:
    * quorum, thus automatically assume we are on STATE_RECOVERING, which means
    * we will soon be enrolled into the Leader's collect phase.
    *
-   * @pre There is a Leader, and it?s about to start the collect phase.
+   * @pre There is a Leader, and he's about to start the collect phase.
    * @post We are on STATE_RECOVERING and will soon receive collect phase's 
    *	   messages.
    */
@@ -1186,6 +1184,11 @@ public:
    */
   bool store_state(MMonPaxos *m);
   void _sanity_check_store();
+
+  /**
+   * remove legacy paxos versions from before conversion
+   */
+  void remove_legacy_versions();
 
   /**
    * Helper function to decode a bufferlist into a transaction and append it
@@ -1221,14 +1224,8 @@ public:
    *
    * @param c A callback
    */
-  void wait_for_active(MonOpRequestRef op, Context *c) {
-    if (op)
-      op->mark_event("paxos:wait_for_active");
-    waiting_for_active.push_back(c);
-  }
   void wait_for_active(Context *c) {
-    MonOpRequestRef o;
-    wait_for_active(o, c);
+    waiting_for_active.push_back(c);
   }
 
   /**
@@ -1275,7 +1272,7 @@ public:
    * Check if a given version is readable.
    *
    * A version may not be readable for a myriad of reasons:
-   *  @li the version @e v is higher that the last committed version
+   *  @li the version @v is higher that the last committed version
    *  @li we are not the Leader nor a Peon (election may be on-going)
    *  @li we do not have a committed value yet
    *  @li we do not have a valid lease
@@ -1285,7 +1282,7 @@ public:
    */
   bool is_readable(version_t seen=0);
   /**
-   * Read version @e v and store its value in @e bl
+   * Read version @v and store its value in @bl
    *
    * @param[in] v The version we want to read
    * @param[out] bl The version's value
@@ -1305,15 +1302,9 @@ public:
    *
    * @param onreadable A callback
    */
-  void wait_for_readable(MonOpRequestRef op, Context *onreadable) {
-    assert(!is_readable());
-    if (op)
-      op->mark_event("paxos:wait_for_readable");
-    waiting_for_readable.push_back(onreadable);
-  }
   void wait_for_readable(Context *onreadable) {
-    MonOpRequestRef o;
-    wait_for_readable(o, onreadable);
+    assert(!is_readable());
+    waiting_for_readable.push_back(onreadable);
   }
   /**
    * @}
@@ -1347,15 +1338,9 @@ public:
    *
    * @param c A callback
    */
-  void wait_for_writeable(MonOpRequestRef op, Context *c) {
-    assert(!is_writeable());
-    if (op)
-      op->mark_event("paxos:wait_for_writeable");
-    waiting_for_writeable.push_back(c);
-  }
   void wait_for_writeable(Context *c) {
-    MonOpRequestRef o;
-    wait_for_writeable(o, c);
+    assert(!is_writeable());
+    waiting_for_writeable.push_back(c);
   }
 
   /**

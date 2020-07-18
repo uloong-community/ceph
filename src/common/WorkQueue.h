@@ -24,11 +24,9 @@
 
 class CephContext;
 
-/// Pool of threads that share work submitted to multiple work queues.
 class ThreadPool : public md_config_obs_t {
   CephContext *cct;
   string name;
-  string thread_name;
   string lockname;
   Mutex _lock;
   Cond _cond;
@@ -57,7 +55,6 @@ public:
   };
 private:
 
-  /// Basic interface to a work queue used by the worker threads.
   struct WorkQueue_ {
     string name;
     time_t timeout_interval, suicide_interval;
@@ -65,20 +62,10 @@ private:
       : name(n), timeout_interval(ti), suicide_interval(sti)
     { }
     virtual ~WorkQueue_() {}
-    /// Remove all work items from the queue.
     virtual void _clear() = 0;
-    /// Check whether there is anything to do.
     virtual bool _empty() = 0;
-    /// Get the next work item to process.
     virtual void *_void_dequeue() = 0;
-    /** @brief Process the work item.
-     * This function will be called several times in parallel
-     * and must therefore be thread-safe. */
     virtual void _void_process(void *item, TPHandle &handle) = 0;
-    /** @brief Synchronously finish processing a work item.
-     * This function is called after _void_process with the global thread pool lock held,
-     * so at most one copy will execute simultaneously for a given thread pool.
-     * It can be used for non-thread-safe finalization. */
     virtual void _void_process_finish(void *) = 0;
   };
 
@@ -94,9 +81,6 @@ private:
 			  const std::set <std::string> &changed);
 
 public:
-  /** @brief Work queue that processes several submitted items at once.
-   * The queue will automatically add itself to the thread pool on construction
-   * and remove itself on destruction. */
   template<class T>
   class BatchWorkQueue : public WorkQueue_ {
     ThreadPool *pool;
@@ -104,9 +88,12 @@ public:
     virtual bool _enqueue(T *) = 0;
     virtual void _dequeue(T *) = 0;
     virtual void _dequeue(list<T*> *) = 0;
+    virtual void _process(const list<T*> &) { assert(0); }
+    virtual void _process(const list<T*> &items, TPHandle &handle) {
+      _process(items);
+    }
     virtual void _process_finish(const list<T*> &) {}
 
-    // virtual methods from WorkQueue_ below
     void *_void_dequeue() {
       list<T*> *out(new list<T*>);
       _dequeue(out);
@@ -124,9 +111,6 @@ public:
       _process_finish(*(list<T*>*)p);
       delete (list<T*> *)p;
     }
-
-  protected:
-    virtual void _process(const list<T*> &items, TPHandle &handle) = 0;
 
   public:
     BatchWorkQueue(string n, time_t ti, time_t sti, ThreadPool* p)
@@ -172,12 +156,6 @@ public:
     }
 
   };
-
-  /** @brief Templated by-value work queue.
-   * Skeleton implementation of a queue that processes items submitted by value.
-   * This is useful if the items are single primitive values or very small objects
-   * (a few bytes). The queue will automatically add itself to the thread pool on
-   * construction and remove itself on destruction. */
   template<typename T, typename U = T>
   class WorkQueueVal : public WorkQueue_ {
     Mutex _lock;
@@ -188,6 +166,10 @@ public:
     virtual void _enqueue_front(T) = 0;
     virtual bool _empty() = 0;
     virtual U _dequeue() = 0;
+    virtual void _process(U) { assert(0); }
+    virtual void _process(U u, TPHandle &) {
+      _process(u);
+    }
     virtual void _process_finish(U) {}
 
     void *_void_dequeue() {
@@ -254,27 +236,20 @@ public:
     void unlock() {
       pool->unlock();
     }
-    virtual void _process(U u, TPHandle &) = 0;
   };
-
-  /** @brief Template by-pointer work queue.
-   * Skeleton implementation of a queue that processes items of a given type submitted as pointers.
-   * This is useful when the work item are large or include dynamically allocated memory. The queue
-   * will automatically add itself to the thread pool on construction and remove itself on
-   * destruction. */
   template<class T>
   class WorkQueue : public WorkQueue_ {
     ThreadPool *pool;
     
-    /// Add a work item to the queue.
     virtual bool _enqueue(T *) = 0;
-    /// Dequeue a previously submitted work item.
     virtual void _dequeue(T *) = 0;
-    /// Dequeue a work item and return the original submitted pointer.
     virtual T *_dequeue() = 0;
+    virtual void _process(T *t) { assert(0); }
+    virtual void _process(T *t, TPHandle &) {
+      _process(t);
+    }
     virtual void _process_finish(T *) {}
-
-    // implementation of virtual methods from WorkQueue_
+    
     void *_void_dequeue() {
       return (void *)_dequeue();
     }
@@ -284,10 +259,6 @@ public:
     void _void_process_finish(void *p) {
       _process_finish(static_cast<T *>(p));
     }
-
-  protected:
-    /// Process a work item. Called from the worker threads.
-    virtual void _process(T *t, TPHandle &) = 0;
 
   public:
     WorkQueue(string n, time_t ti, time_t sti, ThreadPool* p) : WorkQueue_(n, ti, sti), pool(p) {
@@ -315,10 +286,6 @@ public:
       pool->_lock.Unlock();
     }
 
-    Mutex &get_lock() {
-      return pool->_lock;
-    }
-
     void lock() {
       pool->lock();
     }
@@ -333,9 +300,6 @@ public:
     void _wake() {
       pool->_wake();
     }
-    void _wait() {
-      pool->_wait();
-    }
     void drain() {
       pool->drain(this);
     }
@@ -345,6 +309,10 @@ public:
   template<typename T>
   class PointerWQ : public WorkQueue_ {
   public:
+    PointerWQ(string n, time_t ti, time_t sti, ThreadPool* p)
+      : WorkQueue_(n, ti, sti), m_pool(p), m_processing(0) {
+      m_pool->add_work_queue(this);
+    }
     ~PointerWQ() {
       m_pool->remove_work_queue(this);
       assert(m_processing == 0);
@@ -370,9 +338,6 @@ public:
       return _empty();
     }
   protected:
-    PointerWQ(string n, time_t ti, time_t sti, ThreadPool* p)
-      : WorkQueue_(n, ti, sti), m_pool(p), m_processing(0) {
-    }
     virtual void _clear() {
       assert(m_pool->_lock.is_locked());
       m_items.clear();
@@ -402,10 +367,6 @@ public:
     }
 
     virtual void process(T *item) = 0;
-    void process_finish() {
-      Mutex::Locker locker(m_pool->_lock);
-      _void_process_finish(nullptr);
-    }
 
     T *front() {
       assert(m_pool->_lock.is_locked());
@@ -414,17 +375,9 @@ public:
       }
       return m_items.front();
     }
-    void requeue(T *item) {
-      Mutex::Locker pool_locker(m_pool->_lock);
-      _void_process_finish(nullptr);
-      m_items.push_front(item);
-    }
     void signal() {
       Mutex::Locker pool_locker(m_pool->_lock);
       m_pool->_cond.SignalOne();
-    }
-    Mutex &get_pool_lock() {
-      return m_pool->_lock;
     }
   private:
     ThreadPool *m_pool;
@@ -439,7 +392,6 @@ private:
   // threads
   struct WorkThread : public Thread {
     ThreadPool *pool;
-    // cppcheck-suppress noExplicitConstructor
     WorkThread(ThreadPool *p) : pool(p) {}
     void *entry() {
       pool->worker(this);
@@ -456,7 +408,7 @@ private:
   void worker(WorkThread *wt);
 
 public:
-  ThreadPool(CephContext *cct_, string nm, string tn, int n, const char *option = NULL);
+  ThreadPool(CephContext *cct_, string nm, int n, const char *option = NULL);
   virtual ~ThreadPool();
 
   /// return number of threads currently running
@@ -505,9 +457,6 @@ public:
     Mutex::Locker l(_lock);
     _cond.Signal();
   }
-  void _wait() {
-    _cond.Wait(_lock);
-  }
 
   /// start thread pool thread
   void start();
@@ -519,10 +468,7 @@ public:
   void pause_new();
   /// resume work in thread pool.  must match each pause() call 1:1 to resume.
   void unpause();
-  /** @brief Wait until work completes.
-   * If the parameter is NULL, blocks until all threads are idle.
-   * If it is not NULL, blocks until the given work queue does not have
-   * any items left to process. */
+  /// wait for all work to complete
   void drain(WorkQueue_* wq = 0);
 
   /// set io priority
@@ -552,8 +498,7 @@ public:
     _queue.pop_front();
     return c;
   }
-  void _process(GenContext<ThreadPool::TPHandle&> *c,
-		ThreadPool::TPHandle &tp) override {
+  void _process(GenContext<ThreadPool::TPHandle&> *c, ThreadPool::TPHandle &tp) {
     c->complete(tp);
   }
 };
@@ -576,7 +521,6 @@ public:
   ContextWQ(const string &name, time_t ti, ThreadPool *tp)
     : ThreadPool::PointerWQ<Context>(name, ti, 0, tp),
       m_lock("ContextWQ::m_lock") {
-    tp->add_work_queue(this);
   }
 
   void queue(Context *ctx, int result = 0) {
@@ -616,7 +560,6 @@ class ShardedThreadPool {
 
   CephContext *cct;
   string name;
-  string thread_name;
   string lockname;
   Mutex shardedpool_lock;
   Cond shardedpool_cond;
@@ -697,7 +640,7 @@ private:
 
 public:
 
-  ShardedThreadPool(CephContext *cct_, string nm, string tn, uint32_t pnum_threads);
+  ShardedThreadPool(CephContext *cct_, string nm, uint32_t pnum_threads);
 
   ~ShardedThreadPool(){};
 

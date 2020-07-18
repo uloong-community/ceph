@@ -14,9 +14,6 @@ TYPE(BitVector<2>)
 TYPE(bloom_filter)
 TYPE(compressible_bloom_filter)
 
-#include "test_ceph_time.h"
-TYPE(real_time_wrapper)
-
 #include "common/snap_types.h"
 TYPE(SnapContext)
 TYPE(SnapRealmInfo)
@@ -96,32 +93,23 @@ TYPE(PushReplyOp)
 TYPE(ECUtil::HashInfo)
 
 #include "osd/ECMsgTypes.h"
-TYPE_NOCOPY(ECSubWrite)
+TYPE(ECSubWrite)
 TYPE(ECSubWriteReply)
 TYPE_FEATUREFUL(ECSubRead)
 TYPE(ECSubReadReply)
 
 #include "osd/HitSet.h"
-TYPE_NONDETERMINISTIC(ExplicitHashHitSet)
-TYPE_NONDETERMINISTIC(ExplicitObjectHitSet)
+TYPE(ExplicitHashHitSet)
+TYPE(ExplicitObjectHitSet)
 TYPE(BloomHitSet)
-TYPE_NONDETERMINISTIC(HitSet)   // because some subclasses are
+TYPE(HitSet)
 TYPE(HitSet::Params)
 
 #include "os/ObjectStore.h"
 TYPE(ObjectStore::Transaction)
 
-#include "os/filestore/SequencerPosition.h"
+#include "os/SequencerPosition.h"
 TYPE(SequencerPosition)
-
-#include "os/bluestore/bluestore_types.h"
-TYPE(bluestore_cnode_t)
-TYPE(bluestore_extent_t)
-TYPE(bluestore_extent_ref_map_t)
-TYPE(bluestore_overlay_t)
-TYPE(bluestore_onode_t)
-TYPE(bluestore_wal_op_t)
-TYPE(bluestore_wal_transaction_t)
 
 #include "common/hobject.h"
 TYPE(hobject_t)
@@ -132,7 +120,7 @@ TYPE(AuthMonitor::Incremental)
 
 #include "mon/PGMap.h"
 TYPE(PGMap::Incremental)
-TYPE_NONDETERMINISTIC(PGMap)
+TYPE(PGMap)
 
 #include "mon/MonitorDBStore.h"
 TYPE(MonitorDBStore::Transaction)
@@ -147,7 +135,7 @@ TYPE(MonCap)
 #include "mon/mon_types.h"
 TYPE(LevelDBStoreStats)
 
-#include "os/filestore/DBObjectMap.h"
+#include "os/DBObjectMap.h"
 TYPE(DBObjectMap::_Header)
 TYPE(DBObjectMap::State)
 
@@ -166,8 +154,8 @@ TYPE(sr_t)
 TYPE(frag_info_t)
 TYPE(nest_info_t)
 TYPE(client_writeable_range_t)
-TYPE_FEATUREFUL(inode_t)
-TYPE_FEATUREFUL(old_inode_t)
+TYPE(inode_t)
+TYPE(old_inode_t)
 TYPE(fnode_t)
 TYPE(old_rstat_t)
 TYPE(session_info_t)
@@ -182,19 +170,12 @@ TYPE(inode_backtrace_t)
 TYPE(inode_backpointer_t)
 TYPE(quota_info_t)
 
-#include "include/fs_types.h"
-TYPE_FEATUREFUL(file_layout_t)
-
 #include "mds/CInode.h"
-TYPE_FEATUREFUL(InodeStore)
+TYPE(InodeStore)
 
 #include "mds/MDSMap.h"
 TYPE_FEATUREFUL(MDSMap)
 TYPE_FEATUREFUL(MDSMap::mds_info_t)
-
-#include "mds/FSMap.h"
-//TYPE_FEATUREFUL(Filesystem)
-TYPE_FEATUREFUL(FSMap)
 
 #include "mds/Capability.h"
 TYPE_NOCOPY(Capability)
@@ -203,73 +184,64 @@ TYPE_NOCOPY(Capability)
 TYPE(InoTable)
 
 #include "mds/SnapServer.h"
-TYPE_STRAYDATA(SnapServer)
+TYPEWITHSTRAYDATA(SnapServer)
+
+#include "mds/SessionMap.h"
+TYPE(SessionMapStore)
 
 #include "mds/events/ECommitted.h"
-TYPE_FEATUREFUL(ECommitted)
+TYPE(ECommitted)
 #include "mds/events/EExport.h"
-TYPE_FEATUREFUL(EExport)
+TYPE(EExport)
 #include "mds/events/EFragment.h"
-TYPE_FEATUREFUL(EFragment)
+TYPE(EFragment)
 #include "mds/events/EImportFinish.h"
-TYPE_FEATUREFUL(EImportFinish)
+TYPE(EImportFinish)
 #include "mds/events/EImportStart.h"
-TYPE_FEATUREFUL(EImportStart)
+TYPE(EImportStart)
 #include "mds/events/EMetaBlob.h"
-TYPE_FEATUREFUL_NOCOPY(EMetaBlob::fullbit)
+TYPE_NOCOPY(EMetaBlob::fullbit)
 TYPE(EMetaBlob::remotebit)
 TYPE(EMetaBlob::nullbit)
-TYPE_FEATUREFUL(EMetaBlob::dirlump)
-TYPE_FEATUREFUL(EMetaBlob)
+TYPE(EMetaBlob::dirlump)
+TYPE(EMetaBlob)
 #include "mds/events/EOpen.h"
-TYPE_FEATUREFUL(EOpen)
+TYPE(EOpen)
 #include "mds/events/EResetJournal.h"
-TYPE_FEATUREFUL(EResetJournal)
+TYPE(EResetJournal)
 #include "mds/events/ESession.h"
-TYPE_FEATUREFUL(ESession)
+TYPE(ESession)
 #include "mds/events/ESessions.h"
-TYPE_FEATUREFUL(ESessions)
+TYPE(ESessions)
 #include "mds/events/ESlaveUpdate.h"
 TYPE(link_rollback)
 TYPE(rmdir_rollback)
 TYPE(rename_rollback::drec)
 TYPE(rename_rollback)
-TYPE_FEATUREFUL(ESlaveUpdate)
+TYPE(ESlaveUpdate)
 #include "mds/events/ESubtreeMap.h"
-TYPE_FEATUREFUL(ESubtreeMap)
+TYPE(ESubtreeMap)
 #include "mds/events/ETableClient.h"
-TYPE_FEATUREFUL(ETableClient)
+TYPE(ETableClient)
 #include "mds/events/ETableServer.h"
-TYPE_FEATUREFUL(ETableServer)
+TYPE(ETableServer)
 #include "mds/events/EUpdate.h"
-TYPE_FEATUREFUL(EUpdate)
+TYPE(EUpdate)
 
-#ifdef WITH_RBD
-#include "librbd/journal/Types.h"
-TYPE(librbd::journal::EventEntry)
-TYPE(librbd::journal::ClientData)
-TYPE(librbd::journal::TagData)
-#include "librbd/mirroring_watcher/Types.h"
-TYPE(librbd::mirroring_watcher::NotifyMessage)
 #include "librbd/WatchNotifyTypes.h"
-TYPE(librbd::watch_notify::NotifyMessage)
-TYPE(librbd::watch_notify::ResponseMessage)
+TYPE(librbd::WatchNotify::NotifyMessage)
+TYPE(librbd::WatchNotify::ResponseMessage)
 
 #include "rbd_replay/ActionTypes.h"
 TYPE(rbd_replay::action::Dependency)
 TYPE(rbd_replay::action::ActionEntry);
-#endif
 
 #ifdef WITH_RADOSGW
 
 #include "rgw/rgw_rados.h"
 TYPE(RGWObjManifestPart)
 TYPE(RGWObjManifest)
-TYPE(RGWOLHInfo)
-TYPE(RGWZoneGroup)
-TYPE(RGWZone)
-TYPE(RGWZoneParams)     
-   
+
 #include "rgw/rgw_acl.h"
 TYPE(ACLPermission)
 TYPE(ACLGranteeType)
@@ -337,11 +309,6 @@ TYPE(cls_user_get_header_op)
 TYPE(cls_user_get_header_ret)
 TYPE(cls_user_complete_stats_sync_op)
 
-#include "cls/journal/cls_journal_types.h"
-TYPE(cls::journal::ObjectPosition)
-TYPE(cls::journal::ObjectSetPosition)
-TYPE(cls::journal::Client)
-
 #include "rgw/rgw_common.h"
 TYPE(RGWAccessKey)
 TYPE(RGWSubUser)
@@ -355,15 +322,9 @@ TYPE(rgw_obj)
 #include "rgw/rgw_log.h"
 TYPE(rgw_log_entry)
 
-#ifdef WITH_RBD
 #include "cls/rbd/cls_rbd.h"
 TYPE(cls_rbd_parent)
 TYPE(cls_rbd_snap)
-
-#include "cls/rbd/cls_rbd_types.h"
-TYPE(cls::rbd::MirrorPeer)
-TYPE(cls::rbd::MirrorImage)
-#endif
 
 #endif
 
@@ -397,8 +358,6 @@ TYPE(cls_refcount_read_op)
 TYPE(cls_refcount_read_ret)
 TYPE(cls_refcount_set_op)
 
-#include "journal/Entry.h"
-TYPE(journal::Entry)
 
 // --- messages ---
 #include "messages/MAuth.h"

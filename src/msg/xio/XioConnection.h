@@ -96,9 +96,7 @@ private:
     uint32_t in_seq, out_seq_acked; // atomic<uint64_t>, got receipt
     atomic_t out_seq; // atomic<uint32_t>
 
-    lifecycle() : state(lifecycle::INIT), reconnects(0), connect_seq(0),
-		  peer_global_seq(0), in_seq(0), out_seq_acked(0), 
-		  out_seq(0) {}
+    lifecycle() : state(lifecycle::INIT), in_seq(0), out_seq(0) {}
 
     void set_in_seq(uint32_t seq) {
       in_seq = seq;
@@ -144,19 +142,12 @@ private:
 
     uint32_t flags;
 
-    explicit CState(XioConnection* _xcon)
-      : features(0),
-	authorizer(NULL),
-	xcon(_xcon),
+    CState(XioConnection* _xcon)
+      : xcon(_xcon),
 	protocol_version(0),
 	session_state(INIT),
 	startup_state(IDLE),
-	reconnects(0),
-	connect_seq(0),
-	global_seq(0),
-	peer_global_seq(0),
 	in_seq(0),
-	out_seq_acked(0),
 	out_seq(0),
 	flags(FLAG_NONE) {}
 
@@ -237,6 +228,8 @@ private:
     connected.set(false);
     pthread_spin_lock(&sp);
     discard_input_queue(CState::OP_FLAG_LOCKED);
+    if (!conn)
+      this->put();
     pthread_spin_unlock(&sp);
     return 0;
   }
@@ -268,13 +261,13 @@ public:
       xio_connection_destroy(conn);
   }
 
-  bool is_connected() override { return connected.read(); }
+  bool is_connected() { return connected.read(); }
 
-  int send_message(Message *m) override;
-  void send_keepalive() override {}
-  void mark_down() override;
+  int send_message(Message *m);
+  void send_keepalive() {}
+  virtual void mark_down();
   int _mark_down(uint32_t flags);
-  void mark_disposable() override;
+  virtual void mark_disposable();
   int _mark_disposable(uint32_t flags);
 
   const entity_inst_t& get_peer() const { return peer; }
@@ -311,7 +304,7 @@ public:
 
   int passive_setup(); /* XXX */
 
-  int on_msg(struct xio_session *session, struct xio_msg *msg,
+  int on_msg_req(struct xio_session *session, struct xio_msg *req,
 		 int more_in_batch, void *cb_user_context);
   int on_ow_msg_send_complete(struct xio_session *session, struct xio_msg *msg,
 			      void *conn_user_context);
@@ -319,7 +312,7 @@ public:
 		   struct xio_msg  *msg, void *conn_user_context);
   void msg_send_fail(XioMsg *xmsg, int code);
   void msg_release_fail(struct xio_msg *msg, int code);
-  int flush_out_queues(uint32_t flags);
+  int flush_input_queue(uint32_t flags);
   int discard_input_queue(uint32_t flags);
   int adjust_clru(uint32_t flags);
 };
@@ -331,7 +324,7 @@ class XioLoopbackConnection : public Connection
 private:
   atomic_t seq;
 public:
-  explicit XioLoopbackConnection(Messenger *m) : Connection(m->cct, m), seq(0)
+  XioLoopbackConnection(Messenger *m) : Connection(m->cct, m), seq(0)
     {
       const entity_inst_t& m_inst = m->get_myinst();
       peer_addr = m_inst.addr;
@@ -343,12 +336,12 @@ public:
     return static_cast<XioLoopbackConnection*>(RefCountedObject::get());
   }
 
-  bool is_connected() override { return true; }
+  virtual bool is_connected() { return true; }
 
-  int send_message(Message *m) override;
-  void send_keepalive() override {}
-  void mark_down() override {}
-  void mark_disposable() override {}
+  int send_message(Message *m);
+  void send_keepalive() {}
+  void mark_down() {}
+  void mark_disposable() {}
 
   uint32_t get_seq() {
     return seq.read();

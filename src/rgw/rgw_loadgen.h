@@ -24,9 +24,7 @@ struct RGWLoadGenRequestEnv {
   int sign(RGWAccessKey& access_key);
 };
 
-/* XXX does RGWLoadGenIO actually want to perform stream/HTTP I/O,
- * or (e.g) are these NOOPs? */
-class RGWLoadGenIO : public RGWStreamIO
+class RGWLoadGenIO : public RGWClientIO
 {
   uint64_t left_to_read;
   RGWLoadGenRequestEnv *req;
@@ -36,14 +34,15 @@ public:
   int write_data(const char *buf, int len);
   int read_data(char *buf, int len);
 
-  int send_status(int status, const char *status_name);
+  int send_status(const char *status, const char *status_name);
   int send_100_continue();
   int complete_header();
   int complete_request();
   int send_content_length(uint64_t len);
 
-  explicit RGWLoadGenIO(RGWLoadGenRequestEnv *_re) : left_to_read(0), req(_re) {}
+  RGWLoadGenIO(RGWLoadGenRequestEnv *_re) : left_to_read(0), req(_re) {}
   void flush();
 };
+
 
 #endif

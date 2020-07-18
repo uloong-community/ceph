@@ -20,7 +20,6 @@
 
 #include <errno.h>
 #include <pthread.h>
-#include <stdlib.h>
 
 #include "crush/CrushWrapper.h"
 #include "osd/osd_types.h"
@@ -94,19 +93,16 @@ int main(int argc, char **argv)
   global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
   common_init_finish(g_ceph_context);
 
-  const char* env = getenv("CEPH_LIB");
-  std::string directory(env ? env : "lib");
-  g_conf->set_val("erasure_code_dir", directory, false, false);
-
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }
 
 void* thread1(void* pParam)
 {
-  TestParam* param = static_cast<TestParam*>(pParam);
+  TestParam* param = (TestParam*) pParam;
 
   time_t start, end;
+  int r;
 
   ErasureCodePluginRegistry &instance = ErasureCodePluginRegistry::instance();
 
@@ -140,19 +136,19 @@ void* thread1(void* pParam)
 
   while (kTestSec >= (end - start)) {
     //init
-    int r;
     ErasureCodeShec* shec = new ErasureCodeShecReedSolomonVandermonde(
 				    tcache,
 				    ErasureCodeShec::MULTIPLE);
-    ErasureCodeProfile *profile = new ErasureCodeProfile();
-    (*profile)["plugin"] = "shec";
-    (*profile)["technique"] = "multiple";
-    (*profile)["ruleset-failure-domain"] = "osd";
-    (*profile)["k"] = param->k;
-    (*profile)["m"] = param->m;
-    (*profile)["c"] = param->c;
-    (*profile)["w"] = param->w;
-    r = shec->init(*profile, &cerr);
+    map < std::string, std::string > *parameters = new map<std::string,
+							   std::string>();
+    (*parameters)["plugin"] = "shec";
+    (*parameters)["technique"] = "multiple";
+    (*parameters)["ruleset-failure-domain"] = "osd";
+    (*parameters)["k"] = param->k;
+    (*parameters)["m"] = param->m;
+    (*parameters)["c"] = param->c;
+    (*parameters)["w"] = param->w;
+    r = shec->init(*parameters);
 
     int i_k = std::atoi(param->k.c_str());
     int i_m = std::atoi(param->m.c_str());
@@ -220,7 +216,7 @@ void* thread1(void* pParam)
     }
 
     delete shec;
-    delete profile;
+    delete parameters;
     want_to_encode.clear();
     encoded.clear();
     decoded.clear();

@@ -24,7 +24,7 @@
 
 #include "include/interval_set.h"
 
-class MDSRank;
+class MDS;
 class MDLog;
 class LogSegment;
 struct MDSlaveUpdate;
@@ -62,7 +62,6 @@ public:
     static const int STATE_DIRTY =	 (1<<0);
     static const int STATE_DIRTYPARENT = (1<<1);
     static const int STATE_DIRTYPOOL   = (1<<2);
-    typedef compact_map<snapid_t, old_inode_t> old_inodes_t;
     string  dn;         // dentry
     snapid_t dnfirst, dnlast;
     version_t dnv;
@@ -73,6 +72,7 @@ public:
     snapid_t oldest_snap;
     bufferlist snapbl;
     __u8 state;
+    typedef map<snapid_t, old_inode_t> old_inodes_t;
     old_inodes_t old_inodes;
 
     fullbit(const fullbit& o);
@@ -94,18 +94,18 @@ public:
 	old_inodes = *oi;
       snapbl = sbl;
     }
-    explicit fullbit(bufferlist::iterator &p) {
+    fullbit(bufferlist::iterator &p) {
       decode(p);
     }
     fullbit() {}
     ~fullbit() {}
 
-    void encode(bufferlist& bl, uint64_t features) const;
+    void encode(bufferlist& bl) const;
     void decode(bufferlist::iterator &bl);
     void dump(Formatter *f) const;
     static void generate_test_instances(list<EMetaBlob::fullbit*>& ls);
 
-    void update_inode(MDSRank *mds, CInode *in);
+    void update_inode(MDS *mds, CInode *in);
     bool is_dirty() const { return (state & STATE_DIRTY); }
     bool is_dirty_parent() const { return (state & STATE_DIRTYPARENT); }
     bool is_dirty_pool() const { return (state & STATE_DIRTYPOOL); }
@@ -130,7 +130,7 @@ public:
       return state_string;
     }
   };
-  WRITE_CLASS_ENCODER_FEATURES(fullbit)
+  WRITE_CLASS_ENCODER(fullbit)
   
   /* remotebit - a dentry + remote inode link (i.e. just an ino)
    */
@@ -144,7 +144,7 @@ public:
 
     remotebit(const string& d, snapid_t df, snapid_t dl, version_t v, inodeno_t i, unsigned char dt, bool dr) : 
       dn(d), dnfirst(df), dnlast(dl), dnv(v), ino(i), d_type(dt), dirty(dr) { }
-    explicit remotebit(bufferlist::iterator &p) { decode(p); }
+    remotebit(bufferlist::iterator &p) { decode(p); }
     remotebit(): dnfirst(0), dnlast(0), dnv(0), ino(0),
 	d_type('\0'), dirty(false) {}
 
@@ -171,7 +171,7 @@ public:
 
     nullbit(const string& d, snapid_t df, snapid_t dl, version_t v, bool dr) : 
       dn(d), dnfirst(df), dnlast(dl), dnv(v), dirty(dr) { }
-    explicit nullbit(bufferlist::iterator &p) { decode(p); }
+    nullbit(bufferlist::iterator &p) { decode(p); }
     nullbit(): dnfirst(0), dnlast(0), dnv(0), dirty(false) {}
 
     void encode(bufferlist& bl) const;
@@ -262,9 +262,9 @@ public:
     }
 
     // if this changes, update the versioning in encode for it!
-    void _encode_bits(uint64_t features) const {
+    void _encode_bits() const {
       if (!dn_decoded) return;
-      ::encode(dfull, dnbl, features);
+      ::encode(dfull, dnbl);
       ::encode(dremote, dnbl);
       ::encode(dnull, dnbl);
     }
@@ -277,12 +277,12 @@ public:
       dn_decoded = true;
     }
 
-    void encode(bufferlist& bl, uint64_t features) const;
+    void encode(bufferlist& bl) const;
     void decode(bufferlist::iterator &bl);
     void dump(Formatter *f) const;
     static void generate_test_instances(list<dirlump*>& ls);
   };
-  WRITE_CLASS_ENCODER_FEATURES(dirlump)
+  WRITE_CLASS_ENCODER(dirlump)
 
   // my lumps.  preserve the order we added them in a list.
   list<dirfrag_t>         lump_order;
@@ -314,10 +314,9 @@ private:
 
   // idempotent op(s)
   list<pair<metareqid_t,uint64_t> > client_reqs;
-  list<pair<metareqid_t,uint64_t> > client_flushes;
 
  public:
-  void encode(bufferlist& bl, uint64_t features) const;
+  void encode(bufferlist& bl) const;
   void decode(bufferlist::iterator& bl);
   void get_inodes(std::set<inodeno_t> &inodes) const;
   void get_paths(std::vector<std::string> &paths) const;
@@ -333,7 +332,7 @@ private:
   // for replay, in certain cases
   //LogSegment *_segment;
 
-  explicit EMetaBlob(MDLog *mdl = 0);  // defined in journal.cc
+  EMetaBlob(MDLog *mdl = 0);  // defined in journal.cc
   ~EMetaBlob() { }
 
   void print(ostream& out) {
@@ -346,9 +345,6 @@ private:
 
   void add_client_req(metareqid_t r, uint64_t tid=0) {
     client_reqs.push_back(pair<metareqid_t,uint64_t>(r, tid));
-  }
-  void add_client_flush(metareqid_t r, uint64_t tid=0) {
-    client_flushes.push_back(pair<metareqid_t,uint64_t>(r, tid));
   }
 
   void add_table_transaction(int table, version_t tid) {
@@ -380,7 +376,7 @@ private:
     truncate_finish[ino] = segoff;
   }
   
-  bool rewrite_truncate_finish(MDSRank const *mds, std::map<uint64_t, uint64_t> const &old_to_new);
+  bool rewrite_truncate_finish(MDS const *mds, std::map<uint64_t, uint64_t> const &old_to_new);
 
   void add_destroyed_inode(inodeno_t ino) {
     destroyed_inodes.push_back(ino);
@@ -578,13 +574,13 @@ private:
   }
 
   void update_segment(LogSegment *ls);
-  void replay(MDSRank *mds, LogSegment *ls, MDSlaveUpdate *su=NULL);
+  void replay(MDS *mds, LogSegment *ls, MDSlaveUpdate *su=NULL);
 };
-WRITE_CLASS_ENCODER_FEATURES(EMetaBlob)
-WRITE_CLASS_ENCODER_FEATURES(EMetaBlob::fullbit)
+WRITE_CLASS_ENCODER(EMetaBlob)
+WRITE_CLASS_ENCODER(EMetaBlob::fullbit)
 WRITE_CLASS_ENCODER(EMetaBlob::remotebit)
 WRITE_CLASS_ENCODER(EMetaBlob::nullbit)
-WRITE_CLASS_ENCODER_FEATURES(EMetaBlob::dirlump)
+WRITE_CLASS_ENCODER(EMetaBlob::dirlump)
 
 inline ostream& operator<<(ostream& out, const EMetaBlob& t) {
   t.print(out);

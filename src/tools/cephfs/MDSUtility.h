@@ -15,13 +15,12 @@
 #define MDS_UTILITY_H_
 
 #include "osdc/Objecter.h"
-#include "mds/FSMap.h"
-#include "messages/MFSMap.h"
+#include "mds/MDSMap.h"
+#include "messages/MMDSMap.h"
 #include "msg/Dispatcher.h"
 #include "msg/Messenger.h"
 #include "auth/Auth.h"
 #include "common/Finisher.h"
-#include "common/Timer.h"
 
 /// MDS Utility
 /**
@@ -32,7 +31,7 @@
 class MDSUtility : public Dispatcher {
 protected:
   Objecter *objecter;
-  FSMap *fsmap;
+  MDSMap *mdsmap;
   Messenger *messenger;
   MonClient *monc;
 
@@ -46,7 +45,7 @@ public:
   MDSUtility();
   ~MDSUtility();
 
-  void handle_fs_map(MFSMap* m);
+  void handle_mds_map(MMDSMap* m);
   bool ms_dispatch(Message *m);
   bool ms_handle_reset(Connection *con) { return false; }
   void ms_handle_remote_reset(Connection *con) {}

@@ -17,7 +17,7 @@
 #include "XioConnection.h"
 #include "XioMessenger.h"
 #include "messages/MDataPing.h"
-#include "msg/msg_types.h"
+
 #include "auth/none/AuthNoneProtocol.h" // XXX
 
 #include "include/assert.h"
@@ -93,7 +93,9 @@ XioConnection::XioConnection(XioMessenger *m, XioConnection::type _type,
   cstate(this)
 {
   pthread_spin_init(&sp, PTHREAD_PROCESS_PRIVATE);
-  set_peer_type(peer.name.type());
+  if (xio_conn_type == XioConnection::ACTIVE)
+    peer_addr = peer.addr;
+  peer_type = peer.name.type();
   set_peer_addr(peer.addr);
 
   Messenger::Policy policy;
@@ -104,7 +106,7 @@ XioConnection::XioConnection(XioMessenger *m, XioConnection::type _type,
 
   if (policy.throttler_messages) {
     max_msgs = policy.throttler_messages->get_max();
-    ldout(m->cct,4) << "XioMessenger throttle_msgs: " << max_msgs << dendl;
+    ldout(m->cct,0) << "XioMessenger throttle_msgs: " << max_msgs << dendl;
   }
 
   xopt = m->cct->_conf->xio_queue_depth;
@@ -123,7 +125,7 @@ XioConnection::XioConnection(XioMessenger *m, XioConnection::type _type,
 
   if (policy.throttler_bytes) {
     max_bytes = policy.throttler_bytes->get_max();
-    ldout(m->cct,4) << "XioMessenger throttle_bytes: " << max_bytes << dendl;
+    ldout(m->cct,0) << "XioMessenger throttle_bytes: " << max_bytes << dendl;
   }
 
   bytes_opt = (2 << 28); /* default: 512 MB */
@@ -136,7 +138,7 @@ XioConnection::XioConnection(XioMessenger *m, XioConnection::type _type,
   xio_set_opt(NULL, XIO_OPTLEVEL_ACCELIO, XIO_OPTNAME_RCV_QUEUE_DEPTH_BYTES,
              &bytes_opt, sizeof(bytes_opt));
 
-  ldout(m->cct,4) << "Peer type: " << peer.name.type_str() <<
+  ldout(m->cct,0) << "Peer type: " << peer.name.type_str() <<
         " throttle_msgs: " << xopt << " throttle_bytes: " << bytes_opt << dendl;
 
   /* XXXX fake features, aieee! */
@@ -176,17 +178,18 @@ int XioConnection::passive_setup()
 
   /* notify hook */
   msgr->ms_deliver_handle_accept(this);
-  msgr->ms_deliver_handle_fast_accept(this);
 
   /* try to insert in conns_entity_map */
   msgr->try_insert(this);
   return (0);
 }
 
+#define uint_to_timeval(tv, s) ((tv).tv_sec = (s), (tv).tv_usec = 0)
+
 static inline XioDispatchHook* pool_alloc_xio_dispatch_hook(
   XioConnection *xcon, Message *m, XioInSeq& msg_seq)
 {
-  struct xio_reg_mem mp_mem;
+  struct xio_mempool_obj mp_mem;
   int e = xpool_alloc(xio_msgr_noreg_mpool,
 		      sizeof(XioDispatchHook), &mp_mem);
   if (!!e)
@@ -196,40 +199,40 @@ static inline XioDispatchHook* pool_alloc_xio_dispatch_hook(
   return xhook;
 }
 
-int XioConnection::on_msg(struct xio_session *session,
-			      struct xio_msg *msg,
+int XioConnection::on_msg_req(struct xio_session *session,
+			      struct xio_msg *req,
 			      int more_in_batch,
 			      void *cb_user_context)
 {
-  struct xio_msg *tmsg = msg;
+  struct xio_msg *treq = req;
 
   /* XXX Accelio guarantees message ordering at
    * xio_session */
 
   if (! in_seq.p()) {
-    if (!tmsg->in.header.iov_len) {
-	ldout(msgr->cct,0) << __func__ << " empty header: packet out of sequence?" << dendl;
-	xio_release_msg(msg);
+    if (!treq->in.header.iov_len) {
+	derr << __func__ << " empty header: packet out of sequence?" << dendl;
+	xio_release_msg(req);
 	return 0;
     }
     XioMsgCnt msg_cnt(
-      buffer::create_static(tmsg->in.header.iov_len,
-			    (char*) tmsg->in.header.iov_base));
-    ldout(msgr->cct,10) << __func__ << " receive msg " << "tmsg " << tmsg
+      buffer::create_static(treq->in.header.iov_len,
+			    (char*) treq->in.header.iov_base));
+    ldout(msgr->cct,10) << __func__ << " receive req " << "treq " << treq
       << " msg_cnt " << msg_cnt.msg_cnt
-      << " iov_base " << tmsg->in.header.iov_base
-      << " iov_len " << (int) tmsg->in.header.iov_len
-      << " nents " << tmsg->in.pdata_iov.nents
+      << " iov_base " << treq->in.header.iov_base
+      << " iov_len " << (int) treq->in.header.iov_len
+      << " nents " << treq->in.pdata_iov.nents
       << " conn " << conn << " sess " << session
-      << " sn " << tmsg->sn << dendl;
+      << " sn " << treq->sn << dendl;
     assert(session == this->session);
     in_seq.set_count(msg_cnt.msg_cnt);
   } else {
     /* XXX major sequence error */
-    assert(! tmsg->in.header.iov_len);
+    assert(! treq->in.header.iov_len);
   }
 
-  in_seq.append(msg);
+  in_seq.append(req);
   if (in_seq.count() > 0) {
     return 0;
   }
@@ -244,20 +247,22 @@ int XioConnection::on_msg(struct xio_session *session,
   ceph_msg_footer footer;
   buffer::list payload, middle, data;
 
-  const utime_t recv_stamp = ceph_clock_now(msgr->cct);
+  struct timeval t1, t2;
 
   ldout(msgr->cct,4) << __func__ << " " << "msg_seq.size()="  << msg_seq.size() <<
     dendl;
 
   struct xio_msg* msg_iter = msg_seq.begin();
-  tmsg = msg_iter;
+  treq = msg_iter;
   XioMsgHdr hdr(header, footer,
-		buffer::create_static(tmsg->in.header.iov_len,
-				      (char*) tmsg->in.header.iov_base));
+		buffer::create_static(treq->in.header.iov_len,
+				      (char*) treq->in.header.iov_base));
+
+  uint_to_timeval(t1, treq->timestamp);
 
   if (magic & (MSG_MAGIC_TRACE_XCON)) {
     if (hdr.hdr->type == 43) {
-      print_xio_msg_hdr(msgr->cct, "on_msg", hdr, NULL);
+      print_xio_msg_hdr(msgr->cct, "on_msg_req", hdr, NULL);
     }
   }
 
@@ -270,9 +275,9 @@ int XioConnection::on_msg(struct xio_session *session,
   blen = header.front_len;
 
   while (blen && (msg_iter != msg_seq.end())) {
-    tmsg = msg_iter;
-    iov_len = vmsg_sglist_nents(&tmsg->in);
-    iovs = vmsg_sglist(&tmsg->in);
+    treq = msg_iter;
+    iov_len = vmsg_sglist_nents(&treq->in);
+    iovs = vmsg_sglist(&treq->in);
     for (; blen && (ix < iov_len); ++ix) {
       msg_iov = &iovs[ix];
 
@@ -317,9 +322,9 @@ int XioConnection::on_msg(struct xio_session *session,
   }
 
   while (blen && (msg_iter != msg_seq.end())) {
-    tmsg = msg_iter;
-    iov_len = vmsg_sglist_nents(&tmsg->in);
-    iovs = vmsg_sglist(&tmsg->in);
+    treq = msg_iter;
+    iov_len = vmsg_sglist_nents(&treq->in);
+    iovs = vmsg_sglist(&treq->in);
     for (; blen && (ix < iov_len); ++ix) {
       msg_iov = &iovs[ix];
       take_len = MIN(blen, msg_iov->iov_len);
@@ -349,9 +354,9 @@ int XioConnection::on_msg(struct xio_session *session,
   }
 
   while (blen && (msg_iter != msg_seq.end())) {
-    tmsg = msg_iter;
-    iov_len = vmsg_sglist_nents(&tmsg->in);
-    iovs = vmsg_sglist(&tmsg->in);
+    treq = msg_iter;
+    iov_len = vmsg_sglist_nents(&treq->in);
+    iovs = vmsg_sglist(&treq->in);
     for (; blen && (ix < iov_len); ++ix) {
       msg_iov = &iovs[ix];
       data.append(
@@ -365,8 +370,10 @@ int XioConnection::on_msg(struct xio_session *session,
     }
   }
 
+  uint_to_timeval(t2, treq->timestamp);
+
   /* update connection timestamp */
-  recv.set(tmsg->timestamp);
+  recv.set(treq->timestamp);
 
   Message *m =
     decode_message(msgr->cct, msgr->crcflags, header, footer, payload, middle,
@@ -384,8 +391,8 @@ int XioConnection::on_msg(struct xio_session *session,
     m->set_magic(magic);
 
     /* update timestamps */
-    m->set_recv_stamp(recv_stamp);
-    m->set_recv_complete_stamp(ceph_clock_now(msgr->cct));
+    m->set_recv_stamp(t1);
+    m->set_recv_complete_stamp(t2);
     m->set_seq(header.seq);
 
     /* MP-SAFE */
@@ -396,7 +403,7 @@ int XioConnection::on_msg(struct xio_session *session,
       peer_type = hdr.peer_type;
       peer_addr = hdr.addr;
       peer.addr = peer_addr;
-      peer.name = entity_name_t(hdr.hdr->src);
+      peer.name = hdr.hdr->src;
       if (xio_conn_type == XioConnection::PASSIVE) {
 	/* XXX kick off feature/authn/authz negotiation
 	 * nb:  very possibly the active side should initiate this, but
@@ -475,7 +482,7 @@ void XioConnection::msg_release_fail(struct xio_msg *msg, int code)
     " (" << xio_strerror(code) << ")" << dendl;
 } /* msg_release_fail */
 
-int XioConnection::flush_out_queues(uint32_t flags) {
+int XioConnection::flush_input_queue(uint32_t flags) {
   XioMessenger* msgr = static_cast<XioMessenger*>(get_messenger());
   if (! (flags & CState::OP_FLAG_LOCKED))
     pthread_spin_lock(&sp);
@@ -519,7 +526,8 @@ int XioConnection::discard_input_queue(uint32_t flags)
     pthread_spin_unlock(&sp);
 
   // mqueue
-  while (!disc_q.empty()) {
+  int ix, q_size =  disc_q.size();
+  for (ix = 0; ix < q_size; ++ix) {
     Message::Queue::iterator q_iter = disc_q.begin();
     Message* m = &(*q_iter);
     disc_q.erase(q_iter);
@@ -527,25 +535,16 @@ int XioConnection::discard_input_queue(uint32_t flags)
   }
 
   // requeue
-  while (!deferred_q.empty()) {
+  q_size =  deferred_q.size();
+  for (ix = 0; ix < q_size; ++ix) {
     XioSubmit::Queue::iterator q_iter = deferred_q.begin();
     XioSubmit* xs = &(*q_iter);
-    XioMsg* xmsg;
-    switch (xs->type) {
-      case XioSubmit::OUTGOING_MSG:
-	xmsg = static_cast<XioMsg*>(xs);
-	deferred_q.erase(q_iter);
-	// release once for each chained xio_msg
-	xmsg->put(xmsg->hdr.msg_cnt);
-	break;
-      case XioSubmit::INCOMING_MSG_RELEASE:
-	deferred_q.erase(q_iter);
-	portal->release_xio_msg(static_cast<XioRsp*>(xs));
-	break;
-      default:
-	ldout(msgr->cct,0) << __func__ << ": Unknown Msg type " << xs->type << dendl;
-	break;
-    }
+    assert(xs->type == XioSubmit::OUTGOING_MSG);
+    XioMsg* xmsg = static_cast<XioMsg*>(xs);
+    deferred_q.erase(q_iter);
+    // release once for each chained xio_msg
+    for (ix = 0; ix < int(xmsg->hdr.msg_cnt); ++ix)
+      xmsg->put();
   }
 
   return 0;
@@ -603,7 +602,8 @@ int XioConnection::_mark_down(uint32_t flags)
   if (cstate.policy.resetcheck)
     cstate.flags |= CState::FLAG_RESET;
 
-  disconnect();
+  // Accelio disconnect
+  xio_disconnect(conn);
 
   /* XXX this will almost certainly be called again from
    * on_disconnect_event() */
@@ -638,7 +638,7 @@ int XioConnection::CState::state_up_ready(uint32_t flags)
   if (! (flags & CState::OP_FLAG_LOCKED))
     pthread_spin_lock(&xcon->sp);
 
-  xcon->flush_out_queues(flags|CState::OP_FLAG_LOCKED);
+  xcon->flush_input_queue(flags|CState::OP_FLAG_LOCKED);
 
   session_state.set(UP);
   startup_state.set(READY);
@@ -657,8 +657,9 @@ int XioConnection::CState::state_discon()
   return 0;
 }
 
-int XioConnection::CState::state_flow_controlled(uint32_t flags)
-{
+int XioConnection::CState::state_flow_controlled(uint32_t flags) {
+  dout(11) << __func__ << " ENTER " << dendl;
+
   if (! (flags & OP_FLAG_LOCKED))
     pthread_spin_lock(&xcon->sp);
 
@@ -682,7 +683,8 @@ int XioConnection::CState::state_fail(Message* m, uint32_t flags)
   xcon->discard_input_queue(flags|OP_FLAG_LOCKED);
   xcon->adjust_clru(flags|OP_FLAG_LOCKED|OP_FLAG_LRU);
 
-  xcon->disconnect();
+  // Accelio disconnect
+  xio_disconnect(xcon->conn);
 
   if (! (flags & OP_FLAG_LOCKED))
     pthread_spin_unlock(&xcon->sp);

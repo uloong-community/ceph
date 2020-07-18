@@ -19,6 +19,7 @@
 #include <iterator>
 #include <map>
 #include <ostream>
+using namespace std;
 
 #include "encoding.h"
 
@@ -55,7 +56,7 @@ class interval_set {
         }
 
         // Dereference this iterator to get a pair.
-        std::pair < T, T > &operator*() {
+        pair < T, T > &operator*() {
                 return *_iter;
         }
 
@@ -92,7 +93,7 @@ class interval_set {
     friend class interval_set<T>::const_iterator;
 
     protected:
-        typename std::map<T,T>::iterator _iter;
+        typename map<T,T>::iterator _iter;
     friend class interval_set<T>;
   };
 
@@ -119,7 +120,7 @@ class interval_set {
         }
 
         // Dereference this iterator to get a pair.
-        std::pair < T, T > operator*() const {
+        pair < T, T > operator*() const {
                 return *_iter;
         }
 
@@ -149,7 +150,7 @@ class interval_set {
         }
 
     protected:
-        typename std::map<T,T>::const_iterator _iter;
+        typename map<T,T>::const_iterator _iter;
   };
 
   interval_set() : _size(0) {}
@@ -163,10 +164,6 @@ class interval_set {
     return typename interval_set<T>::iterator(m.begin());
   }
 
-  typename interval_set<T>::iterator lower_bound(T start) {
-    return typename interval_set<T>::iterator(find_inc_m(start));
-  }
-
   typename interval_set<T>::iterator end() {
     return typename interval_set<T>::iterator(m.end());
   }
@@ -175,18 +172,14 @@ class interval_set {
     return typename interval_set<T>::const_iterator(m.begin());
   }
 
-  typename interval_set<T>::const_iterator lower_bound(T start) const {
-    return typename interval_set<T>::const_iterator(find_inc(start));
-  }
-
   typename interval_set<T>::const_iterator end() const {
     return typename interval_set<T>::const_iterator(m.end());
   }
 
   // helpers
  private:
-  typename std::map<T,T>::const_iterator find_inc(T start) const {
-    typename std::map<T,T>::const_iterator p = m.lower_bound(start);  // p->first >= start
+  typename map<T,T>::const_iterator find_inc(T start) const {
+    typename map<T,T>::const_iterator p = m.lower_bound(start);  // p->first >= start
     if (p != m.begin() &&
         (p == m.end() || p->first > start)) {
       p--;   // might overlap?
@@ -196,8 +189,8 @@ class interval_set {
     return p;
   }
   
-  typename std::map<T,T>::iterator find_inc_m(T start) {
-    typename std::map<T,T>::iterator p = m.lower_bound(start);
+  typename map<T,T>::iterator find_inc_m(T start) {
+    typename map<T,T>::iterator p = m.lower_bound(start);
     if (p != m.begin() &&
         (p == m.end() || p->first > start)) {
       p--;   // might overlap?
@@ -207,8 +200,8 @@ class interval_set {
     return p;
   }
   
-  typename std::map<T,T>::const_iterator find_adj(T start) const {
-    typename std::map<T,T>::const_iterator p = m.lower_bound(start);
+  typename map<T,T>::const_iterator find_adj(T start) const {
+    typename map<T,T>::const_iterator p = m.lower_bound(start);
     if (p != m.begin() &&
         (p == m.end() || p->first > start)) {
       p--;   // might touch?
@@ -218,8 +211,8 @@ class interval_set {
     return p;
   }
   
-  typename std::map<T,T>::iterator find_adj_m(T start) {
-    typename std::map<T,T>::iterator p = m.lower_bound(start);
+  typename map<T,T>::iterator find_adj_m(T start) {
+    typename map<T,T>::iterator p = m.lower_bound(start);
     if (p != m.begin() &&
         (p == m.end() || p->first > start)) {
       p--;   // might touch?
@@ -247,7 +240,7 @@ class interval_set {
   void decode(bufferlist::iterator& bl) {
     ::decode(m, bl);
     _size = 0;
-    for (typename std::map<T,T>::const_iterator p = m.begin();
+    for (typename map<T,T>::const_iterator p = m.begin();
          p != m.end();
          p++)
       _size += p->second;
@@ -255,7 +248,7 @@ class interval_set {
   void decode_nohead(int n, bufferlist::iterator& bl) {
     ::decode_nohead(n, m, bl);
     _size = 0;
-    for (typename std::map<T,T>::const_iterator p = m.begin();
+    for (typename map<T,T>::const_iterator p = m.begin();
          p != m.end();
          p++)
       _size += p->second;
@@ -266,20 +259,16 @@ class interval_set {
     _size = 0;
   }
 
-  bool contains(T i, T *pstart=0, T *plen=0) const {
-    typename std::map<T,T>::const_iterator p = find_inc(i);
+  bool contains(T i) const {
+    typename map<T,T>::const_iterator p = find_inc(i);
     if (p == m.end()) return false;
     if (p->first > i) return false;
     if (p->first+p->second <= i) return false;
     assert(p->first <= i && p->first+p->second > i);
-    if (pstart)
-      *pstart = p->first;
-    if (plen)
-      *plen = p->second;
     return true;
   }
   bool contains(T start, T len) const {
-    typename std::map<T,T>::const_iterator p = find_inc(start);
+    typename map<T,T>::const_iterator p = find_inc(start);
     if (p == m.end()) return false;
     if (p->first > start) return false;
     if (p->first+p->second <= start) return false;
@@ -302,12 +291,12 @@ class interval_set {
   }
   T range_start() const {
     assert(!empty());
-    typename std::map<T,T>::const_iterator p = m.begin();
+    typename map<T,T>::const_iterator p = m.begin();
     return p->first;
   }
   T range_end() const {
     assert(!empty());
-    typename std::map<T,T>::const_iterator p = m.end();
+    typename map<T,T>::const_iterator p = m.end();
     p--;
     return p->first+p->second;
   }
@@ -315,20 +304,20 @@ class interval_set {
   // interval start after p (where p not in set)
   bool starts_after(T i) const {
     assert(!contains(i));
-    typename std::map<T,T>::const_iterator p = find_inc(i);
+    typename map<T,T>::const_iterator p = find_inc(i);
     if (p == m.end()) return false;
     return true;
   }
   T start_after(T i) const {
     assert(!contains(i));
-    typename std::map<T,T>::const_iterator p = find_inc(i);
+    typename map<T,T>::const_iterator p = find_inc(i);
     return p->first;
   }
 
   // interval end that contains start
   T end_after(T start) const {
     assert(contains(start));
-    typename std::map<T,T>::const_iterator p = find_inc(start);
+    typename map<T,T>::const_iterator p = find_inc(start);
     return p->first+p->second;
   }
   
@@ -336,17 +325,13 @@ class interval_set {
     insert(val, 1);
   }
 
-  void insert(T start, T len, T *pstart=0, T *plen=0) {
+  void insert(T start, T len) {
     //cout << "insert " << start << "~" << len << endl;
     assert(len > 0);
     _size += len;
-    typename std::map<T,T>::iterator p = find_adj_m(start);
+    typename map<T,T>::iterator p = find_adj_m(start);
     if (p == m.end()) {
       m[start] = len;                  // new interval
-      if (pstart)
-	*pstart = start;
-      if (plen)
-	*plen = len;
     } else {
       if (p->first < start) {
         
@@ -355,34 +340,23 @@ class interval_set {
           assert(0);
         }
         
+        assert(p->first + p->second == start);
         p->second += len;               // append to end
         
-        typename std::map<T,T>::iterator n = p;
+        typename map<T,T>::iterator n = p;
         n++;
         if (n != m.end() && 
             start+len == n->first) {   // combine with next, too!
           p->second += n->second;
           m.erase(n);
         }
-	if (pstart)
-	  *pstart = p->first;
-	if (plen)
-	  *plen = p->second;
       } else {
         if (start+len == p->first) {
           m[start] = len + p->second;  // append to front 
-	  if (pstart)
-	    *pstart = start;
-	  if (plen)
-	    *plen = len + p->second;
           m.erase(p);
         } else {
           assert(p->first > start+len);
           m[start] = len;              // new interval
-	  if (pstart)
-	    *pstart = start;
-	  if (plen)
-	    *plen = len;
         }
       }
     }
@@ -390,7 +364,9 @@ class interval_set {
 
   void swap(interval_set<T>& other) {
     m.swap(other.m);
-    std::swap(_size, other._size);
+    int64_t t = _size;
+    _size = other._size;
+    other._size = t;
   }    
   
   void erase(iterator &i) {
@@ -404,7 +380,7 @@ class interval_set {
   }
 
   void erase(T start, T len) {
-    typename std::map<T,T>::iterator p = find_inc_m(start);
+    typename map<T,T>::iterator p = find_inc_m(start);
 
     _size -= len;
     assert(_size >= 0);
@@ -426,14 +402,14 @@ class interval_set {
 
 
   void subtract(const interval_set &a) {
-    for (typename std::map<T,T>::const_iterator p = a.m.begin();
+    for (typename map<T,T>::const_iterator p = a.m.begin();
          p != a.m.end();
          p++)
       erase(p->first, p->second);
   }
 
   void insert(const interval_set &a) {
-    for (typename std::map<T,T>::const_iterator p = a.m.begin();
+    for (typename map<T,T>::const_iterator p = a.m.begin();
          p != a.m.end();
          p++)
       insert(p->first, p->second);
@@ -445,8 +421,8 @@ class interval_set {
     assert(&b != this);
     clear();
 
-    typename std::map<T,T>::const_iterator pa = a.m.begin();
-    typename std::map<T,T>::const_iterator pb = b.m.begin();
+    typename map<T,T>::const_iterator pa = a.m.begin();
+    typename map<T,T>::const_iterator pb = b.m.begin();
     
     while (pa != a.m.end() && pb != b.m.end()) {
       // passing?
@@ -497,7 +473,7 @@ class interval_set {
   }
 
   bool subset_of(const interval_set &big) const {
-    for (typename std::map<T,T>::const_iterator i = m.begin();
+    for (typename map<T,T>::const_iterator i = m.begin();
          i != m.end();
          i++) 
       if (!big.contains(i->first, i->second)) return false;
@@ -511,7 +487,7 @@ class interval_set {
    */
   void span_of(const interval_set &other, T start, T len) {
     clear();
-    typename std::map<T,T>::const_iterator p = other.find_inc(start);
+    typename map<T,T>::const_iterator p = other.find_inc(start);
     if (p == other.m.end())
       return;
     if (p->first < start) {
@@ -542,12 +518,12 @@ class interval_set {
 private:
   // data
   int64_t _size;
-  std::map<T,T> m;   // map start -> len
+  map<T,T> m;   // map start -> len
 };
 
 
 template<class T>
-inline std::ostream& operator<<(std::ostream& out, const interval_set<T> &s) {
+inline ostream& operator<<(ostream& out, const interval_set<T> &s) {
   out << "[";
   const char *prequel = "";
   for (typename interval_set<T>::const_iterator i = s.begin();

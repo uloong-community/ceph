@@ -19,15 +19,13 @@
 #include "msg/Message.h"
 #include "osd/osd_types.h"
 
-#include "include/ceph_features.h"
-
 /*
  * OSD sub op - for internal ops on pobjects between primary and replicas(/stripes/whatever)
  */
 
 class MOSDSubOp : public Message {
 
-  static const int HEAD_VERSION = 12;
+  static const int HEAD_VERSION = 11;
   static const int COMPAT_VERSION = 7;
 
 public:
@@ -53,6 +51,7 @@ public:
   eversion_t old_version;
 
   SnapSet snapset;
+  SnapContext snapc;
 
   // transaction to exec
   bufferlist logbl;
@@ -70,7 +69,7 @@ public:
   map<string,bufferlist> attrset;
 
   interval_set<uint64_t> data_subset;
-  map<hobject_t, interval_set<uint64_t>, hobject_t::BitwiseComparator> clone_subsets;
+  map<hobject_t, interval_set<uint64_t> > clone_subsets;
 
   bool first, complete;
 
@@ -129,12 +128,7 @@ public:
     ::decode(old_size, p);
     ::decode(old_version, p);
     ::decode(snapset, p);
-
-    if (header.version <= 11) {
-      SnapContext snapc_dont_need;
-      ::decode(snapc_dont_need, p);
-    }
-
+    ::decode(snapc, p);
     ::decode(logbl, p);
     ::decode(pg_stats, p);
     ::decode(pg_trim_to, p);
@@ -178,8 +172,6 @@ public:
     }
   }
 
-  void finish_decode() { }
-
   virtual void encode_payload(uint64_t features) {
     ::encode(map_epoch, payload);
     ::encode(reqid, payload);
@@ -202,13 +194,7 @@ public:
     ::encode(old_size, payload);
     ::encode(old_version, payload);
     ::encode(snapset, payload);
-
-    if ((features & CEPH_FEATURE_OSDSUBOP_NO_SNAPCONTEXT) == 0) {
-      header.version = 11;
-      SnapContext dummy_snapc;
-      ::encode(dummy_snapc, payload);
-    }
-
+    ::encode(snapc, payload);
     ::encode(logbl, payload);
     ::encode(pg_stats, payload);
     ::encode(pg_trim_to, payload);
@@ -270,7 +256,7 @@ public:
     if (complete)
       out << " complete";
     out << " v " << version
-	<< " snapset=" << snapset;
+	<< " snapset=" << snapset << " snapc=" << snapc;    
     if (!data_subset.empty()) out << " subset " << data_subset;
     if (updated_hit_set_history)
       out << ", has_updated_hit_set_history";

@@ -23,7 +23,6 @@
 #endif
 
 #include <stdio.h>
-#include <sys/uio.h>
 
 #if defined(__linux__)	// For malloc(2).
 #include <malloc.h>
@@ -37,17 +36,15 @@
 # include <sys/mman.h>
 #endif
 
-#include <iosfwd>
+#include <iostream>
+#include <istream>
 #include <iomanip>
 #include <list>
-#include <vector>
 #include <string>
 #include <exception>
-#include <type_traits>
 
 #include "page.h"
 #include "crc32c.h"
-#include "buffer_fwd.h"
 
 #ifdef __CEPH__
 # include "include/assert.h"
@@ -57,38 +54,45 @@
 
 #if __GNUC__ >= 4
   #define CEPH_BUFFER_API  __attribute__ ((visibility ("default")))
-  #define CEPH_BUFFER_DETAILS __attribute__ ((visibility ("hidden")))
 #else
   #define CEPH_BUFFER_API
-  #define CEPH_BUFFER_DETAILS
 #endif
 
 #if defined(HAVE_XIO)
-struct xio_reg_mem;
+struct xio_mempool_obj;
 class XioDispatchHook;
 #endif
 
 namespace ceph {
 
-namespace buffer CEPH_BUFFER_API {
+class CEPH_BUFFER_API buffer {
   /*
    * exceptions
    */
 
+public:
   struct error : public std::exception{
-    const char *what() const throw ();
+    const char *what() const throw () {
+      return "buffer::exception";
+    }
   };
   struct bad_alloc : public error {
-    const char *what() const throw ();
+    const char *what() const throw () {
+      return "buffer::bad_alloc";
+    }
   };
   struct end_of_buffer : public error {
-    const char *what() const throw ();
+    const char *what() const throw () {
+      return "buffer::end_of_buffer";
+    }
   };
   struct malformed_input : public error {
-    explicit malformed_input(const std::string& w) {
-      snprintf(buf, sizeof(buf), "buffer::malformed_input: %s", w.c_str());
+    explicit malformed_input(const char *w) {
+      snprintf(buf, sizeof(buf), "buffer::malformed_input: %s", w);
     }
-    const char *what() const throw ();
+    const char *what() const throw () {
+      return buf;
+    }
   private:
     char buf[256];
   };
@@ -99,28 +103,28 @@ namespace buffer CEPH_BUFFER_API {
 
 
   /// total bytes allocated
-  int get_total_alloc();
-
-  /// history total bytes allocated
-  uint64_t get_history_alloc_bytes();
-
-  /// total num allocated
-  uint64_t get_history_alloc_num();
+  static int get_total_alloc();
 
   /// enable/disable alloc tracking
-  void track_alloc(bool b);
+  static void track_alloc(bool b);
 
   /// count of cached crc hits (matching input)
-  int get_cached_crc();
+  static int get_cached_crc();
   /// count of cached crc hits (mismatching input, required adjustment)
-  int get_cached_crc_adjusted();
+  static int get_cached_crc_adjusted();
   /// enable/disable tracking of cached crcs
-  void track_cached_crc(bool b);
+  static void track_cached_crc(bool b);
 
   /// count of calls to buffer::ptr::c_str()
-  int get_c_str_accesses();
+  static int get_c_str_accesses();
   /// enable/disable tracking of buffer::ptr::c_str() calls
-  void track_c_str(bool b);
+  static void track_c_str(bool b);
+
+private:
+ 
+  /* hack for memory utilization debugging. */
+  static void inc_total_alloc(unsigned len);
+  static void dec_total_alloc(unsigned len);
 
   /*
    * an abstract raw buffer.  with a reference count.
@@ -134,28 +138,29 @@ namespace buffer CEPH_BUFFER_API {
   class raw_char;
   class raw_pipe;
   class raw_unshareable; // diagnostic, unshareable char buffer
-  class raw_combined;
 
+  friend std::ostream& operator<<(std::ostream& out, const raw &r);
 
+public:
   class xio_mempool;
   class xio_msg_buffer;
 
   /*
    * named constructors 
    */
-  raw* copy(const char *c, unsigned len);
-  raw* create(unsigned len);
-  raw* claim_char(unsigned len, char *buf);
-  raw* create_malloc(unsigned len);
-  raw* claim_malloc(unsigned len, char *buf);
-  raw* create_static(unsigned len, char *buf);
-  raw* create_aligned(unsigned len, unsigned align);
-  raw* create_page_aligned(unsigned len);
-  raw* create_zero_copy(unsigned len, int fd, int64_t *offset);
-  raw* create_unshareable(unsigned len);
+  static raw* copy(const char *c, unsigned len);
+  static raw* create(unsigned len);
+  static raw* claim_char(unsigned len, char *buf);
+  static raw* create_malloc(unsigned len);
+  static raw* claim_malloc(unsigned len, char *buf);
+  static raw* create_static(unsigned len, char *buf);
+  static raw* create_aligned(unsigned len, unsigned align);
+  static raw* create_page_aligned(unsigned len);
+  static raw* create_zero_copy(unsigned len, int fd, int64_t *offset);
+  static raw* create_unshareable(unsigned len);
 
 #if defined(HAVE_XIO)
-  raw* create_msg(unsigned len, char *buf, XioDispatchHook *m_hook);
+  static raw* create_msg(unsigned len, char *buf, XioDispatchHook *m_hook);
 #endif
 
   /*
@@ -169,16 +174,12 @@ namespace buffer CEPH_BUFFER_API {
 
   public:
     ptr() : _raw(0), _off(0), _len(0) {}
-    // cppcheck-suppress noExplicitConstructor
     ptr(raw *r);
-    // cppcheck-suppress noExplicitConstructor
     ptr(unsigned l);
     ptr(const char *d, unsigned l);
     ptr(const ptr& p);
-    ptr(ptr&& p);
     ptr(const ptr& p, unsigned o, unsigned l);
     ptr& operator= (const ptr& p);
-    ptr& operator= (ptr&& p);
     ~ptr() {
       release();
     }
@@ -202,9 +203,6 @@ namespace buffer CEPH_BUFFER_API {
       return (length() % align) == 0;
     }
     bool is_n_page_sized() const { return is_n_align_sized(CEPH_PAGE_SIZE); }
-    bool is_partial() const {
-      return have_raw() && (start() > 0 || end() < raw_length());
-    }
 
     // accessors
     raw *get_raw() const { return _raw; }
@@ -222,7 +220,12 @@ namespace buffer CEPH_BUFFER_API {
     unsigned raw_length() const;
     int raw_nref() const;
 
-    void copy_out(unsigned o, unsigned l, char *dest) const;
+    void copy_out(unsigned o, unsigned l, char *dest) const {
+      assert(_raw);
+      if (!((o <= _len) && (o+l <= _len)))
+	throw end_of_buffer();
+      memcpy(dest, c_str()+o, l);
+    }
 
     bool can_zero_copy() const;
     int zero_copy_to_fd(int fd, int64_t *offset) const;
@@ -233,26 +236,18 @@ namespace buffer CEPH_BUFFER_API {
     bool is_zero() const;
 
     // modifiers
-    void set_offset(unsigned o) {
-      assert(raw_length() >= o);
-      _off = o;
-    }
-    void set_length(unsigned l) {
-      assert(raw_length() >= l);
-      _len = l;
-    }
+    void set_offset(unsigned o) { _off = o; }
+    void set_length(unsigned l) { _len = l; }
 
-    unsigned append(char c);
-    unsigned append(const char *p, unsigned l);
+    void append(char c);
+    void append(const char *p, unsigned l);
     void copy_in(unsigned o, unsigned l, const char *src);
-    void copy_in(unsigned o, unsigned l, const char *src, bool crc_reset);
     void zero();
-    void zero(bool crc_reset);
     void zero(unsigned o, unsigned l);
-    void zero(unsigned o, unsigned l, bool crc_reset);
 
   };
 
+  friend std::ostream& operator<<(std::ostream& out, const buffer::ptr& bp);
 
   /*
    * list - the useful bit!
@@ -266,57 +261,59 @@ namespace buffer CEPH_BUFFER_API {
     ptr append_buffer;  // where i put small appends.
 
   public:
-    class iterator;
-
-  private:
-    template <bool is_const>
-    class CEPH_BUFFER_DETAILS iterator_impl
-      : public std::iterator<std::forward_iterator_tag, char> {
-    protected:
-      typedef typename std::conditional<is_const,
-					const list,
-					list>::type bl_t;
-      typedef typename std::conditional<is_const,
-					const std::list<ptr>,
-					std::list<ptr> >::type list_t;
-      typedef typename std::conditional<is_const,
-					typename std::list<ptr>::const_iterator,
-					typename std::list<ptr>::iterator>::type list_iter_t;
-      bl_t* bl;
-      list_t* ls;  // meh.. just here to avoid an extra pointer dereference..
-      unsigned off; // in bl
-      list_iter_t p;
-      unsigned p_off;   // in *p
-      friend class iterator_impl<true>;
-
+    class CEPH_BUFFER_API iterator {
+      list *bl;
+      std::list<ptr> *ls; // meh.. just here to avoid an extra pointer dereference..
+      unsigned off;  // in bl
+      std::list<ptr>::iterator p;
+      unsigned p_off; // in *p
     public:
       // constructor.  position.
-      iterator_impl()
-	: bl(0), ls(0), off(0), p_off(0) {}
-      iterator_impl(bl_t *l, unsigned o=0);
-      iterator_impl(bl_t *l, unsigned o, list_iter_t ip, unsigned po)
-	: bl(l), ls(&bl->_buffers), off(o), p(ip), p_off(po) {}
-      iterator_impl(const list::iterator& i);
+      iterator() :
+	bl(0), ls(0), off(0), p_off(0) {}
+      iterator(list *l, unsigned o=0) : 
+	bl(l), ls(&bl->_buffers), off(0), p(ls->begin()), p_off(0) {
+	advance(o);
+      }
+      iterator(list *l, unsigned o, std::list<ptr>::iterator ip, unsigned po) : 
+	bl(l), ls(&bl->_buffers), off(o), p(ip), p_off(po) { }
+
+      iterator(const iterator& other) : bl(other.bl),
+					ls(other.ls),
+					off(other.off),
+					p(other.p),
+					p_off(other.p_off) {}
+
+      iterator& operator=(const iterator& other) {
+	if (this != &other) {
+	  bl = other.bl;
+	  ls = other.ls;
+	  off = other.off;
+	  p = other.p;
+	  p_off = other.p_off;
+	}
+	return *this;
+      }
 
       /// get current iterator offset in buffer::list
-      unsigned get_off() const { return off; }
+      unsigned get_off() { return off; }
       
       /// get number of bytes remaining from iterator position to the end of the buffer::list
-      unsigned get_remaining() const { return bl->length() - off; }
+      unsigned get_remaining() { return bl->length() - off; }
 
       /// true if iterator is at the end of the buffer::list
-      bool end() const {
+      bool end() {
 	return p == ls->end();
 	//return off == bl->length();
       }
 
       void advance(int o);
       void seek(unsigned o);
-      char operator*() const;
-      iterator_impl& operator++();
-      ptr get_current_ptr() const;
+      char operator*();
+      iterator& operator++();
+      ptr get_current_ptr();
 
-      bl_t& get_bl() const { return *bl; }
+      list& get_bl() { return *bl; }
 
       // copy data out.
       // note that these all _append_ to dest!
@@ -326,49 +323,10 @@ namespace buffer CEPH_BUFFER_API {
       void copy(unsigned len, std::string &dest);
       void copy_all(list &dest);
 
-      friend bool operator==(const iterator_impl& lhs,
-			     const iterator_impl& rhs) {
-	return &lhs.get_bl() == &rhs.get_bl() && lhs.get_off() == rhs.get_off();
-      }
-      friend bool operator!=(const iterator_impl& lhs,
-			     const iterator_impl& rhs) {
-	return &lhs.get_bl() != &rhs.get_bl() || lhs.get_off() != rhs.get_off();
-      }
-    };
-
-  public:
-    typedef iterator_impl<true> const_iterator;
-
-    class CEPH_BUFFER_API iterator : public iterator_impl<false> {
-    public:
-      iterator() = default;
-      iterator(bl_t *l, unsigned o=0);
-      iterator(bl_t *l, unsigned o, list_iter_t ip, unsigned po);
-
-      void advance(int o);
-      void seek(unsigned o);
-      char operator*();
-      iterator& operator++();
-      ptr get_current_ptr();
-
-      // copy data out
-      void copy(unsigned len, char *dest);
-      void copy(unsigned len, ptr &dest);
-      void copy(unsigned len, list &dest);
-      void copy(unsigned len, std::string &dest);
-      void copy_all(list &dest);
-
       // copy data in
       void copy_in(unsigned len, const char *src);
-      void copy_in(unsigned len, const char *src, bool crc_reset);
       void copy_in(unsigned len, const list& otherl);
 
-      bool operator==(const iterator& rhs) const {
-	return bl == rhs.bl && off == rhs.off;
-      }
-      bool operator!=(const iterator& rhs) const {
-	return bl != rhs.bl || off != rhs.off;
-      }
     };
 
   private:
@@ -378,17 +336,15 @@ namespace buffer CEPH_BUFFER_API {
   public:
     // cons/des
     list() : _len(0), _memcopy_count(0), last_p(this) {}
-    // cppcheck-suppress noExplicitConstructor
     list(unsigned prealloc) : _len(0), _memcopy_count(0), last_p(this) {
       append_buffer = buffer::create(prealloc);
       append_buffer.set_length(0);   // unused, so far.
     }
-
+    ~list() {}
     list(const list& other) : _buffers(other._buffers), _len(other._len),
 			      _memcopy_count(other._memcopy_count), last_p(this) {
       make_shareable();
     }
-    list(list&& other);
     list& operator= (const list& other) {
       if (this != &other) {
         _buffers = other._buffers;
@@ -397,20 +353,6 @@ namespace buffer CEPH_BUFFER_API {
       }
       return *this;
     }
-
-    list& operator= (list&& other) {
-      _buffers = std::move(other._buffers);
-      _len = other._len;
-      _memcopy_count = other._memcopy_count;
-      last_p = begin();
-      append_buffer.swap(other.append_buffer);
-      other.clear();
-      return *this;
-    }
-
-    unsigned get_num_buffers() const { return _buffers.size(); }
-    const ptr& front() const { return _buffers.front(); }
-    const ptr& back() const { return _buffers.back(); }
 
     unsigned get_memcopy_count() const {return _memcopy_count; }
     const std::list<ptr>& buffers() const { return _buffers; }
@@ -428,12 +370,9 @@ namespace buffer CEPH_BUFFER_API {
 #endif
       return _len;
     }
-
     bool contents_equal(buffer::list& other);
-    bool contents_equal(const buffer::list& other) const;
 
     bool can_zero_copy() const;
-    bool is_provided_buffer(const char *dst) const;
     bool is_aligned(unsigned align) const;
     bool is_page_aligned() const;
     bool is_n_align_sized(unsigned align) const;
@@ -454,14 +393,9 @@ namespace buffer CEPH_BUFFER_API {
       _buffers.push_front(bp);
       _len += bp.length();
     }
-    void push_front(ptr&& bp) {
-      if (bp.length() == 0)
-	return;
-      _len += bp.length();
-      _buffers.push_front(std::move(bp));
-    }
     void push_front(raw *r) {
-      push_front(ptr(r));
+      ptr bp(r);
+      push_front(bp);
     }
     void push_back(const ptr& bp) {
       if (bp.length() == 0)
@@ -469,20 +403,15 @@ namespace buffer CEPH_BUFFER_API {
       _buffers.push_back(bp);
       _len += bp.length();
     }
-    void push_back(ptr&& bp) {
-      if (bp.length() == 0)
-	return;
-      _len += bp.length();
-      _buffers.push_back(std::move(bp));
-    }
     void push_back(raw *r) {
-      push_back(ptr(r));
+      ptr bp(r);
+      push_back(bp);
     }
 
     void zero();
     void zero(unsigned o, unsigned l);
 
-    bool is_contiguous() const;
+    bool is_contiguous();
     void rebuild();
     void rebuild(ptr& nb);
     void rebuild_aligned(unsigned align);
@@ -525,20 +454,12 @@ namespace buffer CEPH_BUFFER_API {
       return iterator(this, _len, _buffers.end(), 0);
     }
 
-    const_iterator begin() const {
-      return const_iterator(this, 0);
-    }
-    const_iterator end() const {
-      return const_iterator(this, _len, _buffers.end(), 0);
-    }
-
     // crope lookalikes.
     // **** WARNING: this are horribly inefficient for large bufferlists. ****
     void copy(unsigned off, unsigned len, char *dest) const;
     void copy(unsigned off, unsigned len, list &dest) const;
     void copy(unsigned off, unsigned len, std::string& dest) const;
     void copy_in(unsigned off, unsigned len, const char *src);
-    void copy_in(unsigned off, unsigned len, const char *src, bool crc_reset);
     void copy_in(unsigned off, unsigned len, const list& src);
 
     void append(char c);
@@ -547,7 +468,6 @@ namespace buffer CEPH_BUFFER_API {
       append(s.data(), s.length());
     }
     void append(const ptr& bp);
-    void append(ptr&& bp);
     void append(const ptr& bp, unsigned off, unsigned len);
     void append(const list& bl);
     void append(std::istream& in);
@@ -558,8 +478,6 @@ namespace buffer CEPH_BUFFER_API {
      */
     const char& operator[](unsigned n) const;
     char *c_str();
-    std::string to_str() const;
-
     void substr_of(const list& other, unsigned off, unsigned len);
 
     /// return a pointer to a contiguous extent of the buffer,
@@ -581,9 +499,7 @@ namespace buffer CEPH_BUFFER_API {
     int read_fd_zero_copy(int fd, size_t len);
     int write_file(const char *fn, int mode=0644);
     int write_fd(int fd) const;
-    int write_fd(int fd, uint64_t offset) const;
     int write_fd_zero_copy(int fd) const;
-    void prepare_iov(std::vector<iovec> *piov) const;
     uint32_t crc32c(uint32_t crc) const;
 	void invalidate_crc();
   };
@@ -597,7 +513,6 @@ namespace buffer CEPH_BUFFER_API {
 
   public:
     hash() : crc(0) { }
-    // cppcheck-suppress noExplicitConstructor
     hash(uint32_t init) : crc(init) { }
 
     void update(buffer::list& bl) {
@@ -608,6 +523,16 @@ namespace buffer CEPH_BUFFER_API {
       return crc;
     }
   };
+};
+
+#if defined(HAVE_XIO)
+xio_mempool_obj* get_xio_mp(const buffer::ptr& bp);
+#endif
+
+typedef buffer::ptr bufferptr;
+typedef buffer::list bufferlist;
+typedef buffer::hash bufferhash;
+
 
 inline bool operator>(bufferlist& l, bufferlist& r) {
   for (unsigned p = 0; ; p++) {
@@ -644,24 +569,40 @@ inline bool operator<=(bufferlist& l, bufferlist& r) {
 }
 
 
-std::ostream& operator<<(std::ostream& out, const buffer::ptr& bp);
+inline std::ostream& operator<<(std::ostream& out, const buffer::ptr& bp) {
+  if (bp.have_raw())
+    out << "buffer::ptr(" << bp.offset() << "~" << bp.length()
+	<< " " << (void*)bp.c_str() 
+	<< " in raw " << (void*)bp.raw_c_str()
+	<< " len " << bp.raw_length()
+	<< " nref " << bp.raw_nref() << ")";
+  else
+    out << "buffer:ptr(" << bp.offset() << "~" << bp.length() << " no raw)";
+  return out;
+}
 
-std::ostream& operator<<(std::ostream& out, const raw &r);
+inline std::ostream& operator<<(std::ostream& out, const buffer::list& bl) {
+  out << "buffer::list(len=" << bl.length() << "," << std::endl;
 
-std::ostream& operator<<(std::ostream& out, const buffer::list& bl);
+  std::list<buffer::ptr>::const_iterator it = bl.buffers().begin();
+  while (it != bl.buffers().end()) {
+    out << "\t" << *it;
+    if (++it == bl.buffers().end()) break;
+    out << "," << std::endl;
+  }
+  out << std::endl << ")";
+  return out;
+}
 
-std::ostream& operator<<(std::ostream& out, const buffer::error& e);
+inline std::ostream& operator<<(std::ostream& out, buffer::error& e)
+{
+  return out << e.what();
+}
 
 inline bufferhash& operator<<(bufferhash& l, bufferlist &r) {
   l.update(r);
   return l;
 }
-
-}
-
-#if defined(HAVE_XIO)
-xio_reg_mem* get_xio_mp(const buffer::ptr& bp);
-#endif
 
 }
 

@@ -4,7 +4,6 @@
 #include <iostream>
 #include <string.h>
 #include <errno.h>
-#include <stdlib.h>
 
 #include "include/types.h"
 #include "common/blkdev.h"
@@ -20,18 +19,15 @@ TEST(blkdev, get_block_device_base) {
   ASSERT_EQ(-EINVAL, get_block_device_base("/etc/notindev", buf, 100));
 
   for (int i=0; i<2; ++i) {
-    string root;
-    if (i == 0) {
-      const char* env = getenv("CEPH_ROOT");
-      ASSERT_NE(env, nullptr) << "Environment Variable CEPH_ROOT not found!";
-      root = string(env) + "/src/test/common/test_blkdev_sys_block";
-    }
-    set_block_device_sandbox_dir(root.c_str());
+    const char *root = "";
+    if (i == 0)
+      root = "test/common/test_blkdev_sys_block";
+    set_block_device_sandbox_dir(root);
 
     // work backwards
-    sprintf(buf, "%s/sys/block", root.c_str());
+    sprintf(buf, "%s/sys/block", root);
     DIR *dir = opendir(buf);
-    ASSERT_NE(dir, nullptr);
+    ASSERT_TRUE(dir);
     while (!::readdir_r(dir, reinterpret_cast<struct dirent*>(buf), &de)) {
       if (!de)
 	break;
@@ -54,7 +50,7 @@ TEST(blkdev, get_block_device_base) {
 	     (int)block_device_support_discard(base));
 
       char subdirfn[PATH_MAX];
-      sprintf(subdirfn, "%s/sys/block/%s", root.c_str(), de->d_name);
+      sprintf(subdirfn, "%s/sys/block/%s", root, de->d_name);
       DIR *subdir = opendir(subdirfn);
       ASSERT_TRUE(subdir);
       while (!::readdir_r(subdir, reinterpret_cast<struct dirent*>(buf2), &de2)) {

@@ -10,7 +10,8 @@
 
 struct mg_connection;
 
-class RGWMongoose : public RGWStreamIO
+
+class RGWMongoose : public RGWClientIO
 {
   mg_connection *conn;
 
@@ -18,7 +19,6 @@ class RGWMongoose : public RGWStreamIO
   bufferlist data;
 
   int port;
-  int status_num;
 
   bool header_done;
   bool sent_header;
@@ -32,7 +32,7 @@ public:
   int write_data(const char *buf, int len);
   int read_data(char *buf, int len);
 
-  int send_status(int status, const char *status_name);
+  int send_status(const char *status, const char *status_name);
   int send_100_continue();
   int complete_header();
   int complete_request();
@@ -41,5 +41,6 @@ public:
   RGWMongoose(mg_connection *_conn, int _port);
   void flush();
 };
+
 
 #endif

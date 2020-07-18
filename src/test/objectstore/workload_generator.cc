@@ -268,7 +268,7 @@ void WorkloadGenerator::do_write_object(ObjectStore::Transaction *t,
   if (m_do_stats && (stat != NULL))
     stat->written_data += bl.length();
 
-  t->write(coll, ghobject_t(obj), 0, bl.length(), bl);
+  t->write(coll, obj, 0, bl.length(), bl);
 }
 
 void WorkloadGenerator::do_setattr_object(ObjectStore::Transaction *t,
@@ -292,7 +292,7 @@ void WorkloadGenerator::do_setattr_object(ObjectStore::Transaction *t,
   if (m_do_stats && (stat != NULL))
       stat->written_data += bl.length();
 
-  t->setattr(coll, ghobject_t(obj), "objxattr", bl);
+  t->setattr(coll, obj, "objxattr", bl);
 }
 
 void WorkloadGenerator::do_pgmeta_omap_set(ObjectStore::Transaction *t, spg_t pgid,
@@ -333,16 +333,16 @@ void WorkloadGenerator::do_append_log(ObjectStore::Transaction *t,
 
   bufferlist bl;
   get_filled_byte_array(bl, size);
-  ghobject_t log_obj = entry->m_meta_obj;
+  hobject_t log_obj = entry->m_meta_obj;
 
   dout(2) << __func__ << " coll " << entry->m_coll << " "
-      << coll_t::meta() << " /" << log_obj << " (" << bl.length() << ")" << dendl;
+      << META_COLL << " /" << log_obj << " (" << bl.length() << ")" << dendl;
 
   if (m_do_stats && (stat != NULL))
       stat->written_data += bl.length();
 
   uint64_t s = pg_log_size[entry->m_coll];
-  t->write(coll_t::meta(), log_obj, s, bl.length(), bl);
+  t->write(META_COLL, log_obj, s, bl.length(), bl);
   pg_log_size[entry->m_coll] += bl.length();
 }
 
@@ -353,8 +353,7 @@ void WorkloadGenerator::do_destroy_collection(ObjectStore::Transaction *t,
   m_nr_runs.set(0);
   entry->m_osr.flush();
   vector<ghobject_t> ls;
-  m_store->collection_list(entry->m_coll, ghobject_t(), ghobject_t::get_max(),
-			   true, INT_MAX, &ls, NULL);
+  m_store->collection_list(entry->m_coll, ls);
   dout(2) << __func__ << " coll " << entry->m_coll
       << " (" << ls.size() << " objects)" << dendl;
 
@@ -363,7 +362,7 @@ void WorkloadGenerator::do_destroy_collection(ObjectStore::Transaction *t,
   }
 
   t->remove_collection(entry->m_coll);
-  t->remove(coll_t::meta(), entry->m_meta_obj);
+  t->remove(META_COLL, entry->m_meta_obj);
 }
 
 TestObjectStoreState::coll_entry_t
@@ -379,9 +378,9 @@ TestObjectStoreState::coll_entry_t
   m_collections.insert(make_pair(entry->m_id, entry));
 
   dout(2) << __func__ << " id " << entry->m_id << " coll " << entry->m_coll << dendl;
-  t->create_collection(entry->m_coll, 32);
-  dout(2) << __func__ << " meta " << coll_t::meta() << "/" << entry->m_meta_obj << dendl;
-  t->touch(coll_t::meta(), entry->m_meta_obj);
+  t->create_collection(entry->m_coll);
+  dout(2) << __func__ << " meta " << META_COLL << "/" << entry->m_meta_obj << dendl;
+  t->touch(META_COLL, entry->m_meta_obj);
   return entry;
 }
 
@@ -459,7 +458,7 @@ void WorkloadGenerator::run()
         break;
       }
 
-      c = new C_OnReadable(this);
+      c = new C_OnReadable(this, t);
       goto queue_tx;
     }
 
@@ -469,7 +468,7 @@ void WorkloadGenerator::run()
 
     if (destroy_collection) {
       do_destroy_collection(t, entry, stat_state);
-      c = new C_OnDestroyed(this, entry);
+      c = new C_OnDestroyed(this, t, entry);
       if (!m_num_ops)
         create_coll = true;
     } else {
@@ -480,7 +479,7 @@ void WorkloadGenerator::run()
       do_pgmeta_omap_set(t, entry->m_pgid, entry->m_coll, stat_state);
       do_append_log(t, entry, stat_state);
 
-      c = new C_OnReadable(this);
+      c = new C_OnReadable(this, t);
     }
 
 queue_tx:
@@ -490,8 +489,7 @@ queue_tx:
       c = new C_StatWrapper(stat_state, tmp);
     }
 
-    m_store->queue_transaction(&(entry->m_osr), std::move(*t), c);
-    delete t;
+    m_store->queue_transaction(&(entry->m_osr), t, c);
 
     inc_in_flight();
 

@@ -22,7 +22,7 @@ class CephContext;
 
 class AuthNoneServiceHandler  : public AuthServiceHandler {
 public:
-  explicit AuthNoneServiceHandler(CephContext *cct_)
+  AuthNoneServiceHandler(CephContext *cct_) 
     : AuthServiceHandler(cct_) {}
   ~AuthNoneServiceHandler() {}
   

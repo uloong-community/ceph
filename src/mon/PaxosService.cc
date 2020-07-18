@@ -22,8 +22,6 @@
 #include "include/assert.h"
 #include "common/Formatter.h"
 
-#include "mon/MonOpRequest.h"
-
 #define dout_subsys ceph_subsys_paxos
 #undef dout_prefix
 #define dout_prefix _prefix(_dout, mon, paxos, service_name, get_first_committed(), get_last_committed())
@@ -34,17 +32,12 @@ static ostream& _prefix(std::ostream *_dout, Monitor *mon, Paxos *paxos, string 
 		<< ").paxosservice(" << service_name << " " << fc << ".." << lc << ") ";
 }
 
-bool PaxosService::dispatch(MonOpRequestRef op)
+bool PaxosService::dispatch(PaxosServiceMessage *m)
 {
-  assert(op->is_type_service() || op->is_type_command());
-  PaxosServiceMessage *m = static_cast<PaxosServiceMessage*>(op->get_req());
-  op->mark_event("psvc:dispatch");
-
-  dout(10) << "dispatch " << m << " " << *m
-	   << " from " << m->get_orig_source_inst()
-	   << " con " << m->get_connection() << dendl;
+  dout(10) << "dispatch " << *m << " from " << m->get_orig_source_inst() << dendl;
 
   if (mon->is_shutdown()) {
+    m->put();
     return true;
   }
 
@@ -53,6 +46,7 @@ bool PaxosService::dispatch(MonOpRequestRef op)
       m->rx_election_epoch < mon->get_epoch()) {
     dout(10) << " discarding forwarded message from previous election epoch "
 	     << m->rx_election_epoch << " < " << mon->get_epoch() << dendl;
+    m->put();
     return true;
   }
 
@@ -65,35 +59,36 @@ bool PaxosService::dispatch(MonOpRequestRef op)
       m->get_connection()->get_messenger() != NULL) {
     dout(10) << " discarding message from disconnected client "
 	     << m->get_source_inst() << " " << *m << dendl;
+    m->put();
     return true;
   }
 
   // make sure our map is readable and up to date
   if (!is_readable(m->version)) {
     dout(10) << " waiting for paxos -> readable (v" << m->version << ")" << dendl;
-    wait_for_readable(op, new C_RetryMessage(this, op), m->version);
+    wait_for_readable(new C_RetryMessage(this, m), m->version);
     return true;
   }
 
   // preprocess
-  if (preprocess_query(op)) 
+  if (preprocess_query(m)) 
     return true;  // easy!
 
   // leader?
   if (!mon->is_leader()) {
-    mon->forward_request_leader(op);
+    mon->forward_request_leader(m);
     return true;
   }
   
   // writeable?
   if (!is_writeable()) {
     dout(10) << " waiting for paxos -> writeable" << dendl;
-    wait_for_writeable(op, new C_RetryMessage(this, op));
+    wait_for_writeable(new C_RetryMessage(this, m));
     return true;
   }
 
   // update
-  if (prepare_update(op)) {
+  if (prepare_update(m)) {
     double delay = 0.0;
     if (should_propose(delay)) {
       if (delay == 0.0) {
@@ -142,6 +137,26 @@ void PaxosService::post_refresh()
   if (mon->is_peon() && !waiting_for_finished_proposal.empty()) {
     finish_contexts(g_ceph_context, waiting_for_finished_proposal, -EAGAIN);
   }
+}
+
+void PaxosService::remove_legacy_versions()
+{
+  dout(10) << __func__ << dendl;
+  if (!mon->store->exists(get_service_name(), "conversion_first"))
+    return;
+
+  version_t cf = mon->store->get(get_service_name(), "conversion_first");
+  version_t fc = get_first_committed();
+
+  dout(10) << __func__ << " conversion_first " << cf
+	   << " first committed " << fc << dendl;
+
+  MonitorDBStore::TransactionRef t(new MonitorDBStore::Transaction);
+  if (cf < fc) {
+    trim(t, cf, fc);
+  }
+  t->erase(get_service_name(), "conversion_first");
+  mon->store->apply_transaction(t);
 }
 
 bool PaxosService::should_propose(double& delay)
@@ -253,10 +268,12 @@ void PaxosService::_active()
   }
   if (!is_active()) {
     dout(10) << "_active - not active" << dendl;
-    wait_for_active_ctx(new C_Active(this));
+    wait_for_active(new C_Active(this));
     return;
   }
   dout(10) << "_active" << dendl;
+
+  remove_legacy_versions();
 
   // create pending state?
   if (mon->is_leader() && is_active()) {

@@ -277,7 +277,7 @@ private:
 public:
   uint64_t nonce;
 
-  explicit CephXAuthorizer(CephContext *cct_)
+  CephXAuthorizer(CephContext *cct_)
     : AuthAuthorizer(CEPH_AUTH_CEPHX), cct(cct_), nonce(0) {}
 
   bool build_authorizer();
@@ -320,7 +320,7 @@ struct CephXTicketManager {
   tickets_map_t tickets_map;
   uint64_t global_id;
 
-  explicit CephXTicketManager(CephContext *cct_) : global_id(0), cct(cct_) {}
+  CephXTicketManager(CephContext *cct_) : global_id(0), cct(cct_) {}
 
   bool verify_service_ticket_reply(CryptoKey& principal_secret,
 				 bufferlist::iterator& indata);

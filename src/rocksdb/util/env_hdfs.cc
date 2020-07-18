@@ -3,10 +3,6 @@
 //  LICENSE file in the root directory of this source tree. An additional grant
 //  of patent rights can be found in the PATENTS file in the same directory.
 //
-
-#include "rocksdb/env.h"
-#include "hdfs/env_hdfs.h"
-
 #ifdef USE_HDFS
 #ifndef ROCKSDB_HDFS_FILE_C
 #define ROCKSDB_HDFS_FILE_C
@@ -17,11 +13,10 @@
 #include <time.h>
 #include <iostream>
 #include <sstream>
+#include "rocksdb/env.h"
 #include "rocksdb/status.h"
-
-#define HDFS_EXISTS 0
-#define HDFS_DOESNT_EXIST -1
-#define HDFS_SUCCESS 0
+#include "hdfs/hdfs.h"
+#include "hdfs/env_hdfs.h"
 
 //
 // This file defines an HDFS environment for rocksdb. It uses the libhdfs
@@ -44,8 +39,7 @@ static Logger* mylog = nullptr;
 
 // Used for reading a file from HDFS. It implements both sequential-read
 // access methods as well as random read access methods.
-class HdfsReadableFile : virtual public SequentialFile,
-                         virtual public RandomAccessFile {
+class HdfsReadableFile: virtual public SequentialFile, virtual public RandomAccessFile {
  private:
   hdfsFS fileSys_;
   std::string filename_;
@@ -54,22 +48,18 @@ class HdfsReadableFile : virtual public SequentialFile,
  public:
   HdfsReadableFile(hdfsFS fileSys, const std::string& fname)
       : fileSys_(fileSys), filename_(fname), hfile_(nullptr) {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile opening file %s\n",
+    Log(mylog, "[hdfs] HdfsReadableFile opening file %s\n",
         filename_.c_str());
     hfile_ = hdfsOpenFile(fileSys_, filename_.c_str(), O_RDONLY, 0, 0, 0);
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile opened file %s hfile_=0x%p\n",
-        filename_.c_str(), hfile_);
+    Log(mylog, "[hdfs] HdfsReadableFile opened file %s hfile_=0x%p\n",
+            filename_.c_str(), hfile_);
   }
 
   virtual ~HdfsReadableFile() {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile closing file %s\n",
-        filename_.c_str());
+    Log(mylog, "[hdfs] HdfsReadableFile closing file %s\n",
+       filename_.c_str());
     hdfsCloseFile(fileSys_, hfile_);
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile closed file %s\n",
+    Log(mylog, "[hdfs] HdfsReadableFile closed file %s\n",
         filename_.c_str());
     hfile_ = nullptr;
   }
@@ -81,38 +71,19 @@ class HdfsReadableFile : virtual public SequentialFile,
   // sequential access, read data at current offset in file
   virtual Status Read(size_t n, Slice* result, char* scratch) {
     Status s;
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile reading %s %ld\n",
+    Log(mylog, "[hdfs] HdfsReadableFile reading %s %ld\n",
         filename_.c_str(), n);
-
-    char* buffer = scratch;
-    size_t total_bytes_read = 0;
-    tSize bytes_read = 0;
-    tSize remaining_bytes = (tSize)n;
-
-    // Read a total of n bytes repeatedly until we hit error or eof
-    while (remaining_bytes > 0) {
-      bytes_read = hdfsRead(fileSys_, hfile_, buffer, remaining_bytes);
-      if (bytes_read <= 0) {
-        break;
+    size_t bytes_read = hdfsRead(fileSys_, hfile_, scratch, (tSize)n);
+    Log(mylog, "[hdfs] HdfsReadableFile read %s\n", filename_.c_str());
+    *result = Slice(scratch, bytes_read);
+    if (bytes_read < n) {
+      if (feof()) {
+        // We leave status as ok if we hit the end of the file
+      } else {
+        // A partial read with an error: return a non-ok status
+        s = IOError(filename_, errno);
       }
-      assert(bytes_read <= remaining_bytes);
-
-      total_bytes_read += bytes_read;
-      remaining_bytes -= bytes_read;
-      buffer += bytes_read;
     }
-    assert(total_bytes_read <= n);
-
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile read %s\n", filename_.c_str());
-
-    if (bytes_read < 0) {
-      s = IOError(filename_, errno);
-    } else {
-      *result = Slice(scratch, total_bytes_read);
-    }
-
     return s;
   }
 
@@ -120,12 +91,10 @@ class HdfsReadableFile : virtual public SequentialFile,
   virtual Status Read(uint64_t offset, size_t n, Slice* result,
                       char* scratch) const {
     Status s;
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile preading %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsReadableFile preading %s\n", filename_.c_str());
     ssize_t bytes_read = hdfsPread(fileSys_, hfile_, offset,
                                    (void*)scratch, (tSize)n);
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile pread %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsReadableFile pread %s\n", filename_.c_str());
     *result = Slice(scratch, (bytes_read < 0) ? 0 : bytes_read);
     if (bytes_read < 0) {
       // An error: return a non-ok status
@@ -135,8 +104,7 @@ class HdfsReadableFile : virtual public SequentialFile,
   }
 
   virtual Status Skip(uint64_t n) {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile skip %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsReadableFile skip %s\n", filename_.c_str());
     // get current offset from file
     tOffset current = hdfsTell(fileSys_, hfile_);
     if (current < 0) {
@@ -155,8 +123,7 @@ class HdfsReadableFile : virtual public SequentialFile,
 
   // returns true if we are at the end of file, false otherwise
   bool feof() {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile feof %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsReadableFile feof %s\n", filename_.c_str());
     if (hdfsTell(fileSys_, hfile_) == fileSize()) {
       return true;
     }
@@ -165,15 +132,15 @@ class HdfsReadableFile : virtual public SequentialFile,
 
   // the current size of the file
   tOffset fileSize() {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsReadableFile fileSize %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsReadableFile fileSize %s\n", filename_.c_str());
     hdfsFileInfo* pFileInfo = hdfsGetPathInfo(fileSys_, filename_.c_str());
     tOffset size = 0L;
     if (pFileInfo != nullptr) {
       size = pFileInfo->mSize;
       hdfsFreeFileInfo(pFileInfo, 1);
     } else {
-      throw HdfsFatalException("fileSize on unknown file " + filename_);
+      throw rocksdb::HdfsFatalException("fileSize on unknown file " +
+                                            filename_);
     }
     return size;
   }
@@ -189,20 +156,16 @@ class HdfsWritableFile: public WritableFile {
  public:
   HdfsWritableFile(hdfsFS fileSys, const std::string& fname)
       : fileSys_(fileSys), filename_(fname) , hfile_(nullptr) {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile opening %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile opening %s\n", filename_.c_str());
     hfile_ = hdfsOpenFile(fileSys_, filename_.c_str(), O_WRONLY, 0, 0, 0);
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile opened %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile opened %s\n", filename_.c_str());
     assert(hfile_ != nullptr);
   }
   virtual ~HdfsWritableFile() {
     if (hfile_ != nullptr) {
-      Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-          "[hdfs] HdfsWritableFile closing %s\n", filename_.c_str());
+      Log(mylog, "[hdfs] HdfsWritableFile closing %s\n", filename_.c_str());
       hdfsCloseFile(fileSys_, hfile_);
-      Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-          "[hdfs] HdfsWritableFile closed %s\n", filename_.c_str());
+      Log(mylog, "[hdfs] HdfsWritableFile closed %s\n", filename_.c_str());
       hfile_ = nullptr;
     }
   }
@@ -219,13 +182,11 @@ class HdfsWritableFile: public WritableFile {
   }
 
   virtual Status Append(const Slice& data) {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile Append %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile Append %s\n", filename_.c_str());
     const char* src = data.data();
     size_t left = data.size();
     size_t ret = hdfsWrite(fileSys_, hfile_, src, left);
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile Appended %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile Appended %s\n", filename_.c_str());
     if (ret != left) {
       return IOError(filename_, errno);
     }
@@ -238,16 +199,14 @@ class HdfsWritableFile: public WritableFile {
 
   virtual Status Sync() {
     Status s;
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile Sync %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile Sync %s\n", filename_.c_str());
     if (hdfsFlush(fileSys_, hfile_) == -1) {
       return IOError(filename_, errno);
     }
-    if (hdfsHSync(fileSys_, hfile_) == -1) {
+    if (hdfsSync(fileSys_, hfile_) == -1) {
       return IOError(filename_, errno);
     }
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile Synced %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile Synced %s\n", filename_.c_str());
     return Status::OK();
   }
 
@@ -260,13 +219,11 @@ class HdfsWritableFile: public WritableFile {
   }
 
   virtual Status Close() {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile closing %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile closing %s\n", filename_.c_str());
     if (hdfsCloseFile(fileSys_, hfile_) != 0) {
       return IOError(filename_, errno);
     }
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsWritableFile closed %s\n", filename_.c_str());
+    Log(mylog, "[hdfs] HdfsWritableFile closed %s\n", filename_.c_str());
     hfile_ = nullptr;
     return Status::OK();
   }
@@ -279,17 +236,16 @@ class HdfsLogger : public Logger {
   uint64_t (*gettid_)();  // Return the thread id for the current thread
 
  public:
-  HdfsLogger(HdfsWritableFile* f, uint64_t (*gettid)())
-      : file_(f), gettid_(gettid) {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsLogger opened %s\n",
-        file_->getName().c_str());
+  HdfsLogger(HdfsWritableFile* f, uint64_t (*gettid)(),
+             const InfoLogLevel log_level = InfoLogLevel::ERROR)
+      : Logger(log_level), file_(f), gettid_(gettid) {
+    Log(mylog, "[hdfs] HdfsLogger opened %s\n",
+            file_->getName().c_str());
   }
 
   virtual ~HdfsLogger() {
-    Log(InfoLogLevel::DEBUG_LEVEL, mylog,
-        "[hdfs] HdfsLogger closed %s\n",
-        file_->getName().c_str());
+    Log(mylog, "[hdfs] HdfsLogger closed %s\n",
+            file_->getName().c_str());
     delete file_;
     if (mylog != nullptr && mylog == this) {
       mylog = nullptr;
@@ -368,102 +324,67 @@ class HdfsLogger : public Logger {
 
 // Finally, the hdfs environment
 
-const std::string HdfsEnv::kProto = "hdfs://";
-const std::string HdfsEnv::pathsep = "/";
-
 // open a file for sequential reading
 Status HdfsEnv::NewSequentialFile(const std::string& fname,
-                                  unique_ptr<SequentialFile>* result,
-                                  const EnvOptions& options) {
-  result->reset();
+                                 SequentialFile** result) {
   HdfsReadableFile* f = new HdfsReadableFile(fileSys_, fname);
-  if (f == nullptr || !f->isValid()) {
-    delete f;
+  if (f == nullptr) {
     *result = nullptr;
     return IOError(fname, errno);
   }
-  result->reset(dynamic_cast<SequentialFile*>(f));
+  *result = dynamic_cast<SequentialFile*>(f);
   return Status::OK();
 }
 
 // open a file for random reading
 Status HdfsEnv::NewRandomAccessFile(const std::string& fname,
-                                    unique_ptr<RandomAccessFile>* result,
-                                    const EnvOptions& options) {
-  result->reset();
+                                   RandomAccessFile** result) {
   HdfsReadableFile* f = new HdfsReadableFile(fileSys_, fname);
-  if (f == nullptr || !f->isValid()) {
-    delete f;
+  if (f == nullptr) {
     *result = nullptr;
     return IOError(fname, errno);
   }
-  result->reset(dynamic_cast<RandomAccessFile*>(f));
+  *result = dynamic_cast<RandomAccessFile*>(f);
   return Status::OK();
 }
 
 // create a new file for writing
 Status HdfsEnv::NewWritableFile(const std::string& fname,
-                                unique_ptr<WritableFile>* result,
-                                const EnvOptions& options) {
-  result->reset();
+                               WritableFile** result) {
   Status s;
   HdfsWritableFile* f = new HdfsWritableFile(fileSys_, fname);
   if (f == nullptr || !f->isValid()) {
-    delete f;
     *result = nullptr;
     return IOError(fname, errno);
   }
-  result->reset(dynamic_cast<WritableFile*>(f));
+  *result = dynamic_cast<WritableFile*>(f);
   return Status::OK();
 }
 
-class HdfsDirectory : public Directory {
- public:
-  explicit HdfsDirectory(int fd) : fd_(fd) {}
-  ~HdfsDirectory() {}
-
-  virtual Status Fsync() { return Status::OK(); }
-
- private:
-  int fd_;
-};
-
-Status HdfsEnv::NewDirectory(const std::string& name,
-                             unique_ptr<Directory>* result) {
-  int value = hdfsExists(fileSys_, name.c_str());
-  switch (value) {
-    case HDFS_EXISTS:
-      result->reset(new HdfsDirectory(0));
-      return Status::OK();
-    default:  // fail if the directory doesn't exist
-      Log(InfoLogLevel::FATAL_LEVEL,
-          mylog, "NewDirectory hdfsExists call failed");
-      throw HdfsFatalException("hdfsExists call failed with error " +
-                               ToString(value) + " on path " + name +
-                               ".\n");
-  }
+Status HdfsEnv::NewRandomRWFile(const std::string& fname,
+                                unique_ptr<RandomRWFile>* result,
+                                const EnvOptions& options) {
+  return Status::NotSupported("NewRandomRWFile not supported on HdfsEnv");
 }
 
-Status HdfsEnv::FileExists(const std::string& fname) {
+virtual Status NewDirectory(const std::string& name,
+                            unique_ptr<Directory>* result) {
+  return Status::NotSupported("NewDirectory not yet supported on HdfsEnv");
+}
+
+bool HdfsEnv::FileExists(const std::string& fname) {
   int value = hdfsExists(fileSys_, fname.c_str());
-  switch (value) {
-    case HDFS_EXISTS:
-      return Status::OK();
-    case HDFS_DOESNT_EXIST:
-      return Status::NotFound();
-    default:  // anything else should be an error
-      Log(InfoLogLevel::FATAL_LEVEL,
-          mylog, "FileExists hdfsExists call failed");
-      return Status::IOError("hdfsExists call failed with error " +
-                             ToString(value) + " on path " + fname + ".\n");
+  if (value == 0) {
+    return true;
   }
+  return false;
 }
 
 Status HdfsEnv::GetChildren(const std::string& path,
                             std::vector<std::string>* result) {
   int value = hdfsExists(fileSys_, path.c_str());
   switch (value) {
-    case HDFS_EXISTS: {  // directory exists
+  case 0: {
     int numEntries = 0;
     hdfsFileInfo* pHdfsFileInfo = 0;
     pHdfsFileInfo = hdfsListDirectory(fileSys_, path.c_str(), &numEntries);
@@ -480,26 +401,22 @@ Status HdfsEnv::GetChildren(const std::string& path,
       }
     } else {
       // numEntries < 0 indicates error
-      Log(InfoLogLevel::FATAL_LEVEL, mylog,
-          "hdfsListDirectory call failed with error ");
-      throw HdfsFatalException(
-          "hdfsListDirectory call failed negative error.\n");
+      Log(mylog, "hdfsListDirectory call failed with error ");
+      throw HdfsFatalException("hdfsListDirectory call failed negative error.\n");
     }
     break;
   }
-  case HDFS_DOESNT_EXIST:  // directory does not exist, exit
+  case 1:           // directory does not exist, exit
     break;
   default:          // anything else should be an error
-    Log(InfoLogLevel::FATAL_LEVEL, mylog,
-        "GetChildren hdfsExists call failed");
-    throw HdfsFatalException("hdfsExists call failed with error " +
-                             ToString(value) + ".\n");
+    Log(mylog, "hdfsListDirectory call failed with error ");
+    throw HdfsFatalException("hdfsListDirectory call failed with error.\n");
   }
   return Status::OK();
 }
 
 Status HdfsEnv::DeleteFile(const std::string& fname) {
-  if (hdfsDelete(fileSys_, fname.c_str(), 1) == 0) {
+  if (hdfsDelete(fileSys_, fname.c_str()) == 0) {
     return Status::OK();
   }
   return IOError(fname, errno);
@@ -515,16 +432,10 @@ Status HdfsEnv::CreateDir(const std::string& name) {
 Status HdfsEnv::CreateDirIfMissing(const std::string& name) {
   const int value = hdfsExists(fileSys_, name.c_str());
   //  Not atomic. state might change b/w hdfsExists and CreateDir.
-  switch (value) {
-    case HDFS_EXISTS:
+  if (value == 0) {
     return Status::OK();
-    case HDFS_DOESNT_EXIST:
+  } else {
     return CreateDir(name);
-    default:  // anything else should be an error
-      Log(InfoLogLevel::FATAL_LEVEL, mylog,
-          "CreateDirIfMissing hdfsExists call failed");
-      throw HdfsFatalException("hdfsExists call failed with error " +
-                               ToString(value) + ".\n");
   }
 };
 
@@ -556,10 +467,10 @@ Status HdfsEnv::GetFileModificationTime(const std::string& fname,
 }
 
 // The rename is not atomic. HDFS does not allow a renaming if the
-// target already exists. So, we delete the target before attempting the
+// target already exists. So, we delete the target before attemting the
 // rename.
 Status HdfsEnv::RenameFile(const std::string& src, const std::string& target) {
-  hdfsDelete(fileSys_, target.c_str(), 1);
+  hdfsDelete(fileSys_, target.c_str());
   if (hdfsRename(fileSys_, src.c_str(), target.c_str()) == 0) {
     return Status::OK();
   }
@@ -581,12 +492,11 @@ Status HdfsEnv::NewLogger(const std::string& fname,
                           shared_ptr<Logger>* result) {
   HdfsWritableFile* f = new HdfsWritableFile(fileSys_, fname);
   if (f == nullptr || !f->isValid()) {
-    delete f;
     *result = nullptr;
     return IOError(fname, errno);
   }
   HdfsLogger* h = new HdfsLogger(f, &HdfsEnv::gettid);
-  result->reset(h);
+  *result = h;
   if (mylog == nullptr) {
     // mylog = h; // uncomment this for detailed logging
   }
@@ -600,6 +510,8 @@ Status HdfsEnv::NewLogger(const std::string& fname,
 #else // USE_HDFS
 
 // dummy placeholders used when HDFS is not available
+#include "rocksdb/env.h"
+#include "hdfs/env_hdfs.h"
 namespace rocksdb {
  Status HdfsEnv::NewSequentialFile(const std::string& fname,
                                    unique_ptr<SequentialFile>* result,

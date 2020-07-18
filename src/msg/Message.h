@@ -116,8 +116,6 @@
 
 #define MSG_OSD_REPOP         112
 #define MSG_OSD_REPOPREPLY    113
-#define MSG_OSD_PG_UPDATE_LOG_MISSING  114
-#define MSG_OSD_PG_UPDATE_LOG_MISSING_REPLY  115
 
 
 // *** MDS ***
@@ -233,7 +231,7 @@ public:
     Message *m;
     friend class Message;
   public:
-    explicit CompletionHook(Message *_m) : m(_m) {}
+    CompletionHook(Message *_m) : m(_m) {}
     virtual void set_message(Message *_m) { m = _m; }
   };
 
@@ -296,13 +294,14 @@ protected:
   virtual ~Message() {
     if (byte_throttler)
       byte_throttler->put(payload.length() + middle.length() + data.length());
-    release_message_throttle();
+    if (msg_throttler)
+      msg_throttler->put();
     /* call completion hooks (if any) */
     if (completion_hook)
       completion_hook->complete(0);
   }
 public:
-  const ConnectionRef& get_connection() const { return connection; }
+  inline const ConnectionRef& get_connection() const { return connection; }
   void set_connection(const ConnectionRef& c) {
     connection = c;
   }
@@ -314,17 +313,15 @@ public:
   Throttle *get_message_throttler() { return msg_throttler; }
 
   void set_dispatch_throttle_size(uint64_t s) { dispatch_throttle_size = s; }
-  uint64_t get_dispatch_throttle_size() const { return dispatch_throttle_size; }
+  uint64_t get_dispatch_throttle_size() { return dispatch_throttle_size; }
 
-  const ceph_msg_header &get_header() const { return header; }
   ceph_msg_header &get_header() { return header; }
   void set_header(const ceph_msg_header &e) { header = e; }
   void set_footer(const ceph_msg_footer &e) { footer = e; }
-  const ceph_msg_footer &get_footer() const { return footer; }
   ceph_msg_footer &get_footer() { return footer; }
   void set_src(const entity_name_t& src) { header.src = src; }
 
-  uint32_t get_magic() const { return magic; }
+  uint32_t get_magic() { return magic; }
   void set_magic(int _magic) { magic = _magic; }
 
   /*
@@ -348,13 +345,8 @@ public:
     data.clear();
     clear_buffers(); // let subclass drop buffers as well
   }
-  void release_message_throttle() {
-    if (msg_throttler)
-      msg_throttler->put();
-    msg_throttler = nullptr;
-  }
 
-  bool empty_payload() const { return payload.length() == 0; }
+  bool empty_payload() { return payload.length() == 0; }
   bufferlist& get_payload() { return payload; }
   void set_payload(bufferlist& bl) {
     if (byte_throttler)

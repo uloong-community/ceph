@@ -19,7 +19,7 @@
 
 class Pipe;
 
-class PipeConnection : public Connection {
+struct PipeConnection : public Connection {
   Pipe* pipe;
 
   friend class boost::intrusive_ptr<PipeConnection>;
@@ -41,12 +41,12 @@ public:
 
   void reset_pipe(Pipe* p);
 
-  bool is_connected() override;
+  bool is_connected();
 
-  int send_message(Message *m) override;
-  void send_keepalive() override;
-  void mark_down() override;
-  void mark_disposable() override;
+  int send_message(Message *m);
+  void send_keepalive();
+  void mark_down();
+  void mark_disposable();
 
 }; /* PipeConnection */
 

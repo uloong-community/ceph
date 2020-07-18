@@ -77,7 +77,7 @@ private:
 
 class Replayer {
 public:
-  explicit Replayer(int num_action_trackers);
+  Replayer(int num_action_trackers);
 
   ~Replayer();
 

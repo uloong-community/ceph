@@ -11,7 +11,7 @@ class CephContext;
 void calc_snap_set_diff(CephContext *cct,
 			const librados::snap_set_t& snap_set,
 			librados::snap_t start, librados::snap_t end,
-			interval_set<uint64_t> *diff, uint64_t *end_size,
+			interval_set<uint64_t> *diff,
 			bool *end_exists);
 
 #endif

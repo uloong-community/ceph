@@ -13,7 +13,7 @@ struct T : public Thread {
   int num;
   set<int> myset;
   map<int,string> mymap;
-  explicit T(int n) : num(n) {
+  T(int n) : num(n) {
     myset.insert(123);
     myset.insert(456);
     mymap[1] = "foo";
@@ -46,15 +46,22 @@ int main(int argc, const char **argv)
   list<T*> ls;
   for (int i=0; i<threads; i++) {
     T *t = new T(num);
-    t->create("t");
+    t->create();
     ls.push_back(t);
   }
 
   for (int i=0; i<threads; i++) {
     T *t = ls.front();
     ls.pop_front();
-    t->join();
-    delete t;
+    try {
+      t->join();
+    }
+    catch (ceph::FailedAssertion &a) {
+      cout << "Failed assert in join(), exit." << std::endl;
+      delete t;
+      return -1;
+    }
+    delete t;    
   }
 
   utime_t t = ceph_clock_now(NULL);

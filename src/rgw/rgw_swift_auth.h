@@ -21,7 +21,7 @@ public:
   virtual const string name() { return "swift_auth_get"; }
 };
 
-class RGWHandler_SWIFT_Auth : public RGWHandler_REST {
+class RGWHandler_SWIFT_Auth : public RGWHandler {
 public:
   RGWHandler_SWIFT_Auth() {}
   ~RGWHandler_SWIFT_Auth() {}
@@ -29,7 +29,6 @@ public:
 
   int init(RGWRados *store, struct req_state *state, RGWClientIO *cio);
   int authorize();
-  int postauth_init() { return 0; }
   int read_permissions(RGWOp *op) { return 0; }
 
   virtual RGWAccessControlPolicy *alloc_policy() { return NULL; }
@@ -44,7 +43,7 @@ public:
   virtual RGWRESTMgr *get_resource_mgr(struct req_state *s, const string& uri, string *out_uri) {
     return this;
   }
-  virtual RGWHandler_REST* get_handler(struct req_state *s) {
+  virtual RGWHandler *get_handler(struct req_state *s) {
     return new RGWHandler_SWIFT_Auth;
   }
 };

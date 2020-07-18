@@ -13,7 +13,7 @@
  */
 
 
-#include "MDSRank.h"
+#include "MDS.h"
 
 #include "MDSContext.h"
 
@@ -22,7 +22,7 @@
 
 
 void MDSInternalContextBase::complete(int r) {
-  MDSRank *mds = get_mds();
+  MDS *mds = get_mds();
 
   dout(10) << "MDSInternalContextBase::complete: " << typeid(*this).name() << dendl;
   assert(mds != NULL);
@@ -31,11 +31,11 @@ void MDSInternalContextBase::complete(int r) {
 }
 
 
-MDSRank *MDSInternalContext::get_mds() {
+MDS *MDSInternalContext::get_mds() {
   return mds;
 }
 
-MDSRank *MDSInternalContextWrapper::get_mds()
+MDS *MDSInternalContextWrapper::get_mds()
 {
   return mds;
 }
@@ -47,17 +47,11 @@ void MDSInternalContextWrapper::finish(int r)
 
 
 void MDSIOContextBase::complete(int r) {
-  MDSRank *mds = get_mds();
+  MDS *mds = get_mds();
 
   dout(10) << "MDSIOContextBase::complete: " << typeid(*this).name() << dendl;
   assert(mds != NULL);
   Mutex::Locker l(mds->mds_lock);
-  if (mds->is_daemon_stopping()) {
-    dout(4) << "MDSIOContextBase::complete: dropping for stopping "
-            << typeid(*this).name() << dendl;
-    return;
-  }
-
   if (r == -EBLACKLISTED) {
     derr << "MDSIOContextBase: blacklisted!  Restarting..." << dendl;
     mds->respawn();
@@ -66,11 +60,11 @@ void MDSIOContextBase::complete(int r) {
   }
 }
 
-MDSRank *MDSIOContext::get_mds() {
+MDS *MDSIOContext::get_mds() {
   return mds;
 }
 
-MDSRank *MDSIOContextWrapper::get_mds() {
+MDS *MDSIOContextWrapper::get_mds() {
   return mds;
 }
 
@@ -79,7 +73,7 @@ void MDSIOContextWrapper::finish(int r)
   fin->complete(r);
 }
 
-MDSRank *MDSInternalContextGather::get_mds()
+MDS *MDSInternalContextGather::get_mds()
 {
   derr << "Forbidden call to MDSInternalContextGather::get_mds by " << typeid(*this).name() << dendl;
   assert(0);

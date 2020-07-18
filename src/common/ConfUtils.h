@@ -20,7 +20,7 @@
 #include <set>
 #include <string>
 
-#include "include/buffer_fwd.h"
+#include "include/buffer.h"
 
 /*
  * Ceph configuration file support.

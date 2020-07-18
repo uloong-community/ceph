@@ -8,7 +8,6 @@
 // found in the LICENSE file. See the AUTHORS file for names of contributors.
 
 #include <algorithm>
-#include <memory>
 #include <stdint.h>
 #include "rocksdb/comparator.h"
 #include "rocksdb/slice.h"
@@ -24,20 +23,17 @@ class BytewiseComparatorImpl : public Comparator {
  public:
   BytewiseComparatorImpl() { }
 
-  virtual const char* Name() const override {
+  virtual const char* Name() const {
     return "leveldb.BytewiseComparator";
   }
 
-  virtual int Compare(const Slice& a, const Slice& b) const override {
+  virtual int Compare(const Slice& a, const Slice& b) const {
     return a.compare(b);
   }
 
-  virtual bool Equal(const Slice& a, const Slice& b) const override {
-    return a == b;
-  }
-
-  virtual void FindShortestSeparator(std::string* start,
-                                     const Slice& limit) const override {
+  virtual void FindShortestSeparator(
+      std::string* start,
+      const Slice& limit) const {
     // Find length of common prefix
     size_t min_length = std::min(start->size(), limit.size());
     size_t diff_index = 0;
@@ -59,7 +55,7 @@ class BytewiseComparatorImpl : public Comparator {
     }
   }
 
-  virtual void FindShortSuccessor(std::string* key) const override {
+  virtual void FindShortSuccessor(std::string* key) const {
     // Find first character that can be incremented
     size_t n = key->size();
     for (size_t i = 0; i < n; i++) {
@@ -73,30 +69,18 @@ class BytewiseComparatorImpl : public Comparator {
     // *key is a run of 0xffs.  Leave it alone.
   }
 };
+}  // namespace
 
-class ReverseBytewiseComparatorImpl : public BytewiseComparatorImpl {
- public:
-  ReverseBytewiseComparatorImpl() { }
+static port::OnceType once = LEVELDB_ONCE_INIT;
+static const Comparator* bytewise;
 
-  virtual const char* Name() const override {
-    return "rocksdb.ReverseBytewiseComparator";
-  }
-
-  virtual int Compare(const Slice& a, const Slice& b) const override {
-    return -a.compare(b);
-  }
-};
-
-}// namespace
-
-const Comparator* BytewiseComparator() {
-  static BytewiseComparatorImpl bytewise;
-  return &bytewise;
+static void InitModule() {
+  bytewise = new BytewiseComparatorImpl;
 }
 
-const Comparator* ReverseBytewiseComparator() {
-  static ReverseBytewiseComparatorImpl rbytewise;
-  return &rbytewise;
+const Comparator* BytewiseComparator() {
+  port::InitOnce(&once, InitModule);
+  return bytewise;
 }
 
 }  // namespace rocksdb

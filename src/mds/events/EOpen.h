@@ -24,7 +24,7 @@ public:
   vector<inodeno_t> inos;
 
   EOpen() : LogEvent(EVENT_OPEN) { }
-  explicit EOpen(MDLog *mdlog) :
+  EOpen(MDLog *mdlog) : 
     LogEvent(EVENT_OPEN), metablob(mdlog) { }
 
   void print(ostream& out) const {
@@ -44,14 +44,13 @@ public:
     inos.push_back(ino);
   }
 
-  void encode(bufferlist& bl, uint64_t features) const;
+  void encode(bufferlist& bl) const;
   void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<EOpen*>& ls);
 
   void update_segment();
-  void replay(MDSRank *mds);
+  void replay(MDS *mds);
 };
-WRITE_CLASS_ENCODER_FEATURES(EOpen)
 
 #endif

@@ -20,33 +20,26 @@ namespace librbd {
                   vector<pair<uint64_t,uint64_t> >& image_extents);
     ~CopyupRequest();
 
-    void append_request(AioObjectRequest *req);
+    void append_request(AioRequest *req);
 
     void send();
-
-    void complete(int r);
+    void queue_send();
 
   private:
     /**
      * Copyup requests go through the following state machine to read from the
      * parent image, update the object map, and copyup the object:
      *
-     *
-     * @verbatim
-     *
      * <start>
      *    |
      *    v
-     *  STATE_READ_FROM_PARENT
-     *    .   .        |
-     *    .   .        v
-     *    .   .     STATE_OBJECT_MAP . .
-     *    .   .        |               .
-     *    .   .        v               .
-     *    .   . . > STATE_COPYUP       .
-     *    .            |               .
-     *    .            v               .
-     *    . . . . > <finish> < . . . . .
+     * STATE_READ_FROM_PARENT ----> STATE_OBJECT_MAP . . .
+     *    .               .            |                 .
+     *    .               .            v                 .
+     *    .               . . . . > STATE_COPYUP         .
+     *    .                            |                 .
+     *    .                            v                 .
+     *    . . . . . . . . . . . . > <finish> < . . . . . .
      *
      * @endverbatim
      *
@@ -66,21 +59,21 @@ namespace librbd {
     vector<pair<uint64_t,uint64_t> > m_image_extents;
     State m_state;
     ceph::bufferlist m_copyup_data;
-    vector<AioObjectRequest *> m_pending_requests;
-    atomic_t m_pending_copyups;
+    vector<AioRequest *> m_pending_requests;
 
     AsyncOperation m_async_op;
 
-    std::vector<uint64_t> m_snap_ids;
-
     void complete_requests(int r);
 
+    void complete(int r);
     bool should_complete(int r);
 
     void remove_from_list();
 
     bool send_object_map();
     bool send_copyup();
+
+    Context *create_callback_context();
   };
 }
 

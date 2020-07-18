@@ -22,12 +22,9 @@ struct plain_stack_entry {
 class RGWFormatter_Plain : public Formatter {
   void reset_buf();
 public:
-  explicit RGWFormatter_Plain(bool use_kv = false);
+  RGWFormatter_Plain();
   virtual ~RGWFormatter_Plain();
 
-  virtual void set_status(int status, const char* status_name) {};
-  virtual void output_header() {};
-  virtual void output_footer() {};
   virtual void flush(ostream& os);
   virtual void reset();
 
@@ -55,7 +52,6 @@ private:
 
   std::list<struct plain_stack_entry> stack;
   size_t min_stack_level;
-  bool use_kv;
 };
 
 class RGWFormatterFlusher {
@@ -69,7 +65,7 @@ protected:
     formatter = f;
   }
 public:
-  explicit RGWFormatterFlusher(Formatter *f) : formatter(f), flushed(false), started(false) {}
+  RGWFormatterFlusher(Formatter *f) : formatter(f), flushed(false), started(false) {}
   virtual ~RGWFormatterFlusher() {}
 
   void flush() {

@@ -27,8 +27,6 @@ class SimpleMessenger;
 class IncomingQueue;
 class DispatchQueue;
 
-static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
-
   /**
    * The Pipe is the most complex SimpleMessenger component. It gets
    * two threads, one each for reading and writing on a socket it's handed
@@ -48,9 +46,10 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
     class Reader : public Thread {
       Pipe *pipe;
     public:
-      explicit Reader(Pipe *p) : pipe(p) {}
+      Reader(Pipe *p) : pipe(p) {}
       void *entry() { pipe->reader(); return 0; }
     } reader_thread;
+    friend class Reader;
 
     /**
      * The Writer thread handles all writes to the socket (after startup).
@@ -59,9 +58,10 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
     class Writer : public Thread {
       Pipe *pipe;
     public:
-      explicit Writer(Pipe *p) : pipe(p) {}
+      Writer(Pipe *p) : pipe(p) {}
       void *entry() { pipe->writer(); return 0; }
     } writer_thread;
+    friend class Writer;
 
     /**
      * The DelayedDelivery is for injecting delays into Message delivery off
@@ -83,7 +83,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
       bool stop_fast_dispatching_flag; // we need to stop fast dispatching
 
     public:
-      explicit DelayedDelivery(Pipe *p)
+      DelayedDelivery(Pipe *p)
 	: pipe(p),
 	  delay_lock("Pipe::DelayedDelivery::delay_lock"), flush_count(0),
 	  active_flush(false),
@@ -126,6 +126,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
        */
       void stop_fast_dispatching();
     } *delay_thread;
+    friend class DelayedDelivery;
 
   public:
     Pipe(SimpleMessenger *r, int st, PipeConnection *con);
@@ -133,7 +134,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
 
     SimpleMessenger *msgr;
     uint64_t conn_id;
-    ostream& _pipe_prefix(std::ostream &out) const;
+    ostream& _pipe_prefix(std::ostream *_dout);
 
     Pipe* get() {
       return static_cast<Pipe*>(RefCountedObject::get());
@@ -145,9 +146,9 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
     }
 
     char *recv_buf;
-    size_t recv_max_prefetch;
-    size_t recv_ofs;
-    size_t recv_len;
+    int recv_max_prefetch;
+    int recv_ofs;
+    int recv_len;
 
     enum {
       STATE_ACCEPTING,
@@ -177,12 +178,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
 
   private:
     int sd;
-    struct iovec msgvec[SM_IOV_MAX];
-#if !defined(MSG_NOSIGNAL) && !defined(SO_NOSIGPIPE)
-    sigset_t sigpipe_mask;
-    bool sigpipe_pending;
-    bool sigpipe_unblock;
-#endif
+    struct iovec msgvec[IOV_MAX];
 
   public:
     int port;
@@ -234,7 +230,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
 
     int read_message(Message **pm,
 		     AuthSessionHandler *session_security_copy);
-    int write_message(const ceph_msg_header& h, const ceph_msg_footer& f, bufferlist& body);
+    int write_message(ceph_msg_header& h, ceph_msg_footer& f, bufferlist& body);
     /**
      * Write the given data (of length len) to the Pipe's socket. This function
      * will loop until all passed data has been written out.
@@ -246,14 +242,10 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
      * @param more Should be set true if this is one part of a larger message
      * @return 0, or -1 on failure (unrecoverable -- close the socket).
      */
-    int do_sendmsg(struct msghdr *msg, unsigned len, bool more=false);
+    int do_sendmsg(struct msghdr *msg, int len, bool more=false);
     int write_ack(uint64_t s);
     int write_keepalive();
     int write_keepalive2(char tag, const utime_t &t);
-
-    void suppress_sigpipe();
-    void restore_sigpipe();
-
 
     void fault(bool reader=false);
 
@@ -341,8 +333,8 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
       recv_len = 0;
       recv_ofs = 0;
     }
-    ssize_t do_recv(char *buf, size_t len, int flags);
-    ssize_t buffered_recv(char *buf, size_t len, int flags);
+    int do_recv(char *buf, size_t len, int flags);
+    int buffered_recv(char *buf, size_t len, int flags);
     bool has_pending_data() { return recv_len > recv_ofs; }
 
     /**
@@ -352,7 +344,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
      * @param len exact number of bytes to read
      * @return 0 for success, or -1 on error
      */
-    int tcp_read(char *buf, unsigned len);
+    int tcp_read(char *buf, int len);
 
     /**
      * wait for bytes to become available on the socket
@@ -371,7 +363,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
      * @param len maximum number of bytes to read
      * @return bytes read, or -1 on error or when there is no data
      */
-    ssize_t tcp_read_nonblocking(char *buf, unsigned len);
+    int tcp_read_nonblocking(char *buf, int len);
 
     /**
      * blocking write of bytes to socket
@@ -380,7 +372,7 @@ static const int SM_IOV_MAX = (IOV_MAX >= 1024 ? IOV_MAX / 4 : IOV_MAX);
      * @param len number of bytes to write
      * @return 0 for success, or -1 on error
      */
-    int tcp_write(const char *buf, unsigned len);
+    int tcp_write(const char *buf, int len);
 
   };
 

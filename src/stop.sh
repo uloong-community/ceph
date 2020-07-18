@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 #
 # Copyright (C) 2013 Inktank <info@inktank.com>
 # Copyright (C) 2013 Cloudwatt <libre.licensing@cloudwatt.com>
@@ -18,11 +18,7 @@
 
 test -d dev/osd0/. && test -e dev/sudo && SUDO="sudo"
 
-if [ -e CMakeCache.txt ]; then
-  [ -z "$CEPH_BIN" ] && CEPH_BIN=src
-else
-  [ -z "$CEPH_BIN" ] && CEPH_BIN=bin
-fi
+[ -z "$CEPH_BIN" ] && CEPH_BIN=.
 
 MYUID=$(id -u)
 MYNAME=$(id -nu)
@@ -33,7 +29,7 @@ do_killall() {
     $SUDO killall -u $MYNAME $1
 }
 
-usage="usage: $0 [all] [mon] [mds] [osd] [rgw]\n"
+usage="usage: $0 [all] [mon] [mds] [osd]\n"
 
 stop_all=1
 stop_mon=0
@@ -58,10 +54,6 @@ while [ $# -ge 1 ]; do
             stop_osd=1
             stop_all=0
             ;;
-        rgw | ceph-rgw )
-            stop_rgw=1
-            stop_all=0
-            ;;
         * )
             printf "$usage"
             exit
@@ -70,21 +62,18 @@ while [ $# -ge 1 ]; do
 done
 
 if [ $stop_all -eq 1 ]; then
-    if "${CEPH_BIN}"/rbd showmapped >/dev/null 2>&1; then
-        "${CEPH_BIN}"/rbd showmapped | tail -n +2 |
-        while read DEV; do
-            # While it is currently possible to create an rbd image with
-            # whitespace chars in its name, krbd will refuse mapping such
-            # an image, so we can safely split on whitespace here.  (The
-            # same goes for whitespace chars in names of the pools that
-            # contain rbd images).
-            DEV="$(echo "${DEV}" | tr -s '[:space:]' | awk '{ print $5 }')"
-            sudo "${CEPH_BIN}"/rbd unmap "${DEV}"
-        done
+    while read DEV; do
+        # While it is currently possible to create an rbd image with
+        # whitespace chars in its name, krbd will refuse mapping such
+        # an image, so we can safely split on whitespace here.  (The
+        # same goes for whitespace chars in names of the pools that
+        # contain rbd images).
+        DEV="$(echo "${DEV}" | tr -s '[:space:]' | awk '{ print $5 }')"
+        sudo "${CEPH_BIN}"/rbd unmap "${DEV}"
+    done < <("${CEPH_BIN}"/rbd showmapped | tail -n +2)
 
-        if [ -n "$("${CEPH_BIN}"/rbd showmapped)" ]; then
-            echo "WARNING: Some rbd images are still mapped!" >&2
-        fi
+    if [ -n "$("${CEPH_BIN}"/rbd showmapped)" ]; then
+        echo "WARNING: Some rbd images are still mapped!" >&2
     fi
 
     for p in ceph-mon ceph-mds ceph-osd radosgw lt-radosgw apache2 ; do

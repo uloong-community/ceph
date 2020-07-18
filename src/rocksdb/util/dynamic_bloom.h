@@ -5,46 +5,31 @@
 
 #pragma once
 
-#include <string>
-
-#include "rocksdb/slice.h"
-
-#include "port/port.h"
-
 #include <atomic>
 #include <memory>
+
+#include <util/arena.h>
 
 namespace rocksdb {
 
 class Slice;
-class Allocator;
-class Logger;
 
 class DynamicBloom {
  public:
-  // allocator: pass allocator to bloom filter, hence trace the usage of memory
   // total_bits: fixed total bits for the bloom
   // num_probes: number of hash probes for a single key
-  // locality:  If positive, optimize for cache line locality, 0 otherwise.
+  // cl_per_block: block size in cache lines. When this is non-zero, a
+  //               query/set is done within a block to improve cache locality.
   // hash_func:  customized hash function
   // huge_page_tlb_size:  if >0, try to allocate bloom bytes from huge page TLB
   //                      withi this page size. Need to reserve huge pages for
   //                      it to be allocated, like:
   //                         sysctl -w vm.nr_hugepages=20
   //                     See linux doc Documentation/vm/hugetlbpage.txt
-  explicit DynamicBloom(Allocator* allocator,
-                        uint32_t total_bits, uint32_t locality = 0,
+  explicit DynamicBloom(uint32_t total_bits, uint32_t cl_per_block = 0,
                         uint32_t num_probes = 6,
                         uint32_t (*hash_func)(const Slice& key) = nullptr,
-                        size_t huge_page_tlb_size = 0,
-                        Logger* logger = nullptr);
-
-  explicit DynamicBloom(uint32_t num_probes = 6,
-                        uint32_t (*hash_func)(const Slice& key) = nullptr);
-
-  void SetTotalBits(Allocator* allocator, uint32_t total_bits,
-                    uint32_t locality, size_t huge_page_tlb_size,
-                    Logger* logger);
+                        size_t huge_page_tlb_size = 0);
 
   ~DynamicBloom() {}
 
@@ -55,64 +40,40 @@ class DynamicBloom {
   void AddHash(uint32_t hash);
 
   // Multithreaded access to this function is OK
-  bool MayContain(const Slice& key) const;
+  bool MayContain(const Slice& key);
 
   // Multithreaded access to this function is OK
-  bool MayContainHash(uint32_t hash) const;
-
-  void Prefetch(uint32_t h);
-
-  uint32_t GetNumBlocks() const { return kNumBlocks; }
-
-  Slice GetRawData() const {
-    return Slice(reinterpret_cast<char*>(data_), GetTotalBits() / 8);
-  }
-
-  void SetRawData(unsigned char* raw_data, uint32_t total_bits,
-                  uint32_t num_blocks = 0);
-
-  uint32_t GetTotalBits() const { return kTotalBits; }
-
-  bool IsInitialized() const { return kNumBlocks > 0 || kTotalBits > 0; }
+  bool MayContainHash(uint32_t hash);
 
  private:
-  uint32_t kTotalBits;
-  uint32_t kNumBlocks;
+  const bool kBlocked;
+  const uint32_t kBitsPerBlock;
+  const uint32_t kTotalBits;
+  const uint32_t kNumBlocks;
   const uint32_t kNumProbes;
 
   uint32_t (*hash_func_)(const Slice& key);
   unsigned char* data_;
   unsigned char* raw_;
+
+  Arena arena_;
 };
 
 inline void DynamicBloom::Add(const Slice& key) { AddHash(hash_func_(key)); }
 
-inline bool DynamicBloom::MayContain(const Slice& key) const {
+inline bool DynamicBloom::MayContain(const Slice& key) {
   return (MayContainHash(hash_func_(key)));
 }
 
-inline void DynamicBloom::Prefetch(uint32_t h) {
-  if (kNumBlocks != 0) {
-    uint32_t b = ((h >> 11 | (h << 21)) % kNumBlocks) * (CACHE_LINE_SIZE * 8);
-    PREFETCH(&(data_[b]), 0, 3);
-  }
-}
-
-inline bool DynamicBloom::MayContainHash(uint32_t h) const {
-  assert(IsInitialized());
+inline bool DynamicBloom::MayContainHash(uint32_t h) {
   const uint32_t delta = (h >> 17) | (h << 15);  // Rotate right 17 bits
-  if (kNumBlocks != 0) {
-    uint32_t b = ((h >> 11 | (h << 21)) % kNumBlocks) * (CACHE_LINE_SIZE * 8);
+  if (kBlocked) {
+    uint32_t b = ((h >> 11 | (h << 21)) % kNumBlocks) * kBitsPerBlock;
     for (uint32_t i = 0; i < kNumProbes; ++i) {
-      // Since CACHE_LINE_SIZE is defined as 2^n, this line will be optimized
-      //  to a simple and operation by compiler.
-      const uint32_t bitpos = b + (h % (CACHE_LINE_SIZE * 8));
+      const uint32_t bitpos = b + h % kBitsPerBlock;
       if (((data_[bitpos / 8]) & (1 << (bitpos % 8))) == 0) {
         return false;
       }
-      // Rotate h so that we don't reuse the same bytes.
-      h = h / (CACHE_LINE_SIZE * 8) +
-          (h % (CACHE_LINE_SIZE * 8)) * (0x20000000U / CACHE_LINE_SIZE);
       h += delta;
     }
   } else {
@@ -128,18 +89,12 @@ inline bool DynamicBloom::MayContainHash(uint32_t h) const {
 }
 
 inline void DynamicBloom::AddHash(uint32_t h) {
-  assert(IsInitialized());
   const uint32_t delta = (h >> 17) | (h << 15);  // Rotate right 17 bits
-  if (kNumBlocks != 0) {
-    uint32_t b = ((h >> 11 | (h << 21)) % kNumBlocks) * (CACHE_LINE_SIZE * 8);
+  if (kBlocked) {
+    uint32_t b = ((h >> 11 | (h << 21)) % kNumBlocks) * kBitsPerBlock;
     for (uint32_t i = 0; i < kNumProbes; ++i) {
-      // Since CACHE_LINE_SIZE is defined as 2^n, this line will be optimized
-      // to a simple and operation by compiler.
-      const uint32_t bitpos = b + (h % (CACHE_LINE_SIZE * 8));
+      const uint32_t bitpos = b + h % kBitsPerBlock;
       data_[bitpos / 8] |= (1 << (bitpos % 8));
-      // Rotate h so that we don't reuse the same bytes.
-      h = h / (CACHE_LINE_SIZE * 8) +
-          (h % (CACHE_LINE_SIZE * 8)) * (0x20000000U / CACHE_LINE_SIZE);
       h += delta;
     }
   } else {

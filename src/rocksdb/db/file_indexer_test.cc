@@ -11,7 +11,6 @@
 #include "db/file_indexer.h"
 #include "db/dbformat.h"
 #include "db/version_edit.h"
-#include "port/stack_trace.h"
 #include "rocksdb/comparator.h"
 #include "util/testharness.h"
 #include "util/testutil.h"
@@ -20,35 +19,32 @@ namespace rocksdb {
 
 class IntComparator : public Comparator {
  public:
-  int Compare(const Slice& a, const Slice& b) const override {
+  int Compare(const Slice& a, const Slice& b) const {
     assert(a.size() == 8);
     assert(b.size() == 8);
-    int64_t diff = *reinterpret_cast<const int64_t*>(a.data()) -
-                   *reinterpret_cast<const int64_t*>(b.data());
-    if (diff < 0) {
-      return -1;
-    } else if (diff == 0) {
-      return 0;
-    } else {
-      return 1;
-    }
+    return *reinterpret_cast<const int64_t*>(a.data()) -
+      *reinterpret_cast<const int64_t*>(b.data());
   }
 
-  const char* Name() const override { return "IntComparator"; }
+  const char* Name() const {
+    return "IntComparator";
+  }
 
-  void FindShortestSeparator(std::string* start,
-                             const Slice& limit) const override {}
+  void FindShortestSeparator(std::string* start, const Slice& limit) const {}
 
-  void FindShortSuccessor(std::string* key) const override {}
+  void FindShortSuccessor(std::string* key) const {}
 };
 
-class FileIndexerTest : public testing::Test {
+
+struct FileIndexerTest {
  public:
-  FileIndexerTest()
-      : kNumLevels(4), files(new std::vector<FileMetaData*>[kNumLevels]) {}
+  FileIndexerTest() :
+    kNumLevels(4), indexer(kNumLevels, &ucmp),
+    files(new std::vector<FileMetaData*>[kNumLevels]) {
+  }
 
   ~FileIndexerTest() {
-    ClearFiles();
+    Reset();
     delete[] files;
   }
 
@@ -63,13 +59,14 @@ class FileIndexerTest : public testing::Test {
     return InternalKey(Slice(reinterpret_cast<char*>(&v), 8), 0, kTypeValue);
   }
 
-  void ClearFiles() {
+  void Reset() {
     for (uint32_t i = 0; i < kNumLevels; ++i) {
       for (auto* f : files[i]) {
         delete f;
       }
       files[i].clear();
     }
+    indexer.ClearIndex();
   }
 
   void GetNextLevelIndex(const uint32_t level, const uint32_t file_index,
@@ -77,31 +74,23 @@ class FileIndexerTest : public testing::Test {
       int32_t* right_index) {
     *left_index = 100;
     *right_index = 100;
-    indexer->GetNextLevelIndex(level, file_index, cmp_smallest, cmp_largest,
-                               left_index, right_index);
+    indexer.GetNextLevelIndex(level, file_index, cmp_smallest, cmp_largest,
+        left_index, right_index);
   }
 
-  int32_t left = 100;
-  int32_t right = 100;
   const uint32_t kNumLevels;
   IntComparator ucmp;
-  FileIndexer* indexer;
+  FileIndexer indexer;
 
   std::vector<FileMetaData*>* files;
 };
 
-// Case 0: Empty
-TEST_F(FileIndexerTest, Empty) {
-  Arena arena;
-  indexer = new FileIndexer(&ucmp);
-  indexer->UpdateIndex(&arena, 0, files);
-  delete indexer;
-}
+TEST(FileIndexerTest, next_level_hint) {
+  for (uint32_t i = 0; i < kNumLevels; ++i) {
+    ASSERT_EQ(0U, indexer.LevelIndexSize(i));
+  }
 
-// Case 1: no overlap, files are on the left of next level files
-TEST_F(FileIndexerTest, no_overlap_left) {
-  Arena arena;
-  indexer = new FileIndexer(&ucmp);
+  // Case 1: no overlap, files are on the left of next level files
   // level 1
   AddFile(1, 100, 200);
   AddFile(1, 300, 400);
@@ -114,7 +103,9 @@ TEST_F(FileIndexerTest, no_overlap_left) {
   AddFile(3, 2500, 2600);
   AddFile(3, 2601, 2699);
   AddFile(3, 2700, 2800);
-  indexer->UpdateIndex(&arena, kNumLevels, files);
+  indexer.UpdateIndex(files);
+  int32_t left = 100;
+  int32_t right = 100;
   for (uint32_t level = 1; level < 3; ++level) {
     for (uint32_t f = 0; f < 3; ++f) {
       GetNextLevelIndex(level, f, -1, -1, &left, &right);
@@ -134,14 +125,12 @@ TEST_F(FileIndexerTest, no_overlap_left) {
       ASSERT_EQ(2, right);
     }
   }
-  delete indexer;
-  ClearFiles();
-}
 
-// Case 2: no overlap, files are on the right of next level files
-TEST_F(FileIndexerTest, no_overlap_right) {
-  Arena arena;
-  indexer = new FileIndexer(&ucmp);
+  // Case 2: no overlap, files are on the right of next level files
+  Reset();
+  for (uint32_t i = 1; i < kNumLevels; ++i) {
+    ASSERT_EQ(0U, indexer.LevelIndexSize(i));
+  }
   // level 1
   AddFile(1, 2100, 2200);
   AddFile(1, 2300, 2400);
@@ -154,7 +143,7 @@ TEST_F(FileIndexerTest, no_overlap_right) {
   AddFile(3, 500, 600);
   AddFile(3, 501, 699);
   AddFile(3, 700, 800);
-  indexer->UpdateIndex(&arena, kNumLevels, files);
+  indexer.UpdateIndex(files);
   for (uint32_t level = 1; level < 3; ++level) {
     for (uint32_t f = 0; f < 3; ++f) {
       GetNextLevelIndex(level, f, -1, -1, &left, &right);
@@ -177,15 +166,11 @@ TEST_F(FileIndexerTest, no_overlap_right) {
       ASSERT_EQ(2, right);
     }
   }
-  delete indexer;
-}
 
-// Case 3: empty L2
-TEST_F(FileIndexerTest, empty_L2) {
-  Arena arena;
-  indexer = new FileIndexer(&ucmp);
+  // Case 3: empty L2
+  Reset();
   for (uint32_t i = 1; i < kNumLevels; ++i) {
-    ASSERT_EQ(0U, indexer->LevelIndexSize(i));
+    ASSERT_EQ(0U, indexer.LevelIndexSize(i));
   }
   // level 1
   AddFile(1, 2100, 2200);
@@ -195,7 +180,7 @@ TEST_F(FileIndexerTest, empty_L2) {
   AddFile(3, 500, 600);
   AddFile(3, 501, 699);
   AddFile(3, 700, 800);
-  indexer->UpdateIndex(&arena, kNumLevels, files);
+  indexer.UpdateIndex(files);
   for (uint32_t f = 0; f < 3; ++f) {
     GetNextLevelIndex(1, f, -1, -1, &left, &right);
     ASSERT_EQ(0, left);
@@ -216,14 +201,13 @@ TEST_F(FileIndexerTest, empty_L2) {
     ASSERT_EQ(0, left);
     ASSERT_EQ(-1, right);
   }
-  delete indexer;
-  ClearFiles();
-}
 
-// Case 4: mixed
-TEST_F(FileIndexerTest, mixed) {
-  Arena arena;
-  indexer = new FileIndexer(&ucmp);
+
+  // Case 4: mixed
+  Reset();
+  for (uint32_t i = 1; i < kNumLevels; ++i) {
+    ASSERT_EQ(0U, indexer.LevelIndexSize(i));
+  }
   // level 1
   AddFile(1, 100, 200);
   AddFile(1, 250, 400);
@@ -238,7 +222,7 @@ TEST_F(FileIndexerTest, mixed) {
   AddFile(3, 0, 50);
   AddFile(3, 100, 200);
   AddFile(3, 201, 250);
-  indexer->UpdateIndex(&arena, kNumLevels, files);
+  indexer.UpdateIndex(files);
   // level 1, 0
   GetNextLevelIndex(1, 0, -1, -1, &left, &right);
   ASSERT_EQ(0, left);
@@ -337,14 +321,10 @@ TEST_F(FileIndexerTest, mixed) {
     ASSERT_EQ(3, left);
     ASSERT_EQ(2, right);
   }
-  delete indexer;
-  ClearFiles();
 }
 
 }  // namespace rocksdb
 
 int main(int argc, char** argv) {
-  rocksdb::port::InstallStackTraceHandler();
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
+  return rocksdb::test::RunAllTests();
 }

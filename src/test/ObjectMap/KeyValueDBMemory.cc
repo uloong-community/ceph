@@ -26,7 +26,7 @@ protected:
   map<pair<string,string>, bufferlist>::iterator it;
 
 public:
-  explicit WholeSpaceMemIterator(KeyValueDBMemory *db) : db(db), ready(false) { }
+  WholeSpaceMemIterator(KeyValueDBMemory *db) : db(db), ready(false) { }
   virtual ~WholeSpaceMemIterator() { }
 
   int seek_to_first() {
@@ -139,10 +139,6 @@ public:
     else
       return make_pair("", "");
   }
-  
-  bool raw_key_is_prefixed(const string &prefix) {
-    return prefix == (*it).first.first;
-  }
 
   bufferlist value() {
     if (valid())
@@ -238,7 +234,7 @@ public:
    * keep it in mind.
    */
 
-  explicit WholeSpaceSnapshotMemIterator(KeyValueDBMemory *db) :
+  WholeSpaceSnapshotMemIterator(KeyValueDBMemory *db) :
     WholeSpaceMemIterator(db) { }
   ~WholeSpaceSnapshotMemIterator() {
     delete db;

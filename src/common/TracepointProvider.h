@@ -45,7 +45,7 @@ public:
   template <const Traits &traits>
   class TypedSingleton : public Singleton {
   public:
-    explicit TypedSingleton(CephContext *cct)
+    TypedSingleton(CephContext *cct)
       : Singleton(cct, traits.library, traits.config_key) {
     }
   };
@@ -56,7 +56,7 @@ public:
 
   template <const Traits &traits>
   static void initialize(CephContext *cct) {
-#ifdef WITH_LTTNG
+#if WITH_LTTNG
     TypedSingleton<traits> *singleton;
     cct->lookup_or_create_singleton_object(singleton, traits.library);
 #endif

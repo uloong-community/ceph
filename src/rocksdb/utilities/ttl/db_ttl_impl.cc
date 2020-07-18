@@ -5,13 +5,12 @@
 
 #include "utilities/ttl/db_ttl_impl.h"
 
+#include "utilities/db_ttl.h"
 #include "db/filename.h"
 #include "db/write_batch_internal.h"
-#include "rocksdb/convenience.h"
+#include "util/coding.h"
 #include "rocksdb/env.h"
 #include "rocksdb/iterator.h"
-#include "rocksdb/utilities/db_ttl.h"
-#include "util/coding.h"
 
 namespace rocksdb {
 
@@ -35,11 +34,7 @@ void DBWithTTLImpl::SanitizeOptions(int32_t ttl, ColumnFamilyOptions* options,
 // Open the db inside DBWithTTLImpl because options needs pointer to its ttl
 DBWithTTLImpl::DBWithTTLImpl(DB* db) : DBWithTTL(db) {}
 
-DBWithTTLImpl::~DBWithTTLImpl() {
-  // Need to stop background compaction before getting rid of the filter
-  CancelAllBackgroundWork(db_, /* wait = */ true);
-  delete GetOptions().compaction_filter;
-}
+DBWithTTLImpl::~DBWithTTLImpl() { delete GetOptions().compaction_filter; }
 
 Status UtilityDB::OpenTtlDB(const Options& options, const std::string& dbname,
                             StackableDB** dbptr, int32_t ttl, bool read_only) {
@@ -207,18 +202,8 @@ std::vector<Status> DBWithTTLImpl::MultiGet(
     const ReadOptions& options,
     const std::vector<ColumnFamilyHandle*>& column_family,
     const std::vector<Slice>& keys, std::vector<std::string>* values) {
-  auto statuses = db_->MultiGet(options, column_family, keys, values);
-  for (size_t i = 0; i < keys.size(); ++i) {
-    if (!statuses[i].ok()) {
-      continue;
-    }
-    statuses[i] = SanityCheckTimestamp((*values)[i]);
-    if (!statuses[i].ok()) {
-      continue;
-    }
-    statuses[i] = StripTS(&(*values)[i]);
-  }
-  return statuses;
+  return std::vector<Status>(
+      keys.size(), Status::NotSupported("MultiGet not supported with TTL"));
 }
 
 bool DBWithTTLImpl::KeyMayExist(const ReadOptions& options,
@@ -249,7 +234,7 @@ Status DBWithTTLImpl::Write(const WriteOptions& opts, WriteBatch* updates) {
     WriteBatch updates_ttl;
     Status batch_rewrite_status;
     virtual Status PutCF(uint32_t column_family_id, const Slice& key,
-                         const Slice& value) override {
+                         const Slice& value) {
       std::string value_with_ts;
       Status st = AppendTS(value, &value_with_ts, env_);
       if (!st.ok()) {
@@ -261,7 +246,7 @@ Status DBWithTTLImpl::Write(const WriteOptions& opts, WriteBatch* updates) {
       return Status::OK();
     }
     virtual Status MergeCF(uint32_t column_family_id, const Slice& key,
-                           const Slice& value) override {
+                           const Slice& value) {
       std::string value_with_ts;
       Status st = AppendTS(value, &value_with_ts, env_);
       if (!st.ok()) {
@@ -272,14 +257,11 @@ Status DBWithTTLImpl::Write(const WriteOptions& opts, WriteBatch* updates) {
       }
       return Status::OK();
     }
-    virtual Status DeleteCF(uint32_t column_family_id,
-                            const Slice& key) override {
+    virtual Status DeleteCF(uint32_t column_family_id, const Slice& key) {
       WriteBatchInternal::Delete(&updates_ttl, column_family_id, key);
       return Status::OK();
     }
-    virtual void LogData(const Slice& blob) override {
-      updates_ttl.PutLogData(blob);
-    }
+    virtual void LogData(const Slice& blob) { updates_ttl.PutLogData(blob); }
 
    private:
     Env* env_;

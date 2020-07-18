@@ -12,8 +12,7 @@ namespace rocksdb {
 
 class StringAppendOperator : public AssociativeMergeOperator {
  public:
-  // Constructor: specify delimiter
-  explicit StringAppendOperator(char delim_char);
+  StringAppendOperator(char delim_char);    /// Constructor: specify delimiter
 
   virtual bool Merge(const Slice& key,
                      const Slice* existing_value,
@@ -29,3 +28,4 @@ class StringAppendOperator : public AssociativeMergeOperator {
 };
 
 } // namespace rocksdb
+

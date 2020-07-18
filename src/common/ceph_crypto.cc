@@ -36,11 +36,7 @@ ceph::crypto::HMACSHA1::~HMACSHA1()
 {
 }
 
-ceph::crypto::HMACSHA256::~HMACSHA256()
-{
-}
-
-#elif defined(USE_NSS)
+#elif USE_NSS
 
 // for SECMOD_RestartModules()
 #include <secmod.h>
@@ -89,7 +85,7 @@ void ceph::crypto::shutdown()
   pthread_mutex_unlock(&crypto_init_mutex);
 }
 
-ceph::crypto::HMAC::~HMAC()
+ceph::crypto::HMACSHA1::~HMACSHA1()
 {
   PK11_DestroyContext(ctx, PR_TRUE);
   PK11_FreeSymKey(symkey);

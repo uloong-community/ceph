@@ -26,7 +26,7 @@ namespace
 class TestContext : public Context
 {
 public:
-  explicit TestContext(int num_)
+  TestContext(int num_)
     : num(num_)
   {
   }
@@ -50,7 +50,7 @@ protected:
 class StrictOrderTestContext : public TestContext
 {
 public:
-  explicit StrictOrderTestContext (int num_)
+  StrictOrderTestContext (int num_)
     : TestContext(num_)
   {
   }

@@ -4,21 +4,17 @@
 //  of patent rights can be found in the PATENTS file in the same directory.
 
 #include <cstdio>
-#include <cstdlib>
 #include <vector>
 #include <memory>
 
-#include "rocksdb/db.h"
-#include "rocksdb/options.h"
-#include "rocksdb/env.h"
-#include "rocksdb/slice.h"
-#include "rocksdb/status.h"
-#include "rocksdb/comparator.h"
-#include "rocksdb/table.h"
-#include "rocksdb/slice_transform.h"
-#include "rocksdb/filter_policy.h"
-#include "port/port.h"
-#include "util/string_util.h"
+#include "include/rocksdb/db.h"
+#include "include/rocksdb/options.h"
+#include "include/rocksdb/env.h"
+#include "include/rocksdb/slice.h"
+#include "include/rocksdb/status.h"
+#include "include/rocksdb/comparator.h"
+#include "include/rocksdb/table.h"
+#include "include/rocksdb/slice_transform.h"
 
 namespace rocksdb {
 
@@ -38,24 +34,24 @@ class SanityTest {
     options.create_if_missing = true;
     std::string dbname = path_ + Name();
     DestroyDB(dbname, options);
-    DB* db = nullptr;
+    DB* db;
     Status s = DB::Open(options, dbname, &db);
     std::unique_ptr<DB> db_guard(db);
     if (!s.ok()) {
       return s;
     }
     for (int i = 0; i < 1000000; ++i) {
-      std::string k = "key" + ToString(i);
-      std::string v = "value" + ToString(i);
+      std::string k = "key" + std::to_string(i);
+      std::string v = "value" + std::to_string(i);
       s = db->Put(WriteOptions(), Slice(k), Slice(v));
       if (!s.ok()) {
         return s;
       }
     }
-    return db->Flush(FlushOptions());
+    return Status::OK();
   }
   Status Verify() {
-    DB* db = nullptr;
+    DB* db;
     std::string dbname = path_ + Name();
     Status s = DB::Open(GetOptions(), dbname, &db);
     std::unique_ptr<DB> db_guard(db);
@@ -63,8 +59,8 @@ class SanityTest {
       return s;
     }
     for (int i = 0; i < 1000000; ++i) {
-      std::string k = "key" + ToString(i);
-      std::string v = "value" + ToString(i);
+      std::string k = "key" + std::to_string(i);
+      std::string v = "value" + std::to_string(i);
       std::string result;
       s = db->Get(ReadOptions(), Slice(k), &result);
       if (!s.ok()) {
@@ -85,12 +81,12 @@ class SanityTest {
 class SanityTestBasic : public SanityTest {
  public:
   explicit SanityTestBasic(const std::string& path) : SanityTest(path) {}
-  virtual Options GetOptions() const override {
+  virtual Options GetOptions() const {
     Options options;
     options.create_if_missing = true;
     return options;
   }
-  virtual std::string Name() const override { return "Basic"; }
+  virtual std::string Name() const { return "Basic"; }
 };
 
 class SanityTestSpecialComparator : public SanityTest {
@@ -100,23 +96,20 @@ class SanityTestSpecialComparator : public SanityTest {
     options_.comparator = new NewComparator();
   }
   ~SanityTestSpecialComparator() { delete options_.comparator; }
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override { return "SpecialComparator"; }
+  virtual Options GetOptions() const { return options_; }
+  virtual std::string Name() const { return "SpecialComparator"; }
 
  private:
   class NewComparator : public Comparator {
    public:
-    virtual const char* Name() const override {
-      return "rocksdb.NewComparator";
-    }
-    virtual int Compare(const Slice& a, const Slice& b) const override {
+    virtual const char* Name() const { return "rocksdb.NewComparator"; }
+    virtual int Compare(const Slice& a, const Slice& b) const {
       return BytewiseComparator()->Compare(a, b);
     }
-    virtual void FindShortestSeparator(std::string* s,
-                                       const Slice& l) const override {
+    virtual void FindShortestSeparator(std::string* s, const Slice& l) const {
       BytewiseComparator()->FindShortestSeparator(s, l);
     }
-    virtual void FindShortSuccessor(std::string* key) const override {
+    virtual void FindShortSuccessor(std::string* key) const {
       BytewiseComparator()->FindShortSuccessor(key);
     }
   };
@@ -129,73 +122,13 @@ class SanityTestZlibCompression : public SanityTest {
       : SanityTest(path) {
     options_.compression = kZlibCompression;
   }
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override { return "ZlibCompression"; }
+  virtual Options GetOptions() const { return options_; }
+  virtual std::string Name() const { return "ZlibCompression"; }
 
  private:
   Options options_;
 };
 
-class SanityTestZlibCompressionVersion2 : public SanityTest {
- public:
-  explicit SanityTestZlibCompressionVersion2(const std::string& path)
-      : SanityTest(path) {
-    options_.compression = kZlibCompression;
-    BlockBasedTableOptions table_options;
-#if ROCKSDB_MAJOR > 3 || (ROCKSDB_MAJOR == 3 && ROCKSDB_MINOR >= 10)
-    table_options.format_version = 2;
-#endif
-    options_.table_factory.reset(NewBlockBasedTableFactory(table_options));
-  }
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override {
-    return "ZlibCompressionVersion2";
-  }
-
- private:
-  Options options_;
-};
-
-class SanityTestLZ4Compression : public SanityTest {
- public:
-  explicit SanityTestLZ4Compression(const std::string& path)
-      : SanityTest(path) {
-    options_.compression = kLZ4Compression;
-  }
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override { return "LZ4Compression"; }
-
- private:
-  Options options_;
-};
-
-class SanityTestLZ4HCCompression : public SanityTest {
- public:
-  explicit SanityTestLZ4HCCompression(const std::string& path)
-      : SanityTest(path) {
-    options_.compression = kLZ4HCCompression;
-  }
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override { return "LZ4HCCompression"; }
-
- private:
-  Options options_;
-};
-
-class SanityTestZSTDCompression : public SanityTest {
- public:
-  explicit SanityTestZSTDCompression(const std::string& path)
-      : SanityTest(path) {
-    options_.compression = kZSTDNotFinalCompression;
-  }
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override { return "ZSTDCompression"; }
-
- private:
-  Options options_;
-};
-
-#ifndef ROCKSDB_LITE
 class SanityTestPlainTableFactory : public SanityTest {
  public:
   explicit SanityTestPlainTableFactory(const std::string& path)
@@ -205,24 +138,8 @@ class SanityTestPlainTableFactory : public SanityTest {
     options_.allow_mmap_reads = true;
   }
   ~SanityTestPlainTableFactory() {}
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override { return "PlainTable"; }
-
- private:
-  Options options_;
-};
-#endif  // ROCKSDB_LITE
-
-class SanityTestBloomFilter : public SanityTest {
- public:
-  explicit SanityTestBloomFilter(const std::string& path) : SanityTest(path) {
-    BlockBasedTableOptions table_options;
-    table_options.filter_policy.reset(NewBloomFilterPolicy(10));
-    options_.table_factory.reset(NewBlockBasedTableFactory(table_options));
-  }
-  ~SanityTestBloomFilter() {}
-  virtual Options GetOptions() const override { return options_; }
-  virtual std::string Name() const override { return "BloomFilter"; }
+  virtual Options GetOptions() const { return options_; }
+  virtual std::string Name() const { return "PlainTable"; }
 
  private:
   Options options_;
@@ -234,21 +151,13 @@ bool RunSanityTests(const std::string& command, const std::string& path) {
       new SanityTestBasic(path),
       new SanityTestSpecialComparator(path),
       new SanityTestZlibCompression(path),
-      new SanityTestZlibCompressionVersion2(path),
-      new SanityTestLZ4Compression(path),
-      new SanityTestLZ4HCCompression(path),
-      new SanityTestZSTDCompression(path),
-#ifndef ROCKSDB_LITE
-      new SanityTestPlainTableFactory(path),
-#endif  // ROCKSDB_LITE
-      new SanityTestBloomFilter(path)};
+      new SanityTestPlainTableFactory(path)};
 
   if (command == "create") {
     fprintf(stderr, "Creating...\n");
   } else {
     fprintf(stderr, "Verifying...\n");
   }
-  bool result = true;
   for (auto sanity_test : sanity_tests) {
     Status s;
     fprintf(stderr, "%s -- ", sanity_test->Name().c_str());
@@ -261,12 +170,12 @@ bool RunSanityTests(const std::string& command, const std::string& path) {
     fprintf(stderr, "%s\n", s.ToString().c_str());
     if (!s.ok()) {
       fprintf(stderr, "FAIL\n");
-      result = false;
+      return false;
     }
 
     delete sanity_test;
   }
-  return result;
+  return true;
 }
 }  // namespace
 

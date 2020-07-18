@@ -98,15 +98,15 @@ int ErasureCodeLrc::create_ruleset(const string &name,
   return ruleset;
 }
 
-int ErasureCodeLrc::layers_description(const ErasureCodeProfile &profile,
+int ErasureCodeLrc::layers_description(const map<string,string> &parameters,
 				       json_spirit::mArray *description,
 				       ostream *ss) const
 {
-  if (profile.count("layers") == 0) {
-    *ss << "could not find 'layers' in " << profile << std::endl;
+  if (parameters.count("layers") == 0) {
+    *ss << "could not find 'layers' in " << parameters << std::endl;
     return ERROR_LRC_DESCRIPTION;
   }
-  string str = profile.find("layers")->second;
+  string str = parameters.find("layers")->second;
   try {
     json_spirit::mValue json;
     json_spirit::read_or_throw(str, json);
@@ -145,7 +145,7 @@ int ErasureCodeLrc::layers_parse(string description_string,
       return ERROR_LRC_ARRAY;
     }
     json_spirit::mArray layer_json = i->get_array();
-    ErasureCodeProfile profile;
+    map<string, string> parameters;
     int index = 0;
     for (vector<json_spirit::mValue>::iterator j = layer_json.begin();
 	 j != layer_json.end();
@@ -177,7 +177,7 @@ int ErasureCodeLrc::layers_parse(string description_string,
 	  return ERROR_LRC_CONFIG_OPTIONS;
 	}
 	if (j->type() == json_spirit::str_type) {
-	  int err = get_json_str_map(j->get_str(), *ss, &layer.profile);
+	  int err = get_json_str_map(j->get_str(), *ss, &layer.parameters);
 	  if (err)
 	    return err;
 	} else if (j->type() == json_spirit::obj_type) {
@@ -186,7 +186,7 @@ int ErasureCodeLrc::layers_parse(string description_string,
 	  for (map<string, json_spirit::mValue>::iterator i = o.begin();
 	       i != o.end();
 	       ++i) {
-	    layer.profile[i->first] = i->second.get_str();
+	    layer.parameters[i->first] = i->second.get_str();
 	  }
 	}
       } else {
@@ -197,7 +197,7 @@ int ErasureCodeLrc::layers_parse(string description_string,
   return 0;
 }
 
-int ErasureCodeLrc::layers_init(ostream *ss)
+int ErasureCodeLrc::layers_init()
 {
   ErasureCodePluginRegistry &registry = ErasureCodePluginRegistry::instance();
   for (unsigned int i = 0; i < layers.size(); i++) {
@@ -217,21 +217,25 @@ int ErasureCodeLrc::layers_init(ostream *ss)
     layer.chunks = layer.data;
     layer.chunks.insert(layer.chunks.end(),
 			layer.coding.begin(), layer.coding.end());
-    if (layer.profile.find("k") == layer.profile.end())
-      layer.profile["k"] = stringify(layer.data.size());
-    if (layer.profile.find("m") == layer.profile.end())
-      layer.profile["m"] = stringify(layer.coding.size());
-    if (layer.profile.find("plugin") == layer.profile.end())
-      layer.profile["plugin"] = "jerasure";
-    if (layer.profile.find("technique") == layer.profile.end())
-      layer.profile["technique"] = "reed_sol_van";
-    int err = registry.factory(layer.profile["plugin"],
-			       directory,
-			       layer.profile,
+    if (layer.parameters.find("k") == layer.parameters.end())
+      layer.parameters["k"] = stringify(layer.data.size());
+    if (layer.parameters.find("m") == layer.parameters.end())
+      layer.parameters["m"] = stringify(layer.coding.size());
+    if (layer.parameters.find("plugin") == layer.parameters.end())
+      layer.parameters["plugin"] = "jerasure";
+    if (layer.parameters.find("technique") == layer.parameters.end())
+      layer.parameters["technique"] = "reed_sol_van";
+    if (layer.parameters.find("directory") == layer.parameters.end())
+      layer.parameters["directory"] = directory;
+    stringstream ss;
+    int err = registry.factory(layer.parameters["plugin"],
+			       layer.parameters,
 			       &layer.erasure_code,
 			       ss);
-    if (err)
+    if (err) {
+      derr << ss.str() << dendl;
       return err;
+    }
   }
   return 0;
 }
@@ -265,35 +269,36 @@ int ErasureCodeLrc::layers_sanity_checks(string description_string,
   return 0;
 }
 
-int ErasureCodeLrc::parse(ErasureCodeProfile &profile,
+int ErasureCodeLrc::parse(const map<string,string> &parameters,
 			  ostream *ss)
 {
-  int r = ErasureCode::parse(profile, ss);
+  int r = ErasureCode::parse(parameters, ss);
   if (r)
     return r;
 
-  return parse_ruleset(profile, ss);
+  if (parameters.count("directory") != 0)
+    directory = parameters.find("directory")->second;
+
+  return parse_ruleset(parameters, ss);
 }
 
-const string ErasureCodeLrc::DEFAULT_KML("-1");
-
-int ErasureCodeLrc::parse_kml(ErasureCodeProfile &profile,
+int ErasureCodeLrc::parse_kml(map<string,string> &parameters,
 			      ostream *ss)
 {
-  int err = ErasureCode::parse(profile, ss);
-  const int DEFAULT_INT = -1;
+  int err = ErasureCode::parse(parameters, ss);
+  const int DEFAULT = -1;
   int k, m, l;
-  err |= to_int("k", profile, &k, DEFAULT_KML, ss);
-  err |= to_int("m", profile, &m, DEFAULT_KML, ss);
-  err |= to_int("l", profile, &l, DEFAULT_KML, ss);
+  err |= to_int("k", parameters, &k, DEFAULT, ss);
+  err |= to_int("m", parameters, &m, DEFAULT, ss);
+  err |= to_int("l", parameters, &l, DEFAULT, ss);
 
-  if (k == DEFAULT_INT && m == DEFAULT_INT && l == DEFAULT_INT)
-    return err;
+  if (k == DEFAULT && m == DEFAULT && l == DEFAULT)
+    return 0;
 
-  if ((k != DEFAULT_INT || m != DEFAULT_INT || l != DEFAULT_INT) &&
-      (k == DEFAULT_INT || m == DEFAULT_INT || l == DEFAULT_INT)) {
+  if ((k != DEFAULT || m != DEFAULT || l != DEFAULT) &&
+      (k == DEFAULT || m == DEFAULT || l == DEFAULT)) {
     *ss << "All of k, m, l must be set or none of them in "
-	<< profile << std::endl;
+	<< parameters << std::endl;
     return ERROR_LRC_ALL_OR_NOTHING;
   }
 
@@ -302,16 +307,16 @@ int ErasureCodeLrc::parse_kml(ErasureCodeProfile &profile,
 			      "ruleset-steps" };
 
   for (int i = 0; i < 3; i++) {
-    if (profile.count(generated[i])) {
+    if (parameters.count(generated[i])) {
       *ss << "The " << generated[i] << " parameter cannot be set "
-	  << "when k, m, l are set in " << profile << std::endl;
+	  << "when k, m, l are set in " << parameters << std::endl;
       return ERROR_LRC_GENERATED;
     }
   }
 
   if ((k + m) % l) {
     *ss << "k + m must be a multiple of l in "
-	<< profile << std::endl;
+	<< parameters << std::endl;
     return ERROR_LRC_K_M_MODULO;
   }
 
@@ -319,13 +324,13 @@ int ErasureCodeLrc::parse_kml(ErasureCodeProfile &profile,
 
   if (k % local_group_count) {
     *ss << "k must be a multiple of (k + m) / l in "
-	<< profile << std::endl;
+	<< parameters << std::endl;
     return ERROR_LRC_K_MODULO;
   }
 
   if (m % local_group_count) {
     *ss << "m must be a multiple of (k + m) / l in "
-	<< profile << std::endl;
+	<< parameters << std::endl;
     return ERROR_LRC_M_MODULO;
   }
 
@@ -334,7 +339,7 @@ int ErasureCodeLrc::parse_kml(ErasureCodeProfile &profile,
     mapping += string(k / local_group_count, 'D') +
       string(m / local_group_count, '_') + "_";
   }
-  profile["mapping"] = mapping;
+  parameters["mapping"] = mapping;
 
   string layers = "[ ";
 
@@ -357,16 +362,16 @@ int ErasureCodeLrc::parse_kml(ErasureCodeProfile &profile,
     }
     layers += "\", \"\" ],";
   }
-  profile["layers"] = layers + "]";
+  parameters["layers"] = layers + "]";
 
-  ErasureCodeProfile::const_iterator parameter;
+  map<string,string>::const_iterator parameter;
   string ruleset_locality;
-  parameter = profile.find("ruleset-locality");
-  if (parameter != profile.end())
+  parameter = parameters.find("ruleset-locality");
+  if (parameter != parameters.end())
     ruleset_locality = parameter->second;
   string ruleset_failure_domain = "host";
-  parameter = profile.find("ruleset-failure-domain");
-  if (parameter != profile.end())
+  parameter = parameters.find("ruleset-failure-domain");
+  if (parameter != parameters.end())
     ruleset_failure_domain = parameter->second;
 
   if (ruleset_locality != "") {
@@ -380,20 +385,20 @@ int ErasureCodeLrc::parse_kml(ErasureCodeProfile &profile,
     ruleset_steps.push_back(Step("chooseleaf", ruleset_failure_domain, 0));
   }
 
-  return err;
+  return 0;
 }
 
-int ErasureCodeLrc::parse_ruleset(ErasureCodeProfile &profile,
+int ErasureCodeLrc::parse_ruleset(const map<string,string> &parameters,
 				  ostream *ss)
 {
-  int err = 0;
-  err |= to_string("ruleset-root", profile,
-		   &ruleset_root,
-		   "default", ss);
+  map<string,string>::const_iterator parameter;
+  parameter = parameters.find("ruleset-root");
+  if (parameter != parameters.end())
+    ruleset_root = parameter->second;
 
-  if (profile.count("ruleset-steps") != 0) {
+  if (parameters.count("ruleset-steps") != 0) {
     ruleset_steps.clear();
-    string str = profile.find("ruleset-steps")->second;
+    string str = parameters.find("ruleset-steps")->second;
     json_spirit::mArray description;
     try {
       json_spirit::mValue json;
@@ -474,25 +479,26 @@ int ErasureCodeLrc::parse_ruleset_step(string description_string,
   return 0;
 }
 
-int ErasureCodeLrc::init(ErasureCodeProfile &profile,
+int ErasureCodeLrc::init(const map<string,string> &parameters,
 			 ostream *ss)
 {
   int r;
 
-  r = parse_kml(profile, ss);
+  map<string,string> parameters_rw = parameters;
+  r = parse_kml(parameters_rw, ss);
   if (r)
     return r;
 
-  r = parse(profile, ss);
+  r = parse(parameters_rw, ss);
   if (r)
     return r;
 
   json_spirit::mArray description;
-  r = layers_description(profile, &description, ss);
+  r = layers_description(parameters_rw, &description, ss);
   if (r)
     return r;
 
-  string description_string = profile.find("layers")->second;
+  string description_string = parameters_rw.find("layers")->second;
 
   dout(10) << "init(" << description_string << ")" << dendl;
 
@@ -500,15 +506,15 @@ int ErasureCodeLrc::init(ErasureCodeProfile &profile,
   if (r)
     return r;
 
-  r = layers_init(ss);
+  r = layers_init();
   if (r)
     return r;
 
-  if (profile.count("mapping") == 0) {
-    *ss << "the 'mapping' profile is missing from " << profile;
+  if (parameters_rw.count("mapping") == 0) {
+    *ss << "the 'mapping' parameter is missing from " << parameters_rw;
     return ERROR_LRC_MAPPING;
   }
-  string mapping = profile.find("mapping")->second;
+  string mapping = parameters_rw.find("mapping")->second;
   data_chunk_count = 0;
   for(std::string::iterator it = mapping.begin(); it != mapping.end(); ++it) {
     if (*it == 'D')
@@ -516,22 +522,7 @@ int ErasureCodeLrc::init(ErasureCodeProfile &profile,
   }
   chunk_count = mapping.length();
 
-  r = layers_sanity_checks(description_string, ss);
-  if (r)
-    return r;
-
-  //
-  // When initialized with kml, the profile parameters
-  // that were generated should not be stored because
-  // they would otherwise be exposed to the caller.
-  //
-  if (profile.find("l") != profile.end() &&
-      profile.find("l")->second != DEFAULT_KML) {
-    profile.erase("mapping");
-    profile.erase("layers");
-  }
-  ErasureCode::init(profile, ss);
-  return 0;
+  return layers_sanity_checks(description_string, ss);
 }
 
 set<int> ErasureCodeLrc::get_erasures(const set<int> &want,

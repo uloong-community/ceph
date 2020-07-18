@@ -31,7 +31,7 @@
 #include "include/types.h"
 #include "include/stringify.h"
 #include "osd_types.h"
-#include "include/buffer_fwd.h"
+#include "include/buffer.h"
 #include "include/xlist.h"
 #include "include/atomic.h"
 #include "SnapMapper.h"
@@ -71,10 +71,6 @@ class MOSDPGBackfill;
 class MOSDPGInfo;
 
 class PG;
-
-namespace Scrub {
-  class Store;
-}
 
 void intrusive_ptr_add_ref(PG *pg);
 void intrusive_ptr_release(PG *pg);
@@ -185,7 +181,11 @@ struct PGPool {
  *
  */
 
-class PG : DoutPrefixProvider {
+class PG {
+public:
+  std::string gen_prefix() const;
+
+  /*** PG ****/
 protected:
   OSDService *osd;
   CephContext *cct;
@@ -194,11 +194,6 @@ protected:
 
   virtual PGBackend *get_pgbackend() = 0;
 public:
-  std::string gen_prefix() const;
-  CephContext *get_cct() const { return cct; }
-  unsigned get_subsys() const { return ceph_subsys_osd; }
-
-  /*** PG ****/
   void update_snap_mapper_bits(uint32_t bits) {
     snap_mapper.update_bits(bits);
   }
@@ -229,13 +224,11 @@ protected:
     return osdmap_ref;
   }
 
-public:
   OSDMapRef get_osdmap() const {
     assert(is_locked());
     assert(osdmap_ref);
     return osdmap_ref;
   }
-protected:
 
   /** locking and reference counting.
    * I destroy myself when the reference count hits zero.
@@ -244,7 +237,7 @@ protected:
    * put() should be called on destruction of some previously copied pointer.
    * put_unlock() when done with the current pointer (_most common_).
    */  
-  mutable Mutex _lock;
+  Mutex _lock;
   atomic_t ref;
 
 #ifdef PG_DEBUG_REFS
@@ -259,14 +252,17 @@ public:
 
 
   void lock_suspend_timeout(ThreadPool::TPHandle &handle);
-  void lock(bool no_lockdep = false) const;
-  void unlock() const {
+  void lock(bool no_lockdep = false);
+  void unlock() {
     //generic_dout(0) << this << " " << info.pgid << " unlock" << dendl;
     assert(!dirty_info);
     assert(!dirty_big_info);
     _lock.Unlock();
   }
 
+  void assert_locked() {
+    assert(_lock.is_locked());
+  }
   bool is_locked() const {
     return _lock.is_locked();
   }
@@ -276,8 +272,8 @@ public:
   void put_with_id(uint64_t);
   void dump_live_ids();
 #endif
-  void get(const char* tag);
-  void put(const char* tag);
+  void get(const string &tag);
+  void put(const string &tag);
 
   bool dirty_info, dirty_big_info;
 
@@ -298,10 +294,12 @@ public:
   bool can_upgrade() {
     return info_struct_v >= compat_struct_v;
   }
-  void upgrade(ObjectStore *store);
+  void upgrade(
+    ObjectStore *store,
+    const interval_set<snapid_t> &snapcolls);
+  void _upgrade_v7(ObjectStore *store, const interval_set<snapid_t> &snapcolls);
 
   const coll_t coll;
-  ObjectStore::CollectionHandle ch;
   PGLog  pg_log;
   static string get_info_key(spg_t pgid) {
     return stringify(pgid) + "_info";
@@ -315,15 +313,15 @@ public:
   ghobject_t    pgmeta_oid;
 
   class MissingLoc {
-    map<hobject_t, pg_missing_t::item, hobject_t::BitwiseComparator> needs_recovery_map;
-    map<hobject_t, set<pg_shard_t>, hobject_t::BitwiseComparator > missing_loc;
+    map<hobject_t, pg_missing_t::item> needs_recovery_map;
+    map<hobject_t, set<pg_shard_t> > missing_loc;
     set<pg_shard_t> missing_loc_sources;
     PG *pg;
     set<pg_shard_t> empty_set;
   public:
     boost::scoped_ptr<IsPGReadablePredicate> is_readable;
     boost::scoped_ptr<IsPGRecoverablePredicate> is_recoverable;
-    explicit MissingLoc(PG *pg)
+    MissingLoc(PG *pg)
       : pg(pg) {}
     void set_backend_predicates(
       IsPGReadablePredicate *_is_readable,
@@ -335,7 +333,7 @@ public:
     bool needs_recovery(
       const hobject_t &hoid,
       eversion_t *v = 0) const {
-      map<hobject_t, pg_missing_t::item, hobject_t::BitwiseComparator>::const_iterator i =
+      map<hobject_t, pg_missing_t::item>::const_iterator i =
 	needs_recovery_map.find(hoid);
       if (i == needs_recovery_map.end())
 	return false;
@@ -353,7 +351,7 @@ public:
       const set<pg_shard_t> &acting) const;
     uint64_t num_unfound() const {
       uint64_t ret = 0;
-      for (map<hobject_t, pg_missing_t::item, hobject_t::BitwiseComparator>::const_iterator i =
+      for (map<hobject_t, pg_missing_t::item>::const_iterator i =
 	     needs_recovery_map.begin();
 	   i != needs_recovery_map.end();
 	   ++i) {
@@ -361,6 +359,10 @@ public:
 	  ++ret;
       }
       return ret;
+    }
+
+    const map<hobject_t, pg_missing_t::item> &get_all_missing() const {
+      return needs_recovery_map;
     }
 
     void clear() {
@@ -376,11 +378,11 @@ public:
       missing_loc[hoid].erase(location);
     }
     void add_active_missing(const pg_missing_t &missing) {
-      for (map<hobject_t, pg_missing_t::item, hobject_t::BitwiseComparator>::const_iterator i =
+      for (map<hobject_t, pg_missing_t::item>::const_iterator i =
 	     missing.missing.begin();
 	   i != missing.missing.end();
 	   ++i) {
-	map<hobject_t, pg_missing_t::item, hobject_t::BitwiseComparator>::const_iterator j =
+	map<hobject_t, pg_missing_t::item>::const_iterator j =
 	  needs_recovery_map.find(i->first);
 	if (j == needs_recovery_map.end()) {
 	  needs_recovery_map.insert(*i);
@@ -403,15 +405,8 @@ public:
       pg_shard_t source,           ///< [in] source
       const pg_info_t &oinfo,      ///< [in] info
       const pg_missing_t &omissing, ///< [in] (optional) missing
-      bool sort_bitwise,            ///< [in] local sort bitwise (vs nibblewise)
       ThreadPool::TPHandle* handle  ///< [in] ThreadPool handle
       ); ///< @return whether a new object location was discovered
-
-    /// Adds recovery sources in batch
-    void add_batch_sources_info(
-      const set<pg_shard_t> &sources,  ///< [in] a set of resources which can be used for all objects
-      ThreadPool::TPHandle* handle  ///< [in] ThreadPool handle
-      );
 
     /// Uses osdmap to update structures for now down sources
     void check_recovery_sources(const OSDMapRef osdmap);
@@ -422,63 +417,14 @@ public:
       missing_loc.erase(hoid);
     }
 
-    /// Call to update structures for hoid after a change
-    void rebuild(
-      const hobject_t &hoid,
-      bool sort_bitwise,
-      pg_shard_t self,
-      const set<pg_shard_t> to_recover,
-      const pg_info_t &info,
-      const pg_missing_t &missing,
-      const map<pg_shard_t, pg_missing_t> &pmissing,
-      const map<pg_shard_t, pg_info_t> &pinfo) {
-      recovered(hoid);
-      boost::optional<pg_missing_t::item> item;
-      set<pg_shard_t> have;
-      auto miter = missing.missing.find(hoid);
-      if (miter != missing.missing.end()) {
-	item = miter->second;
-      } else {
-	for (auto &&i: to_recover) {
-	  if (i == self)
-	    continue;
-	  auto pmiter = pmissing.find(i);
-	  assert(pmiter != pmissing.end());
-	  miter = pmiter->second.missing.find(hoid);
-	  if (miter != pmiter->second.missing.end()) {
-	    item = miter->second;
-	    break;
-	  }
-	}
-      }
-      if (!item)
-	return; // recovered!
-
-      needs_recovery_map[hoid] = *item;
-      auto mliter =
-	missing_loc.insert(make_pair(hoid, set<pg_shard_t>())).first;
-      assert(info.last_backfill == hobject_t::get_max());
-      assert(info.last_update >= item->need);
-      if (!missing.is_missing(hoid))
-	mliter->second.insert(self);
-      for (auto &&i: pmissing) {
-	auto pinfoiter = pinfo.find(i.first);
-	assert(pinfoiter != pinfo.end());
-	if (item->need <= pinfoiter->second.last_update &&
-	    cmp(hoid, pinfoiter->second.last_backfill, sort_bitwise) <= 0 &&
-	    !i.second.is_missing(hoid))
-	  mliter->second.insert(i.first);
-      }
-    }
-
     const set<pg_shard_t> &get_locations(const hobject_t &hoid) const {
       return missing_loc.count(hoid) ?
 	missing_loc.find(hoid)->second : empty_set;
     }
-    const map<hobject_t, set<pg_shard_t>, hobject_t::BitwiseComparator> &get_missing_locs() const {
+    const map<hobject_t, set<pg_shard_t> > &get_missing_locs() const {
       return missing_loc;
     }
-    const map<hobject_t, pg_missing_t::item, hobject_t::BitwiseComparator> &get_needs_recovery() const {
+    const map<hobject_t, pg_missing_t::item> &get_needs_recovery() const {
       return needs_recovery_map;
     }
   } missing_loc;
@@ -489,14 +435,11 @@ public:
 
   /* You should not use these items without taking their respective queue locks
    * (if they have one) */
-  xlist<PG*>::item recovery_item, stat_queue_item;
-  bool snap_trim_queued;
-  bool scrub_queued;
-
+  xlist<PG*>::item recovery_item, scrub_item, snap_trim_item, stat_queue_item;
   int recovery_ops_active;
   set<pg_shard_t> waiting_on_backfill;
 #ifdef DEBUG_RECOVERY_OIDS
-  set<hobject_t, hobject_t::BitwiseComparator> recovering_oids;
+  set<hobject_t> recovering_oids;
 #endif
 
   utime_t replay_until;
@@ -584,7 +527,6 @@ public:
     map<int, map<spg_t, pg_query_t> > *query_map;
     map<int, vector<pair<pg_notify_t, pg_interval_map_t> > > *info_map;
     map<int, vector<pair<pg_notify_t, pg_interval_map_t> > > *notify_list;
-    set<PGRef> created_pgs;
     C_Contexts *on_applied;
     C_Contexts *on_safe;
     ObjectStore::Transaction *transaction;
@@ -677,6 +619,7 @@ protected:
   set<pg_shard_t> peer_missing_requested;
 
   // i deleted these strays; ignore racing PGInfo from them
+  set<pg_shard_t> stray_purged;
   set<pg_shard_t> peer_activated;
 
   // primary-only, recovery-only state
@@ -693,6 +636,7 @@ public:
   set<int> heartbeat_peers;
   set<int> probe_targets;
 
+protected:
   /**
    * BackfillInterval
    *
@@ -705,31 +649,17 @@ public:
   struct BackfillInterval {
     // info about a backfill interval on a peer
     eversion_t version; /// version at which the scan occurred
-    map<hobject_t,eversion_t,hobject_t::Comparator> objects;
-    bool sort_bitwise;
+    map<hobject_t,eversion_t> objects;
     hobject_t begin;
     hobject_t end;
-
-    explicit BackfillInterval(bool bitwise=true)
-      : objects(hobject_t::Comparator(bitwise)),
-	sort_bitwise(bitwise)
-    {}
     
     /// clear content
-    void clear(bool bitwise=true) {
-      *this = BackfillInterval(bitwise);
+    void clear() {
+      *this = BackfillInterval();
     }
 
-    /// clear objects list only
-    void clear_objects() {
-      // make sure we preserve the allocator and ordering!
-      objects = map<hobject_t,eversion_t,hobject_t::Comparator>(
-        hobject_t::Comparator(sort_bitwise));
-    }
-
-    /// reinstantiate with a new start+end position and sort order
-    void reset(hobject_t start, bool bitwise) {
-      clear(bitwise);
+    void reset(hobject_t start) {
+      clear();
       begin = end = start;
     }
 
@@ -746,8 +676,7 @@ public:
     /// removes items <= soid and adjusts begin to the first object
     void trim_to(const hobject_t &soid) {
       trim();
-      while (!objects.empty() &&
-	     cmp(objects.begin()->first, soid, sort_bitwise) <= 0) {
+      while (!objects.empty() && objects.begin()->first <= soid) {
 	pop_front();
       }
     }
@@ -772,8 +701,7 @@ public:
       f->dump_stream("begin") << begin;
       f->dump_stream("end") << end;
       f->open_array_section("objects");
-      for (map<hobject_t, eversion_t, hobject_t::Comparator>::const_iterator i =
-	     objects.begin();
+      for (map<hobject_t, eversion_t>::const_iterator i = objects.begin();
 	   i != objects.end();
 	   ++i) {
 	f->open_object_section("object");
@@ -784,8 +712,7 @@ public:
       f->close_section();
     }
   };
-
-protected:
+  
   BackfillInterval backfill_info;
   map<pg_shard_t, BackfillInterval> peer_backfill_info;
   bool backfill_reserved;
@@ -814,24 +741,11 @@ protected:
 
   list<OpRequestRef>            waiting_for_cache_not_full;
   list<OpRequestRef>            waiting_for_all_missing;
-  map<hobject_t, list<OpRequestRef>, hobject_t::BitwiseComparator> waiting_for_unreadable_object,
+  map<hobject_t, list<OpRequestRef> > waiting_for_unreadable_object,
 			     waiting_for_degraded_object,
 			     waiting_for_blocked_object;
-
-  set<
-    hobject_t,
-    hobject_t::BitwiseComparator> objects_blocked_on_cache_full;
-  map<
-    hobject_t,
-    snapid_t,
-    hobject_t::BitwiseComparator> objects_blocked_on_degraded_snap;
-  map<
-    hobject_t,
-    ObjectContextRef,
-    hobject_t::BitwiseComparator> objects_blocked_on_snap_promotion;
-
   // Callbacks should assume pg (and nothing else) is locked
-  map<hobject_t, list<Context*>, hobject_t::BitwiseComparator> callbacks_for_degraded_object;
+  map<hobject_t, list<Context*> > callbacks_for_degraded_object;
 
   map<eversion_t,
       list<pair<OpRequestRef, version_t> > > waiting_for_ack, waiting_for_ondisk;
@@ -839,7 +753,7 @@ protected:
   map<eversion_t,OpRequestRef>   replay_queue;
   void split_ops(PG *child, unsigned split_bits);
 
-  void requeue_object_waiters(map<hobject_t, list<OpRequestRef>, hobject_t::BitwiseComparator>& m);
+  void requeue_object_waiters(map<hobject_t, list<OpRequestRef> >& m);
   void requeue_op(OpRequestRef op);
   void requeue_ops(list<OpRequestRef> &l);
 
@@ -868,14 +782,14 @@ public:
   }
   bool is_acting(pg_shard_t osd) const {
     if (pool.info.ec_pool()) {
-      return acting.size() > (unsigned)osd.shard && acting[osd.shard] == osd.osd;
+      return acting.size() > osd.shard && acting[osd.shard] == osd.osd;
     } else {
       return std::find(acting.begin(), acting.end(), osd.osd) != acting.end();
     }
   }
   bool is_up(pg_shard_t osd) const {
     if (pool.info.ec_pool()) {
-      return up.size() > (unsigned)osd.shard && up[osd.shard] == osd.osd;
+      return up.size() > osd.shard && up[osd.shard] == osd.osd;
     } else {
       return std::find(up.begin(), up.end(), osd.osd) != up.end();
     }
@@ -894,13 +808,14 @@ public:
   bool _calc_past_interval_range(epoch_t *start, epoch_t *end, epoch_t oldest_map);
   void generate_past_intervals();
   void trim_past_intervals();
-  void build_prior(std::unique_ptr<PriorSet> &prior_set);
+  void build_prior(std::auto_ptr<PriorSet> &prior_set);
 
   void remove_down_peer_info(const OSDMapRef osdmap);
 
   bool adjust_need_up_thru(const OSDMapRef osdmap);
 
   bool all_unfound_are_queried_or_lost(const OSDMapRef osdmap) const;
+  virtual void mark_all_unfound_lost(int how) = 0;
   virtual void dump_recovery_info(Formatter *f) const = 0;
 
   bool calc_min_last_complete_ondisk() {
@@ -964,16 +879,12 @@ public:
 
   struct PGLogEntryHandler : public PGLog::LogEntryHandler {
     list<pg_log_entry_t> to_rollback;
-    set<hobject_t, hobject_t::BitwiseComparator> to_remove;
+    set<hobject_t> to_remove;
     list<pg_log_entry_t> to_trim;
-    list<pair<hobject_t, version_t> > to_stash;
     
     // LogEntryHandler
     void remove(const hobject_t &hoid) {
       to_remove.insert(hoid);
-    }
-    void try_stash(const hobject_t &hoid, version_t v) {
-      to_stash.push_back(make_pair(hoid, v));
     }
     void rollback(const pg_log_entry_t &entry) {
       to_rollback.push_back(entry);
@@ -991,12 +902,7 @@ public:
 	SnapRollBacker rollbacker(j->soid, pg, t);
 	j->mod_desc.visit(&rollbacker);
       }
-      for (list<pair<hobject_t, version_t> >::iterator i = to_stash.begin();
-	   i != to_stash.end();
-	   ++i) {
-	pg->get_pgbackend()->try_stash(i->first, i->second, t);
-      }
-      for (set<hobject_t, hobject_t::BitwiseComparator>::iterator i = to_remove.begin();
+      for (set<hobject_t>::iterator i = to_remove.begin();
 	   i != to_remove.end();
 	   ++i) {
 	pg->get_pgbackend()->rollback_create(*i, t);
@@ -1038,8 +944,7 @@ public:
   void trim_write_ahead();
 
   map<pg_shard_t, pg_info_t>::const_iterator find_best_info(
-    const map<pg_shard_t, pg_info_t> &infos,
-    bool *history_les_bound) const;
+    const map<pg_shard_t, pg_info_t> &infos) const;
   static void calc_ec_acting(
     map<pg_shard_t, pg_info_t>::const_iterator auth_log_shard,
     unsigned size,
@@ -1068,8 +973,7 @@ public:
     set<pg_shard_t> *acting_backfill,
     pg_shard_t *want_primary,
     ostream &ss);
-  bool choose_acting(pg_shard_t &auth_log_shard,
-		     bool *history_les_bound);
+  bool choose_acting(pg_shard_t &auth_log_shard);
   void build_might_have_unfound();
   void replay_queued_ops();
   void activate(
@@ -1086,7 +990,7 @@ public:
   void proc_primary_info(ObjectStore::Transaction &t, const pg_info_t &info);
 
   bool have_unfound() const { 
-    return missing_loc.num_unfound() > 0;
+    return missing_loc.num_unfound();
   }
   int get_num_unfound() const {
     return missing_loc.num_unfound();
@@ -1099,7 +1003,8 @@ public:
    * @returns true if any useful work was accomplished; false otherwise
    */
   virtual bool start_recovery_ops(
-    int max, ThreadPool::TPHandle &handle,
+    int max, RecoveryCtx *prctx,
+    ThreadPool::TPHandle &handle,
     int *ops_begun) = 0;
 
   void purge_strays();
@@ -1120,13 +1025,28 @@ public:
   void split_into(pg_t child_pgid, PG *child, unsigned split_bits);
   virtual void _split_into(pg_t child_pgid, PG *child, unsigned split_bits) = 0;
 
+  loff_t get_log_write_pos() {
+    return 0;
+  }
+
   friend class C_OSD_RepModify_Commit;
 
 
   // -- scrub --
   struct Scrubber {
-    Scrubber();
-    ~Scrubber();
+    Scrubber() :
+      reserved(false), reserve_failed(false),
+      epoch_start(0),
+      active(false), queue_snap_trim(false),
+      waiting_on(0), shallow_errors(0), deep_errors(0), fixed(0),
+      active_rep_scrub(0),
+      must_scrub(false), must_deep_scrub(false), must_repair(false),
+      num_digest_updates_pending(0),
+      state(INACTIVE),
+      deep(false),
+      seed(0)
+    {
+    }
 
     // metadata
     set<pg_shard_t> reserved_peers;
@@ -1143,21 +1063,18 @@ public:
     int fixed;
     ScrubMap primary_scrubmap;
     map<pg_shard_t, ScrubMap> received_maps;
-    OpRequestRef active_rep_scrub;
+    MOSDRepScrub *active_rep_scrub;
     utime_t scrub_reg_stamp;  // stamp we registered for
 
     // flags to indicate explicitly requested scrubs (by admin)
     bool must_scrub, must_deep_scrub, must_repair;
 
-    // this flag indicates whether we would like to do auto-repair of the PG or not
-    bool auto_repair;
-
     // Maps from objects with errors to missing/inconsistent peers
-    map<hobject_t, set<pg_shard_t>, hobject_t::BitwiseComparator> missing;
-    map<hobject_t, set<pg_shard_t>, hobject_t::BitwiseComparator> inconsistent;
+    map<hobject_t, set<pg_shard_t> > missing;
+    map<hobject_t, set<pg_shard_t> > inconsistent;
 
     // Map from object with errors to good peers
-    map<hobject_t, list<pair<ScrubMap::object, pg_shard_t> >, hobject_t::BitwiseComparator> authoritative;
+    map<hobject_t, list<pair<ScrubMap::object, pg_shard_t> > > authoritative;
 
     // digest updates which we are waiting on
     int num_digest_updates_pending;
@@ -1179,7 +1096,6 @@ public:
       FINISH,
     } state;
 
-    std::unique_ptr<Scrub::Store> store;
     // deep scrub
     bool deep;
     uint32_t seed;
@@ -1219,9 +1135,8 @@ public:
 
     // classic (non chunk) scrubs block all writes
     // chunky scrubs only block writes to a range
-    bool write_blocked_by_scrub(const hobject_t &soid, bool sort_bitwise) {
-      if (cmp(soid, start, sort_bitwise) >= 0 &&
-	  cmp(soid, end, sort_bitwise) < 0)
+    bool write_blocked_by_scrub(const hobject_t &soid) {
+      if (soid >= start && soid < end)
 	return true;
 
       return false;
@@ -1234,14 +1149,14 @@ public:
       waiting_on = 0;
       waiting_on_whom.clear();
       if (active_rep_scrub) {
-        active_rep_scrub = OpRequestRef();
+        active_rep_scrub->put();
+        active_rep_scrub = NULL;
       }
       received_maps.clear();
 
       must_scrub = false;
       must_deep_scrub = false;
       must_repair = false;
-      auto_repair = false;
 
       state = PG::Scrubber::INACTIVE;
       start = hobject_t();
@@ -1259,8 +1174,6 @@ public:
       num_digest_updates_pending = 0;
     }
 
-    void create_results(const hobject_t& obj);
-    void cleanup_store(ObjectStore::Transaction *t);
   } scrubber;
 
   bool scrub_after_recovery;
@@ -1271,13 +1184,10 @@ public:
     const hobject_t& soid, list<pair<ScrubMap::object, pg_shard_t> > *ok_peers,
     pg_shard_t bad_peer);
 
-  void scrub(epoch_t queued, ThreadPool::TPHandle &handle);
+  void scrub(ThreadPool::TPHandle &handle);
   void chunky_scrub(ThreadPool::TPHandle &handle);
   void scrub_compare_maps();
-  /**
-   * return true if any inconsistency/missing is repaired, false otherwise
-   */
-  bool scrub_process_inconsistent();
+  void scrub_process_inconsistent();
   void scrub_finish();
   void scrub_clear_state();
   void _scan_snaps(ScrubMap &map);
@@ -1300,15 +1210,21 @@ public:
     const hobject_t &begin, const hobject_t &end) = 0;
   virtual void _scrub(
     ScrubMap &map,
-    const std::map<hobject_t, pair<uint32_t, uint32_t>, hobject_t::BitwiseComparator> &missing_digest) { }
+    const std::map<hobject_t, pair<uint32_t, uint32_t> > &missing_digest) { }
   virtual void _scrub_clear_state() { }
   virtual void _scrub_finish() { }
+  virtual void get_colls(list<coll_t> *out) = 0;
   virtual void split_colls(
     spg_t child,
     int split_bits,
     int seed,
     const pg_pool_t *pool,
     ObjectStore::Transaction *t) = 0;
+  virtual bool _report_snap_collection_errors(
+    const hobject_t &hoid,
+    const map<string, bufferptr> &attrs,
+    pg_shard_t osd,
+    ostream &out) { return false; }
   void clear_scrub_reserved();
   void scrub_reserve_replicas();
   void scrub_unreserve_replicas();
@@ -1318,7 +1234,7 @@ public:
   void unreg_next_scrub();
 
   void replica_scrub(
-    OpRequestRef op,
+    struct MOSDRepScrub *op,
     ThreadPool::TPHandle &handle);
   void sub_op_scrub_map(OpRequestRef op);
   void sub_op_scrub_reserve(OpRequestRef op);
@@ -1378,7 +1294,7 @@ public:
 
   struct QueryState : boost::statechart::event< QueryState > {
     Formatter *f;
-    explicit QueryState(Formatter *f) : f(f) {}
+    QueryState(Formatter *f) : f(f) {}
     void print(std::ostream *out) const {
       *out << "Query";
     }
@@ -1457,7 +1373,7 @@ public:
   };
   struct Activate : boost::statechart::event< Activate > {
     epoch_t activation_epoch;
-    explicit Activate(epoch_t q) : boost::statechart::event< Activate >(),
+    Activate(epoch_t q) : boost::statechart::event< Activate >(),
 			  activation_epoch(q) {}
     void print(std::ostream *out) const {
       *out << "Activate from " << activation_epoch;
@@ -1465,7 +1381,7 @@ public:
   };
   struct RequestBackfillPrio : boost::statechart::event< RequestBackfillPrio > {
     unsigned priority;
-    explicit RequestBackfillPrio(unsigned prio) :
+    RequestBackfillPrio(unsigned prio) :
               boost::statechart::event< RequestBackfillPrio >(),
 			  priority(prio) {}
     void print(std::ostream *out) const {
@@ -1589,14 +1505,14 @@ public:
     /* States */
 
     struct Crashed : boost::statechart::state< Crashed, RecoveryMachine >, NamedState {
-      explicit Crashed(my_context ctx);
+      Crashed(my_context ctx);
     };
 
     struct Started;
     struct Reset;
 
     struct Initial : boost::statechart::state< Initial, RecoveryMachine >, NamedState {
-      explicit Initial(my_context ctx);
+      Initial(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1616,7 +1532,7 @@ public:
     };
 
     struct Reset : boost::statechart::state< Reset, RecoveryMachine >, NamedState {
-      explicit Reset(my_context ctx);
+      Reset(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1641,7 +1557,7 @@ public:
     struct Start;
 
     struct Started : boost::statechart::state< Started, RecoveryMachine, Start >, NamedState {
-      explicit Started(my_context ctx);
+      Started(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1671,7 +1587,7 @@ public:
     struct Stray;
 
     struct Start : boost::statechart::state< Start, Started >, NamedState {
-      explicit Start(my_context ctx);
+      Start(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1691,7 +1607,7 @@ public:
     };
 
     struct Primary : boost::statechart::state< Primary, Started, Peering >, NamedState {
-      explicit Primary(my_context ctx);
+      Primary(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1712,7 +1628,7 @@ public:
 	boost::statechart::custom_reaction< MInfoRec >,
 	boost::statechart::custom_reaction< MNotifyRec >
 	> reactions;
-      explicit WaitActingChange(my_context ctx);
+      WaitActingChange(my_context ctx);
       boost::statechart::result react(const QueryState& q);
       boost::statechart::result react(const AdvMap&);
       boost::statechart::result react(const MLogRec&);
@@ -1725,10 +1641,9 @@ public:
     struct Active;
 
     struct Peering : boost::statechart::state< Peering, Primary, GetInfo >, NamedState {
-      std::unique_ptr< PriorSet > prior_set;
-      bool history_les_bound;  //< need osd_find_best_info_ignore_history_les
+      std::auto_ptr< PriorSet > prior_set;
 
-      explicit Peering(my_context ctx);
+      Peering(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1743,7 +1658,7 @@ public:
     struct WaitLocalRecoveryReserved;
     struct Activating;
     struct Active : boost::statechart::state< Active, Primary, Activating >, NamedState {
-      explicit Active(my_context ctx);
+      Active(my_context ctx);
       void exit();
 
       const set<pg_shard_t> remote_shards_to_reserve_recovery;
@@ -1776,7 +1691,7 @@ public:
       typedef boost::mpl::list<
 	boost::statechart::transition< DoRecovery, WaitLocalRecoveryReserved >
       > reactions;
-      explicit Clean(my_context ctx);
+      Clean(my_context ctx);
       void exit();
     };
 
@@ -1785,7 +1700,7 @@ public:
 	boost::statechart::transition< GoClean, Clean >,
 	boost::statechart::custom_reaction< AllReplicasActivated >
       > reactions;
-      explicit Recovered(my_context ctx);
+      Recovered(my_context ctx);
       void exit();
       boost::statechart::result react(const AllReplicasActivated&) {
 	post_event(GoClean());
@@ -1798,7 +1713,7 @@ public:
 	boost::statechart::transition< Backfilled, Recovered >,
 	boost::statechart::custom_reaction< RemoteReservationRejected >
 	> reactions;
-      explicit Backfilling(my_context ctx);
+      Backfilling(my_context ctx);
       boost::statechart::result react(const RemoteReservationRejected& evt);
       void exit();
     };
@@ -1810,7 +1725,7 @@ public:
 	boost::statechart::transition< AllBackfillsReserved, Backfilling >
 	> reactions;
       set<pg_shard_t>::const_iterator backfill_osd_it;
-      explicit WaitRemoteBackfillReserved(my_context ctx);
+      WaitRemoteBackfillReserved(my_context ctx);
       void exit();
       boost::statechart::result react(const RemoteBackfillReserved& evt);
       boost::statechart::result react(const RemoteReservationRejected& evt);
@@ -1820,7 +1735,7 @@ public:
       typedef boost::mpl::list<
 	boost::statechart::transition< LocalBackfillReserved, WaitRemoteBackfillReserved >
 	> reactions;
-      explicit WaitLocalBackfillReserved(my_context ctx);
+      WaitLocalBackfillReserved(my_context ctx);
       void exit();
     };
 
@@ -1830,7 +1745,7 @@ public:
 	boost::statechart::custom_reaction< RemoteBackfillReserved >,
 	boost::statechart::custom_reaction< RemoteReservationRejected >
 	> reactions;
-      explicit NotBackfilling(my_context ctx);
+      NotBackfilling(my_context ctx);
       void exit();
       boost::statechart::result react(const RemoteBackfillReserved& evt);
       boost::statechart::result react(const RemoteReservationRejected& evt);
@@ -1838,7 +1753,7 @@ public:
 
     struct RepNotRecovering;
     struct ReplicaActive : boost::statechart::state< ReplicaActive, Started, RepNotRecovering >, NamedState {
-      explicit ReplicaActive(my_context ctx);
+      ReplicaActive(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1863,7 +1778,7 @@ public:
 	boost::statechart::transition< RemoteReservationRejected, RepNotRecovering >,
 	boost::statechart::custom_reaction< BackfillTooFull >
 	> reactions;
-      explicit RepRecovering(my_context ctx);
+      RepRecovering(my_context ctx);
       boost::statechart::result react(const BackfillTooFull &evt);
       void exit();
     };
@@ -1873,7 +1788,7 @@ public:
 	boost::statechart::custom_reaction< RemoteBackfillReserved >,
 	boost::statechart::custom_reaction< RemoteReservationRejected >
 	> reactions;
-      explicit RepWaitBackfillReserved(my_context ctx);
+      RepWaitBackfillReserved(my_context ctx);
       void exit();
       boost::statechart::result react(const RemoteBackfillReserved &evt);
       boost::statechart::result react(const RemoteReservationRejected &evt);
@@ -1883,7 +1798,7 @@ public:
       typedef boost::mpl::list<
 	boost::statechart::custom_reaction< RemoteRecoveryReserved >
 	> reactions;
-      explicit RepWaitRecoveryReserved(my_context ctx);
+      RepWaitRecoveryReserved(my_context ctx);
       void exit();
       boost::statechart::result react(const RemoteRecoveryReserved &evt);
     };
@@ -1894,7 +1809,7 @@ public:
         boost::statechart::transition< RequestRecovery, RepWaitRecoveryReserved >,
 	boost::statechart::transition< RecoveryDone, RepNotRecovering >  // for compat with pre-reservation peers
 	> reactions;
-      explicit RepNotRecovering(my_context ctx);
+      RepNotRecovering(my_context ctx);
       boost::statechart::result react(const RequestBackfillPrio &evt);
       void exit();
     };
@@ -1904,7 +1819,7 @@ public:
 	boost::statechart::custom_reaction< AllReplicasRecovered >,
 	boost::statechart::custom_reaction< RequestBackfill >
 	> reactions;
-      explicit Recovering(my_context ctx);
+      Recovering(my_context ctx);
       void exit();
       void release_reservations();
       boost::statechart::result react(const AllReplicasRecovered &evt);
@@ -1917,7 +1832,7 @@ public:
 	boost::statechart::transition< AllRemotesReserved, Recovering >
 	> reactions;
       set<pg_shard_t>::const_iterator remote_recovery_reservation_it;
-      explicit WaitRemoteRecoveryReserved(my_context ctx);
+      WaitRemoteRecoveryReserved(my_context ctx);
       boost::statechart::result react(const RemoteRecoveryReserved &evt);
       void exit();
     };
@@ -1926,7 +1841,7 @@ public:
       typedef boost::mpl::list <
 	boost::statechart::transition< LocalRecoveryReserved, WaitRemoteRecoveryReserved >
 	> reactions;
-      explicit WaitLocalRecoveryReserved(my_context ctx);
+      WaitLocalRecoveryReserved(my_context ctx);
       void exit();
     };
 
@@ -1936,14 +1851,14 @@ public:
 	boost::statechart::transition< DoRecovery, WaitLocalRecoveryReserved >,
 	boost::statechart::transition< RequestBackfill, WaitLocalBackfillReserved >
 	> reactions;
-      explicit Activating(my_context ctx);
+      Activating(my_context ctx);
       void exit();
     };
 
     struct Stray : boost::statechart::state< Stray, Started >, NamedState {
       map<int, pair<pg_query_t, epoch_t> > pending_queries;
 
-      explicit Stray(my_context ctx);
+      Stray(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -1967,7 +1882,7 @@ public:
     struct GetInfo : boost::statechart::state< GetInfo, Peering >, NamedState {
       set<pg_shard_t> peer_info_requested;
 
-      explicit GetInfo(my_context ctx);
+      GetInfo(my_context ctx);
       void exit();
       void get_infos();
 
@@ -1989,7 +1904,7 @@ public:
       pg_shard_t auth_log_shard;
       boost::intrusive_ptr<MOSDPGLog> msg;
 
-      explicit GetLog(my_context ctx);
+      GetLog(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -2010,7 +1925,7 @@ public:
     struct GetMissing : boost::statechart::state< GetMissing, Peering >, NamedState {
       set<pg_shard_t> peer_missing_requested;
 
-      explicit GetMissing(my_context ctx);
+      GetMissing(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -2023,7 +1938,7 @@ public:
     };
 
     struct WaitUpThru : boost::statechart::state< WaitUpThru, Peering >, NamedState {
-      explicit WaitUpThru(my_context ctx);
+      WaitUpThru(my_context ctx);
       void exit();
 
       typedef boost::mpl::list <
@@ -2041,7 +1956,7 @@ public:
 	boost::statechart::custom_reaction< AdvMap >,
 	boost::statechart::custom_reaction< MNotifyRec >
 	> reactions;
-      explicit Incomplete(my_context ctx);
+      Incomplete(my_context ctx);
       boost::statechart::result react(const AdvMap &advmap);
       boost::statechart::result react(const MNotifyRec& infoevt);
       void exit();
@@ -2065,7 +1980,7 @@ public:
     boost::optional<RecoveryCtx> rctx;
 
   public:
-    explicit RecoveryState(PG *pg)
+    RecoveryState(PG *pg)
       : machine(this, pg), pg(pg), orig_ctx(0) {
       machine.initiate();
     }
@@ -2094,32 +2009,18 @@ public:
 
  private:
   // Prevent copying
-  explicit PG(const PG& rhs);
+  PG(const PG& rhs);
   PG& operator=(const PG& rhs);
   const spg_t pg_id;
   uint64_t peer_features;
-  uint64_t acting_features;
-  uint64_t upacting_features;
-
-  bool do_sort_bitwise;
-  epoch_t last_epoch;
 
  public:
   const spg_t&      get_pgid() const { return pg_id; }
+  int        get_nrep() const { return acting.size(); }
 
-  void reset_min_peer_features() {
-    peer_features = CEPH_FEATURES_SUPPORTED_DEFAULT;
-  }
+  void reset_peer_features() { peer_features = (uint64_t)-1; }
   uint64_t get_min_peer_features() const { return peer_features; }
   void apply_peer_features(uint64_t f) { peer_features &= f; }
-
-  uint64_t get_min_acting_features() const { return acting_features; }
-  uint64_t get_min_upacting_features() const { return upacting_features; }
-
-  /// true if we will sort hobjects bitwise for this pg interval
-  bool get_sort_bitwise() const {
-    return do_sort_bitwise;
-  }
 
   void init_primary_up_acting(
     const vector<int> &newup,
@@ -2207,21 +2108,19 @@ public:
   // pg on-disk state
   void do_pending_flush();
 
-  static void _create(ObjectStore::Transaction& t, spg_t pgid, int bits);
+  static void _create(ObjectStore::Transaction& t, spg_t pgid);
   static void _init(ObjectStore::Transaction& t,
 		    spg_t pgid, const pg_pool_t *pool);
 
 private:
-  void prepare_write_info(map<string,bufferlist> *km);
+  void write_info(ObjectStore::Transaction& t);
 
 public:
-  static int _prepare_write_info(map<string,bufferlist> *km,
-    epoch_t epoch,
+  static int _write_info(ObjectStore::Transaction& t, epoch_t epoch,
     pg_info_t &info, coll_t coll,
     map<epoch_t,pg_interval_t> &past_intervals,
     ghobject_t &pgmeta_oid,
-    bool dirty_big_info,
-    bool dirty_epoch);
+    bool dirty_big_info);
   void write_if_dirty(ObjectStore::Transaction& t);
 
   eversion_t get_next_version() const {
@@ -2232,7 +2131,7 @@ public:
     return at_version;
   }
 
-  void add_log_entry(const pg_log_entry_t& e);
+  void add_log_entry(const pg_log_entry_t& e, bufferlist& log_bl);
   void append_log(
     const vector<pg_log_entry_t>& logv,
     eversion_t trim_to,
@@ -2260,25 +2159,12 @@ public:
   void log_weirdness();
 
   void queue_snap_trim();
-  bool requeue_scrub();
   bool queue_scrub();
-  unsigned get_scrub_priority();
 
   /// share pg info after a pg is active
   void share_pg_info();
-
-
-  void append_log_entries_update_missing(
-    const list<pg_log_entry_t> &entries,
-    ObjectStore::Transaction &t);
-
-  /**
-   * Merge entries updating missing as necessary on all
-   * actingbackfill logs and missings (also missing_loc)
-   */
-  void merge_new_log_entries(
-    const list<pg_log_entry_t> &entries,
-    ObjectStore::Transaction &t);
+  /// share new pg log entries after a pg is active
+  void share_pg_log();
 
   void reset_interval_flush();
   void start_peering_interval(
@@ -2286,8 +2172,6 @@ public:
     const vector<int>& newup, int up_primary,
     const vector<int>& newacting, int acting_primary,
     ObjectStore::Transaction *t);
-  void on_new_interval();
-  virtual void _on_new_interval() = 0;
   void start_flush(ObjectStore::Transaction *t,
 		   list<Context *> *on_applied,
 		   list<Context *> *on_safe);
@@ -2301,8 +2185,6 @@ public:
   void fulfill_info(pg_shard_t from, const pg_query_t &query,
 		    pair<pg_shard_t, pg_info_t> &notify_info);
   void fulfill_log(pg_shard_t from, const pg_query_t &query, epoch_t query_epoch);
-
-  void check_full_transition(OSDMapRef lastmap, OSDMapRef osdmap);
 
   bool should_restart_peering(
     int newupprimary,
@@ -2372,15 +2254,10 @@ public:
     ThreadPool::TPHandle &handle
   ) = 0;
   virtual void do_backfill(OpRequestRef op) = 0;
-  virtual void snap_trimmer(epoch_t epoch_queued) = 0;
+  virtual void snap_trimmer() = 0;
 
-  virtual int do_command(
-    cmdmap_t cmdmap,
-    ostream& ss,
-    bufferlist& idata,
-    bufferlist& odata,
-    ConnectionRef conn,
-    ceph_tid_t tid) = 0;
+  virtual int do_command(cmdmap_t cmdmap, ostream& ss,
+			 bufferlist& idata, bufferlist& odata) = 0;
 
   virtual void on_role_change() = 0;
   virtual void on_pool_change() = 0;
@@ -2392,7 +2269,6 @@ public:
   virtual void get_watchers(std::list<obj_watch_item_t>&) = 0;
 
   virtual bool agent_work(int max) = 0;
-  virtual bool agent_work(int max, int agent_flush_quota) = 0;
   virtual void agent_stop() = 0;
   virtual void agent_delay() = 0;
   virtual void agent_clear() = 0;
@@ -2400,7 +2276,5 @@ public:
 };
 
 ostream& operator<<(ostream& out, const PG& pg);
-
-ostream& operator<<(ostream& out, const PG::BackfillInterval& bi);
 
 #endif

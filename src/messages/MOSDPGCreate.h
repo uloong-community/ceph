@@ -81,11 +81,13 @@ public:
   }
 
   void print(ostream& out) const {
-    out << "osd_pg_create(e" << epoch;
+    out << "osd_pg_create(";
+    map<pg_t,utime_t>::const_iterator ci = ctimes.begin();
     for (map<pg_t,pg_create_t>::const_iterator i = mkpg.begin();
          i != mkpg.end();
-         ++i) {
-      out << " " << i->first << ":" << i->second.created;
+         ++i, ++ci) {
+      assert(ci != ctimes.end() && ci->first == i->first);
+      out << "pg" << i->first << "," << i->second.created << "@" << ci->second << "; ";
     }
     out << ")";
   }

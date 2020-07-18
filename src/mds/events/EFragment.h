@@ -70,12 +70,11 @@ public:
 
   EMetaBlob *get_metablob() { return &metablob; }
 
-  void encode(bufferlist &bl, uint64_t features) const;
+  void encode(bufferlist &bl) const;
   void decode(bufferlist::iterator &bl);
   void dump(Formatter *f) const;
   static void generate_test_instances(list<EFragment*>& ls);
-  void replay(MDSRank *mds);
+  void replay(MDS *mds);
 };
-WRITE_CLASS_ENCODER_FEATURES(EFragment)
 
 #endif

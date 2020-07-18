@@ -20,7 +20,7 @@
 
 struct MAuthReply : public Message {
   __u32 protocol;
-  errorcode32_t result;
+  __s32 result;
   uint64_t global_id;      // if zero, meaningless
   string result_msg;
   bufferlist result_bl;

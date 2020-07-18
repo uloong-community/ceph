@@ -13,7 +13,7 @@ namespace rocksdb {
 
 class RedisListException: public std::exception {
  public:
-  const char* what() const throw() override {
+  const char* what() const throw() {
     return "Invalid operation or corrupt data in Redis List.";
   }
 };

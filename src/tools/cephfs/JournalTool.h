@@ -12,7 +12,6 @@
  */
 
 #include "MDSUtility.h"
-#include "RoleSelector.h"
 #include <vector>
 
 #include "mds/mdstypes.h"
@@ -33,10 +32,7 @@ class JournalScanner;
 class JournalTool : public MDSUtility
 {
   private:
-    MDSRoleSelector role_selector;
-    // Bit hacky, use this `rank` member to control behaviour of the
-    // various main_ functions.
-    mds_rank_t rank;
+    int rank;
 
     // Entry points
     int main_journal(std::vector<const char*> &argv);
@@ -49,7 +45,7 @@ class JournalTool : public MDSUtility
     // Journal operations
     int journal_inspect();
     int journal_export(std::string const &path, bool import);
-    int journal_reset(bool hard);
+    int journal_reset();
 
     // Header operations
     int header_set();

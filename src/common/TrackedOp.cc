@@ -38,9 +38,10 @@ void OpHistory::on_shutdown()
 
 void OpHistory::insert(utime_t now, TrackedOpRef op)
 {
-  Mutex::Locker history_lock(ops_history_lock);
   if (shutdown)
     return;
+
+  Mutex::Locker history_lock(ops_history_lock);
   duration.insert(make_pair(op->get_duration(), op));
   arrived.insert(make_pair(op->get_initiated(), op));
   cleanup(now);
@@ -87,23 +88,14 @@ void OpHistory::dump_ops(utime_t now, Formatter *f)
   f->close_section();
 }
 
-bool OpTracker::dump_historic_ops(Formatter *f)
+void OpTracker::dump_historic_ops(Formatter *f)
 {
-  RWLock::RLocker l(lock);
-  if (!tracking_enabled)
-    return false;
-
   utime_t now = ceph_clock_now(cct);
   history.dump_ops(now, f);
-  return true;
 }
 
-bool OpTracker::dump_ops_in_flight(Formatter *f, bool print_only_blocked)
+void OpTracker::dump_ops_in_flight(Formatter *f)
 {
-  RWLock::RLocker l(lock);
-  if (!tracking_enabled)
-    return false;
-
   f->open_object_section("ops_in_flight"); // overall dump
   uint64_t total_ops_in_flight = 0;
   f->open_array_section("ops"); // list of TrackedOps
@@ -111,10 +103,8 @@ bool OpTracker::dump_ops_in_flight(Formatter *f, bool print_only_blocked)
   for (uint32_t i = 0; i < num_optracker_shards; i++) {
     ShardedTrackingData* sdata = sharded_in_flight_list[i];
     assert(NULL != sdata); 
-    Mutex::Locker locker(sdata->ops_in_flight_lock_sharded);
+    Mutex::Locker locker(sdata->ops_in_flight_lock_sharded);    
     for (xlist<TrackedOp*>::iterator p = sdata->ops_in_flight_sharded.begin(); !p.end(); ++p) {
-      if (print_only_blocked && (now - (*p)->get_initiated() <= complaint_time))
-	break;
       f->open_object_section("op");
       (*p)->dump(now, f);
       f->close_section(); // this TrackedOp
@@ -122,20 +112,14 @@ bool OpTracker::dump_ops_in_flight(Formatter *f, bool print_only_blocked)
     }
   }
   f->close_section(); // list of TrackedOps
-  if (print_only_blocked) {
-    f->dump_float("complaint_time", complaint_time);
-    f->dump_int("num_blocked_ops", total_ops_in_flight);
-  } else
-    f->dump_int("num_ops", total_ops_in_flight);
+  f->dump_int("num_ops", total_ops_in_flight);
   f->close_section(); // overall dump
-  return true;
 }
 
-bool OpTracker::register_inflight_op(xlist<TrackedOp*>::item *i)
+void OpTracker::register_inflight_op(xlist<TrackedOp*>::item *i)
 {
-  RWLock::RLocker l(lock);
   if (!tracking_enabled)
-    return false;
+    return;
 
   uint64_t current_seq = seq.inc();
   uint32_t shard_index = current_seq % num_optracker_shards;
@@ -146,13 +130,12 @@ bool OpTracker::register_inflight_op(xlist<TrackedOp*>::item *i)
     sdata->ops_in_flight_sharded.push_back(i);
     sdata->ops_in_flight_sharded.back()->seq = current_seq;
   }
-  return true;
 }
 
 void OpTracker::unregister_inflight_op(TrackedOp *i)
 {
   // caller checks;
-  assert(i->is_tracked);
+  assert(tracking_enabled);
 
   uint32_t shard_index = i->seq % num_optracker_shards;
   ShardedTrackingData* sdata = sharded_in_flight_list[shard_index];
@@ -163,27 +146,18 @@ void OpTracker::unregister_inflight_op(TrackedOp *i)
     i->xitem.remove_myself();
   }
   i->_unregistered();
-
-  RWLock::RLocker l(lock);
-  if (!tracking_enabled)
-    delete i;
-  else {
-    utime_t now = ceph_clock_now(cct);
-    history.insert(now, TrackedOpRef(i));
-  }
+  utime_t now = ceph_clock_now(cct);
+  history.insert(now, TrackedOpRef(i));
 }
 
 bool OpTracker::check_ops_in_flight(std::vector<string> &warning_vector)
 {
-  RWLock::RLocker l(lock);
-  if (!tracking_enabled)
-    return false;
-
   utime_t now = ceph_clock_now(cct);
   utime_t too_old = now;
   too_old -= complaint_time;
-  utime_t oldest_op = now;
+  utime_t oldest_op;
   uint64_t total_ops_in_flight = 0;
+  bool got_first_op = false;
 
   for (uint32_t i = 0; i < num_optracker_shards; i++) {
     ShardedTrackingData* sdata = sharded_in_flight_list[i];
@@ -191,7 +165,10 @@ bool OpTracker::check_ops_in_flight(std::vector<string> &warning_vector)
     Mutex::Locker locker(sdata->ops_in_flight_lock_sharded);
     if (!sdata->ops_in_flight_sharded.empty()) {
       utime_t oldest_op_tmp = sdata->ops_in_flight_sharded.front()->get_initiated();
-      if (oldest_op_tmp < oldest_op) {
+      if (!got_first_op) {
+        oldest_op = oldest_op_tmp;
+        got_first_op = true;
+      } else if (oldest_op_tmp < oldest_op) {
         oldest_op = oldest_op_tmp;
       }
     } 
@@ -211,8 +188,6 @@ bool OpTracker::check_ops_in_flight(std::vector<string> &warning_vector)
     return false;
 
   warning_vector.reserve(log_threshold + 1);
-  //store summary message
-  warning_vector.push_back("");
 
   int slow = 0;     // total slow
   int warned = 0;   // total logged
@@ -227,10 +202,14 @@ bool OpTracker::check_ops_in_flight(std::vector<string> &warning_vector)
       slow++;
 
       // exponential backoff of warning intervals
-      if (warned < log_threshold &&
-         ((*i)->get_initiated() + (complaint_time * (*i)->warn_interval_multiplier)) < now) {
-        // will warn, increase counter
+      if (((*i)->get_initiated() +
+	 (complaint_time * (*i)->warn_interval_multiplier)) < now) {
+      // will warn
+        if (warning_vector.empty())
+          warning_vector.push_back("");
         warned++;
+        if (warned > log_threshold)
+          break;
 
         utime_t age = now - (*i)->get_initiated();
         stringstream ss;
@@ -257,14 +236,18 @@ bool OpTracker::check_ops_in_flight(std::vector<string> &warning_vector)
     warning_vector[0] = ss.str();
   }
 
-  return warned > 0;
+  return warning_vector.size();
 }
 
 void OpTracker::get_age_ms_histogram(pow2_hist_t *h)
 {
   h->clear();
-  utime_t now = ceph_clock_now(NULL);
 
+  utime_t now = ceph_clock_now(NULL);
+  unsigned bin = 30;
+  uint32_t lb = 1 << (bin-1);  // lower bound for this bin
+  int count = 0;
+  
   for (uint32_t iter = 0; iter < num_optracker_shards; iter++) {
     ShardedTrackingData* sdata = sharded_in_flight_list[iter];
     assert(NULL != sdata);
@@ -274,14 +257,26 @@ void OpTracker::get_age_ms_histogram(pow2_hist_t *h)
                                                                !i.end(); ++i) {
       utime_t age = now - (*i)->get_initiated();
       uint32_t ms = (long)(age * 1000.0);
-      h->add(ms);
+      if (ms >= lb) {
+        count++;
+        continue;
+      }
+      if (count)
+        h->set_bin(bin, count);
+      while (lb > ms) {
+        bin--;
+        lb >>= 1;
+      }
+      count = 1;
     }
   }
+  if (count)
+    h->set_bin(bin, count);
 }
 
 void OpTracker::mark_event(TrackedOp *op, const string &dest, utime_t time)
 {
-  if (!op->is_tracked)
+  if (!tracking_enabled)
     return;
   return _mark_event(op, dest, time);
 }
@@ -299,19 +294,19 @@ void OpTracker::_mark_event(TrackedOp *op, const string &evt,
 }
 
 void OpTracker::RemoveOnDelete::operator()(TrackedOp *op) {
-  if (!op->is_tracked) {
+  op->mark_event("done");
+  if (!tracker->tracking_enabled) {
     op->_unregistered();
     delete op;
     return;
   }
-  op->mark_event("done");
   tracker->unregister_inflight_op(op);
   // Do not delete op, unregister_inflight_op took control
 }
 
 void TrackedOp::mark_event(const string &event)
 {
-  if (!is_tracked)
+  if (!tracker->tracking_enabled)
     return;
 
   utime_t now = ceph_clock_now(g_ceph_context);
@@ -325,9 +320,6 @@ void TrackedOp::mark_event(const string &event)
 
 void TrackedOp::dump(utime_t now, Formatter *f) const
 {
-  // Ignore if still in the constructor
-  if (!is_tracked)
-    return;
   stringstream name;
   _dump_op_descriptor_unlocked(name);
   f->dump_string("description", name.str().c_str()); // this TrackedOp
