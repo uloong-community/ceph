@@ -1,0 +1,3 @@
+  * New upstream stable release (LP: #1381410):
+    - d/p/ceph-ao-require-cas.patch: Dropped, no longer required.
+    - d/p/*: Refreshed.
