@@ -1,16 +1,20 @@
-## erasure code plugins
-erasure_codelibdir = $(libdir)/erasure-code
-erasure_codelib_LTLIBRARIES =  
-
-include osd/ErasureCodePluginJerasure/Makefile.am
+libosd_types_la_SOURCES = \
+	osd/PGLog.cc \
+	osd/osd_types.cc \
+	osd/ECUtil.cc
+libosd_types_la_CXXFLAGS = ${AM_CXXFLAGS}
+noinst_LTLIBRARIES += libosd_types.la
 
 libosd_la_SOURCES = \
-	osd/ErasureCodePlugin.cc \
 	osd/PG.cc \
-	osd/PGLog.cc \
 	osd/ReplicatedPG.cc \
 	osd/ReplicatedBackend.cc \
+	osd/ECBackend.cc \
+	osd/ECMsgTypes.cc \
+	osd/ECTransaction.cc \
+	osd/PGBackend.cc \
 	osd/Ager.cc \
+	osd/HitSet.cc \
 	osd/OSD.cc \
 	osd/OSDCap.cc \
 	osd/Watch.cc \
@@ -18,16 +22,15 @@ libosd_la_SOURCES = \
 	osd/OpRequest.cc \
 	common/TrackedOp.cc \
 	osd/SnapMapper.cc \
-	osd/osd_types.cc \
 	objclass/class_api.cc
-libosd_la_LIBADD = $(LIBOSDC) $(LIBOS)
+libosd_la_CXXFLAGS = ${AM_CXXFLAGS}
+libosd_la_LIBADD = $(LIBOSDC) $(LIBOS) $(LIBOSD_TYPES) $(LIBOS_TYPES)
 noinst_LTLIBRARIES += libosd.la
 
 noinst_HEADERS += \
 	osd/Ager.h \
 	osd/ClassHandler.h \
-	osd/ErasureCodeInterface.h \
-	osd/ErasureCodePlugin.h \
+	osd/HitSet.h \
 	osd/OSD.h \
 	osd/OSDCap.h \
 	osd/OSDMap.h \
@@ -39,6 +42,11 @@ noinst_HEADERS += \
 	osd/ReplicatedPG.h \
 	osd/PGBackend.h \
 	osd/ReplicatedBackend.h \
+	osd/TierAgentState.h \
+	osd/ECBackend.h \
+	osd/ECUtil.h \
+	osd/ECMsgTypes.h \
+	osd/ECTransaction.h \
 	osd/Watch.h \
 	osd/osd_types.h
 

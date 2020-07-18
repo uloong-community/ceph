@@ -15,7 +15,7 @@
 #define CEPH_WATCH_H
 
 #include <boost/intrusive_ptr.hpp>
-#include <tr1/memory>
+#include "include/memory.h"
 #include <set>
 
 #include "msg/Messenger.h"
@@ -35,12 +35,12 @@ struct ObjectContext;
 class MWatchNotify;
 
 class Watch;
-typedef std::tr1::shared_ptr<Watch> WatchRef;
-typedef std::tr1::weak_ptr<Watch> WWatchRef;
+typedef ceph::shared_ptr<Watch> WatchRef;
+typedef ceph::weak_ptr<Watch> WWatchRef;
 
 class Notify;
-typedef std::tr1::shared_ptr<Notify> NotifyRef;
-typedef std::tr1::weak_ptr<Notify> WNotifyRef;
+typedef ceph::shared_ptr<Notify> NotifyRef;
+typedef ceph::weak_ptr<Notify> WNotifyRef;
 
 struct CancelableContext;
 
@@ -98,6 +98,7 @@ class Notify {
   /// removes the timeout callback, called on completion or cancellation
   void unregister_cb();
 public:
+
   string gen_dbg_prefix() {
     stringstream ss;
     ss << "Notify(" << make_pair(cookie, notify_id) << " "
@@ -151,7 +152,7 @@ class Watch {
 
   OSDService *osd;
   boost::intrusive_ptr<ReplicatedPG> pg;
-  std::tr1::shared_ptr<ObjectContext> obc;
+  ceph::shared_ptr<ObjectContext> obc;
 
   std::map<uint64_t, NotifyRef> in_progress_notifies;
 
@@ -165,15 +166,12 @@ class Watch {
 
   Watch(
     ReplicatedPG *pg, OSDService *osd,
-    std::tr1::shared_ptr<ObjectContext> obc, uint32_t timeout,
+    ceph::shared_ptr<ObjectContext> obc, uint32_t timeout,
     uint64_t cookie, entity_name_t entity,
-    entity_addr_t addr);
+    const entity_addr_t& addr);
 
   /// Registers the timeout callback with watch_timer
   void register_cb();
-
-  /// Unregisters the timeout callback
-  void unregister_cb();
 
   /// send a Notify message when connected for notif
   void send_notify(NotifyRef notif);
@@ -181,13 +179,16 @@ class Watch {
   /// Cleans up state on discard or remove (including Connection state, obc)
   void discard_state();
 public:
+  /// Unregisters the timeout callback
+  void unregister_cb();
+
   /// NOTE: must be called with pg lock held
   ~Watch();
 
   string gen_dbg_prefix();
   static WatchRef makeWatchRef(
     ReplicatedPG *pg, OSDService *osd,
-    std::tr1::shared_ptr<ObjectContext> obc, uint32_t timeout, uint64_t cookie, entity_name_t entity, entity_addr_t addr);
+    ceph::shared_ptr<ObjectContext> obc, uint32_t timeout, uint64_t cookie, entity_name_t entity, const entity_addr_t &addr);
   void set_self(WatchRef _self) {
     self = _self;
   }
@@ -195,7 +196,7 @@ public:
   /// Does not grant a ref count!
   boost::intrusive_ptr<ReplicatedPG> get_pg() { return pg; }
 
-  std::tr1::shared_ptr<ObjectContext> get_obc() { return obc; }
+  ceph::shared_ptr<ObjectContext> get_obc() { return obc; }
 
   uint64_t get_cookie() const { return cookie; }
   entity_name_t get_entity() const { return entity; }
