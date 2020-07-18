@@ -1,0 +1,3 @@
+  * New upstream stable release:
+    - d/p/firefly-post-release.patch: Dropped, no longer required.
+    - d/lib{rados2,cephfs1}.symbols: Update with new symbols.
