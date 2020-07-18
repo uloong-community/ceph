@@ -12,7 +12,6 @@
  * 
  */
 
-#include <boost/utility/string_view.hpp>
 
 #include "include/types.h"
 
@@ -38,7 +37,6 @@
 #include "include/assert.h"
 #include "include/compat.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
 #define dout_prefix *_dout << "mds." << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") "
@@ -50,7 +48,7 @@ class CDirContext : public MDSInternalContextBase
 {
 protected:
   CDir *dir;
-  MDSRank* get_mds() override {return dir->cache->mds;}
+  MDSRank* get_mds() {return dir->cache->mds;}
 
 public:
   explicit CDirContext(CDir *d) : dir(d) {
@@ -63,7 +61,7 @@ class CDirIOContext : public MDSIOContextBase
 {
 protected:
   CDir *dir;
-  MDSRank* get_mds() override {return dir->cache->mds;}
+  MDSRank* get_mds() {return dir->cache->mds;}
 
 public:
   explicit CDirIOContext(CDir *d) : dir(d) {
@@ -74,6 +72,8 @@ public:
 
 // PINS
 //int cdir_pins[CDIR_NUM_PINS] = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+
+boost::pool<> CDir::pool(sizeof(CDir));
 
 
 ostream& operator<<(ostream& out, const CDir& dir)
@@ -116,14 +116,12 @@ ostream& operator<<(ostream& out, const CDir& dir)
   if (dir.state_test(CDir::STATE_COMPLETE)) out << "|complete";
   if (dir.state_test(CDir::STATE_FREEZINGTREE)) out << "|freezingtree";
   if (dir.state_test(CDir::STATE_FROZENTREE)) out << "|frozentree";
-  if (dir.state_test(CDir::STATE_AUXSUBTREE)) out << "|auxsubtree";
   //if (dir.state_test(CDir::STATE_FROZENTREELEAF)) out << "|frozentreeleaf";
   if (dir.state_test(CDir::STATE_FROZENDIR)) out << "|frozendir";
   if (dir.state_test(CDir::STATE_FREEZINGDIR)) out << "|freezingdir";
   if (dir.state_test(CDir::STATE_EXPORTBOUND)) out << "|exportbound";
   if (dir.state_test(CDir::STATE_IMPORTBOUND)) out << "|importbound";
   if (dir.state_test(CDir::STATE_BADFRAG)) out << "|badfrag";
-  if (dir.state_test(CDir::STATE_FRAGMENTING)) out << "|fragmenting";
 
   // fragstat
   out << " " << dir.fnode.fragstat;
@@ -172,7 +170,7 @@ void CDir::print(ostream& out)
 
 ostream& CDir::print_db_line_prefix(ostream& out) 
 {
-  return out << ceph_clock_now() << " mds." << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") ";
+  return out << ceph_clock_now(g_ceph_context) << " mds." << cache->mds->get_nodeid() << ".cache.dir(" << this->dirfrag() << ") ";
 }
 
 
@@ -184,28 +182,33 @@ CDir::CDir(CInode *in, frag_t fg, MDCache *mdcache, bool auth) :
   cache(mdcache), inode(in), frag(fg),
   first(2),
   dirty_rstat_inodes(member_offset(CInode, dirty_rstat_item)),
-  projected_version(0),
-  dirty_dentries(member_offset(CDentry, item_dir_dirty)),
-  item_dirty(this), item_new(this),
+  projected_version(0),  item_dirty(this), item_new(this),
+  scrub_infop(NULL),
   num_head_items(0), num_head_null(0),
   num_snap_items(0), num_snap_null(0),
   num_dirty(0), committing_version(0), committed_version(0),
   dir_auth_pins(0), request_pins(0),
   dir_rep(REP_NONE),
-  pop_me(ceph_clock_now()),
-  pop_nested(ceph_clock_now()),
-  pop_auth_subtree(ceph_clock_now()),
-  pop_auth_subtree_nested(ceph_clock_now()),
-  pop_lru_subdirs(member_offset(CInode, item_pop_lru)),
+  pop_me(ceph_clock_now(g_ceph_context)),
+  pop_nested(ceph_clock_now(g_ceph_context)),
+  pop_auth_subtree(ceph_clock_now(g_ceph_context)),
+  pop_auth_subtree_nested(ceph_clock_now(g_ceph_context)),
   num_dentries_nested(0), num_dentries_auth_subtree(0),
   num_dentries_auth_subtree_nested(0),
+  bloom(NULL),
   dir_auth(CDIR_AUTH_DEFAULT)
 {
+  g_num_dir++;
+  g_num_dira++;
+
+  state = STATE_INITIAL;
+
   memset(&fnode, 0, sizeof(fnode));
 
   // auth
   assert(in->is_dir());
-  if (auth) state_set(STATE_AUTH);
+  if (auth) 
+    state |= STATE_AUTH;
 }
 
 /**
@@ -227,7 +230,7 @@ bool CDir::check_rstats(bool scrub)
 
   frag_info_t frag_info;
   nest_info_t nest_info;
-  for (auto i = items.begin(); i != items.end(); ++i) {
+  for (map_t::iterator i = items.begin(); i != items.end(); ++i) {
     if (i->second->last != CEPH_NOSNAP)
       continue;
     CDentry::linkage_t *dnl = i->second->get_linkage();
@@ -269,7 +272,7 @@ bool CDir::check_rstats(bool scrub)
 
   if (!good) {
     if (!scrub) {
-      for (auto i = items.begin(); i != items.end(); ++i) {
+      for (map_t::iterator i = items.begin(); i != items.end(); ++i) {
 	CDentry *dn = i->second;
 	if (dn->get_linkage()->is_primary()) {
 	  CInode *in = dn->get_linkage()->inode;
@@ -290,15 +293,15 @@ bool CDir::check_rstats(bool scrub)
   return good;
 }
 
-CDentry *CDir::lookup(boost::string_view name, snapid_t snap)
+CDentry *CDir::lookup(const string& name, snapid_t snap)
 { 
   dout(20) << "lookup (" << snap << ", '" << name << "')" << dendl;
-  auto iter = items.lower_bound(dentry_key_t(snap, name, inode->hash_dentry_name(name)));
+  map_t::iterator iter = items.lower_bound(dentry_key_t(snap, name.c_str(),
+							inode->hash_dentry_name(name)));
   if (iter == items.end())
     return 0;
-  if (iter->second->get_name() == name &&
-      iter->second->first <= snap &&
-      iter->second->last >= snap) {
+  if (iter->second->name == name &&
+      iter->second->first <= snap) {
     dout(20) << "  hit -> " << iter->first << dendl;
     return iter->second;
   }
@@ -306,8 +309,9 @@ CDentry *CDir::lookup(boost::string_view name, snapid_t snap)
   return 0;
 }
 
-CDentry *CDir::lookup_exact_snap(boost::string_view name, snapid_t last) {
-  auto p = items.find(dentry_key_t(last, name, inode->hash_dentry_name(name)));
+CDentry *CDir::lookup_exact_snap(const string& name, snapid_t last) {
+  map_t::iterator p = items.find(dentry_key_t(last, name.c_str(),
+					      inode->hash_dentry_name(name)));
   if (p == items.end())
     return NULL;
   return p->second;
@@ -317,7 +321,7 @@ CDentry *CDir::lookup_exact_snap(boost::string_view name, snapid_t last) {
  * linking fun
  */
 
-CDentry* CDir::add_null_dentry(boost::string_view dname,
+CDentry* CDir::add_null_dentry(const string& dname,
 			       snapid_t first, snapid_t last)
 {
   // foreign
@@ -327,16 +331,14 @@ CDentry* CDir::add_null_dentry(boost::string_view dname,
   CDentry* dn = new CDentry(dname, inode->hash_dentry_name(dname), first, last);
   if (is_auth()) 
     dn->state_set(CDentry::STATE_AUTH);
-
-  cache->bottom_lru.lru_insert_mid(dn);
-  dn->state_set(CDentry::STATE_BOTTOMLRU);
+  cache->lru.lru_insert_mid(dn);
 
   dn->dir = this;
   dn->version = get_projected_version();
   
   // add to dir
   assert(items.count(dn->key()) == 0);
-  //assert(null_items.count(dn->get_name()) == 0);
+  //assert(null_items.count(dn->name) == 0);
 
   items[dn->key()] = dn;
   if (last == CEPH_NOSNAP)
@@ -360,7 +362,7 @@ CDentry* CDir::add_null_dentry(boost::string_view dname,
 }
 
 
-CDentry* CDir::add_primary_dentry(boost::string_view dname, CInode *in,
+CDentry* CDir::add_primary_dentry(const string& dname, CInode *in,
 				  snapid_t first, snapid_t last) 
 {
   // primary
@@ -370,23 +372,19 @@ CDentry* CDir::add_primary_dentry(boost::string_view dname, CInode *in,
   CDentry* dn = new CDentry(dname, inode->hash_dentry_name(dname), first, last);
   if (is_auth()) 
     dn->state_set(CDentry::STATE_AUTH);
-  if (is_auth() || !inode->is_stray()) {
-    cache->lru.lru_insert_mid(dn);
-  } else {
-    cache->bottom_lru.lru_insert_mid(dn);
-    dn->state_set(CDentry::STATE_BOTTOMLRU);
-  }
+  cache->lru.lru_insert_mid(dn);
 
   dn->dir = this;
   dn->version = get_projected_version();
   
   // add to dir
   assert(items.count(dn->key()) == 0);
-  //assert(null_items.count(dn->get_name()) == 0);
+  //assert(null_items.count(dn->name) == 0);
 
   items[dn->key()] = dn;
 
   dn->get_linkage()->inode = in;
+  in->set_primary_parent(dn);
 
   link_inode_work(dn, in);
 
@@ -409,7 +407,7 @@ CDentry* CDir::add_primary_dentry(boost::string_view dname, CInode *in,
   return dn;
 }
 
-CDentry* CDir::add_remote_dentry(boost::string_view dname, inodeno_t ino, unsigned char d_type,
+CDentry* CDir::add_remote_dentry(const string& dname, inodeno_t ino, unsigned char d_type,
 				 snapid_t first, snapid_t last) 
 {
   // foreign
@@ -426,7 +424,7 @@ CDentry* CDir::add_remote_dentry(boost::string_view dname, inodeno_t ino, unsign
   
   // add to dir
   assert(items.count(dn->key()) == 0);
-  //assert(null_items.count(dn->get_name()) == 0);
+  //assert(null_items.count(dn->name) == 0);
 
   items[dn->key()] = dn;
   if (last == CEPH_NOSNAP)
@@ -487,10 +485,7 @@ void CDir::remove_dentry(CDentry *dn)
   if (dn->is_dirty())
     dn->mark_clean();
 
-  if (dn->state_test(CDentry::STATE_BOTTOMLRU))
-    cache->bottom_lru.lru_remove(dn);
-  else
-    cache->lru.lru_remove(dn);
+  cache->lru.lru_remove(dn);
   delete dn;
 
   // unpin?
@@ -511,12 +506,6 @@ void CDir::link_remote_inode(CDentry *dn, inodeno_t ino, unsigned char d_type)
 
   dn->get_linkage()->set_remote(ino, d_type);
 
-  if (dn->state_test(CDentry::STATE_BOTTOMLRU)) {
-    cache->bottom_lru.lru_remove(dn);
-    cache->lru.lru_insert_mid(dn);
-    dn->state_clear(CDentry::STATE_BOTTOMLRU);
-  }
-
   if (dn->last == CEPH_NOSNAP) {
     num_head_items++;
     num_head_null--;
@@ -533,15 +522,9 @@ void CDir::link_primary_inode(CDentry *dn, CInode *in)
   assert(dn->get_linkage()->is_null());
 
   dn->get_linkage()->inode = in;
+  in->set_primary_parent(dn);
 
   link_inode_work(dn, in);
-
-  if (dn->state_test(CDentry::STATE_BOTTOMLRU) &&
-      (is_auth() || !inode->is_stray())) {
-    cache->bottom_lru.lru_remove(dn);
-    cache->lru.lru_insert_mid(dn);
-    dn->state_clear(CDentry::STATE_BOTTOMLRU);
-  }
   
   if (dn->last == CEPH_NOSNAP) {
     num_head_items++;
@@ -557,7 +540,7 @@ void CDir::link_primary_inode(CDentry *dn, CInode *in)
 void CDir::link_inode_work( CDentry *dn, CInode *in)
 {
   assert(dn->get_linkage()->get_inode() == in);
-  in->set_primary_parent(dn);
+  assert(in->get_parent_dn() == dn);
 
   // set inode version
   //in->inode.version = dn->get_version();
@@ -573,25 +556,17 @@ void CDir::link_inode_work( CDentry *dn, CInode *in)
   // verify open snaprealm parent
   if (in->snaprealm)
     in->snaprealm->adjust_parent();
-  else if (in->is_any_caps())
-    in->move_to_realm(inode->find_snaprealm());
 }
 
-void CDir::unlink_inode(CDentry *dn, bool adjust_lru)
+void CDir::unlink_inode(CDentry *dn)
 {
-  if (dn->get_linkage()->is_primary()) {
-    dout(12) << "unlink_inode " << *dn << " " << *dn->get_linkage()->get_inode() << dendl;
-  } else {
+  if (dn->get_linkage()->is_remote()) {
     dout(12) << "unlink_inode " << *dn << dendl;
+  } else {
+    dout(12) << "unlink_inode " << *dn << " " << *dn->get_linkage()->get_inode() << dendl;
   }
 
   unlink_inode_work(dn);
-
-  if (adjust_lru && !dn->state_test(CDentry::STATE_BOTTOMLRU)) {
-    cache->lru.lru_remove(dn);
-    cache->bottom_lru.lru_insert_mid(dn);
-    dn->state_set(CDentry::STATE_BOTTOMLRU);
-  }
 
   if (dn->last == CEPH_NOSNAP) {
     num_head_items--;
@@ -636,8 +611,10 @@ void CDir::unlink_inode_work( CDentry *dn )
       dn->unlink_remote(dn->get_linkage());
 
     dn->get_linkage()->set_remote(0, 0);
-  } else if (dn->get_linkage()->is_primary()) {
+  } else {
     // primary
+    assert(dn->get_linkage()->is_primary());
+ 
     // unpin dentry?
     if (in->get_num_ref())
       dn->put(CDentry::PIN_INODEPIN);
@@ -645,14 +622,10 @@ void CDir::unlink_inode_work( CDentry *dn )
     // unlink auth_pin count
     if (in->auth_pins + in->nested_auth_pins)
       dn->adjust_nested_auth_pins(0 - (in->auth_pins + in->nested_auth_pins), 0 - in->auth_pins, NULL);
-
+    
     // detach inode
     in->remove_primary_parent(dn);
-    if (in->is_dir())
-      in->item_pop_lru.remove_myself();
     dn->get_linkage()->inode = 0;
-  } else {
-    assert(!dn->get_linkage()->is_null());
   }
 }
 
@@ -663,32 +636,31 @@ void CDir::add_to_bloom(CDentry *dn)
     /* not create bloom filter for incomplete dir that was added by log replay */
     if (!is_complete())
       return;
-
-    /* don't maintain bloom filters in standby replay (saves cycles, and also
-     * avoids need to implement clearing it in EExport for #16924) */
-    if (cache->mds->is_standby_replay()) {
-      return;
-    }
-
     unsigned size = get_num_head_items() + get_num_snap_items();
     if (size < 100) size = 100;
-    bloom.reset(new bloom_filter(size, 1.0 / size, 0));
+    bloom = new bloom_filter(size, 1.0 / size, 0);
   }
   /* This size and false positive probability is completely random.*/
-  bloom->insert(dn->get_name().data(), dn->get_name().size());
+  bloom->insert(dn->name.c_str(), dn->name.size());
 }
 
-bool CDir::is_in_bloom(boost::string_view name)
+bool CDir::is_in_bloom(const string& name)
 {
   if (!bloom)
     return false;
-  return bloom->contains(name.data(), name.size());
+  return bloom->contains(name.c_str(), name.size());
+}
+
+void CDir::remove_bloom()
+{
+  delete bloom;
+  bloom = NULL;
 }
 
 void CDir::remove_null_dentries() {
   dout(12) << "remove_null_dentries " << *this << dendl;
 
-  auto p = items.begin();
+  CDir::map_t::iterator p = items.begin();
   while (p != items.end()) {
     CDentry *dn = p->second;
     ++p;
@@ -711,12 +683,12 @@ void CDir::remove_null_dentries() {
 void CDir::try_remove_dentries_for_stray()
 {
   dout(10) << __func__ << dendl;
-  assert(get_parent_dir()->inode->is_stray());
+  assert(inode->inode.nlink == 0);
 
   // clear dirty only when the directory was not snapshotted
   bool clear_dirty = !inode->snaprealm;
 
-  auto p = items.begin();
+  CDir::map_t::iterator p = items.begin();
   while (p != items.end()) {
     CDentry *dn = p->second;
     ++p;
@@ -754,6 +726,15 @@ void CDir::try_remove_dentries_for_stray()
     mark_clean();
 }
 
+void CDir::touch_dentries_bottom() {
+  dout(12) << "touch_dentries_bottom " << *this << dendl;
+
+  for (CDir::map_t::iterator p = items.begin();
+       p != items.end();
+       ++p)
+    inode->mdcache->touch_dentry_bottom(p->second);
+}
+
 bool CDir::try_trim_snap_dentry(CDentry *dn, const set<snapid_t>& snaps)
 {
   assert(dn->last != CEPH_NOSNAP);
@@ -783,7 +764,7 @@ void CDir::purge_stale_snap_data(const set<snapid_t>& snaps)
 {
   dout(10) << "purge_stale_snap_data " << snaps << dendl;
 
-  auto p = items.begin();
+  CDir::map_t::iterator p = items.begin();
   while (p != items.end()) {
     CDentry *dn = p->second;
     ++p;
@@ -823,14 +804,11 @@ void CDir::steal_dentry(CDentry *dn)
 
     if (dn->get_linkage()->is_primary()) {
       CInode *in = dn->get_linkage()->get_inode();
-      auto pi = in->get_projected_inode();
-      if (in->is_dir()) {
+      inode_t *pi = in->get_projected_inode();
+      if (dn->get_linkage()->get_inode()->is_dir())
 	fnode.fragstat.nsubdirs++;
-	if (in->item_pop_lru.is_on_list())
-	  pop_lru_subdirs.push_back(&in->item_pop_lru);
-      } else {
+      else
 	fnode.fragstat.nfiles++;
-      }
       fnode.rstat.rbytes += pi->accounted_rstat.rbytes;
       fnode.rstat.rfiles += pi->accounted_rstat.rfiles;
       fnode.rstat.rsubdirs += pi->accounted_rstat.rsubdirs;
@@ -865,31 +843,18 @@ void CDir::steal_dentry(CDentry *dn)
     dn->dir->adjust_nested_auth_pins(-ap, -dap, NULL);
   }
 
-  if (dn->is_dirty()) {
-    dirty_dentries.push_back(&dn->item_dir_dirty);
+  if (dn->is_dirty()) 
     num_dirty++;
-  }
 
   dn->dir = this;
 }
 
-void CDir::prepare_old_fragment(map<string_snap_t, std::list<MDSInternalContextBase*> >& dentry_waiters, bool replay)
+void CDir::prepare_old_fragment(bool replay)
 {
   // auth_pin old fragment for duration so that any auth_pinning
   // during the dentry migration doesn't trigger side effects
   if (!replay && is_auth())
     auth_pin(this);
-
-  if (!waiting_on_dentry.empty()) {
-    for (const auto &p : waiting_on_dentry) {
-      auto &e = dentry_waiters[p.first];
-      for (const auto &waiter : p.second) {
-        e.push_back(waiter);
-      }
-    }
-    waiting_on_dentry.clear();
-    put(PIN_DNWAITER);
-  }
 }
 
 void CDir::prepare_new_fragment(bool replay)
@@ -898,7 +863,6 @@ void CDir::prepare_new_fragment(bool replay)
     _freeze_dir();
     mark_complete();
   }
-  inode->add_dirfrag(this);
 }
 
 void CDir::finish_old_fragment(list<MDSInternalContextBase*>& waiters, bool replay)
@@ -940,7 +904,7 @@ void CDir::finish_old_fragment(list<MDSInternalContextBase*>& waiters, bool repl
 
 void CDir::init_fragment_pins()
 {
-  if (is_replicated())
+  if (!replica_map.empty())
     get(PIN_REPLICATED);
   if (state_test(STATE_DIRTY))
     get(PIN_DIRTY);
@@ -955,6 +919,8 @@ void CDir::init_fragment_pins()
 void CDir::split(int bits, list<CDir*>& subs, list<MDSInternalContextBase*>& waiters, bool replay)
 {
   dout(10) << "split by " << bits << " bits on " << *this << dendl;
+
+  if (cache->mds->logger) cache->mds->logger->inc(l_mds_dir_split);
 
   assert(replay || is_complete() || !is_auth());
 
@@ -972,20 +938,24 @@ void CDir::split(int bits, list<CDir*>& subs, list<MDSInternalContextBase*>& wai
   frag_info_t fragstatdiff;
   if (fnode.accounted_rstat.version == rstat_version)
     rstatdiff.add_delta(fnode.accounted_rstat, fnode.rstat);
-  if (fnode.accounted_fragstat.version == dirstat_version)
-    fragstatdiff.add_delta(fnode.accounted_fragstat, fnode.fragstat);
+  if (fnode.accounted_fragstat.version == dirstat_version) {
+    bool touched_mtime;
+    fragstatdiff.add_delta(fnode.accounted_fragstat, fnode.fragstat, touched_mtime);
+  }
   dout(10) << " rstatdiff " << rstatdiff << " fragstatdiff " << fragstatdiff << dendl;
 
-  map<string_snap_t, std::list<MDSInternalContextBase*> > dentry_waiters;
-  prepare_old_fragment(dentry_waiters, replay);
+  prepare_old_fragment(replay);
 
   // create subfrag dirs
   int n = 0;
   for (list<frag_t>::iterator p = frags.begin(); p != frags.end(); ++p) {
     CDir *f = new CDir(inode, *p, cache, is_auth());
     f->state_set(state & (MASK_STATE_FRAGMENT_KEPT | STATE_COMPLETE));
-    f->get_replicas() = get_replicas();
+    f->replica_map = replica_map;
+    f->dir_auth = dir_auth;
+    f->init_fragment_pins();
     f->set_version(get_version());
+
     f->pop_me = pop_me;
     f->pop_me.scale(fac);
 
@@ -1000,35 +970,22 @@ void CDir::split(int bits, list<CDir*>& subs, list<MDSInternalContextBase*>& wai
     dout(10) << " subfrag " << *p << " " << *f << dendl;
     subfrags[n++] = f;
     subs.push_back(f);
+    inode->add_dirfrag(f);
 
     f->set_dir_auth(get_dir_auth());
     f->prepare_new_fragment(replay);
-    f->init_fragment_pins();
   }
   
   // repartition dentries
   while (!items.empty()) {
-    auto p = items.begin();
+    CDir::map_t::iterator p = items.begin();
     
     CDentry *dn = p->second;
-    frag_t subfrag = inode->pick_dirfrag(dn->get_name());
+    frag_t subfrag = inode->pick_dirfrag(dn->name);
     int n = (subfrag.value() & (subfrag.mask() ^ frag.mask())) >> subfrag.mask_shift();
     dout(15) << " subfrag " << subfrag << " n=" << n << " for " << p->first << dendl;
     CDir *f = subfrags[n];
     f->steal_dentry(dn);
-  }
-
-  for (const auto &p : dentry_waiters) {
-    frag_t subfrag = inode->pick_dirfrag(p.first.name);
-    int n = (subfrag.value() & (subfrag.mask() ^ frag.mask())) >> subfrag.mask_shift();
-    CDir *f = subfrags[n];
-
-    if (f->waiting_on_dentry.empty())
-      f->get(PIN_DNWAITER);
-    auto &e = f->waiting_on_dentry[p.first];
-    for (const auto &waiter : p.second) {
-      e.push_back(waiter);
-    }
   }
 
   // FIXME: handle dirty old rstat
@@ -1057,27 +1014,17 @@ void CDir::merge(list<CDir*>& subs, list<MDSInternalContextBase*>& waiters, bool
 {
   dout(10) << "merge " << subs << dendl;
 
-  mds_authority_t new_auth = CDIR_AUTH_DEFAULT;
-  for (auto dir : subs) {
-    if (dir->get_dir_auth() != CDIR_AUTH_DEFAULT &&
-	dir->get_dir_auth() != new_auth) {
-      assert(new_auth == CDIR_AUTH_DEFAULT);
-      new_auth = dir->get_dir_auth();
-    }
-  }
-
-  set_dir_auth(new_auth);
+  set_dir_auth(subs.front()->get_dir_auth());
   prepare_new_fragment(replay);
 
   nest_info_t rstatdiff;
   frag_info_t fragstatdiff;
-  bool touched_mtime, touched_chattr;
+  bool touched_mtime;
   version_t rstat_version = inode->get_projected_inode()->rstat.version;
   version_t dirstat_version = inode->get_projected_inode()->dirstat.version;
 
-  map<string_snap_t, std::list<MDSInternalContextBase*> > dentry_waiters;
-
-  for (auto dir : subs) {
+  for (list<CDir*>::iterator p = subs.begin(); p != subs.end(); ++p) {
+    CDir *dir = *p;
     dout(10) << " subfrag " << dir->get_frag() << " " << *dir << dendl;
     assert(!dir->is_auth() || dir->is_complete() || replay);
 
@@ -1085,19 +1032,21 @@ void CDir::merge(list<CDir*>& subs, list<MDSInternalContextBase*>& waiters, bool
       rstatdiff.add_delta(dir->fnode.accounted_rstat, dir->fnode.rstat);
     if (dir->fnode.accounted_fragstat.version == dirstat_version)
       fragstatdiff.add_delta(dir->fnode.accounted_fragstat, dir->fnode.fragstat,
-			     &touched_mtime, &touched_chattr);
+			     touched_mtime);
 
-    dir->prepare_old_fragment(dentry_waiters, replay);
+    dir->prepare_old_fragment(replay);
 
     // steal dentries
     while (!dir->items.empty()) 
       steal_dentry(dir->items.begin()->second);
     
     // merge replica map
-    for (const auto &p : dir->get_replicas()) {
-      unsigned cur = get_replicas()[p.first];
-      if (p.second > cur)
-	get_replicas()[p.first] = p.second;
+    for (compact_map<mds_rank_t,unsigned>::iterator p = dir->replicas_begin();
+	 p != dir->replicas_end();
+	 ++p) {
+      unsigned cur = replica_map[p->first];
+      if (p->second > cur)
+	replica_map[p->first] = p->second;
     }
 
     // merge version
@@ -1106,19 +1055,10 @@ void CDir::merge(list<CDir*>& subs, list<MDSInternalContextBase*>& waiters, bool
 
     // merge state
     state_set(dir->get_state() & MASK_STATE_FRAGMENT_KEPT);
+    dir_auth = dir->dir_auth;
 
     dir->finish_old_fragment(waiters, replay);
     inode->close_dirfrag(dir->get_frag());
-  }
-
-  if (!dentry_waiters.empty()) {
-    get(PIN_DNWAITER);
-    for (const auto &p : dentry_waiters) {
-      auto &e = waiting_on_dentry[p.first];
-      for (const auto &waiter : p.second) {
-        e.push_back(waiter);
-      }
-    }
   }
 
   if (is_auth() && !replay)
@@ -1142,7 +1082,7 @@ void CDir::merge(list<CDir*>& subs, list<MDSInternalContextBase*>& waiters, bool
 void CDir::resync_accounted_fragstat()
 {
   fnode_t *pf = get_projected_fnode();
-  auto pi = inode->get_projected_inode();
+  inode_t *pi = inode->get_projected_inode();
 
   if (pf->accounted_fragstat.version != pi->dirstat.version) {
     pf->fragstat.version = pi->dirstat.version;
@@ -1157,7 +1097,7 @@ void CDir::resync_accounted_fragstat()
 void CDir::resync_accounted_rstat()
 {
   fnode_t *pf = get_projected_fnode();
-  auto pi = inode->get_projected_inode();
+  inode_t *pi = inode->get_projected_inode();
   
   if (pf->accounted_rstat.version != pi->rstat.version) {
     pf->rstat.version = pi->rstat.version;
@@ -1177,8 +1117,8 @@ void CDir::assimilate_dirty_rstat_inodes()
     if (in->is_frozen())
       continue;
 
-    auto &pi = in->project_inode();
-    pi.inode.version = in->pre_dirty();
+    inode_t *pi = in->project_inode();
+    pi->version = in->pre_dirty();
 
     inode->mdcache->project_rstat_inode_to_frag(in, this, 0, 0, NULL);
   }
@@ -1220,7 +1160,7 @@ void CDir::assimilate_dirty_rstat_inodes_finish(MutationRef& mut, EMetaBlob *blo
  * WAITING
  */
 
-void CDir::add_dentry_waiter(boost::string_view dname, snapid_t snapid, MDSInternalContextBase *c) 
+void CDir::add_dentry_waiter(const string& dname, snapid_t snapid, MDSInternalContextBase *c) 
 {
   if (waiting_on_dentry.empty())
     get(PIN_DNWAITER);
@@ -1230,7 +1170,7 @@ void CDir::add_dentry_waiter(boost::string_view dname, snapid_t snapid, MDSInter
 	   << " " << c << " on " << *this << dendl;
 }
 
-void CDir::take_dentry_waiting(boost::string_view dname, snapid_t first, snapid_t last,
+void CDir::take_dentry_waiting(const string& dname, snapid_t first, snapid_t last,
 			       list<MDSInternalContextBase*>& ls)
 {
   if (waiting_on_dentry.empty())
@@ -1238,17 +1178,15 @@ void CDir::take_dentry_waiting(boost::string_view dname, snapid_t first, snapid_
   
   string_snap_t lb(dname, first);
   string_snap_t ub(dname, last);
-  auto it = waiting_on_dentry.lower_bound(lb);
-  while (it != waiting_on_dentry.end() &&
-	 !(ub < it->first)) {
+  compact_map<string_snap_t, list<MDSInternalContextBase*> >::iterator p = waiting_on_dentry.lower_bound(lb);
+  while (p != waiting_on_dentry.end() &&
+	 !(ub < p->first)) {
     dout(10) << "take_dentry_waiting dentry " << dname
 	     << " [" << first << "," << last << "] found waiter on snap "
-	     << it->first.snapid
+	     << p->first.snapid
 	     << " on " << *this << dendl;
-    for (const auto &waiter : it->second) {
-      ls.push_back(waiter);
-    }
-    waiting_on_dentry.erase(it++);
+    ls.splice(ls.end(), p->second);
+    waiting_on_dentry.erase(p++);
   }
 
   if (waiting_on_dentry.empty())
@@ -1259,11 +1197,10 @@ void CDir::take_sub_waiting(list<MDSInternalContextBase*>& ls)
 {
   dout(10) << "take_sub_waiting" << dendl;
   if (!waiting_on_dentry.empty()) {
-    for (const auto &p : waiting_on_dentry) {
-      for (const auto &waiter : p.second) {
-        ls.push_back(waiter);
-      }
-    }
+    for (compact_map<string_snap_t, list<MDSInternalContextBase*> >::iterator p = waiting_on_dentry.begin();
+	 p != waiting_on_dentry.end();
+	 ++p) 
+      ls.splice(ls.end(), p->second);
     waiting_on_dentry.clear();
     put(PIN_DNWAITER);
   }
@@ -1296,8 +1233,6 @@ void CDir::add_waiter(uint64_t tag, MDSInternalContextBase *c)
     }
   }
 
-  assert(!(tag & WAIT_CREATED) || state_test(STATE_CREATING));
-
   MDSCacheObject::add_waiter(tag, c);
 }
 
@@ -1308,14 +1243,13 @@ void CDir::take_waiting(uint64_t mask, list<MDSInternalContextBase*>& ls)
 {
   if ((mask & WAIT_DENTRY) && !waiting_on_dentry.empty()) {
     // take all dentry waiters
-    for (const auto &p : waiting_on_dentry) {
-      dout(10) << "take_waiting dentry " << p.first.name
-	       << " snap " << p.first.snapid << " on " << *this << dendl;
-      for (const auto &waiter : p.second) {
-        ls.push_back(waiter);
-      }
+    while (!waiting_on_dentry.empty()) {
+      compact_map<string_snap_t, list<MDSInternalContextBase*> >::iterator p = waiting_on_dentry.begin();
+      dout(10) << "take_waiting dentry " << p->first.name
+	       << " snap " << p->first.snapid << " on " << *this << dendl;
+      ls.splice(ls.end(), p->second);
+      waiting_on_dentry.erase(p);
     }
-    waiting_on_dentry.clear();
     put(PIN_DNWAITER);
   }
   
@@ -1343,29 +1277,31 @@ void CDir::finish_waiting(uint64_t mask, int result)
 fnode_t *CDir::project_fnode()
 {
   assert(get_version() != 0);
-  projected_fnode.emplace_back(*get_projected_fnode());
-  auto &p = projected_fnode.back();
+  fnode_t *p = new fnode_t;
+  *p = *get_projected_fnode();
+  projected_fnode.push_back(p);
 
   if (scrub_infop && scrub_infop->last_scrub_dirty) {
-    p.localized_scrub_stamp = scrub_infop->last_local.time;
-    p.localized_scrub_version = scrub_infop->last_local.version;
-    p.recursive_scrub_stamp = scrub_infop->last_recursive.time;
-    p.recursive_scrub_version = scrub_infop->last_recursive.version;
+    p->localized_scrub_stamp = scrub_infop->last_local.time;
+    p->localized_scrub_version = scrub_infop->last_local.version;
+    p->recursive_scrub_stamp = scrub_infop->last_recursive.time;
+    p->recursive_scrub_version = scrub_infop->last_recursive.version;
     scrub_infop->last_scrub_dirty = false;
     scrub_maybe_delete_info();
   }
 
-  dout(10) << __func__ <<  " " << &p << dendl;
-  return &p;
+  dout(10) << "project_fnode " << p << dendl;
+  return p;
 }
 
 void CDir::pop_and_dirty_projected_fnode(LogSegment *ls)
 {
   assert(!projected_fnode.empty());
-  auto &front = projected_fnode.front();
-  dout(15) << __func__ << " " << &front << " v" << front.version << dendl;
-  fnode = front;
+  dout(15) << "pop_and_dirty_projected_fnode " << projected_fnode.front()
+	   << " v" << projected_fnode.front()->version << dendl;
+  fnode = *projected_fnode.front();
   _mark_dirty(ls);
+  delete projected_fnode.front();
   projected_fnode.pop_front();
 }
 
@@ -1408,11 +1344,6 @@ void CDir::_mark_dirty(LogSegment *ls)
 void CDir::mark_new(LogSegment *ls)
 {
   ls->new_dirfrags.push_back(&item_new);
-  state_clear(STATE_CREATING);
-
-  list<MDSInternalContextBase*> waiters;
-  take_waiting(CDir::WAIT_CREATED, waiters);
-  cache->mds->queue_waiters(waiters);
 }
 
 void CDir::mark_clean()
@@ -1439,7 +1370,7 @@ void CDir::log_mark_dirty()
 
 void CDir::mark_complete() {
   state_set(STATE_COMPLETE);
-  bloom.reset();
+  remove_bloom();
 }
 
 void CDir::first_get()
@@ -1466,7 +1397,7 @@ void CDir::fetch(MDSInternalContextBase *c, bool ignore_authpinnability)
   return fetch(c, want, ignore_authpinnability);
 }
 
-void CDir::fetch(MDSInternalContextBase *c, boost::string_view want_dn, bool ignore_authpinnability)
+void CDir::fetch(MDSInternalContextBase *c, const string& want_dn, bool ignore_authpinnability)
 {
   dout(10) << "fetch on " << *this << dendl;
   
@@ -1483,11 +1414,9 @@ void CDir::fetch(MDSInternalContextBase *c, boost::string_view want_dn, bool ign
   }
 
   // unlinked directory inode shouldn't have any entry
-  if (!inode->is_base() && get_parent_dir()->inode->is_stray() &&
-      !inode->snaprealm) {
+  if (inode->inode.nlink == 0 && !inode->snaprealm) {
     dout(7) << "fetch dirfrag for unlinked directory, mark complete" << dendl;
     if (get_version() == 0) {
-      assert(inode->is_auth());
       set_version(1);
 
       if (state_test(STATE_REJOINUNDEF)) {
@@ -1504,7 +1433,6 @@ void CDir::fetch(MDSInternalContextBase *c, boost::string_view want_dn, bool ign
   }
 
   if (c) add_waiter(WAIT_COMPLETE, c);
-  if (!want_dn.empty()) wanted_items.insert(mempool::mds_co::string(want_dn));
   
   // already fetching?
   if (state_test(CDir::STATE_FETCHING)) {
@@ -1517,109 +1445,93 @@ void CDir::fetch(MDSInternalContextBase *c, boost::string_view want_dn, bool ign
 
   if (cache->mds->logger) cache->mds->logger->inc(l_mds_dir_fetch);
 
-  std::set<dentry_key_t> empty;
-  _omap_fetch(NULL, empty);
+  _omap_fetch(want_dn);
 }
 
-void CDir::fetch(MDSInternalContextBase *c, const std::set<dentry_key_t>& keys)
-{
-  dout(10) << "fetch " << keys.size() << " keys on " << *this << dendl;
+class C_IO_Dir_TMAP_Fetched : public CDirIOContext {
+ protected:
+  string want_dn;
+ public:
+  bufferlist bl;
 
-  assert(is_auth());
-  assert(!is_complete());
-
-  if (!can_auth_pin()) {
-    dout(7) << "fetch keys waiting for authpinnable" << dendl;
-    add_waiter(WAIT_UNFREEZE, c);
-    return;
-  }
-  if (state_test(CDir::STATE_FETCHING)) {
-    dout(7) << "fetch keys waiting for full fetch" << dendl;
-    add_waiter(WAIT_COMPLETE, c);
-    return;
-  }
-
-  auth_pin(this);
-  if (cache->mds->logger) cache->mds->logger->inc(l_mds_dir_fetch);
-
-  _omap_fetch(c, keys);
-}
-
-class C_IO_Dir_OMAP_FetchedMore : public CDirIOContext {
-  MDSInternalContextBase *fin;
-public:
-  bufferlist hdrbl;
-  bool more = false;
-  map<string, bufferlist> omap;      ///< carry-over from before
-  map<string, bufferlist> omap_more; ///< new batch
-  int ret;
-  C_IO_Dir_OMAP_FetchedMore(CDir *d, MDSInternalContextBase *f) :
-    CDirIOContext(d), fin(f), ret(0) { }
+  C_IO_Dir_TMAP_Fetched(CDir *d, const string& w) : CDirIOContext(d), want_dn(w) { }
   void finish(int r) {
-    // merge results
-    if (omap.empty()) {
-      omap.swap(omap_more);
-    } else {
-      omap.insert(omap_more.begin(), omap_more.end());
-    }
-    if (more) {
-      dir->_omap_fetch_more(hdrbl, omap, fin);
-    } else {
-      dir->_omap_fetched(hdrbl, omap, !fin, r);
-      if (fin)
-	fin->complete(r);
-    }
+    dir->_tmap_fetched(bl, want_dn, r);
   }
 };
 
+void CDir::_tmap_fetch(const string& want_dn)
+{
+  // start by reading the first hunk of it
+  C_IO_Dir_TMAP_Fetched *fin = new C_IO_Dir_TMAP_Fetched(this, want_dn);
+  object_t oid = get_ondisk_object();
+  object_locator_t oloc(cache->mds->mdsmap->get_metadata_pool());
+  ObjectOperation rd;
+  rd.tmap_get(&fin->bl, NULL);
+  cache->mds->objecter->read(oid, oloc, rd, CEPH_NOSNAP, NULL, 0,
+			     new C_OnFinisher(fin, cache->mds->finisher));
+}
+
+void CDir::_tmap_fetched(bufferlist& bl, const string& want_dn, int r)
+{
+  LogChannelRef clog = cache->mds->clog;
+  dout(10) << "_tmap_fetched " << bl.length()  << " bytes for " << *this
+	   << " want_dn=" << want_dn << dendl;
+
+  assert(r == 0 || r == -ENOENT);
+  assert(is_auth());
+  assert(!is_frozen());
+
+  bufferlist header;
+  map<string, bufferlist> omap;
+
+  if (bl.length() == 0) {
+    r = -ENODATA;
+  } else {
+    bufferlist::iterator p = bl.begin();
+    ::decode(header, p);
+    ::decode(omap, p);
+
+    if (!p.end()) {
+      clog->warn() << "tmap buffer of dir " << dirfrag() << " has "
+		  << bl.length() - p.get_off() << " extra bytes\n";
+    }
+    bl.clear();
+  }
+
+  _omap_fetched(header, omap, want_dn, r);
+}
+
 class C_IO_Dir_OMAP_Fetched : public CDirIOContext {
-  MDSInternalContextBase *fin;
-public:
+ protected:
+  string want_dn;
+ public:
   bufferlist hdrbl;
-  bool more = false;
   map<string, bufferlist> omap;
   bufferlist btbl;
   int ret1, ret2, ret3;
 
-  C_IO_Dir_OMAP_Fetched(CDir *d, MDSInternalContextBase *f) :
-    CDirIOContext(d), fin(f), ret1(0), ret2(0), ret3(0) { }
-  void finish(int r) override {
+  C_IO_Dir_OMAP_Fetched(CDir *d, const string& w) : 
+    CDirIOContext(d), want_dn(w),
+    ret1(0), ret2(0), ret3(0) {}
+  void finish(int r) {
     // check the correctness of backtrace
     if (r >= 0 && ret3 != -ECANCELED)
       dir->inode->verify_diri_backtrace(btbl, ret3);
     if (r >= 0) r = ret1;
     if (r >= 0) r = ret2;
-    if (more) {
-      dir->_omap_fetch_more(hdrbl, omap, fin);
-    } else {
-      dir->_omap_fetched(hdrbl, omap, !fin, r);
-      if (fin)
-	fin->complete(r);
-    }
+    dir->_omap_fetched(hdrbl, omap, want_dn, r);
   }
 };
 
-void CDir::_omap_fetch(MDSInternalContextBase *c, const std::set<dentry_key_t>& keys)
+void CDir::_omap_fetch(const string& want_dn)
 {
-  C_IO_Dir_OMAP_Fetched *fin = new C_IO_Dir_OMAP_Fetched(this, c);
+  C_IO_Dir_OMAP_Fetched *fin = new C_IO_Dir_OMAP_Fetched(this, want_dn);
   object_t oid = get_ondisk_object();
   object_locator_t oloc(cache->mds->mdsmap->get_metadata_pool());
   ObjectOperation rd;
   rd.omap_get_header(&fin->hdrbl, &fin->ret1);
-  if (keys.empty()) {
-    assert(!c);
-    rd.omap_get_vals("", "", g_conf->mds_dir_keys_per_op,
-		     &fin->omap, &fin->more, &fin->ret2);
-  } else {
-    assert(c);
-    std::set<std::string> str_keys;
-    for (auto p : keys) {
-      string str;
-      p.encode(str);
-      str_keys.insert(str);
-    }
-    rd.omap_get_vals_by_keys(str_keys, &fin->omap, &fin->ret2);
-  }
+  rd.omap_get_vals("", "", (uint64_t)-1, &fin->omap, &fin->ret2);
   // check the correctness of backtrace
   if (g_conf->mds_verify_backtrace > 0 && frag == frag_t()) {
     rd.getxattr("parent", &fin->btbl, &fin->ret3);
@@ -1632,31 +1544,9 @@ void CDir::_omap_fetch(MDSInternalContextBase *c, const std::set<dentry_key_t>& 
 			     new C_OnFinisher(fin, cache->mds->finisher));
 }
 
-void CDir::_omap_fetch_more(
-  bufferlist& hdrbl,
-  map<string, bufferlist>& omap,
-  MDSInternalContextBase *c)
-{
-  // we have more omap keys to fetch!
-  object_t oid = get_ondisk_object();
-  object_locator_t oloc(cache->mds->mdsmap->get_metadata_pool());
-  C_IO_Dir_OMAP_FetchedMore *fin = new C_IO_Dir_OMAP_FetchedMore(this, c);
-  fin->hdrbl.claim(hdrbl);
-  fin->omap.swap(omap);
-  ObjectOperation rd;
-  rd.omap_get_vals(fin->omap.rbegin()->first,
-		   "", /* filter prefix */
-		   g_conf->mds_dir_keys_per_op,
-		   &fin->omap_more,
-		   &fin->more,
-		   &fin->ret);
-  cache->mds->objecter->read(oid, oloc, rd, CEPH_NOSNAP, NULL, 0,
-			     new C_OnFinisher(fin, cache->mds->finisher));
-}
-
 CDentry *CDir::_load_dentry(
-    boost::string_view key,
-    boost::string_view dname,
+    const std::string &key,
+    const std::string &dname,
     const snapid_t last,
     bufferlist &bl,
     const int pos,
@@ -1706,7 +1596,7 @@ CDentry *CDir::_load_dentry(
 
     if (stale) {
       if (!dn) {
-        stale_items.insert(mempool::mds_co::string(key));
+        stale_items.insert(key);
         *force_dirty = true;
       }
       return dn;
@@ -1747,7 +1637,7 @@ CDentry *CDir::_load_dentry(
     
     if (stale) {
       if (!dn) {
-        stale_items.insert(mempool::mds_co::string(key));
+        stale_items.insert(key);
         *force_dirty = true;
       }
       return dn;
@@ -1823,12 +1713,15 @@ CDentry *CDir::_load_dentry(
         if (in->inode.is_dirty_rstat())
           in->mark_dirty_rstat();
 
+        if (inode->is_stray()) {
+          dn->state_set(CDentry::STATE_STRAY);
+          if (in->inode.nlink == 0)
+            in->state_set(CInode::STATE_ORPHAN);
+        }
+
         //in->hack_accessed = false;
-        //in->hack_load_stamp = ceph_clock_now();
+        //in->hack_load_stamp = ceph_clock_now(g_ceph_context);
         //num_new_inodes_loaded++;
-      } else if (g_conf->get_val<bool>("mds_hack_allow_loading_invalid_metadata")) {
-	dout(20) << "hack: adding duplicate dentry for " << *in << dendl;
-	dn = add_primary_dentry(dname, in, first, last);
       } else {
         dout(0) << "_fetched  badness: got (but i already had) " << *in
                 << " mode " << in->inode.mode
@@ -1840,7 +1733,7 @@ CDentry *CDir::_load_dentry(
           << " [" << first << "," << last << "] v" << inode_data.inode.version
           << " at " << dirpath << "/" << dname
           << ", but inode " << in->vino() << " v" << in->inode.version
-	  << " already exists at " << inopath;
+          << " already exists at " << inopath << "\n";
         return dn;
       }
     }
@@ -1854,23 +1747,30 @@ CDentry *CDir::_load_dentry(
 }
 
 void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
-			 bool complete, int r)
+			 const string& want_dn, int r)
 {
   LogChannelRef clog = cache->mds->clog;
   dout(10) << "_fetched header " << hdrbl.length() << " bytes "
-	   << omap.size() << " keys for " << *this << dendl;
+	   << omap.size() << " keys for " << *this
+	   << " want_dn=" << want_dn << dendl;
 
   assert(r == 0 || r == -ENOENT || r == -ENODATA);
   assert(is_auth());
   assert(!is_frozen());
 
   if (hdrbl.length() == 0) {
+    if (r != -ENODATA) { // called by _tmap_fetched() ?
+      dout(10) << "_fetched 0 byte from omap, retry tmap" << dendl;
+      _tmap_fetch(want_dn);
+      return;
+    }
+
     dout(0) << "_fetched missing object for " << *this << dendl;
 
     clog->error() << "dir " << dirfrag() << " object missing on disk; some "
                      "files may be lost (" << get_path() << ")";
 
-    go_bad(complete);
+    go_bad();
     return;
   }
 
@@ -1884,14 +1784,14 @@ void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
         << ": " << err << dendl;
       clog->warn() << "Corrupt fnode header in " << dirfrag() << ": "
 		  << err << " (" << get_path() << ")";
-      go_bad(complete);
+      go_bad();
       return;
     }
     if (!p.end()) {
       clog->warn() << "header buffer of dir " << dirfrag() << " has "
 		  << hdrbl.length() - p.get_off() << " extra bytes ("
                   << get_path() << ")";
-      go_bad(complete);
+      go_bad();
       return;
     }
   }
@@ -1971,7 +1871,7 @@ void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
     if (dnl->is_primary() && dnl->get_inode()->state_test(CInode::STATE_REJOINUNDEF))
       undef_inodes.push_back(dnl->get_inode());
 
-    if (!complete || wanted_items.count(mempool::mds_co::string(boost::string_view(dname))) > 0) {
+    if (dn && want_dn.length() && want_dn == dname) {
       dout(10) << " touching wanted dn " << *dn << dendl;
       inode->mdcache->touch_dentry(dn);
     }
@@ -1980,15 +1880,12 @@ void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
   //cache->mds->logger->inc("newin", num_new_inodes_loaded);
 
   // mark complete, !fetching
-  if (complete) {
-    wanted_items.clear();
-    mark_complete();
-    state_clear(STATE_FETCHING);
+  mark_complete();
+  state_clear(STATE_FETCHING);
 
-    if (scrub_infop && scrub_infop->need_scrub_local) {
-      scrub_infop->need_scrub_local = false;
-      scrub_local();
-    }
+  if (scrub_infop && scrub_infop->need_scrub_local) {
+    scrub_infop->need_scrub_local = false;
+    scrub_local();
   }
 
   // open & force frags
@@ -2005,10 +1902,8 @@ void CDir::_omap_fetched(bufferlist& hdrbl, map<string, bufferlist>& omap,
 
   auth_unpin(this);
 
-  if (complete) {
-    // kick waiters
-    finish_waiting(WAIT_COMPLETE, 0);
-  }
+  // kick waiters
+  finish_waiting(WAIT_COMPLETE, 0);
 }
 
 void CDir::_go_bad()
@@ -2025,34 +1920,26 @@ void CDir::_go_bad()
   finish_waiting(WAIT_COMPLETE, -EIO);
 }
 
-void CDir::go_bad_dentry(snapid_t last, boost::string_view dname)
+void CDir::go_bad_dentry(snapid_t last, const std::string &dname)
 {
-  dout(10) << __func__ << " " << dname << dendl;
-  std::string path(get_path());
-  path += "/";
-  path += std::string(dname);
   const bool fatal = cache->mds->damage_table.notify_dentry(
-      inode->ino(), frag, last, dname, path);
+      inode->ino(), frag, last, dname, get_path() + "/" + dname);
   if (fatal) {
     cache->mds->damaged();
-    ceph_abort();  // unreachable, damaged() respawns us
+    assert(0);  // unreachable, damaged() respawns us
   }
 }
 
-void CDir::go_bad(bool complete)
+void CDir::go_bad()
 {
-  dout(10) << "go_bad " << frag << dendl;
   const bool fatal = cache->mds->damage_table.notify_dirfrag(
       inode->ino(), frag, get_path());
   if (fatal) {
     cache->mds->damaged();
-    ceph_abort();  // unreachable, damaged() respawns us
+    assert(0);  // unreachable, damaged() respawns us
   }
 
-  if (complete)
-    _go_bad();
-  else
-    auth_unpin(this);
+  _go_bad();
 }
 
 // -----------------------
@@ -2075,6 +1962,14 @@ void CDir::commit(version_t want, MDSInternalContextBase *c, bool ignore_authpin
   assert(is_auth());
   assert(ignore_authpinnability || can_auth_pin());
 
+  if (inode->inode.nlink == 0 && !inode->snaprealm) {
+    dout(7) << "commit dirfrag for unlinked directory, mark clean" << dendl;
+    try_remove_dentries_for_stray();
+    if (c)
+      cache->mds->queue_waiter(c);
+    return;
+  }
+
   // note: queue up a noop if necessary, so that we always
   // get an auth_pin.
   if (!c)
@@ -2093,7 +1988,7 @@ class C_IO_Dir_Committed : public CDirIOContext {
   version_t version;
 public:
   C_IO_Dir_Committed(CDir *d, version_t v) : CDirIOContext(d), version(v) { }
-  void finish(int r) override {
+  void finish(int r) {
     dir->_committed(r, version);
   }
 };
@@ -2138,14 +2033,20 @@ void CDir::_omap_commit(int op_prio)
   object_locator_t oloc(cache->mds->mdsmap->get_metadata_pool());
 
   if (!stale_items.empty()) {
-    for (const auto &p : stale_items) {
-      to_remove.insert(std::string(boost::string_view(p)));
-      write_size += p.length();
+    for (compact_set<string>::iterator p = stale_items.begin();
+	 p != stale_items.end();
+	 ++p) {
+      to_remove.insert(*p);
+      write_size += (*p).length();
     }
     stale_items.clear();
   }
 
-  auto write_one = [&](CDentry *dn) {
+  for (map_t::iterator p = items.begin();
+      p != items.end(); ) {
+    CDentry *dn = p->second;
+    ++p;
+
     string key;
     dn->key().encode(key);
 
@@ -2154,15 +2055,19 @@ void CDir::_omap_commit(int op_prio)
       dout(10) << " rm " << key << dendl;
       write_size += key.length();
       to_remove.insert(key);
-      return;
+      continue;
     }
 
+    if (!dn->is_dirty() &&
+	(!dn->state_test(CDentry::STATE_FRAGMENTING) || dn->get_linkage()->is_null()))
+      continue;  // skip clean dentries
+
     if (dn->get_linkage()->is_null()) {
-      dout(10) << " rm " << dn->get_name() << " " << *dn << dendl;
+      dout(10) << " rm " << dn->name << " " << *dn << dendl;
       write_size += key.length();
       to_remove.insert(key);
     } else {
-      dout(10) << " set " << dn->get_name() << " " << *dn << dendl;
+      dout(10) << " set " << dn->name << " " << *dn << dendl;
       bufferlist dnbl;
       _encode_dentry(dn, dnbl, snaps);
       write_size += key.length() + dnbl.length();
@@ -2177,34 +2082,20 @@ void CDir::_omap_commit(int op_prio)
       if (!is_new() && !state_test(CDir::STATE_FRAGMENTING))
 	op.stat(NULL, (ceph::real_time*) NULL, NULL);
 
+      op.tmap_to_omap(true); // convert tmap to omap
+
       if (!to_set.empty())
 	op.omap_set(to_set);
       if (!to_remove.empty())
 	op.omap_rm_keys(to_remove);
 
       cache->mds->objecter->mutate(oid, oloc, op, snapc,
-				   ceph::real_clock::now(),
-				   0, gather.new_sub());
+				   ceph::real_clock::now(g_ceph_context),
+				   0, NULL, gather.new_sub());
 
       write_size = 0;
       to_set.clear();
       to_remove.clear();
-    }
-  };
-
-  if (state_test(CDir::STATE_FRAGMENTING)) {
-    for (auto p = items.begin(); p != items.end(); ) {
-      CDentry *dn = p->second;
-      ++p;
-      if (!dn->is_dirty() && dn->get_linkage()->is_null())
-	continue;
-      write_one(dn);
-    }
-  } else {
-    for (auto p = dirty_dentries.begin(); !p.end(); ) {
-      CDentry *dn = *p;
-      ++p;
-      write_one(dn);
     }
   }
 
@@ -2214,6 +2105,8 @@ void CDir::_omap_commit(int op_prio)
   // don't create new dirfrag blindly
   if (!is_new() && !state_test(CDir::STATE_FRAGMENTING))
     op.stat(NULL, (ceph::real_time*)NULL, NULL);
+
+  op.tmap_to_omap(true); // convert tmap to omap
 
   /*
    * save the header at the last moment.. If we were to send it off before other
@@ -2233,8 +2126,8 @@ void CDir::_omap_commit(int op_prio)
     op.omap_rm_keys(to_remove);
 
   cache->mds->objecter->mutate(oid, oloc, op, snapc,
-			       ceph::real_clock::now(),
-			       0, gather.new_sub());
+			       ceph::real_clock::now(g_ceph_context),
+			       0, NULL, gather.new_sub());
 
   gather.activate();
 }
@@ -2251,18 +2144,18 @@ void CDir::_encode_dentry(CDentry *dn, bufferlist& bl,
   if (dn->linkage.is_remote()) {
     inodeno_t ino = dn->linkage.get_remote_ino();
     unsigned char d_type = dn->linkage.get_remote_d_type();
-    dout(14) << " pos " << bl.length() << " dn '" << dn->get_name() << "' remote ino " << ino << dendl;
+    dout(14) << " pos " << bl.length() << " dn '" << dn->name << "' remote ino " << ino << dendl;
     
     // marker, name, ino
     bl.append('L');         // remote link
     ::encode(ino, bl);
     ::encode(d_type, bl);
-  } else if (dn->linkage.is_primary()) {
+  } else {
     // primary link
     CInode *in = dn->linkage.get_inode();
     assert(in);
     
-    dout(14) << " pos " << bl.length() << " dn '" << dn->get_name() << "' inode " << *in << dendl;
+    dout(14) << " pos " << bl.length() << " dn '" << dn->name << "' inode " << *in << dendl;
     
     // marker, name, inode, [symlink string]
     bl.append('I');         // inode
@@ -2279,8 +2172,6 @@ void CDir::_encode_dentry(CDentry *dn, bufferlist& bl,
     bufferlist snap_blob;
     in->encode_snap_blob(snap_blob);
     in->encode_bare(bl, cache->mds->mdsmap->get_up_features(), &snap_blob);
-  } else {
-    assert(!dn->linkage.is_null());
   }
 }
 
@@ -2338,15 +2229,14 @@ void CDir::_committed(int r, version_t v)
   if (r < 0) {
     // the directory could be partly purged during MDS failover
     if (r == -ENOENT && committed_version == 0 &&
-	!inode->is_base() && get_parent_dir()->inode->is_stray()) {
+	inode->inode.nlink == 0 && inode->snaprealm) {
+      inode->state_set(CInode::STATE_MISSINGOBJS);
       r = 0;
-      if (inode->snaprealm)
-	inode->state_set(CInode::STATE_MISSINGOBJS);
     }
     if (r < 0) {
       dout(1) << "commit error " << r << " v " << v << dendl;
       cache->mds->clog->error() << "failed to commit dir " << dirfrag() << " object,"
-				<< " errno " << r;
+				<< " errno " << r << "\n";
       cache->mds->handle_write_error(r);
       return;
     }
@@ -2374,9 +2264,10 @@ void CDir::_committed(int r, version_t v)
     mark_clean();
 
   // dentries clean?
-  for (auto p = dirty_dentries.begin(); !p.end(); ) {
-    CDentry *dn = *p;
-    ++p;
+  for (map_t::iterator it = items.begin();
+       it != items.end(); ) {
+    CDentry *dn = it->second;
+    ++it;
     
     // inode?
     if (dn->linkage.is_primary()) {
@@ -2397,44 +2288,41 @@ void CDir::_committed(int r, version_t v)
 
     // dentry
     if (committed_version >= dn->get_version()) {
-      dout(15) << " dir " << committed_version << " >= dn " << dn->get_version() << " now clean " << *dn << dendl;
-      dn->mark_clean();
+      if (dn->is_dirty()) {
+	dout(15) << " dir " << committed_version << " >= dn " << dn->get_version() << " now clean " << *dn << dendl;
+	dn->mark_clean();
 
-      // drop clean null stray dentries immediately
-      if (stray &&
-	  dn->get_num_ref() == 0 &&
-	  !dn->is_projected() &&
-	  dn->get_linkage()->is_null())
-	remove_dentry(dn);
+	// drop clean null stray dentries immediately
+	if (stray && 
+	    dn->get_num_ref() == 0 &&
+	    !dn->is_projected() &&
+	    dn->get_linkage()->is_null())
+	  remove_dentry(dn);
+      } 
     } else {
       dout(15) << " dir " << committed_version << " < dn " << dn->get_version() << " still dirty " << *dn << dendl;
-      assert(dn->is_dirty());
     }
   }
 
   // finishers?
   bool were_waiters = !waiting_for_commit.empty();
   
-  auto it = waiting_for_commit.begin();
-  while (it != waiting_for_commit.end()) {
-    auto _it = it;
-    ++_it;
-    if (it->first > committed_version) {
-      dout(10) << " there are waiters for " << it->first << ", committing again" << dendl;
-      _commit(it->first, -1);
+  compact_map<version_t, list<MDSInternalContextBase*> >::iterator p = waiting_for_commit.begin();
+  while (p != waiting_for_commit.end()) {
+    compact_map<version_t, list<MDSInternalContextBase*> >::iterator n = p;
+    ++n;
+    if (p->first > committed_version) {
+      dout(10) << " there are waiters for " << p->first << ", committing again" << dendl;
+      _commit(p->first, -1);
       break;
     }
-    std::list<MDSInternalContextBase*> t;
-    for (const auto &waiter : it->second)
-      t.push_back(waiter);
-    cache->mds->queue_waiters(t);
-    waiting_for_commit.erase(it);
-    it = _it;
+    cache->mds->queue_waiters(p->second);
+    waiting_for_commit.erase(p);
+    p = n;
   } 
 
   // try drop dentries in this dirfrag if it's about to be purged
-  if (!inode->is_base() && get_parent_dir()->inode->is_stray() &&
-      inode->snaprealm)
+  if (inode->inode.nlink == 0 && inode->snaprealm)
     cache->maybe_eval_stray(inode, true);
 
   // unpin if we kicked the last waiter.
@@ -2463,7 +2351,7 @@ void CDir::encode_export(bufferlist& bl)
   ::encode(pop_auth_subtree, bl);
 
   ::encode(dir_rep_by, bl);  
-  ::encode(get_replicas(), bl);
+  ::encode(replica_map, bl);
 
   get(PIN_TEMPEXPORTING);
 }
@@ -2490,8 +2378,7 @@ void CDir::decode_import(bufferlist::iterator& blp, utime_t now, LogSegment *ls)
   unsigned s;
   ::decode(s, blp);
   state &= MASK_STATE_IMPORT_KEPT;
-  state_set(STATE_AUTH | (s & MASK_STATE_EXPORTED));
-
+  state |= (s & MASK_STATE_EXPORTED);
   if (is_dirty()) {
     get(PIN_DIRTY);
     _mark_dirty(ls);
@@ -2504,8 +2391,8 @@ void CDir::decode_import(bufferlist::iterator& blp, utime_t now, LogSegment *ls)
   pop_auth_subtree_nested.add(now, cache->decayrate, pop_auth_subtree);
 
   ::decode(dir_rep_by, blp);
-  ::decode(get_replicas(), blp);
-  if (is_replicated()) get(PIN_REPLICATED);
+  ::decode(replica_map, blp);
+  if (!replica_map.empty()) get(PIN_REPLICATED);
 
   replica_nonce = 0;  // no longer defined
 
@@ -2608,35 +2495,25 @@ void CDir::set_dir_auth(mds_authority_t a)
   // new subtree root?
   if (!was_subtree && is_subtree_root()) {
     dout(10) << " new subtree root, adjusting auth_pins" << dendl;
-
-    inode->num_subtree_roots++;   
-
+    
     // adjust nested auth pins
     if (get_cum_auth_pins())
       inode->adjust_nested_auth_pins(-1, NULL);
     
     // unpin parent of frozen dir/tree?
-    if (inode->is_auth()) {
-      assert(!is_frozen_tree_root());
-      if (is_frozen_dir())
-	inode->auth_unpin(this);
-    }
+    if (inode->is_auth() && (is_frozen_tree_root() || is_frozen_dir()))
+      inode->auth_unpin(this);
   } 
   if (was_subtree && !is_subtree_root()) {
     dout(10) << " old subtree root, adjusting auth_pins" << dendl;
-
-    inode->num_subtree_roots--;
-  
+    
     // adjust nested auth pins
     if (get_cum_auth_pins())
       inode->adjust_nested_auth_pins(1, NULL);
 
     // pin parent of frozen dir/tree?
-    if (inode->is_auth()) {
-      assert(!is_frozen_tree_root());
-      if (is_frozen_dir())
-	inode->auth_pin(this);
-    }
+    if (inode->is_auth() && (is_frozen_tree_root() || is_frozen_dir()))
+      inode->auth_pin(this);
   }
 
   // newly single auth?
@@ -2745,7 +2622,7 @@ void CDir::verify_fragstat()
   frag_info_t c;
   memset(&c, 0, sizeof(c));
 
-  for (auto it = items.begin();
+  for (map_t::iterator it = items.begin();
        it != items.end();
        ++it) {
     CDentry *dn = it->second;
@@ -2774,7 +2651,7 @@ void CDir::verify_fragstat()
       c.nfiles != fnode.fragstat.nfiles) {
     dout(0) << "verify_fragstat failed " << fnode.fragstat << " on " << *this << dendl;
     dout(0) << "               i count " << c << dendl;
-    ceph_abort();
+    assert(0);
   } else {
     dout(0) << "verify_fragstat ok " << fnode.fragstat << " on " << *this << dendl;
   }
@@ -2815,30 +2692,13 @@ void CDir::_freeze_tree()
     state_clear(STATE_FREEZINGTREE);   // actually, this may get set again by next context?
     --num_freezing_trees;
   }
-
-  if (is_auth()) {
-    mds_authority_t auth;
-    bool was_subtree = is_subtree_root();
-    if (was_subtree) {
-      auth = get_dir_auth();
-    } else {
-      // temporarily prevent parent subtree from becoming frozen.
-      inode->auth_pin(this);
-      // create new subtree
-      auth = authority();
-    }
-
-    assert(auth.first >= 0);
-    assert(auth.second == CDIR_AUTH_UNKNOWN);
-    auth.second = auth.first;
-    inode->mdcache->adjust_subtree_auth(this, auth);
-    if (!was_subtree)
-      inode->auth_unpin(this);
-  }
-
   state_set(STATE_FROZENTREE);
   ++num_frozen_trees;
   get(PIN_FROZEN);
+
+  // auth_pin inode for duration of freeze, if we are not a subtree root.
+  if (is_auth() && !is_subtree_root())
+    inode->auth_pin(this);
 }
 
 void CDir::unfreeze_tree()
@@ -2852,16 +2712,9 @@ void CDir::unfreeze_tree()
 
     put(PIN_FROZEN);
 
-    if (is_auth()) {
-      // must be subtree
-      assert(is_subtree_root());
-      // for debug purpose, caller should ensure 'dir_auth.second == dir_auth.first'
-      mds_authority_t auth = get_dir_auth();
-      assert(auth.first >= 0);
-      assert(auth.second == auth.first);
-      auth.second = CDIR_AUTH_UNKNOWN;
-      inode->mdcache->adjust_subtree_auth(this, auth);
-    }
+    // unpin  (may => FREEZEABLE)   FIXME: is this order good?
+    if (is_auth() && !is_subtree_root())
+      inode->auth_unpin(this);
 
     // waiters?
     finish_waiting(WAIT_UNFREEZE);
@@ -2918,14 +2771,14 @@ CDir *CDir::get_frozen_tree_root()
     if (dir->inode->parent)
       dir = dir->inode->parent->dir;
     else
-      ceph_abort();
+      assert(0);
   }
 }
 
 class C_Dir_AuthUnpin : public CDirContext {
   public:
   explicit C_Dir_AuthUnpin(CDir *d) : CDirContext(d) {}
-  void finish(int r) override {
+  void finish(int r) {
     dir->auth_unpin(dir->get_inode());
   }
 };
@@ -3069,28 +2922,6 @@ void CDir::dump(Formatter *f) const
   MDSCacheObject::dump(f);
 }
 
-void CDir::dump_load(Formatter *f, utime_t now, const DecayRate& rate)
-{
-  f->dump_stream("path") << get_path();
-  f->dump_stream("dirfrag") << dirfrag();
-
-  f->open_object_section("pop_me");
-  pop_me.dump(f, now, rate);
-  f->close_section();
-
-  f->open_object_section("pop_nested");
-  pop_nested.dump(f, now, rate);
-  f->close_section();
-
-  f->open_object_section("pop_auth_subtree");
-  pop_auth_subtree.dump(f, now, rate);
-  f->close_section();
-
-  f->open_object_section("pop_auth_subtree_nested");
-  pop_auth_subtree_nested.dump(f, now, rate);
-  f->close_section();
-}
-
 /****** Scrub Stuff *******/
 
 void CDir::scrub_info_create() const
@@ -3101,7 +2932,7 @@ void CDir::scrub_info_create() const
   CDir *me = const_cast<CDir*>(this);
   fnode_t *fn = me->get_projected_fnode();
 
-  std::unique_ptr<scrub_info_t> si(new scrub_info_t());
+  scrub_info_t *si = new scrub_info_t();
 
   si->last_recursive.version = si->recursive_start.version =
       fn->recursive_scrub_version;
@@ -3111,7 +2942,7 @@ void CDir::scrub_info_create() const
   si->last_local.version = fn->localized_scrub_version;
   si->last_local.time = fn->localized_scrub_stamp;
 
-  me->scrub_infop.swap(si);
+  me->scrub_infop = si;
 }
 
 void CDir::scrub_initialize(const ScrubHeaderRefConst& header)
@@ -3126,7 +2957,7 @@ void CDir::scrub_initialize(const ScrubHeaderRefConst& header)
   assert(scrub_infop && !scrub_infop->directory_scrubbing);
 
   scrub_infop->recursive_start.version = get_projected_version();
-  scrub_infop->recursive_start.time = ceph_clock_now();
+  scrub_infop->recursive_start.time = ceph_clock_now(g_ceph_context);
 
   scrub_infop->directories_to_scrub.clear();
   scrub_infop->directories_scrubbing.clear();
@@ -3135,7 +2966,7 @@ void CDir::scrub_initialize(const ScrubHeaderRefConst& header)
   scrub_infop->others_scrubbing.clear();
   scrub_infop->others_scrubbed.clear();
 
-  for (auto i = items.begin();
+  for (map_t::iterator i = items.begin();
       i != items.end();
       ++i) {
     // TODO: handle snapshot scrubbing
@@ -3173,7 +3004,7 @@ void CDir::scrub_finished()
   scrub_infop->last_scrub_dirty = true;
 }
 
-int CDir::_next_dentry_on_set(dentry_key_set &dns, bool missing_okay,
+int CDir::_next_dentry_on_set(set<dentry_key_t>& dns, bool missing_okay,
                               MDSInternalContext *cb, CDentry **dnout)
 {
   dentry_key_t dnkey;
@@ -3199,7 +3030,7 @@ int CDir::_next_dentry_on_set(dentry_key_set &dns, bool missing_okay,
       } else {
 	dout(5) << " we lost dentry " << dnkey.name
 		<< ", bailing out because that's impossible!" << dendl;
-	ceph_abort();
+	assert(0);
       }
     }
     // okay, we got a  dentry
@@ -3209,12 +3040,6 @@ int CDir::_next_dentry_on_set(dentry_key_set &dns, bool missing_okay,
 	!(scrub_infop->header->get_force())) {
       dout(15) << " skip dentry " << dnkey.name
 	       << ", no change since last scrub" << dendl;
-      continue;
-    }
-
-    if (!dn->get_linkage()->is_primary()) {
-      dout(15) << " skip dentry " << dnkey.name
-	       << ", no longer primary" << dendl;
       continue;
     }
 
@@ -3237,7 +3062,7 @@ int CDir::scrub_dentry_next(MDSInternalContext *cb, CDentry **dnout)
     dout(20) << __func__ << " inserted to directories scrubbing: "
       << *dnout << dendl;
     scrub_infop->directories_scrubbing.insert((*dnout)->key());
-  } else if (rval == EAGAIN) {
+  } else if (rval < 0 || rval == EAGAIN) {
     // we don't need to do anything else
   } else { // we emptied out the directory scrub set
     assert(rval == ENOENT);
@@ -3282,7 +3107,8 @@ void CDir::scrub_dentry_finished(CDentry *dn)
   dout(20) << __func__ << " on dn " << *dn << dendl;
   assert(scrub_infop && scrub_infop->directory_scrubbing);
   dentry_key_t dn_key = dn->key();
-  if (scrub_infop->directories_scrubbing.erase(dn_key)) {
+  if (scrub_infop->directories_scrubbing.count(dn_key)) {
+    scrub_infop->directories_scrubbing.erase(dn_key);
     scrub_infop->directories_scrubbed.insert(dn_key);
   } else {
     assert(scrub_infop->others_scrubbing.count(dn_key));
@@ -3299,7 +3125,8 @@ void CDir::scrub_maybe_delete_info()
       !scrub_infop->last_scrub_dirty &&
       !scrub_infop->pending_scrub_error &&
       scrub_infop->dirty_scrub_stamps.empty()) {
-    scrub_infop.reset();
+    delete scrub_infop;
+    scrub_infop = NULL;
   }
 }
 
@@ -3310,7 +3137,7 @@ bool CDir::scrub_local()
 
   scrub_info();
   if (rval) {
-    scrub_infop->last_local.time = ceph_clock_now();
+    scrub_infop->last_local.time = ceph_clock_now(g_ceph_context);
     scrub_infop->last_local.version = get_projected_version();
     scrub_infop->pending_scrub_error = false;
     scrub_infop->last_scrub_dirty = true;
@@ -3329,33 +3156,3 @@ std::string CDir::get_path() const
   return path;
 }
 
-bool CDir::should_split_fast() const
-{
-  // Max size a fragment can be before trigger fast splitting
-  int fast_limit = g_conf->mds_bal_split_size * g_conf->mds_bal_fragment_fast_factor;
-
-  // Fast path: the sum of accounted size and null dentries does not
-  // exceed threshold: we definitely are not over it.
-  if (get_frag_size() + get_num_head_null() <= fast_limit) {
-    return false;
-  }
-
-  // Fast path: the accounted size of the frag exceeds threshold: we
-  // definitely are over it
-  if (get_frag_size() > fast_limit) {
-    return true;
-  }
-
-  int64_t effective_size = 0;
-
-  for (const auto &p : items) {
-    const CDentry *dn = p.second;
-    if (!dn->get_projected_linkage()->is_null()) {
-      effective_size++;
-    }
-  }
-
-  return effective_size > fast_limit;
-}
-
-MEMPOOL_DEFINE_OBJECT_FACTORY(CDir, co_dir, mds_co);

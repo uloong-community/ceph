@@ -17,7 +17,7 @@ tasks:
       k: 3
       m: 1
       technique: reed_sol_van
-      crush-failure-domain: osd
+      ruleset-failure-domain: osd
     op_weights:
       read: 100
       write: 0

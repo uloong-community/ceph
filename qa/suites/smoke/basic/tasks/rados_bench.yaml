@@ -12,7 +12,7 @@ tasks:
 - ceph:
     fs: xfs
     log-whitelist:
-    - but it is still running
+    - wrongly marked me down
     - objects unfound and apparently lost
 - thrashosds:
     chance_pgnum_grow: 2

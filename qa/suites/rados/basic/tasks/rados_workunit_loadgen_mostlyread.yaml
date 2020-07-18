@@ -1,10 +1,10 @@
 overrides:
   ceph:
     log-whitelist:
-    - but it is still running
-    - overall HEALTH_
-    - \(POOL_APP_NOT_ENABLED\)
+    - wrongly marked me down
 tasks:
+- install:
+- ceph:
 - workunit:
     clients:
       all:

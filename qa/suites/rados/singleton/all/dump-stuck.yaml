@@ -1,6 +1,5 @@
 roles:
 - - mon.a
-  - mgr.x
   - osd.0
   - osd.1
 openstack:
@@ -11,9 +10,5 @@ tasks:
 - install:
 - ceph:
     log-whitelist:
-      - but it is still running
-      - overall HEALTH_
-      - \(OSDMAP_FLAGS\)
-      - \(OSD_
-      - \(PG_
+    - wrongly marked me down
 - dump_stuck:

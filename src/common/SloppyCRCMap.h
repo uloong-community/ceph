@@ -4,8 +4,11 @@
 #ifndef CEPH_COMMON_SLOPPYCRCMAP_H
 #define CEPH_COMMON_SLOPPYCRCMAP_H
 
+#include "include/types.h"
 #include "include/encoding.h"
-#include "common/Formatter.h"
+
+#include <map>
+#include <ostream>
 
 /**
  * SloppyCRCMap
@@ -66,7 +69,7 @@ public:
   void encode(bufferlist& bl) const;
   void decode(bufferlist::iterator& bl);
   void dump(Formatter *f) const;
-  static void generate_test_instances(std::list<SloppyCRCMap*>& ls);
+  static void generate_test_instances(list<SloppyCRCMap*>& ls);
 };
 WRITE_CLASS_ENCODER(SloppyCRCMap)
 

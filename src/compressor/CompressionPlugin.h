@@ -18,9 +18,7 @@
 #ifndef COMPRESSION_PLUGIN_H
 #define COMPRESSION_PLUGIN_H
 
-#include <iosfwd>
-#include <iostream>
-
+#include "common/Mutex.h"
 #include "common/PluginRegistry.h"
 #include "Compressor.h"
 
@@ -34,10 +32,10 @@ namespace ceph {
                                           compressor(0) 
     {}
     
-    ~CompressionPlugin() override {}
+    virtual ~CompressionPlugin() {}
 
     virtual int factory(CompressorRef *cs,
-			                  std::ostream *ss) = 0;
+			                  ostream *ss) = 0;
 
     virtual const char* name() {return "CompressionPlugin";}
   };

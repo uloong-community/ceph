@@ -98,27 +98,29 @@ capabilities when creating or updating a user.
 
 Capability syntax follows the form::
 
-	{daemon-type} '{capspec}[, {capspec} ...]'
+	{daemon-type} 'allow {capability}' [{daemon-type} 'allow {capability}']
 
-- **Monitor Caps:** Monitor capabilities include ``r``, ``w``, ``x`` access
-  settings or ``profile {name}``. For example::
+
+- **Monitor Caps:** Monitor capabilities include ``r``, ``w``, ``x`` and 
+  ``allow profile {cap}``. For example:: 
 
 	mon 'allow rwx'
-	mon 'profile osd'
+	mon 'allow profile osd'
 
-- **OSD Caps:** OSD capabilities include ``r``, ``w``, ``x``, ``class-read``,
-  ``class-write`` access settings or ``profile {name}``. Additionally, OSD
-  capabilities also allow for pool and namespace settings. ::
+- **OSD Caps:** OSD capabilities include ``r``, ``w``, ``x``, ``class-read``, 
+  ``class-write`` and ``profile osd``. Additionally, OSD capabilities also 
+  allow for pool and namespace settings. ::
 
-	osd 'allow {access} [pool={pool-name} [namespace={namespace-name}]]'
-	osd 'profile {name} [pool={pool-name} [namespace={namespace-name}]]'
+	osd 'allow {capability}' [pool={poolname}] [namespace={namespace-name}]
 
-- **Metadata Server Caps:** For administrators, use ``allow *``.  For all
-  other users, such as CephFS clients, consult :doc:`/cephfs/client-auth`
+- **Metadata Server Caps:** Metadata server capability simply requires ``allow``, 
+  or blank and does not parse anything further. :: 
+  
+	mds 'allow'
 
 
 .. note:: The Ceph Object Gateway daemon (``radosgw``) is a client of the 
-          Ceph Storage Cluster, so it is not represented as a Ceph Storage 
+          Ceph Storage Cluster, so it isn't represented as a Ceph Storage 
           Cluster daemon type.
 
 The following entries describe each capability.
@@ -166,20 +168,20 @@ The following entries describe each capability.
               admin commands.
 
 
-``profile osd`` (Monitor only)
+``profile osd``
 
 :Description: Gives a user permissions to connect as an OSD to other OSDs or 
               monitors. Conferred on OSDs to enable OSDs to handle replication
               heartbeat traffic and status reporting.
 
 
-``profile mds`` (Monitor only)
+``profile mds``
 
 :Description: Gives a user permissions to connect as a MDS to other MDSs or 
               monitors.
 
 
-``profile bootstrap-osd`` (Monitor only)
+``profile bootstrap-osd``
 
 :Description: Gives a user permissions to bootstrap an OSD. Conferred on 
               deployment tools such as ``ceph-disk``, ``ceph-deploy``, etc.
@@ -187,23 +189,13 @@ The following entries describe each capability.
               bootstrapping an OSD.
 
 
-``profile bootstrap-mds`` (Monitor only)
+``profile bootstrap-mds``
 
 :Description: Gives a user permissions to bootstrap a metadata server. 
               Conferred on deployment tools such as ``ceph-deploy``, etc.
               so they have permissions to add keys, etc. when bootstrapping
               a metadata server.
 
-``profile rbd`` (Monitor and OSD)
-
-:Description: Gives a user permissions to manipulate RBD images. When used
-              as a Monitor cap, it provides the minimal privileges required
-              by an RBD client application. When used as an OSD cap, it
-              provides read-write access to an RBD client application.
-
-``profile rbd-read-only`` (OSD only)
-
-:Description: Gives a user read-only permissions to an RBD image.
 
 
 Pool
@@ -226,10 +218,10 @@ namespace such that reads and writes by the user take place only within the
 namespace. Objects written to a namespace within the pool can only be accessed
 by users who have access to the namespace.
 
-.. note:: Namespaces are primarily useful for applications written on top of
-   ``librados`` where the logical grouping can alleviate the need to create
-   different pools. Ceph Object Gateway (from ``luminous``) uses namespaces for various
-   metadata objects.
+.. note:: Currently (i.e., ``firefly``), namespaces are only useful for 
+   applications written on top of ``librados``. Ceph clients such as block 
+   device, object storage and file system do not currently support this 
+   feature.
 
 The rationale for namespaces is that pools can be a computationally expensive
 method of segregating data sets for the purposes of authorizing separate sets
@@ -259,10 +251,10 @@ List Users
 
 To list the users in your cluster, execute the following::
 
-	ceph auth ls
+	ceph auth list
 
 Ceph will list out all users in your cluster. For example, in a two-node
-exemplary cluster, ``ceph auth ls`` will output something that looks like
+exemplary cluster, ``ceph auth list`` will output something that looks like
 this::
 
 	installed auth entries:
@@ -294,7 +286,7 @@ user of type ``osd`` and its ID is ``0``, ``client.admin`` is a user of type
 Note also that each entry has a ``key: <value>`` entry, and one or more
 ``caps:`` entries.
 
-You may use the ``-o {filename}`` option with ``ceph auth ls`` to 
+You may use the ``-o {filename}`` option with ``ceph auth list`` to 
 save the output to a file.
 
 
@@ -316,7 +308,7 @@ save the output to a file. Developers may also execute the following::
 	ceph auth export {TYPE.ID}
 
 The ``auth export`` command is identical to ``auth get``, but also prints
-out the internal ``auid``, which is not relevant to end users.
+out the internal ``auid``, which isn't relevant to end users.
 
 
 
@@ -367,8 +359,6 @@ are often restricted to accessing a particular pool. ::
    restrict access to particular pools, the user will have access to ALL 
    pools in the cluster!
 
-
-.. _modify-user-capabilities:
 
 Modify User Capabilities
 ------------------------

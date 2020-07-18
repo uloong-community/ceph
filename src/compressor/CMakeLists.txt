@@ -2,28 +2,18 @@
 set(compressor_srcs 
   Compressor.cc
   AsyncCompressor.cc)
-add_library(compressor_objs OBJECT ${compressor_srcs})
+add_library(compressor STATIC ${compressor_srcs})
+target_link_libraries(compressor common snappy ${CMAKE_DL_LIBS})
 
 ## compressor plugins
 
-set(compressor_plugin_dir ${CMAKE_INSTALL_PKGLIBDIR}/compressor)
+set(compressorlibdir ${LIBRARY_OUTPUT_PATH}/compressor)
 
 add_subdirectory(snappy)
 add_subdirectory(zlib)
-add_subdirectory(zstd)
 
-if (HAVE_LZ4)
-  add_subdirectory(lz4)
-endif()
-
-set(ceph_compressor_libs
-    ceph_snappy
-    ceph_zlib
-    ceph_zstd)
-
-if (HAVE_LZ4)
-  list(APPEND ceph_compressor_libs ceph_lz4)
-endif()
+add_library(compressor_objs OBJECT Compressor.cc)
 
 add_custom_target(compressor_plugins DEPENDS
-    ${ceph_compressor_libs})
+    ceph_snappy
+    ceph_zlib)

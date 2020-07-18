@@ -2,6 +2,6 @@ tasks:
 - install:
 - ceph:
     log-whitelist:
-    - but it is still running
+    - wrongly marked me down
     - objects unfound and apparently lost
 - thrashosds:

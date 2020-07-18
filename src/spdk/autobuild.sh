@@ -11,12 +11,7 @@ umask 022
 
 cd $rootdir
 
-date -u
-git describe --tags
-
 timing_enter autobuild
-
-./configure $config_params
 
 timing_enter check_format
 ./scripts/check_format.sh
@@ -35,18 +30,7 @@ $MAKE $MAKEFLAGS clean
 
 timing_enter scanbuild_make
 fail=0
-time $scanbuild $MAKE $MAKEFLAGS || fail=1
-if [ $fail -eq 1 ]; then
-	if [ -d $out/scan-build-tmp ]; then
-		scanoutput=$(ls -1 $out/scan-build-tmp/)
-		mv $out/scan-build-tmp/$scanoutput $out/scan-build
-		rm -rf $out/scan-build-tmp
-		chmod -R a+rX $out/scan-build
-	fi
-	exit 1
-else
-	rm -rf $out/scan-build-tmp
-fi
+time $scanbuild $MAKE $MAKEFLAGS DPDK_DIR=$DPDK_DIR $MAKECONFIG || fail=1
 timing_exit scanbuild_make
 
 # Check that header file dependencies are working correctly by
@@ -55,22 +39,32 @@ timing_exit scanbuild_make
 STAT1=`stat examples/nvme/identify/identify`
 sleep 1
 touch lib/nvme/nvme_internal.h
-$MAKE $MAKEFLAGS
+$MAKE $MAKEFLAGS DPDK_DIR=$DPDK_DIR $MAKECONFIG || fail=1
 STAT2=`stat examples/nvme/identify/identify`
 
 if [ "$STAT1" == "$STAT2" ]; then
-	echo "Header dependency check failed"
-	exit 1
+	fail=1
 fi
 
+if [ -d $out/scan-build-tmp ]; then
+	scanoutput=$(ls -1 $out/scan-build-tmp/)
+	mv $out/scan-build-tmp/$scanoutput $out/scan-build
+	rm -rf $out/scan-build-tmp
+	chmod -R a+rX $out/scan-build
+fi
 
 timing_enter doxygen
 if hash doxygen; then
-	(cd "$rootdir"/doc; $MAKE $MAKEFLAGS) &> "$out"/doxygen.log
+	(cd "$rootdir"/doc; $MAKE $MAKEFLAGS)
 	mkdir -p "$out"/doc
-	mv "$rootdir"/doc/output/html "$out"/doc
-	rm -rf "$rootdir"/doc/output
+	for d in "$rootdir"/doc/output.*; do
+		component=$(basename "$d" | sed -e 's/^output.//')
+		mv "$d"/html "$out"/doc/$component
+		rm -rf "$d"
+	done
 fi
 timing_exit doxygen
 
 timing_exit autobuild
+
+exit $fail

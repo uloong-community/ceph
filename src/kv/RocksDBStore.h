@@ -30,7 +30,6 @@ enum {
   l_rocksdb_first = 34300,
   l_rocksdb_gets,
   l_rocksdb_txns,
-  l_rocksdb_txns_sync,
   l_rocksdb_get_latency,
   l_rocksdb_submit_latency,
   l_rocksdb_submit_sync_latency,
@@ -38,10 +37,6 @@ enum {
   l_rocksdb_compact_range,
   l_rocksdb_compact_queue_merge,
   l_rocksdb_compact_queue_len,
-  l_rocksdb_write_wal_time,
-  l_rocksdb_write_memtable_time,
-  l_rocksdb_write_delay_time,
-  l_rocksdb_write_pre_and_post_process_time,
   l_rocksdb_last,
 };
 
@@ -75,9 +70,6 @@ class RocksDBStore : public KeyValueDB {
   rocksdb::BlockBasedTableOptions bbt_opts;
   string options_str;
 
-  uint64_t cache_size = 0;
-  bool set_cache_flag = false;
-
   int do_open(ostream &out, bool create_if_missing);
 
   // manage async compactions
@@ -89,7 +81,7 @@ class RocksDBStore : public KeyValueDB {
     RocksDBStore *db;
   public:
     explicit CompactThread(RocksDBStore *d) : db(d) {}
-    void *entry() override {
+    void *entry() {
       db->compact_thread_entry();
       return NULL;
     }
@@ -105,27 +97,27 @@ public:
   /// compact the underlying rocksdb store
   bool compact_on_mount;
   bool disableWAL;
-  bool enable_rmrange;
-  void compact() override;
+  void compact();
 
-  int tryInterpret(const string& key, const string& val, rocksdb::Options &opt);
-  int ParseOptionsFromString(const string& opt_str, rocksdb::Options &opt);
+  int tryInterpret(const string key, const string val, rocksdb::Options &opt);
+  int ParseOptionsFromString(const string opt_str, rocksdb::Options &opt);
   static int _test_init(const string& dir);
-  int init(string options_str) override;
+  int init(string options_str);
   /// compact rocksdb for all keys with a given prefix
-  void compact_prefix(const string& prefix) override {
+  void compact_prefix(const string& prefix) {
     compact_range(prefix, past_prefix(prefix));
   }
-  void compact_prefix_async(const string& prefix) override {
+  void compact_prefix_async(const string& prefix) {
     compact_range_async(prefix, past_prefix(prefix));
   }
 
-  void compact_range(const string& prefix, const string& start, const string& end) override {
+  void compact_range(const string& prefix, const string& start, const string& end) {
     compact_range(combine_strings(prefix, start), combine_strings(prefix, end));
   }
-  void compact_range_async(const string& prefix, const string& start, const string& end) override {
+  void compact_range_async(const string& prefix, const string& start, const string& end) {
     compact_range_async(combine_strings(prefix, start), combine_strings(prefix, end));
   }
+  int get_info_log_level(string info_log_level);
 
   RocksDBStore(CephContext *c, const string &path, void *p) :
     cct(c),
@@ -139,29 +131,24 @@ public:
     compact_queue_stop(false),
     compact_thread(this),
     compact_on_mount(false),
-    disableWAL(false),
-    enable_rmrange(cct->_conf->rocksdb_enable_rmrange)
+    disableWAL(false)
   {}
 
-  ~RocksDBStore() override;
+  ~RocksDBStore();
 
   static bool check_omap_dir(string &omap_dir);
   /// Opens underlying db
-  int open(ostream &out) override {
+  int open(ostream &out) {
     return do_open(out, false);
   }
   /// Creates underlying db if missing and opens it
-  int create_and_open(ostream &out) override;
+  int create_and_open(ostream &out);
 
-  void close() override;
+  void close();
 
-  void split_stats(const std::string &s, char delim, std::vector<std::string> &elems);
-  void get_statistics(Formatter *f) override;
-
-  PerfCounters *get_perf_counters() override
-  {
-    return logger;
-  }
+  void split(const std::string &s, char delim, std::vector<std::string> &elems);
+  std::vector<std::string> split(const std::string &s, char delim);
+  void get_statistics(Formatter *f);
 
   struct  RocksWBHandler: public rocksdb::WriteBatch::Handler {
     std::string seen ;
@@ -214,7 +201,7 @@ public:
       }
       return out;
     }
-    void Put(const rocksdb::Slice& key,
+    virtual void Put(const rocksdb::Slice& key,
                     const rocksdb::Slice& value) override {
       string prefix ((key.ToString()).substr(0,1));
       string key_to_decode ((key.ToString()).substr(2,string::npos));
@@ -224,14 +211,14 @@ public:
             + " Value size = " + std::to_string(size) + ")";
       num_seen++;
     }
-    void SingleDelete(const rocksdb::Slice& key) override {
+    virtual void SingleDelete(const rocksdb::Slice& key) override {
       string prefix ((key.ToString()).substr(0,1));
       string key_to_decode ((key.ToString()).substr(2,string::npos));
       seen += "\nSingleDelete(Prefix = "+ prefix + " Key = " 
             + pretty_binary_string(key_to_decode) + ")";
       num_seen++;
     }
-    void Delete(const rocksdb::Slice& key) override {
+    virtual void Delete(const rocksdb::Slice& key) override {
       string prefix ((key.ToString()).substr(0,1));
       string key_to_decode ((key.ToString()).substr(2,string::npos));
       seen += "\nDelete( Prefix = " + prefix + " key = " 
@@ -239,7 +226,7 @@ public:
 
       num_seen++;
     }
-    void Merge(const rocksdb::Slice& key,
+    virtual void Merge(const rocksdb::Slice& key,
                       const rocksdb::Slice& value) override {
       string prefix ((key.ToString()).substr(0,1));
       string key_to_decode ((key.ToString()).substr(2,string::npos));
@@ -250,7 +237,7 @@ public:
 
       num_seen++;
     }
-    bool Continue() override { return num_seen < 50; }
+    virtual bool Continue() override { return num_seen < 50; }
 
   };
 
@@ -264,57 +251,31 @@ public:
     void set(
       const string &prefix,
       const string &k,
-      const bufferlist &bl) override;
-    void set(
-      const string &prefix,
-      const char *k,
-      size_t keylen,
-      const bufferlist &bl) override;
+      const bufferlist &bl);
     void rmkey(
       const string &prefix,
-      const string &k) override;
-    void rmkey(
-      const string &prefix,
-      const char *k,
-      size_t keylen) override;
-    void rm_single_key(
-      const string &prefix,
-      const string &k) override;
+      const string &k);
     void rmkeys_by_prefix(
       const string &prefix
-      ) override;
-    void rm_range_keys(
-      const string &prefix,
-      const string &start,
-      const string &end) override;
-    void merge(
-      const string& prefix,
-      const string& k,
-      const bufferlist &bl) override;
+      );
   };
 
-  KeyValueDB::Transaction get_transaction() override {
+  KeyValueDB::Transaction get_transaction() {
     return std::make_shared<RocksDBTransactionImpl>(this);
   }
 
-  int submit_transaction(KeyValueDB::Transaction t) override;
-  int submit_transaction_sync(KeyValueDB::Transaction t) override;
+  int submit_transaction(KeyValueDB::Transaction t);
+  int submit_transaction_sync(KeyValueDB::Transaction t);
   int get(
     const string &prefix,
     const std::set<string> &key,
     std::map<string, bufferlist> *out
-    ) override;
+    );
   int get(
     const string &prefix,
     const string &key,
     bufferlist *out
-    ) override;
-  int get(
-    const string &prefix,
-    const char *key,
-    size_t keylen,
-    bufferlist *out) override;
-
+    );
 
   class RocksDBWholeSpaceIteratorImpl :
     public KeyValueDB::WholeSpaceIteratorImpl {
@@ -324,60 +285,43 @@ public:
     explicit RocksDBWholeSpaceIteratorImpl(rocksdb::Iterator *iter) :
       dbiter(iter) { }
     //virtual ~RocksDBWholeSpaceIteratorImpl() { }
-    ~RocksDBWholeSpaceIteratorImpl() override;
+    ~RocksDBWholeSpaceIteratorImpl();
 
-    int seek_to_first() override;
-    int seek_to_first(const string &prefix) override;
-    int seek_to_last() override;
-    int seek_to_last(const string &prefix) override;
-    int upper_bound(const string &prefix, const string &after) override;
-    int lower_bound(const string &prefix, const string &to) override;
-    bool valid() override;
-    int next() override;
-    int prev() override;
-    string key() override;
-    pair<string,string> raw_key() override;
-    bool raw_key_is_prefixed(const string &prefix) override;
-    bufferlist value() override;
-    bufferptr value_as_ptr() override;
-    int status() override;
-    size_t key_size() override;
-    size_t value_size() override;
+    int seek_to_first();
+    int seek_to_first(const string &prefix);
+    int seek_to_last();
+    int seek_to_last(const string &prefix);
+    int upper_bound(const string &prefix, const string &after);
+    int lower_bound(const string &prefix, const string &to);
+    bool valid();
+    int next();
+    int prev();
+    string key();
+    pair<string,string> raw_key();
+    bool raw_key_is_prefixed(const string &prefix);
+    bufferlist value();
+    bufferptr value_as_ptr();
+    int status();
+  };
+
+  class RocksDBSnapshotIteratorImpl : public RocksDBWholeSpaceIteratorImpl {
+    rocksdb::DB *db;
+    const rocksdb::Snapshot *snapshot;
+  public:
+    RocksDBSnapshotIteratorImpl(rocksdb::DB *db, const rocksdb::Snapshot *s,
+				rocksdb::Iterator *iter) :
+      RocksDBWholeSpaceIteratorImpl(iter), db(db), snapshot(s) { }
+
+    ~RocksDBSnapshotIteratorImpl();
   };
 
   /// Utility
-  static string combine_strings(const string &prefix, const string &value) {
-    string out = prefix;
-    out.push_back(0);
-    out.append(value);
-    return out;
-  }
-  static void combine_strings(const string &prefix,
-			      const char *key, size_t keylen,
-			      string *out) {
-    out->reserve(prefix.size() + 1 + keylen);
-    *out = prefix;
-    out->push_back(0);
-    out->append(key, keylen);
-  }
-
+  static string combine_strings(const string &prefix, const string &value);
   static int split_key(rocksdb::Slice in, string *prefix, string *key);
-
-  static bufferlist to_bufferlist(rocksdb::Slice in) {
-    bufferlist bl;
-    bl.append(bufferptr(in.data(), in.size()));
-    return bl;
-  }
-
+  static bufferlist to_bufferlist(rocksdb::Slice in);
   static string past_prefix(const string &prefix);
 
-  class MergeOperatorRouter;
-  friend class MergeOperatorRouter;
-  int set_merge_operator(const std::string& prefix,
-				 std::shared_ptr<KeyValueDB::MergeOperator> mop) override;
-  string assoc_name; ///< Name of associative operator
-
-  uint64_t get_estimated_size(map<string,uint64_t> &extra) override {
+  virtual uint64_t get_estimated_size(map<string,uint64_t> &extra) {
     DIR *store_dir = opendir(path.c_str());
     if (!store_dir) {
       lderr(cct) << __func__ << " something happened opening the store: "
@@ -443,16 +387,12 @@ err:
     return total_size;
   }
 
-  int set_cache_size(uint64_t s) override {
-    cache_size = s;
-    set_cache_flag = true;
-    return 0;
-  }
 
 protected:
-  WholeSpaceIterator _get_iterator() override;
+  WholeSpaceIterator _get_iterator();
+
+  WholeSpaceIterator _get_snapshot_iterator();
+
 };
-
-
 
 #endif

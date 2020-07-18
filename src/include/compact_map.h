@@ -12,22 +12,21 @@
 #ifndef CEPH_COMPACT_MAP_H
 #define CEPH_COMPACT_MAP_H
 
-#include "buffer.h"
-#include "encoding.h"
-
 #include <map>
-#include <memory>
 
 template <class Key, class T, class Map>
 class compact_map_base {
 protected:
-  std::unique_ptr<Map> map;
+  Map *map;
   void alloc_internal() {
     if (!map)
-      map.reset(new Map);
+      map = new Map;
   }
   void free_internal() {
-    map.reset();
+    if (map) {
+      delete map;
+      map = 0;
+    }
   }
   template <class It>
   class const_iterator_base {
@@ -61,9 +60,6 @@ protected:
     const_iterator_base& operator--() {
       --it;
       return *this;
-    }
-    const std::pair<const Key,T>& operator*() {
-      return *it;
     }
     const std::pair<const Key,T>* operator->() {
       return it.operator->();
@@ -106,9 +102,6 @@ protected:
     iterator_base& operator--() {
       --it;
       return *this;
-    }
-    std::pair<const Key,T>& operator*() {
-      return *it;
     }
     std::pair<const Key,T>* operator->() {
       return it.operator->();
@@ -155,14 +148,14 @@ public:
       const_reverse_iterator(const compact_map_base* m, const typename Map::const_reverse_iterator& i)
 	: const_iterator_base<typename Map::const_reverse_iterator>(m, i) { }
   };
-  compact_map_base(const compact_map_base& o) {
+  compact_map_base() : map(0) {}
+  compact_map_base(const compact_map_base& o) : map(0) {
     if (o.map) {
       alloc_internal();
       *map = *o.map;
     }
   }
-  compact_map_base() {}
-  ~compact_map_base() {}
+  ~compact_map_base() { delete map; }
 
   bool empty() const {
     return !map || map->empty();
@@ -179,18 +172,12 @@ public:
   size_t count (const Key& k) const {
     return map ? map->count(k) : 0;
   }
-  iterator erase (iterator p) {
+  void erase (iterator p) {
     if (map) {
       assert(this == p.map);
-      auto it = map->erase(p.it);
-      if (map->empty()) {
-        free_internal();
-        return iterator(this);
-      } else {
-        return iterator(this, it);
-      }
-    } else {
-      return iterator(this);
+      map->erase(p.it);
+      if (map->empty())
+	free_internal();
     }
   }
   size_t erase (const Key& k) {
@@ -205,7 +192,9 @@ public:
     free_internal();
   }
   void swap(compact_map_base& o) {
-    map.swap(o.map);
+    Map *tmp = map;
+    map = o.map;
+    o.map = tmp;
   }
   compact_map_base& operator=(const compact_map_base& o) {
     if (o.map) {
@@ -218,12 +207,6 @@ public:
   iterator insert(const std::pair<const Key, T>& val) {
     alloc_internal();
     return iterator(this, map->insert(val));
-  }
-  template <class... Args>
-  std::pair<iterator,bool> emplace ( Args&&... args ) {
-    alloc_internal();
-    auto em = map->emplace(std::forward<Args>(args)...);
-    return std::pair<iterator,bool>(iterator(this, em.first), em.second);
   }
   iterator begin() {
    if (!map)
@@ -332,8 +315,8 @@ inline void decode(compact_map_base<Key, T, Map>& m, bufferlist::iterator& p) {
   m.decode(p);
 }
 
-template <class Key, class T, class Compare = std::less<Key>, class Alloc = std::allocator< std::pair<const Key, T> > >
-class compact_map : public compact_map_base<Key, T, std::map<Key,T,Compare,Alloc> > {
+template <class Key, class T>
+class compact_map : public compact_map_base<Key, T, std::map<Key,T> > {
 public:
   T& operator[](const Key& k) {
     this->alloc_internal();
@@ -341,35 +324,33 @@ public:
   }
 };
 
-template <class Key, class T, class Compare = std::less<Key>, class Alloc = std::allocator< std::pair<const Key, T> > >
-inline std::ostream& operator<<(std::ostream& out, const compact_map<Key, T, Compare, Alloc>& m)
+template <class Key, class T>
+inline std::ostream& operator<<(std::ostream& out, const compact_map<Key, T>& m)
 {
   out << "{";
-  bool first = true;
-  for (const auto &p : m) {
-    if (!first)
+  for (typename compact_map<Key, T>::const_iterator it = m.begin();
+       it != m.end();
+       ++it) {
+    if (it != m.begin())
       out << ",";
-    out << p.first << "=" << p.second;
-    first = false;
+    out << it->first << "=" << it->second;
   }
   out << "}";
   return out;
 }
 
-template <class Key, class T, class Compare = std::less<Key>, class Alloc = std::allocator< std::pair<const Key, T> > >
-class compact_multimap : public compact_map_base<Key, T, std::multimap<Key,T,Compare,Alloc> > {
+template <class Key, class T>
+class compact_multimap : public compact_map_base<Key, T, std::multimap<Key,T> > {
 };
 
-template <class Key, class T, class Compare = std::less<Key>, class Alloc = std::allocator< std::pair<const Key, T> > >
-inline std::ostream& operator<<(std::ostream& out, const compact_multimap<Key, T, Compare, Alloc>& m)
+template <class Key, class T>
+inline std::ostream& operator<<(std::ostream& out, const compact_multimap<Key, T>& m)
 {
   out << "{{";
-  bool first = true;
-  for (const auto &p : m) {
-    if (!first)
+  for (typename compact_map<Key, T>::const_iterator it = m.begin(); !it.end(); ++it) {
+    if (it != m.begin())
       out << ",";
-    out << p.first << "=" << p.second;
-    first = false;
+    out << it->first << "=" << it->second;
   }
   out << "}}";
   return out;

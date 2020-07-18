@@ -7,13 +7,9 @@ from teuthology import misc
 
 from teuthology.orchestra import remote as orchestra_remote
 from teuthology.orchestra import run
-from teuthology.contextutil import MaxWhileTries
 from .mount import CephFSMount
 
 log = logging.getLogger(__name__)
-
-
-UMOUNT_TIMEOUT = 300
 
 
 class KernelMount(CephFSMount):
@@ -45,7 +41,7 @@ class KernelMount(CephFSMount):
             ],
         )
 
-    def mount(self, mount_path=None, mount_fs_name=None):
+    def mount(self, mount_path=None):
         log.info('Mounting kclient client.{id} at {remote} {mnt}...'.format(
             id=self.client_id, remote=self.client_remote, mnt=self.mountpoint))
 
@@ -65,12 +61,6 @@ class KernelMount(CephFSMount):
         if mount_path is None:
             mount_path = "/"
 
-        opts = 'name={id},secretfile={secret},norequire_active_mds'.format(id=self.client_id,
-                                                      secret=secret)
-
-        if mount_fs_name is not None:
-            opts += ",mds_namespace={0}".format(mount_fs_name)
-
         self.client_remote.run(
             args=[
                 'sudo',
@@ -82,7 +72,8 @@ class KernelMount(CephFSMount):
                 self.mountpoint,
                 '-v',
                 '-o',
-                opts
+                'name={id},secretfile={secret}'.format(id=self.client_id,
+                                                       secret=secret),
             ],
         )
 
@@ -91,49 +82,34 @@ class KernelMount(CephFSMount):
 
         self.mounted = True
 
-    def umount(self, force=False):
+    def umount(self):
         log.debug('Unmounting client client.{id}...'.format(id=self.client_id))
-
-        cmd=['sudo', 'umount', self.mountpoint]
-        if force:
-            cmd.append('-f')
-
-        try:
-            self.client_remote.run(args=cmd)
-        except Exception as e:
-            self.client_remote.run(args=[
+        self.client_remote.run(
+            args=[
                 'sudo',
-                run.Raw('PATH=/usr/sbin:$PATH'),
-                'lsof',
-                run.Raw(';'),
-                'ps', 'auxf',
-            ])
-            raise e
-
-        rproc = self.client_remote.run(
+                'umount',
+                self.mountpoint,
+            ],
+        )
+        self.client_remote.run(
             args=[
                 'rmdir',
                 '--',
                 self.mountpoint,
             ],
-            wait=False
         )
-        run.wait([rproc], UMOUNT_TIMEOUT)
         self.mounted = False
 
     def cleanup(self):
         pass
 
-    def umount_wait(self, force=False, require_clean=False, timeout=900):
+    def umount_wait(self, force=False, require_clean=False):
         """
         Unlike the fuse client, the kernel client's umount is immediate
         """
-        if not self.is_mounted():
-            return
-
         try:
-            self.umount(force)
-        except (CommandFailedError, MaxWhileTries):
+            self.umount()
+        except CommandFailedError:
             if not force:
                 raise
 
@@ -261,7 +237,10 @@ class KernelMount(CephFSMount):
         """
         osd_map = self._read_debug_file("osdmap")
         lines = osd_map.split("\n")
-        first_line_tokens = lines[0].split()
-        epoch, barrier = int(first_line_tokens[1]), int(first_line_tokens[3])
+        epoch = int(lines[0].split()[1])
 
-        return epoch, barrier
+        mds_sessions = self._read_debug_file("mds_sessions")
+        lines = mds_sessions.split("\n")
+        epoch_barrier = int(lines[2].split()[1].strip('"'))
+
+        return epoch, epoch_barrier

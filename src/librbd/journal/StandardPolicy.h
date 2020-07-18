@@ -12,27 +12,24 @@ struct ImageCtx;
 
 namespace journal {
 
-template<typename ImageCtxT = ImageCtx>
 class StandardPolicy : public Policy {
 public:
-  StandardPolicy(ImageCtxT *image_ctx) : m_image_ctx(image_ctx) {
+  StandardPolicy(ImageCtx *image_ctx) : m_image_ctx(image_ctx) {
   }
 
-  bool append_disabled() const override {
+  virtual bool append_disabled() const {
     return false;
   }
-  bool journal_disabled() const override {
+  virtual bool journal_disabled() const {
     return false;
   }
-  void allocate_tag_on_lock(Context *on_finish) override;
+  virtual void allocate_tag_on_lock(Context *on_finish);
 
 private:
-  ImageCtxT *m_image_ctx;
+  ImageCtx *m_image_ctx;
 };
 
 } // namespace journal
 } // namespace librbd
-
-extern template class librbd::journal::StandardPolicy<librbd::ImageCtx>;
 
 #endif // CEPH_LIBRBD_JOURNAL_STANDARD_POLICY_H

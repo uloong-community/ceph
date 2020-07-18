@@ -3,12 +3,12 @@
 
 #include "librbd/operation/TrimRequest.h"
 #include "librbd/AsyncObjectThrottle.h"
+#include "librbd/AioObjectRequest.h"
 #include "librbd/ExclusiveLock.h"
 #include "librbd/ImageCtx.h"
 #include "librbd/internal.h"
 #include "librbd/ObjectMap.h"
 #include "librbd/Utils.h"
-#include "librbd/io/ObjectRequest.h"
 #include "common/ContextCompletion.h"
 #include "common/dout.h"
 #include "common/errno.h"
@@ -36,7 +36,7 @@ public:
   {
   }
 
-  int send() override {
+  virtual int send() {
     I &image_ctx = this->m_image_ctx;
     assert(image_ctx.owner_lock.is_locked());
     assert(image_ctx.exclusive_lock == nullptr ||
@@ -45,9 +45,8 @@ public:
     string oid = image_ctx.get_object_name(m_object_no);
     ldout(image_ctx.cct, 10) << "removing (with copyup) " << oid << dendl;
 
-    auto req = io::ObjectRequest<I>::create_discard(
-      &image_ctx, oid, m_object_no, 0, image_ctx.layout.object_size, m_snapc,
-      false, false, {}, this);
+    AioObjectRequest<> *req = new AioObjectTrim(&image_ctx, oid, m_object_no,
+                                                m_snapc, this, false);
     req->send();
     return 0;
   }
@@ -59,13 +58,13 @@ private:
 template <typename I>
 class C_RemoveObject : public C_AsyncObjectThrottle<I> {
 public:
-  C_RemoveObject(AsyncObjectThrottle<I> &throttle, I *image_ctx,
+  C_RemoveObject(AsyncObjectThrottle<I> &throttle, ImageCtx *image_ctx,
                  uint64_t object_no)
     : C_AsyncObjectThrottle<I>(throttle, *image_ctx), m_object_no(object_no)
   {
   }
 
-  int send() override {
+  virtual int send() {
     I &image_ctx = this->m_image_ctx;
     assert(image_ctx.owner_lock.is_locked());
     assert(image_ctx.exclusive_lock == nullptr ||
@@ -83,7 +82,7 @@ public:
     ldout(image_ctx.cct, 10) << "removing " << oid << dendl;
 
     librados::AioCompletion *rados_completion =
-      util::create_rados_callback(this);
+      util::create_rados_safe_callback(this);
     int r = image_ctx.data_ctx.aio_remove(oid, rados_completion);
     assert(r == 0);
     rados_completion->release();
@@ -198,7 +197,7 @@ void TrimRequest<I>::send_pre_trim() {
       RWLock::WLocker object_map_locker(image_ctx.object_map_lock);
       if (image_ctx.object_map->template aio_update<AsyncRequest<I> >(
             CEPH_NOSNAP, m_delete_start_min, m_num_objects, OBJECT_PENDING,
-            OBJECT_EXISTS, {}, this)) {
+            OBJECT_EXISTS, this)) {
         return;
       }
     }
@@ -282,7 +281,7 @@ void TrimRequest<I>::send_post_trim() {
   {
     RWLock::RLocker snap_locker(image_ctx.snap_lock);
     if (image_ctx.object_map != nullptr) {
-      ldout(image_ctx.cct, 5) << this << " send_post_trim:"
+      ldout(image_ctx.cct, 5) << this << " send_post_copyup:"
                               << " delete_start_min=" << m_delete_start_min
                               << " num_objects=" << m_num_objects << dendl;
       m_state = STATE_POST_TRIM;
@@ -292,7 +291,7 @@ void TrimRequest<I>::send_post_trim() {
       RWLock::WLocker object_map_locker(image_ctx.object_map_lock);
       if (image_ctx.object_map->template aio_update<AsyncRequest<I> >(
             CEPH_NOSNAP, m_delete_start_min, m_num_objects, OBJECT_NONEXISTENT,
-            OBJECT_PENDING, {}, this)) {
+            OBJECT_PENDING, this)) {
         return;
       }
     }
@@ -339,14 +338,14 @@ void TrimRequest<I>::send_clean_boundary() {
     ldout(cct, 20) << " ex " << *p << dendl;
     Context *req_comp = new C_ContextCompletion(*completion);
 
+    AioObjectRequest<> *req;
     if (p->offset == 0) {
-      // treat as a full object delete on the boundary
-      p->length = image_ctx.layout.object_size;
+      req = new AioObjectTrim(&image_ctx, p->oid.name, p->objectno, snapc,
+                              req_comp, true);
+    } else {
+      req = new AioObjectTruncate(&image_ctx, p->oid.name, p->objectno,
+                                  p->offset, snapc, req_comp);
     }
-    auto req = io::ObjectRequest<I>::create_discard(&image_ctx, p->oid.name,
-                                                    p->objectno, p->offset,
-                                                    p->length, snapc, false,
-                                                    true, {}, req_comp);
     req->send();
   }
   completion->finish_adding_requests();

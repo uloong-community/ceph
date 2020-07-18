@@ -38,9 +38,7 @@ def task(ctx, config):
 
     dir = '%s/ceph.data/test.%s' % (testdir, client)
 
-    seed = int(random.uniform(1,100))
-    start = 800 + random.randint(800,1200)
-    end = start + 150
+    seed = str(int(random.uniform(1,100)))
 
     try:
         log.info('creating a working dir')
@@ -63,7 +61,7 @@ def task(ctx, config):
             args=[
                 'cd', dir,
                 run.Raw('&&'),
-                './run_seed_to_range.sh', str(seed), str(start), str(end),
+                './run_seed_to_range.sh', seed, '50', '300',
                 ],
             wait=False,
             check_status=False)

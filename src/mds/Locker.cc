@@ -12,12 +12,10 @@
  * 
  */
 
-#include <boost/utility/string_view.hpp>
 
 #include "MDSRank.h"
 #include "MDCache.h"
 #include "Locker.h"
-#include "MDBalancer.h"
 #include "CInode.h"
 #include "CDir.h"
 #include "CDentry.h"
@@ -49,7 +47,8 @@
 
 #define dout_subsys ceph_subsys_mds
 #undef dout_prefix
-#define dout_context g_ceph_context
+#undef DOUT_COND
+#define DOUT_COND(cct, l) l<=cct->_conf->debug_mds || l <= cct->_conf->debug_mds_locker
 #define dout_prefix _prefix(_dout, mds)
 static ostream& _prefix(std::ostream *_dout, MDSRank *mds) {
   return *_dout << "mds." << mds->get_nodeid() << ".locker ";
@@ -57,32 +56,19 @@ static ostream& _prefix(std::ostream *_dout, MDSRank *mds) {
 
 
 class LockerContext : public MDSInternalContextBase {
-protected:
+  protected:
   Locker *locker;
-  MDSRank *get_mds() override
+  MDSRank *get_mds()
   {
     return locker->mds;
   }
 
-public:
+  public:
   explicit LockerContext(Locker *locker_) : locker(locker_) {
     assert(locker != NULL);
   }
 };
 
-class LockerLogContext : public MDSLogContextBase {
-protected:
-  Locker *locker;
-  MDSRank *get_mds() override
-  {
-    return locker->mds;
-  }
-
-public:
-  explicit LockerLogContext(Locker *locker_) : locker(locker_) {
-    assert(locker != NULL);
-  }
-};
 
 /* This function DOES put the passed message before returning */
 void Locker::dispatch(Message *m)
@@ -112,8 +98,7 @@ void Locker::dispatch(Message *m)
     break;
     
   default:
-    derr << "locker unknown message " << m->get_type() << dendl;
-    assert(0 == "locker unknown message");
+    assert(0);
   }
 }
 
@@ -132,24 +117,26 @@ void Locker::tick()
 
 void Locker::send_lock_message(SimpleLock *lock, int msg)
 {
-  for (const auto &it : lock->get_parent()->get_replicas()) {
-    if (mds->is_cluster_degraded() &&
-	mds->mdsmap->get_state(it.first) < MDSMap::STATE_REJOIN)
+  for (compact_map<mds_rank_t,unsigned>::iterator it = lock->get_parent()->replicas_begin();
+       it != lock->get_parent()->replicas_end();
+       ++it) {
+    if (mds->mdsmap->get_state(it->first) < MDSMap::STATE_REJOIN) 
       continue;
     MLock *m = new MLock(lock, msg, mds->get_nodeid());
-    mds->send_message_mds(m, it.first);
+    mds->send_message_mds(m, it->first);
   }
 }
 
 void Locker::send_lock_message(SimpleLock *lock, int msg, const bufferlist &data)
 {
-  for (const auto &it : lock->get_parent()->get_replicas()) {
-    if (mds->is_cluster_degraded() &&
-	mds->mdsmap->get_state(it.first) < MDSMap::STATE_REJOIN)
+  for (compact_map<mds_rank_t,unsigned>::iterator it = lock->get_parent()->replicas_begin();
+       it != lock->get_parent()->replicas_end();
+       ++it) {
+    if (mds->mdsmap->get_state(it->first) < MDSMap::STATE_REJOIN) 
       continue;
     MLock *m = new MLock(lock, msg, mds->get_nodeid());
     m->set_data(data);
-    mds->send_message_mds(m, it.first);
+    mds->send_message_mds(m, it->first);
   }
 }
 
@@ -231,51 +218,13 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
 
   // xlocks
   for (set<SimpleLock*>::iterator p = xlocks.begin(); p != xlocks.end(); ++p) {
-    SimpleLock *lock = *p;
-
-    if ((lock->get_type() == CEPH_LOCK_ISNAP ||
-         lock->get_type() == CEPH_LOCK_IPOLICY) &&
-	mds->is_cluster_degraded() &&
-	mdr->is_master() &&
-	!mdr->is_queued_for_replay()) {
-      // waiting for recovering mds, to guarantee replayed requests and mksnap/setlayout
-      // get processed in proper order.
-      bool wait = false;
-      if (lock->get_parent()->is_auth()) {
-	if (!mdr->locks.count(lock)) {
-	  set<mds_rank_t> ls;
-	  lock->get_parent()->list_replicas(ls);
-	  for (auto m : ls) {
-	    if (mds->mdsmap->get_state(m) < MDSMap::STATE_ACTIVE) {
-	      wait = true;
-	      break;
-	    }
-	  }
-	}
-      } else {
-	// if the lock is the latest locked one, it's possible that slave mds got the lock
-	// while there are recovering mds.
-	if (!mdr->locks.count(lock) || lock == *mdr->locks.rbegin())
-	  wait = true;
-      }
-      if (wait) {
-	dout(10) << " must xlock " << *lock << " " << *lock->get_parent()
-		 << ", waiting for cluster recovered" << dendl;
-	mds->locker->drop_locks(mdr.get(), NULL);
-	mdr->drop_local_auth_pins();
-	mds->wait_for_cluster_recovered(new C_MDS_RetryRequest(mdcache, mdr));
-	return false;
-      }
-    }
-
-    dout(20) << " must xlock " << *lock << " " << *lock->get_parent() << dendl;
-
-    sorted.insert(lock);
-    mustpin.insert(lock->get_parent());
+    dout(20) << " must xlock " << **p << " " << *(*p)->get_parent() << dendl;
+    sorted.insert(*p);
+    mustpin.insert((*p)->get_parent());
 
     // augment xlock with a versionlock?
     if ((*p)->get_type() == CEPH_LOCK_DN) {
-      CDentry *dn = (CDentry*)lock->get_parent();
+      CDentry *dn = (CDentry*)(*p)->get_parent();
       if (!dn->is_auth())
 	continue;
 
@@ -292,9 +241,9 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
 	sorted.insert(&dn->versionlock);
       }
     }
-    if (lock->get_type() > CEPH_LOCK_IVERSION) {
+    if ((*p)->get_type() > CEPH_LOCK_IVERSION) {
       // inode version lock?
-      CInode *in = (CInode*)lock->get_parent();
+      CInode *in = (CInode*)(*p)->get_parent();
       if (!in->is_auth())
 	continue;
       if (mdr->is_master()) {
@@ -366,20 +315,12 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
 
     dout(10) << " must authpin " << *object << dendl;
 
-    if (mdr->is_auth_pinned(object)) {
-      if (object != (MDSCacheObject*)auth_pin_freeze)
-	continue;
-      if (mdr->more()->is_remote_frozen_authpin) {
-	if (mdr->more()->rename_inode == auth_pin_freeze)
-	  continue;
-	// unfreeze auth pin for the wrong inode
-	mustpin_remote[mdr->more()->rename_inode->authority().first].size();
-      }
-    }
+    if (mdr->is_auth_pinned(object)) 
+      continue;
     
     if (!object->is_auth()) {
       if (!mdr->locks.empty())
-	drop_locks(mdr.get());
+	mds->locker->drop_locks(mdr.get());
       if (object->is_ambiguous_auth()) {
 	// wait
 	dout(10) << " ambiguous auth, waiting to authpin " << *object << dendl;
@@ -392,7 +333,7 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
     }
     if (!object->can_auth_pin()) {
       // wait
-      drop_locks(mdr.get());
+      mds->locker->drop_locks(mdr.get());
       mdr->drop_local_auth_pins();
       if (auth_pin_nonblock) {
 	dout(10) << " can't auth_pin (freezing?) " << *object << ", nonblocking" << dendl;
@@ -401,10 +342,6 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
       }
       dout(10) << " can't auth_pin (freezing?), waiting to authpin " << *object << dendl;
       object->add_waiter(MDSCacheObject::WAIT_UNFREEZE, new C_MDS_RetryRequest(mdcache, mdr));
-
-      if (!mdr->remote_auth_pins.empty())
-	notify_freeze_waiter(object);
-
       return false;
     }
   }
@@ -441,8 +378,7 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
       dout(10) << "requesting remote auth_pins from mds." << p->first << dendl;
 
       // wait for active auth
-      if (mds->is_cluster_degraded() &&
-	  !mds->mdsmap->is_clientreplay_or_active_or_stopping(p->first)) {
+      if (!mds->mdsmap->is_clientreplay_or_active_or_stopping(p->first)) {
 	dout(10) << " mds." << p->first << " is not active" << dendl;
 	if (mdr->more()->waiting_on_slave.empty())
 	  mds->wait_for_active_peer(p->first, new C_MDS_RetryRequest(mdcache, mdr));
@@ -520,7 +456,7 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
     }
     
     // hose any stray locks
-    if (existing != mdr->locks.end() && *existing == *p) {
+    if (*existing == *p) {
       assert(need_wrlock || need_remote_wrlock);
       SimpleLock *lock = *existing;
       if (mdr->wrlocks.count(lock)) {
@@ -580,30 +516,11 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
 	  remote_wrlock_start(*p, (*remote_wrlocks)[*p], mdr);
 	  goto out;
 	}
-	// nowait if we have already gotten remote wrlock
-	if (!wrlock_start(*p, mdr, need_remote_wrlock))
+	if (!wrlock_start(*p, mdr))
 	  goto out;
 	dout(10) << " got wrlock on " << **p << " " << *(*p)->get_parent() << dendl;
       }
     } else {
-      assert(mdr->is_master());
-      if ((*p)->needs_recover()) {
-	if (mds->is_cluster_degraded()) {
-	  if (!mdr->is_queued_for_replay()) {
-	    // see comments in SimpleLock::set_state_rejoin() and
-	    // ScatterLock::encode_state_for_rejoin()
-	    drop_locks(mdr.get());
-	    mds->wait_for_cluster_recovered(new C_MDS_RetryRequest(mdcache, mdr));
-	    dout(10) << " rejoin recovering " << **p << " " << *(*p)->get_parent()
-		     << ", waiting for cluster recovered" << dendl;
-	    marker.message = "rejoin recovering lock, waiting for cluster recovered";
-	    return false;
-	  }
-	} else {
-	  (*p)->clear_need_recover();
-	}
-      }
-
       marker.message = "failed to rdlock, waiting";
       if (!rdlock_start(*p, mdr)) 
 	goto out;
@@ -633,7 +550,7 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
   }
 
   mdr->done_locking = true;
-  mdr->set_mds_stamp(ceph_clock_now());
+  mdr->set_mds_stamp(ceph_clock_now(NULL));
   result = true;
   marker.message = "acquired locks";
 
@@ -642,28 +559,6 @@ bool Locker::acquire_locks(MDRequestRef& mdr,
   return result;
 }
 
-void Locker::notify_freeze_waiter(MDSCacheObject *o)
-{
-  CDir *dir = NULL;
-  if (CInode *in = dynamic_cast<CInode*>(o)) {
-    if (!in->is_root())
-      dir = in->get_parent_dir();
-  } else if (CDentry *dn = dynamic_cast<CDentry*>(o)) {
-    dir = dn->get_dir();
-  } else {
-    dir = dynamic_cast<CDir*>(o);
-    assert(dir);
-  }
-  if (dir) {
-    if (dir->is_freezing_dir())
-      mdcache->fragment_freeze_inc_num_waiters(dir);
-    if (dir->is_freezing_tree()) {
-      while (!dir->is_freezing_tree_root())
-	dir = dir->get_parent_dir();
-      mdcache->migrator->export_freeze_inc_num_waiters(dir);
-    }
-  }
-}
 
 void Locker::set_xlocks_done(MutationImpl *mut, bool skip_dentry)
 {
@@ -729,8 +624,7 @@ void Locker::_drop_non_rdlocks(MutationImpl *mut, set<CInode*> *pneed_issue)
   }
 
   for (set<mds_rank_t>::iterator p = slaves.begin(); p != slaves.end(); ++p) {
-    if (!mds->is_cluster_degraded() ||
-	mds->mdsmap->get_state(*p) >= MDSMap::STATE_REJOIN) {
+    if (mds->mdsmap->get_state(*p) >= MDSMap::STATE_REJOIN) {
       dout(10) << "_drop_non_rdlocks dropping remote locks on mds." << *p << dendl;
       MMDSSlaveRequest *slavereq = new MMDSSlaveRequest(mut->reqid, mut->attempt,
 							MMDSSlaveRequest::OP_DROPLOCKS);
@@ -789,25 +683,18 @@ void Locker::drop_non_rdlocks(MutationImpl *mut, set<CInode*> *pneed_issue)
     issue_caps_set(*pneed_issue);
 }
 
-void Locker::drop_rdlocks_for_early_reply(MutationImpl *mut)
+void Locker::drop_rdlocks(MutationImpl *mut, set<CInode*> *pneed_issue)
 {
-  set<CInode*> need_issue;
+  set<CInode*> my_need_issue;
+  if (!pneed_issue)
+    pneed_issue = &my_need_issue;
 
-  for (auto p = mut->rdlocks.begin(); p != mut->rdlocks.end(); ) {
-    SimpleLock *lock = *p;
-    ++p;
-    // make later mksnap/setlayout (at other mds) wait for this unsafe request
-    if (lock->get_type() == CEPH_LOCK_ISNAP ||
-	lock->get_type() == CEPH_LOCK_IPOLICY)
-      continue;
-    bool ni = false;
-    rdlock_finish(lock, mut, &ni);
-    if (ni)
-      need_issue.insert(static_cast<CInode*>(lock->get_parent()));
-  }
+  _drop_rdlocks(mut, pneed_issue);
 
-  issue_caps_set(need_issue);
+  if (pneed_issue == &my_need_issue)
+    issue_caps_set(*pneed_issue);
 }
+
 
 // generics
 
@@ -886,8 +773,7 @@ void Locker::eval_gather(SimpleLock *lock, bool first, bool *pneed_issue, list<M
 	return;
       }
 
-      if (!mds->is_cluster_degraded() ||
-	  mds->mdsmap->get_state(auth) >= MDSMap::STATE_REJOIN) {
+      if (mds->mdsmap->get_state(auth) >= MDSMap::STATE_REJOIN) {
 	switch (lock->get_state()) {
 	case LOCK_SYNC_LOCK:
 	  mds->send_message_mds(new MLock(lock, LOCK_AC_LOCKACK, mds->get_nodeid()),
@@ -931,7 +817,7 @@ void Locker::eval_gather(SimpleLock *lock, bool first, bool *pneed_issue, list<M
 	  break;
 
 	default:
-	  ceph_abort();
+	  assert(0);
 	}
       }
     } else {
@@ -1101,9 +987,9 @@ public:
     assert(locker->mds->mds_lock.is_locked_by_me());
     p->get(MDSCacheObject::PIN_PTRWAITER);    
   }
-  void finish(int r) override {
-    locker->try_eval(p, mask);
+  void finish(int r) {
     p->put(MDSCacheObject::PIN_PTRWAITER);
+    locker->try_eval(p, mask);
   }
 };
 
@@ -1281,8 +1167,7 @@ bool Locker::_rdlock_kick(SimpleLock *lock, bool as_anon)
     } else {
       // request rdlock state change from auth
       mds_rank_t auth = lock->get_parent()->authority().first;
-      if (!mds->is_cluster_degraded() ||
-	  mds->mdsmap->is_clientreplay_or_active_or_stopping(auth)) {
+      if (mds->mdsmap->is_clientreplay_or_active_or_stopping(auth)) {
 	dout(10) << "requesting rdlock from auth on "
 		 << *lock << " on " << *lock->get_parent() << dendl;
 	mds->send_message_mds(new MLock(lock, LOCK_AC_REQRDLOCK, mds->get_nodeid()), auth);
@@ -1358,13 +1243,10 @@ bool Locker::rdlock_start(SimpleLock *lock, MDRequestRef& mut, bool as_anon)
       // okay, we actually need to kick the head's lock to get ourselves synced up.
       CInode *head = mdcache->get_inode(in->ino());
       assert(head);
-      SimpleLock *hlock = head->get_lock(CEPH_LOCK_IFILE);
-      if (hlock->get_state() == LOCK_SYNC)
-	hlock = head->get_lock(lock->get_type());
-
+      SimpleLock *hlock = head->get_lock(lock->get_type());
       if (hlock->get_state() != LOCK_SYNC) {
 	dout(10) << "rdlock_start trying head inode " << *head << dendl;
-	if (!rdlock_start(hlock, mut, true)) // ** as_anon, no rdlock on EXCL **
+	if (!rdlock_start(head->get_lock(lock->get_type()), mut, true)) // ** as_anon, no rdlock on EXCL **
 	  return false;
 	// oh, check our lock again then
       }
@@ -1389,7 +1271,7 @@ bool Locker::rdlock_start(SimpleLock *lock, MDRequestRef& mut, bool as_anon)
 void Locker::nudge_log(SimpleLock *lock)
 {
   dout(10) << "nudge_log " << *lock << " on " << *lock->get_parent() << dendl;
-  if (lock->get_parent()->is_auth() && lock->is_unstable_and_locked())    // as with xlockdone, or cap flush
+  if (lock->get_parent()->is_auth() && !lock->is_stable())    // as with xlockdone, or cap flush
     mds->mdlog->flush();
 }
 
@@ -1513,8 +1395,7 @@ bool Locker::wrlock_start(SimpleLock *lock, MDRequestRef& mut, bool nowait)
       // replica.
       // auth should be auth_pinned (see acquire_locks wrlock weird mustpin case).
       mds_rank_t auth = lock->get_parent()->authority().first;
-      if (!mds->is_cluster_degraded() ||
-	  mds->mdsmap->is_clientreplay_or_active_or_stopping(auth)) {
+      if (mds->mdsmap->is_clientreplay_or_active_or_stopping(auth)) {
 	dout(10) << "requesting scatter from auth on "
 		 << *lock << " on " << *lock->get_parent() << dendl;
 	mds->send_message_mds(new MLock(lock, LOCK_AC_REQSCATTER, mds->get_nodeid()), auth);
@@ -1562,8 +1443,7 @@ void Locker::remote_wrlock_start(SimpleLock *lock, mds_rank_t target, MDRequestR
   dout(7) << "remote_wrlock_start mds." << target << " on " << *lock << " on " << *lock->get_parent() << dendl;
 
   // wait for active target
-  if (mds->is_cluster_degraded() &&
-      !mds->mdsmap->is_clientreplay_or_active_or_stopping(target)) {
+  if (!mds->mdsmap->is_clientreplay_or_active_or_stopping(target)) {
     dout(7) << " mds." << target << " is not active" << dendl;
     if (mut->more()->waiting_on_slave.empty())
       mds->wait_for_active_peer(target, new C_MDS_RetryRequest(mdcache, mut));
@@ -1593,8 +1473,7 @@ void Locker::remote_wrlock_finish(SimpleLock *lock, mds_rank_t target,
   
   dout(7) << "remote_wrlock_finish releasing remote wrlock on mds." << target
 	  << " " << *lock->get_parent()  << dendl;
-  if (!mds->is_cluster_degraded() ||
-      mds->mdsmap->get_state(target) >= MDSMap::STATE_REJOIN) {
+  if (mds->mdsmap->get_state(target) >= MDSMap::STATE_REJOIN) {
     MMDSSlaveRequest *slavereq = new MMDSSlaveRequest(mut->reqid, mut->attempt,
 						      MMDSSlaveRequest::OP_UNWRLOCK);
     slavereq->set_lock_type(lock->get_type());
@@ -1666,8 +1545,7 @@ bool Locker::xlock_start(SimpleLock *lock, MDRequestRef& mut)
     
     // wait for active auth
     mds_rank_t auth = lock->get_parent()->authority().first;
-    if (mds->is_cluster_degraded() &&
-	!mds->mdsmap->is_clientreplay_or_active_or_stopping(auth)) {
+    if (!mds->mdsmap->is_clientreplay_or_active_or_stopping(auth)) {
       dout(7) << " mds." << auth << " is not active" << dendl;
       if (mut->more()->waiting_on_slave.empty())
 	mds->wait_for_active_peer(auth, new C_MDS_RetryRequest(mdcache, mut));
@@ -1695,7 +1573,7 @@ void Locker::_finish_xlock(SimpleLock *lock, client_t xlocker, bool *pneed_issue
   assert(!lock->is_stable());
   if (lock->get_num_rdlocks() == 0 &&
       lock->get_num_wrlocks() == 0 &&
-      !lock->is_leased() &&
+      lock->get_num_client_lease() == 0 &&
       lock->get_state() != LOCK_XLOCKSNAP &&
       lock->get_type() != CEPH_LOCK_DN) {
     CInode *in = static_cast<CInode*>(lock->get_parent());
@@ -1741,8 +1619,7 @@ void Locker::xlock_finish(SimpleLock *lock, MutationImpl *mut, bool *pneed_issue
     // tell auth
     dout(7) << "xlock_finish releasing remote xlock on " << *lock->get_parent()  << dendl;
     mds_rank_t auth = lock->get_parent()->authority().first;
-    if (!mds->is_cluster_degraded() ||
-	mds->mdsmap->get_state(auth) >= MDSMap::STATE_REJOIN) {
+    if (mds->mdsmap->get_state(auth) >= MDSMap::STATE_REJOIN) {
       MMDSSlaveRequest *slavereq = new MMDSSlaveRequest(mut->reqid, mut->attempt,
 							MMDSSlaveRequest::OP_UNXLOCK);
       slavereq->set_lock_type(lock->get_type());
@@ -1805,32 +1682,33 @@ version_t Locker::issue_file_data_version(CInode *in)
   return in->inode.file_data_version;
 }
 
-class C_Locker_FileUpdate_finish : public LockerLogContext {
+class C_Locker_FileUpdate_finish : public LockerContext {
   CInode *in;
   MutationRef mut;
-  bool share_max;
-  bool need_issue;
+  bool share;
   client_t client;
+  Capability *cap;
   MClientCaps *ack;
 public:
   C_Locker_FileUpdate_finish(Locker *l, CInode *i, MutationRef& m,
-				bool sm=false, bool ni=false, client_t c=-1,
+				bool e=false, client_t c=-1,
+				Capability *cp = 0,
 				MClientCaps *ac = 0)
-    : LockerLogContext(l), in(i), mut(m), share_max(sm), need_issue(ni),
-      client(c), ack(ac) {
+    : LockerContext(l), in(i), mut(m), share(e), client(c), cap(cp),
+      ack(ac) {
     in->get(CInode::PIN_PTRWAITER);
   }
-  void finish(int r) override {
-    locker->file_update_finish(in, mut, share_max, need_issue, client, ack);
-    in->put(CInode::PIN_PTRWAITER);
+  void finish(int r) {
+    locker->file_update_finish(in, mut, share, client, cap, ack);
   }
 };
 
-void Locker::file_update_finish(CInode *in, MutationRef& mut, bool share_max, bool issue_client_cap,
-				client_t client, MClientCaps *ack)
+void Locker::file_update_finish(CInode *in, MutationRef& mut, bool share, client_t client,
+				Capability *cap, MClientCaps *ack)
 {
   dout(10) << "file_update_finish on " << *in << dendl;
   in->pop_and_dirty_projected_inode(mut->ls);
+  in->put(CInode::PIN_PTRWAITER);
 
   mut->apply();
   
@@ -1854,7 +1732,7 @@ void Locker::file_update_finish(CInode *in, MutationRef& mut, bool share_max, bo
     dout(10) << " client_snap_caps " << in->client_snap_caps << dendl;
     // check for snap writeback completion
     bool gather = false;
-    auto p = in->client_snap_caps.begin();
+    compact_map<int,set<client_t> >::iterator p = in->client_snap_caps.begin();
     while (p != in->client_snap_caps.end()) {
       SimpleLock *lock = in->get_lock(p->first);
       assert(lock);
@@ -1875,20 +1753,16 @@ void Locker::file_update_finish(CInode *in, MutationRef& mut, bool share_max, bo
       eval_cap_gather(in, &need_issue);
     }
   } else {
-    if (issue_client_cap && need_issue.count(in) == 0) {
-      Capability *cap = in->get_client_cap(client);
-      if (cap && (cap->wanted() & ~cap->pending()))
-	issue_caps(in, cap);
+    if (cap && (cap->wanted() & ~cap->pending()) &&
+	need_issue.count(in) == 0) {  // if we won't issue below anyway
+      issue_caps(in, cap);
     }
   
-    if (share_max && in->is_auth() &&
+    if (share && in->is_auth() &&
 	(in->filelock.gcaps_allowed(CAP_LONER) & (CEPH_CAP_GWR|CEPH_CAP_GBUFFER)))
       share_inode_max_size(in);
   }
   issue_caps_set(need_issue);
-
-  utime_t now = ceph_clock_now();
-  mds->balancer->hit_inode(now, in, META_POP_IWR);
 
   // auth unpin after issuing caps
   mut->cleanup();
@@ -1936,7 +1810,10 @@ Capability* Locker::issue_new_caps(CInode *in,
     // [auth] twiddle mode?
     eval(in, CEPH_CAP_LOCKS);
 
-    if (_need_flush_mdlog(in, my_want))
+    if (!in->filelock.is_stable() ||
+	!in->authlock.is_stable() ||
+	!in->linklock.is_stable() ||
+	!in->xattrlock.is_stable())
       mds->mdlog->flush();
 
   } else {
@@ -2067,7 +1944,7 @@ bool Locker::issue_caps(CInode *in, Capability *only_cap)
 	if (op == CEPH_CAP_OP_REVOKE) {
 		revoking_caps.push_back(&cap->item_revoking_caps);
 		revoking_caps_by_client[cap->get_client()].push_back(&cap->item_client_revoking_caps);
-		cap->set_last_revoke_stamp(ceph_clock_now());
+		cap->set_last_revoke_stamp(ceph_clock_now(g_ceph_context));
 		cap->reset_num_revoke_warnings();
 	}
 
@@ -2114,47 +1991,37 @@ void Locker::issue_truncate(CInode *in)
     check_inode_max_size(in);
 }
 
-
-void Locker::revoke_stale_caps(Capability *cap)
-{
-  CInode *in = cap->get_inode();
-  if (in->state_test(CInode::STATE_EXPORTINGCAPS)) {
-    // if export succeeds, the cap will be removed. if export fails, we need to
-    // revoke the cap if it's still stale.
-    in->state_set(CInode::STATE_EVALSTALECAPS);
-    return;
-  }
-
-  int issued = cap->issued();
-  if (issued & ~CEPH_CAP_PIN) {
-    dout(10) << " revoking " << ccap_string(issued) << " on " << *in << dendl;
-    cap->revoke();
-
-    if (in->is_auth() &&
-	in->inode.client_ranges.count(cap->get_client()))
-      in->state_set(CInode::STATE_NEEDSRECOVER);
-
-    if (!in->filelock.is_stable()) eval_gather(&in->filelock);
-    if (!in->linklock.is_stable()) eval_gather(&in->linklock);
-    if (!in->authlock.is_stable()) eval_gather(&in->authlock);
-    if (!in->xattrlock.is_stable()) eval_gather(&in->xattrlock);
-
-    if (in->is_auth()) {
-      try_eval(in, CEPH_CAP_LOCKS);
-    } else {
-      request_inode_file_caps(in);
-    }
-  }
-}
-
 void Locker::revoke_stale_caps(Session *session)
 {
   dout(10) << "revoke_stale_caps for " << session->info.inst.name << dendl;
+  client_t client = session->get_client();
 
   for (xlist<Capability*>::iterator p = session->caps.begin(); !p.end(); ++p) {
     Capability *cap = *p;
     cap->mark_stale();
-    revoke_stale_caps(cap);
+    CInode *in = cap->get_inode();
+    int issued = cap->issued();
+    if (issued & ~CEPH_CAP_PIN) {
+      dout(10) << " revoking " << ccap_string(issued) << " on " << *in << dendl;      
+      cap->revoke();
+
+      if (in->is_auth() &&
+	  in->inode.client_ranges.count(client))
+	in->state_set(CInode::STATE_NEEDSRECOVER);
+
+      if (!in->filelock.is_stable()) eval_gather(&in->filelock);
+      if (!in->linklock.is_stable()) eval_gather(&in->linklock);
+      if (!in->authlock.is_stable()) eval_gather(&in->authlock);
+      if (!in->xattrlock.is_stable()) eval_gather(&in->xattrlock);
+
+      if (in->is_auth()) {
+	try_eval(in, CEPH_CAP_LOCKS);
+      } else {
+	request_inode_file_caps(in);
+      }
+    } else {
+      dout(10) << " nothing issued on " << *in << dendl;
+    }
   }
 }
 
@@ -2169,14 +2036,6 @@ void Locker::resume_stale_caps(Session *session)
     if (cap->is_stale()) {
       dout(10) << " clearing stale flag on " << *in << dendl;
       cap->clear_stale();
-
-      if (in->state_test(CInode::STATE_EXPORTINGCAPS)) {
-	// if export succeeds, the cap will be removed. if export fails,
-	// we need to re-issue the cap if it's not stale.
-	in->state_set(CInode::STATE_EVALSTALECAPS);
-	continue;
-      }
-
       if (!in->is_auth() || !eval(in, CEPH_CAP_LOCKS))
 	issue_caps(in, cap);
     }
@@ -2203,10 +2062,10 @@ public:
   C_MDL_RequestInodeFileCaps(Locker *l, CInode *i) : LockerContext(l), in(i) {
     in->get(CInode::PIN_PTRWAITER);
   }
-  void finish(int r) override {
+  void finish(int r) {
+    in->put(CInode::PIN_PTRWAITER);
     if (!in->is_auth())
       locker->request_inode_file_caps(in);
-    in->put(CInode::PIN_PTRWAITER);
   }
 };
 
@@ -2224,8 +2083,7 @@ void Locker::request_inode_file_caps(CInode *in)
     }
 
     mds_rank_t auth = in->authority().first;
-    if (mds->is_cluster_degraded() &&
-	mds->mdsmap->get_state(auth) == MDSMap::STATE_REJOIN) {
+    if (mds->mdsmap->get_state(auth) == MDSMap::STATE_REJOIN) {
       mds->wait_for_active_peer(auth, new C_MDL_RequestInodeFileCaps(this, in));
       return;
     }
@@ -2236,8 +2094,7 @@ void Locker::request_inode_file_caps(CInode *in)
 
     in->replica_caps_wanted = wanted;
 
-    if (!mds->is_cluster_degraded() ||
-	mds->mdsmap->is_clientreplay_or_active_or_stopping(auth))
+    if (mds->mdsmap->is_clientreplay_or_active_or_stopping(auth))
       mds->send_message_mds(new MInodeFileCaps(in->ino(), in->replica_caps_wanted),
 			    auth);
   }
@@ -2270,41 +2127,44 @@ void Locker::handle_inode_file_caps(MInodeFileCaps *m)
 
 class C_MDL_CheckMaxSize : public LockerContext {
   CInode *in;
-  uint64_t new_max_size;
+  bool update_size;
   uint64_t newsize;
+  bool update_max;
+  uint64_t new_max_size;
   utime_t mtime;
 
 public:
-  C_MDL_CheckMaxSize(Locker *l, CInode *i, uint64_t _new_max_size,
-                     uint64_t _newsize, utime_t _mtime) :
+  C_MDL_CheckMaxSize(Locker *l, CInode *i, bool _update_size, uint64_t _newsize,
+                     bool _update_max, uint64_t _new_max_size, utime_t _mtime) :
     LockerContext(l), in(i),
-    new_max_size(_new_max_size), newsize(_newsize), mtime(_mtime)
+    update_size(_update_size), newsize(_newsize),
+    update_max(_update_max), new_max_size(_new_max_size),
+    mtime(_mtime)
   {
     in->get(CInode::PIN_PTRWAITER);
   }
-  void finish(int r) override {
-    if (in->is_auth())
-      locker->check_inode_max_size(in, false, new_max_size, newsize, mtime);
+  void finish(int r) {
     in->put(CInode::PIN_PTRWAITER);
+    if (in->is_auth())
+      locker->check_inode_max_size(in, false, update_size, newsize,
+                                   update_max, new_max_size, mtime);
   }
 };
 
-uint64_t Locker::calc_new_max_size(CInode::mempool_inode *pi, uint64_t size)
+uint64_t Locker::calc_new_max_size(inode_t *pi, uint64_t size)
 {
   uint64_t new_max = (size + 1) << 1;
   uint64_t max_inc = g_conf->mds_client_writeable_range_max_inc_objs;
   if (max_inc > 0) {
-    max_inc *= pi->layout.object_size;
+    max_inc *= pi->get_layout_size_increment();
     new_max = MIN(new_max, size + max_inc);
   }
   return ROUND_UP_TO(new_max, pi->get_layout_size_increment());
 }
 
-void Locker::calc_new_client_ranges(CInode *in, uint64_t size,
-				    CInode::mempool_inode::client_range_map *new_ranges,
-				    bool *max_increased)
+void Locker::calc_new_client_ranges(CInode *in, uint64_t size, map<client_t,client_writeable_range_t>& new_ranges)
 {
-  auto latest = in->get_projected_inode();
+  inode_t *latest = in->get_projected_inode();
   uint64_t ms;
   if(latest->has_layout()) {
     ms = calc_new_max_size(latest, size);
@@ -2319,16 +2179,13 @@ void Locker::calc_new_client_ranges(CInode *in, uint64_t size,
        p != in->client_caps.end();
        ++p) {
     if ((p->second->issued() | p->second->wanted()) & (CEPH_CAP_FILE_WR|CEPH_CAP_FILE_BUFFER)) {
-      client_writeable_range_t& nr = (*new_ranges)[p->first];
+      client_writeable_range_t& nr = new_ranges[p->first];
       nr.range.first = 0;
       if (latest->client_ranges.count(p->first)) {
 	client_writeable_range_t& oldr = latest->client_ranges[p->first];
-	if (ms > oldr.range.last)
-	  *max_increased = true;
 	nr.range.last = MAX(ms, oldr.range.last);
 	nr.follows = oldr.follows;
       } else {
-	*max_increased = true;
 	nr.range.last = ms;
 	nr.follows = in->first - 1;
       }
@@ -2337,18 +2194,17 @@ void Locker::calc_new_client_ranges(CInode *in, uint64_t size,
 }
 
 bool Locker::check_inode_max_size(CInode *in, bool force_wrlock,
-				  uint64_t new_max_size, uint64_t new_size,
+				  bool update_size, uint64_t new_size,
+				  bool update_max, uint64_t new_max_size,
 				  utime_t new_mtime)
 {
   assert(in->is_auth());
   assert(in->is_file());
 
-  CInode::mempool_inode *latest = in->get_projected_inode();
-  CInode::mempool_inode::client_range_map new_ranges;
+  inode_t *latest = in->get_projected_inode();
+  map<client_t, client_writeable_range_t> new_ranges;
   uint64_t size = latest->size;
-  bool update_size = new_size > 0;
-  bool update_max = false;
-  bool max_increased = false;
+  bool new_max = update_max;
 
   if (update_size) {
     new_size = size = MAX(size, new_size);
@@ -2357,12 +2213,14 @@ bool Locker::check_inode_max_size(CInode *in, bool force_wrlock,
       update_size = false;
   }
 
-  calc_new_client_ranges(in, max(new_max_size, size), &new_ranges, &max_increased);
+  uint64_t client_range_size = update_max ? new_max_size : size;
 
-  if (max_increased || latest->client_ranges != new_ranges)
-    update_max = true;
+  calc_new_client_ranges(in, client_range_size, new_ranges);
 
-  if (!update_size && !update_max) {
+  if (latest->client_ranges != new_ranges)
+    new_max = true;
+
+  if (!update_size && !new_max) {
     dout(20) << "check_inode_max_size no-op on " << *in << dendl;
     return false;
   }
@@ -2374,8 +2232,8 @@ bool Locker::check_inode_max_size(CInode *in, bool force_wrlock,
   if (in->is_frozen()) {
     dout(10) << "check_inode_max_size frozen, waiting on " << *in << dendl;
     C_MDL_CheckMaxSize *cms = new C_MDL_CheckMaxSize(this, in,
-                                                     new_max_size,
-                                                     new_size,
+                                                     update_size, new_size,
+                                                     update_max, new_max_size,
                                                      new_mtime);
     in->add_waiter(CInode::WAIT_UNFREEZE, cms);
     return false;
@@ -2391,8 +2249,8 @@ bool Locker::check_inode_max_size(CInode *in, bool force_wrlock,
     if (!in->filelock.can_wrlock(in->get_loner())) {
       // try again later
       C_MDL_CheckMaxSize *cms = new C_MDL_CheckMaxSize(this, in,
-                                                       new_max_size,
-                                                       new_size,
+                                                       update_size, new_size,
+                                                       update_max, new_max_size,
                                                        new_mtime);
 
       in->filelock.add_waiter(SimpleLock::WAIT_STABLE, cms);
@@ -2401,25 +2259,23 @@ bool Locker::check_inode_max_size(CInode *in, bool force_wrlock,
     }
   }
 
-  MutationRef mut(new MutationImpl());
+  MutationRef mut(new MutationImpl);
   mut->ls = mds->mdlog->get_current_segment();
     
-  auto &pi = in->project_inode();
-  pi.inode.version = in->pre_dirty();
+  inode_t *pi = in->project_inode();
+  pi->version = in->pre_dirty();
 
-  if (update_max) {
-    dout(10) << "check_inode_max_size client_ranges " << pi.inode.client_ranges << " -> " << new_ranges << dendl;
-    pi.inode.client_ranges = new_ranges;
+  if (new_max) {
+    dout(10) << "check_inode_max_size client_ranges " << pi->client_ranges << " -> " << new_ranges << dendl;
+    pi->client_ranges = new_ranges;
   }
 
   if (update_size) {
-    dout(10) << "check_inode_max_size size " << pi.inode.size << " -> " << new_size << dendl;
-    pi.inode.size = new_size;
-    pi.inode.rstat.rbytes = new_size;
-    dout(10) << "check_inode_max_size mtime " << pi.inode.mtime << " -> " << new_mtime << dendl;
-    pi.inode.mtime = new_mtime;
-    if (new_mtime > pi.inode.ctime)
-      pi.inode.ctime = pi.inode.rstat.rctime = new_mtime;
+    dout(10) << "check_inode_max_size size " << pi->size << " -> " << new_size << dendl;
+    pi->size = new_size;
+    pi->rstat.rbytes = new_size;
+    dout(10) << "check_inode_max_size mtime " << pi->mtime << " -> " << new_mtime << dendl;
+    pi->mtime = new_mtime;
   }
 
   // use EOpen if the file is still open; otherwise, use EUpdate.
@@ -2454,7 +2310,7 @@ bool Locker::check_inode_max_size(CInode *in, bool force_wrlock,
   mut->auth_pin(in);
 
   // make max_size _increase_ timely
-  if (max_increased)
+  if (new_max)
     mds->mdlog->flush();
 
   return true;
@@ -2495,22 +2351,6 @@ void Locker::share_inode_max_size(CInode *in, Capability *only_cap)
     if (only_cap)
       break;
   }
-}
-
-bool Locker::_need_flush_mdlog(CInode *in, int wanted)
-{
-  /* flush log if caps are wanted by client but corresponding lock is unstable and locked by
-   * pending mutations. */
-  if (((wanted & (CEPH_CAP_FILE_RD|CEPH_CAP_FILE_WR|CEPH_CAP_FILE_SHARED|CEPH_CAP_FILE_EXCL)) &&
-       in->filelock.is_unstable_and_locked()) ||
-      ((wanted & (CEPH_CAP_AUTH_SHARED|CEPH_CAP_AUTH_EXCL)) &&
-       in->authlock.is_unstable_and_locked()) ||
-      ((wanted & (CEPH_CAP_LINK_SHARED|CEPH_CAP_LINK_EXCL)) &&
-       in->linklock.is_unstable_and_locked()) ||
-      ((wanted & (CEPH_CAP_XATTR_SHARED|CEPH_CAP_XATTR_EXCL)) &&
-       in->xattrlock.is_unstable_and_locked()))
-    return true;
-  return false;
 }
 
 void Locker::adjust_cap_wanted(Capability *cap, int wanted, int issue_seq)
@@ -2566,20 +2406,37 @@ void Locker::adjust_cap_wanted(Capability *cap, int wanted, int issue_seq)
 
 
 
-void Locker::_do_null_snapflush(CInode *head_in, client_t client, snapid_t last)
+void Locker::_do_null_snapflush(CInode *head_in, client_t client)
 {
   dout(10) << "_do_null_snapflush client." << client << " on " << *head_in << dendl;
-  for (auto p = head_in->client_need_snapflush.begin();
-       p != head_in->client_need_snapflush.end() && p->first < last; ) {
+  compact_map<snapid_t, set<client_t> >::iterator p = head_in->client_need_snapflush.begin();
+  while (p != head_in->client_need_snapflush.end()) {
     snapid_t snapid = p->first;
-    auto &clients = p->second;
+    set<client_t>& clients = p->second;
     ++p;  // be careful, q loop below depends on this
 
     if (clients.count(client)) {
       dout(10) << " doing async NULL snapflush on " << snapid << " from client." << client << dendl;
-      CInode *sin = mdcache->pick_inode_snap(head_in, snapid - 1);
-      assert(sin);
-      assert(sin->first <= snapid);
+      CInode *sin = mdcache->get_inode(head_in->ino(), snapid);
+      if (!sin) {
+	// hrm, look forward until we find the inode. 
+	//  (we can only look it up by the last snapid it is valid for)
+	dout(10) << " didn't have " << head_in->ino() << " snapid " << snapid << dendl;
+	for (compact_map<snapid_t, set<client_t> >::iterator q = p;  // p is already at next entry
+	     q != head_in->client_need_snapflush.end();
+	     ++q) {
+	  dout(10) << " trying snapid " << q->first << dendl;
+	  sin = mdcache->get_inode(head_in->ino(), q->first);
+	  if (sin) {
+	    assert(sin->first <= snapid);
+	    break;
+	  }
+	  dout(10) << " didn't have " << head_in->ino() << " snapid " << q->first << dendl;
+	}
+	if (!sin && head_in->is_multiversion())
+	  sin = head_in;
+	assert(sin);
+      }
       _do_snap_update(sin, snapid, 0, sin->first - 1, client, NULL, NULL);
       head_in->remove_need_snapflush(sin, snapid, client);
     }
@@ -2612,9 +2469,7 @@ void Locker::handle_client_caps(MClientCaps *m)
 {
   client_t client = m->get_source().num();
   snapid_t follows = m->get_snap_follows();
-  dout(7) << "handle_client_caps "
-	  << ((m->flags & CLIENT_CAPS_SYNC) ? "sync" : "async")
-	  << " on " << m->get_ino()
+  dout(7) << "handle_client_caps on " << m->get_ino()
 	  << " tid " << m->get_client_tid() << " follows " << follows
 	  << " op " << ceph_cap_op_name(m->get_op()) << dendl;
 
@@ -2683,7 +2538,7 @@ void Locker::handle_client_caps(MClientCaps *m)
 	ss << "client." << session->get_client() << " does not advance its oldest_flush_tid ("
 	   << m->get_oldest_flush_tid() << "), "
 	   << session->get_num_completed_flushes()
-	   << " completed flushes recorded in session";
+	   << " completed flushes recorded in session\n";
 	mds->clog->warn() << ss.str();
 	dout(20) << __func__ << " " << ss.str() << dendl;
       }
@@ -2698,16 +2553,7 @@ void Locker::handle_client_caps(MClientCaps *m)
       mdcache->wait_replay_cap_reconnect(m->get_ino(), new C_MDS_RetryMessage(mds, m));
       return;
     }
-
-    /*
-     * "handle_client_caps on unknown ino xxx” is normal after migrating a subtree
-     * Sequence of events that cause this are:
-     *   - client sends caps message to mds.a
-     *   - mds finishes subtree migration, send cap export to client
-     *   - mds trim its cache
-     *   - mds receives cap messages from client
-     */
-    dout(7) << "handle_client_caps on unknown ino " << m->get_ino() << ", dropping" << dendl;
+    dout(1) << "handle_client_caps on unknown ino " << m->get_ino() << ", dropping" << dendl;
     m->put();
     return;
   }
@@ -2722,21 +2568,29 @@ void Locker::handle_client_caps(MClientCaps *m)
     mds->set_osd_epoch_barrier(m->osd_epoch_barrier);
   }
 
-  dout(10) << " head inode " << *head_in << dendl;
+  CInode *in = head_in;
+  if (follows > 0) {
+    in = mdcache->pick_inode_snap(head_in, follows);
+    if (in != head_in)
+      dout(10) << " head inode " << *head_in << dendl;
+  }
+  dout(10) << "  cap inode " << *in << dendl;
 
   Capability *cap = 0;
-  cap = head_in->get_client_cap(client);
+  cap = in->get_client_cap(client);
+  if (!cap && in != head_in)
+    cap = head_in->get_client_cap(client);
   if (!cap) {
-    dout(7) << "handle_client_caps no cap for client." << client << " on " << *head_in << dendl;
+    dout(7) << "handle_client_caps no cap for client." << client << " on " << *in << dendl;
     m->put();
     return;
   }  
   assert(cap);
 
   // freezing|frozen?
-  if (should_defer_client_cap_frozen(head_in)) {
-    dout(7) << "handle_client_caps freezing|frozen on " << *head_in << dendl;
-    head_in->add_waiter(CInode::WAIT_UNFREEZE, new C_MDS_RetryMessage(mds, m));
+  if (should_defer_client_cap_frozen(in)) {
+    dout(7) << "handle_client_caps freezing|frozen on " << *in << dendl;
+    in->add_waiter(CInode::WAIT_UNFREEZE, new C_MDS_RetryMessage(mds, m));
     return;
   }
   if (ceph_seq_cmp(m->get_mseq(), cap->get_mseq()) < 0) {
@@ -2750,21 +2604,14 @@ void Locker::handle_client_caps(MClientCaps *m)
 
   // flushsnap?
   if (op == CEPH_CAP_OP_FLUSHSNAP) {
-    if (!head_in->is_auth()) {
-      dout(7) << " not auth, ignoring flushsnap on " << *head_in << dendl;
+    if (!in->is_auth()) {
+      dout(7) << " not auth, ignoring flushsnap on " << *in << dendl;
       goto out;
     }
 
-    SnapRealm *realm = head_in->find_snaprealm();
+    SnapRealm *realm = in->find_snaprealm();
     snapid_t snap = realm->get_snap_following(follows);
     dout(10) << "  flushsnap follows " << follows << " -> snap " << snap << dendl;
-
-    CInode *in = head_in;
-    if (snap != CEPH_NOSNAP) {
-      in = mdcache->pick_inode_snap(head_in, snap - 1);
-      if (in != head_in)
-	dout(10) << " snapped inode " << *in << dendl;
-    }
 
     // we can prepare the ack now, since this FLUSHEDSNAP is independent of any
     // other cap ops.  (except possibly duplicate FLUSHSNAP requests, but worst
@@ -2786,13 +2633,12 @@ void Locker::handle_client_caps(MClientCaps *m)
       // this cap now follows a later snap (i.e. the one initiating this flush, or later)
       if (in == head_in)
 	cap->client_follows = snap < CEPH_NOSNAP ? snap : realm->get_newest_seq();
-      else if (head_in->client_need_snapflush.begin()->first < snap)
-	_do_null_snapflush(head_in, client, snap);
    
       _do_snap_update(in, snap, m->get_dirty(), follows, client, m, ack);
 
       if (in != head_in)
 	head_in->remove_need_snapflush(in, snap, client);
+      
     } else {
       dout(7) << " not expecting flushsnap " << snap << " from client." << client << " on " << *in << dendl;
       if (ack)
@@ -2804,18 +2650,14 @@ void Locker::handle_client_caps(MClientCaps *m)
   if (cap->get_cap_id() != m->get_cap_id()) {
     dout(7) << " ignoring client capid " << m->get_cap_id() << " != my " << cap->get_cap_id() << dendl;
   } else {
-    CInode *in = head_in;
-    if (follows > 0) {
-      in = mdcache->pick_inode_snap(head_in, follows);
-      // intermediate snap inodes
-      while (in != head_in) {
-	assert(in->last != CEPH_NOSNAP);
-	if (in->is_auth() && m->get_dirty()) {
-	  dout(10) << " updating intermediate snapped inode " << *in << dendl;
-	  _do_cap_update(in, NULL, m->get_dirty(), follows, m);
-	}
-	in = mdcache->pick_inode_snap(head_in, in->last);
+    // intermediate snap inodes
+    while (in != head_in) {
+      assert(in->last != CEPH_NOSNAP);
+      if (in->is_auth() && m->get_dirty()) {
+	dout(10) << " updating intermediate snapped inode " << *in << dendl;
+	_do_cap_update(in, NULL, m->get_dirty(), follows, m, NULL);
       }
+      in = mdcache->pick_inode_snap(head_in, in->last);
     }
  
     // head inode, and cap
@@ -2859,24 +2701,26 @@ void Locker::handle_client_caps(MClientCaps *m)
     }
 
     // filter wanted based on what we could ever give out (given auth/replica status)
-    bool need_flush = m->flags & CLIENT_CAPS_SYNC;
     int new_wanted = m->get_wanted() & head_in->get_caps_allowed_ever();
     if (new_wanted != cap->wanted()) {
-      if (!need_flush && (new_wanted & ~cap->pending())) {
+      if (new_wanted & ~cap->wanted()) {
 	// exapnding caps.  make sure we aren't waiting for a log flush
-	need_flush = _need_flush_mdlog(head_in, new_wanted & ~cap->pending());
+	if (!in->filelock.is_stable() ||
+	    !in->authlock.is_stable() ||
+	    !in->xattrlock.is_stable())
+	  mds->mdlog->flush();
       }
 
       adjust_cap_wanted(cap, new_wanted, m->get_issue_seq());
     }
       
     if (in->is_auth() &&
-	_do_cap_update(in, cap, m->get_dirty(), follows, m, ack, &need_flush)) {
+	_do_cap_update(in, cap, m->get_dirty(), follows, m, ack)) {
       // updated
       eval(in, CEPH_CAP_LOCKS);
-
-      if (!need_flush && (cap->wanted() & ~cap->pending()))
-	need_flush = _need_flush_mdlog(in, cap->wanted() & ~cap->pending());
+      
+      if (cap->wanted() & ~cap->pending())
+	mds->mdlog->flush();
     } else {
       // no update, ack now.
       if (ack)
@@ -2885,16 +2729,12 @@ void Locker::handle_client_caps(MClientCaps *m)
       bool did_issue = eval(in, CEPH_CAP_LOCKS);
       if (!did_issue && (cap->wanted() & ~cap->pending()))
 	issue_caps(in, cap);
-
       if (cap->get_last_seq() == 0 &&
 	  (cap->pending() & (CEPH_CAP_FILE_WR|CEPH_CAP_FILE_BUFFER))) {
 	cap->issue_norevoke(cap->issued());
 	share_inode_max_size(in, cap);
       }
     }
-
-    if (need_flush)
-      mds->mdlog->flush();
   }
 
  out:
@@ -2908,7 +2748,7 @@ class C_Locker_RetryRequestCapRelease : public LockerContext {
 public:
   C_Locker_RetryRequestCapRelease(Locker *l, client_t c, const ceph_mds_request_release& it) :
     LockerContext(l), client(c), item(it) { }
-  void finish(int r) override {
+  void finish(int r) {
     string dname;
     MDRequestRef null_ref;
     locker->process_request_cap_release(null_ref, client, item, dname);
@@ -2916,7 +2756,7 @@ public:
 };
 
 void Locker::process_request_cap_release(MDRequestRef& mdr, client_t client, const ceph_mds_request_release& item,
-					 boost::string_view dname)
+					 const string &dname)
 {
   inodeno_t ino = (uint64_t)item.ino;
   uint64_t cap_id = item.cap_id;
@@ -3008,7 +2848,7 @@ public:
     LockerContext(l), in(i), client(c), seq(s) {
     in->get(CInode::PIN_PTRWAITER);
   }
-  void finish(int r) override {
+  void finish(int r) {
     locker->kick_issue_caps(in, client, seq);
     in->put(CInode::PIN_PTRWAITER);
   }
@@ -3063,61 +2903,59 @@ void Locker::_do_snap_update(CInode *in, snapid_t snap, int dirty, snapid_t foll
 
   EUpdate *le = new EUpdate(mds->mdlog, "snap flush");
   mds->mdlog->start_entry(le);
-  MutationRef mut = new MutationImpl();
+  MutationRef mut(new MutationImpl);
   mut->ls = mds->mdlog->get_current_segment();
 
   // normal metadata updates that we can apply to the head as well.
 
   // update xattrs?
-  CInode::mempool_xattr_map *px = nullptr;
-  bool xattrs = (dirty & CEPH_CAP_XATTR_EXCL) &&
-                m->xattrbl.length() &&
-                m->head.xattr_version > in->get_projected_inode()->xattr_version;
+  bool xattrs = false;
+  map<string,bufferptr> *px = 0;
+  if ((dirty & CEPH_CAP_XATTR_EXCL) && 
+      m->xattrbl.length() &&
+      m->head.xattr_version > in->get_projected_inode()->xattr_version)
+    xattrs = true;
 
-  CInode::mempool_old_inode *oi = 0;
+  old_inode_t *oi = 0;
   if (in->is_multiversion()) {
     oi = in->pick_old_inode(snap);
   }
 
-  CInode::mempool_inode *i;
+  inode_t *pi;
   if (oi) {
     dout(10) << " writing into old inode" << dendl;
-    auto &pi = in->project_inode();
-    pi.inode.version = in->pre_dirty();
+    pi = in->project_inode();
+    pi->version = in->pre_dirty();
     if (snap > oi->first)
       in->split_old_inode(snap);
-    i = &oi->inode;
+    pi = &oi->inode;
     if (xattrs)
       px = &oi->xattrs;
   } else {
-    auto &pi = in->project_inode(xattrs);
-    pi.inode.version = in->pre_dirty();
-    i = &pi.inode;
     if (xattrs)
-      px = pi.xattrs.get();
+      px = new map<string,bufferptr>;
+    pi = in->project_inode(px);
+    pi->version = in->pre_dirty();
   }
 
-  _update_cap_fields(in, dirty, m, i);
+  _update_cap_fields(in, dirty, m, pi);
 
   // xattr
-  if (xattrs) {
-    dout(7) << " xattrs v" << i->xattr_version << " -> " << m->head.xattr_version
+  if (px) {
+    dout(7) << " xattrs v" << pi->xattr_version << " -> " << m->head.xattr_version
 	    << " len " << m->xattrbl.length() << dendl;
-    i->xattr_version = m->head.xattr_version;
+    pi->xattr_version = m->head.xattr_version;
     bufferlist::iterator p = m->xattrbl.begin();
     ::decode(*px, p);
   }
 
-  {
-    auto it = i->client_ranges.find(client);
-    if (it != i->client_ranges.end()) {
-      if (in->last == snap) {
-        dout(10) << "  removing client_range entirely" << dendl;
-        i->client_ranges.erase(it);
-      } else {
-        dout(10) << "  client_range now follows " << snap << dendl;
-        it->second.follows = snap;
-      }
+  if (pi->client_ranges.count(client)) {
+    if (in->last == snap) {
+      dout(10) << "  removing client_range entirely" << dendl;
+      pi->client_ranges.erase(client);
+    } else {
+      dout(10) << "  client_range now follows " << snap << dendl;
+      pi->client_ranges[client].follows = snap;
     }
   }
 
@@ -3130,30 +2968,22 @@ void Locker::_do_snap_update(CInode *in, snapid_t snap, int dirty, snapid_t foll
     le->metablob.add_client_flush(metareqid_t(m->get_source(), ack->get_client_tid()),
 				  ack->get_oldest_flush_tid());
 
-  mds->mdlog->submit_entry(le, new C_Locker_FileUpdate_finish(this, in, mut, false, false,
-							      client, ack));
+  mds->mdlog->submit_entry(le, new C_Locker_FileUpdate_finish(this, in, mut,
+								 false,
+								 client, NULL,
+								 ack));
 }
 
-void Locker::_update_cap_fields(CInode *in, int dirty, MClientCaps *m, CInode::mempool_inode *pi)
+/**
+ * m might be NULL, so don't dereference it unless dirty != 0.
+ */
+void Locker::_update_cap_fields(CInode *in, int dirty, MClientCaps *m, inode_t *pi)
 {
-  if (dirty == 0)
-    return;
 
-  /* m must be valid if there are dirty caps */
-  assert(m);
-  uint64_t features = m->get_connection()->get_features();
-
-  if (m->get_ctime() > pi->ctime) {
+  if (dirty && m->get_ctime() > pi->ctime) {
     dout(7) << "  ctime " << pi->ctime << " -> " << m->get_ctime()
 	    << " for " << *in << dendl;
-    pi->ctime = pi->rstat.rctime = m->get_ctime();
-  }
-
-  if ((features & CEPH_FEATURE_FS_CHANGE_ATTR) &&
-      m->get_change_attr() > pi->change_attr) {
-    dout(7) << "  change_attr " << pi->change_attr << " -> " << m->get_change_attr()
-	    << " for " << *in << dendl;
-    pi->change_attr = m->get_change_attr();
+    pi->ctime = m->get_ctime();
   }
 
   // file
@@ -3217,13 +3047,8 @@ void Locker::_update_cap_fields(CInode *in, int dirty, MClientCaps *m, CInode::m
 	      << " for " << *in << dendl;
       pi->mode = m->head.mode;
     }
-    if ((features & CEPH_FEATURE_FS_BTIME) && m->get_btime() != pi->btime) {
-      dout(7) << "  btime " << oct << pi->btime
-	      << " -> " << m->get_btime() << dec
-	      << " for " << *in << dendl;
-      pi->btime = m->get_btime();
-    }
   }
+
 }
 
 /*
@@ -3232,9 +3057,8 @@ void Locker::_update_cap_fields(CInode *in, int dirty, MClientCaps *m, CInode::m
  * if we update, return true; otherwise, false (no updated needed).
  */
 bool Locker::_do_cap_update(CInode *in, Capability *cap,
-			    int dirty, snapid_t follows,
-			    MClientCaps *m, MClientCaps *ack,
-			    bool *need_flush)
+			    int dirty, snapid_t follows, MClientCaps *m,
+			    MClientCaps *ack)
 {
   dout(10) << "_do_cap_update dirty " << ccap_string(dirty)
 	   << " issued " << ccap_string(cap ? cap->issued() : 0)
@@ -3242,7 +3066,7 @@ bool Locker::_do_cap_update(CInode *in, Capability *cap,
 	   << " on " << *in << dendl;
   assert(in->is_auth());
   client_t client = m->get_source().num();
-  CInode::mempool_inode *latest = in->get_projected_inode();
+  inode_t *latest = in->get_projected_inode();
 
   // increase or zero max_size?
   uint64_t size = m->get_size();
@@ -3300,8 +3124,10 @@ bool Locker::_do_cap_update(CInode *in, Capability *cap,
       if (!in->filelock.can_wrlock(client) &&
 	  !in->filelock.can_force_wrlock(client)) {
 	C_MDL_CheckMaxSize *cms = new C_MDL_CheckMaxSize(this, in,
-	                                                 forced_change_max ? new_max : 0,
-	                                                 0, utime_t());
+	                                                 false, 0,
+	                                                 forced_change_max,
+	                                                 new_max,
+	                                                 utime_t());
 
 	in->filelock.add_waiter(SimpleLock::WAIT_STABLE, cms);
 	change_max = false;
@@ -3335,7 +3161,7 @@ bool Locker::_do_cap_update(CInode *in, Capability *cap,
 
   Session *session = mds->get_session(m);
   if (session->check_access(in, MAY_WRITE,
-			    m->caller_uid, m->caller_gid, NULL, 0, 0) < 0) {
+			    m->caller_uid, m->caller_gid, 0, 0) < 0) {
     dout(10) << "check_access failed, dropping cap update on " << *in << dendl;
     return false;
   }
@@ -3344,28 +3170,30 @@ bool Locker::_do_cap_update(CInode *in, Capability *cap,
   EUpdate *le = new EUpdate(mds->mdlog, "cap update");
   mds->mdlog->start_entry(le);
 
-  bool xattr = (dirty & CEPH_CAP_XATTR_EXCL) &&
-               m->xattrbl.length() &&
-               m->head.xattr_version > in->get_projected_inode()->xattr_version;
+  // xattrs update?
+  map<string,bufferptr> *px = 0;
+  if ((dirty & CEPH_CAP_XATTR_EXCL) && 
+      m->xattrbl.length() &&
+      m->head.xattr_version > in->get_projected_inode()->xattr_version)
+    px = new map<string,bufferptr>;
 
-  auto &pi = in->project_inode(xattr);
-  pi.inode.version = in->pre_dirty();
+  inode_t *pi = in->project_inode(px);
+  pi->version = in->pre_dirty();
 
-  MutationRef mut(new MutationImpl());
+  MutationRef mut(new MutationImpl);
   mut->ls = mds->mdlog->get_current_segment();
 
-  _update_cap_fields(in, dirty, m, &pi.inode);
+  _update_cap_fields(in, dirty, m, pi);
 
   if (change_max) {
     dout(7) << "  max_size " << old_max << " -> " << new_max
 	    << " for " << *in << dendl;
     if (new_max) {
-      auto &cr = pi.inode.client_ranges[client];
-      cr.range.first = 0;
-      cr.range.last = new_max;
-      cr.follows = in->first - 1;
+      pi->client_ranges[client].range.first = 0;
+      pi->client_ranges[client].range.last = new_max;
+      pi->client_ranges[client].follows = in->first - 1;
     } else 
-      pi.inode.client_ranges.erase(client);
+      pi->client_ranges.erase(client);
   }
     
   if (change_max || (dirty & (CEPH_CAP_FILE_EXCL|CEPH_CAP_FILE_WR))) 
@@ -3375,12 +3203,13 @@ bool Locker::_do_cap_update(CInode *in, Capability *cap,
   if (dirty & CEPH_CAP_AUTH_EXCL)
     wrlock_force(&in->authlock, mut);
 
-  // xattrs update?
-  if (xattr) {
-    dout(7) << " xattrs v" << pi.inode.xattr_version << " -> " << m->head.xattr_version << dendl;
-    pi.inode.xattr_version = m->head.xattr_version;
+  // xattr
+  if (px) {
+    dout(7) << " xattrs v" << pi->xattr_version << " -> " << m->head.xattr_version << dendl;
+    pi->xattr_version = m->head.xattr_version;
     bufferlist::iterator p = m->xattrbl.begin();
-    ::decode(*pi.xattrs, p);
+    ::decode(*px, p);
+
     wrlock_force(&in->xattrlock, mut);
   }
   
@@ -3394,12 +3223,18 @@ bool Locker::_do_cap_update(CInode *in, Capability *cap,
 				  ack->get_oldest_flush_tid());
 
   mds->mdlog->submit_entry(le, new C_Locker_FileUpdate_finish(this, in, mut,
-							      change_max, !!cap,
-							      client, ack));
-  if (need_flush && !*need_flush &&
-      ((change_max && new_max) || // max INCREASE
-       _need_flush_mdlog(in, dirty)))
-    *need_flush = true;
+								 change_max,
+								 client, cap,
+								 ack));
+  // only flush immediately if the lock is unstable, or unissued caps are wanted, or max_size is 
+  // changing
+  if (((dirty & (CEPH_CAP_FILE_EXCL|CEPH_CAP_FILE_WR)) && !in->filelock.is_stable()) ||
+      ((dirty & CEPH_CAP_AUTH_EXCL) && !in->authlock.is_stable()) ||
+      ((dirty & CEPH_CAP_XATTR_EXCL) && !in->xattrlock.is_stable()) ||
+      (!dirty && (!in->filelock.is_stable() || !in->authlock.is_stable() || !in->xattrlock.is_stable())) ||  // nothing dirty + unstable lock -> probably a revoke?
+      (change_max && new_max) ||         // max INCREASE
+      (cap && (cap->wanted() & ~cap->pending())))
+    mds->mdlog->flush();
 
   return true;
 }
@@ -3448,7 +3283,7 @@ public:
   C_Locker_RetryCapRelease(Locker *l, client_t c, inodeno_t i, uint64_t id,
 			   ceph_seq_t mseq, ceph_seq_t seq) :
     LockerContext(l), client(c), ino(i), cap_id(id), migrate_seq(mseq), issue_seq(seq) {}
-  void finish(int r) override {
+  void finish(int r) {
     locker->_do_cap_release(client, ino, cap_id, migrate_seq, issue_seq);
   }
 };
@@ -3517,7 +3352,7 @@ void Locker::remove_client_cap(CInode *in, client_t client)
 
 /**
  * Return true if any currently revoking caps exceed the
- * mds_session_timeout threshold.
+ * mds_revoke_cap_timeout threshold.
  */
 bool Locker::any_late_revoking_caps(xlist<Capability*> const &revoking) const
 {
@@ -3526,9 +3361,9 @@ bool Locker::any_late_revoking_caps(xlist<Capability*> const &revoking) const
       // No revoking caps at the moment
       return false;
     } else {
-      utime_t now = ceph_clock_now();
+      utime_t now = ceph_clock_now(g_ceph_context);
       utime_t age = now - (*p)->get_last_revoke_stamp();
-      if (age <= g_conf->mds_session_timeout) {
+      if (age <= g_conf->mds_revoke_cap_timeout) {
           return false;
       } else {
           return true;
@@ -3563,7 +3398,7 @@ void Locker::get_late_revoking_clients(std::list<client_t> *result) const
 
 void Locker::caps_tick()
 {
-  utime_t now = ceph_clock_now();
+  utime_t now = ceph_clock_now(g_ceph_context);
 
   dout(20) << __func__ << " " << revoking_caps.size() << " revoking caps" << dendl;
 
@@ -3573,8 +3408,8 @@ void Locker::caps_tick()
 
     utime_t age = now - cap->get_last_revoke_stamp();
     dout(20) << __func__ << " age = " << age << cap->get_client() << "." << cap->get_inode()->ino() << dendl;
-    if (age <= g_conf->mds_session_timeout) {
-      dout(20) << __func__ << " age below timeout " << g_conf->mds_session_timeout << dendl;
+    if (age <= g_conf->mds_revoke_cap_timeout) {
+      dout(20) << __func__ << " age below timeout " << g_conf->mds_revoke_cap_timeout << dendl;
       break;
     } else {
       ++i;
@@ -3585,12 +3420,12 @@ void Locker::caps_tick()
       }
     }
     // exponential backoff of warning intervals
-    if (age > g_conf->mds_session_timeout * (1 << cap->get_num_revoke_warnings())) {
+    if (age > g_conf->mds_revoke_cap_timeout * (1 << cap->get_num_revoke_warnings())) {
       cap->inc_num_revoke_warnings();
       stringstream ss;
       ss << "client." << cap->get_client() << " isn't responding to mclientcaps(revoke), ino "
 	 << cap->get_inode()->ino() << " pending " << ccap_string(cap->pending())
-	 << " issued " << ccap_string(cap->issued()) << ", sent " << age << " seconds ago";
+	 << " issued " << ccap_string(cap->issued()) << ", sent " << age << " seconds ago\n";
       mds->clog->warn() << ss.str();
       dout(20) << __func__ << " " << ss.str() << dendl;
     } else {
@@ -3657,7 +3492,7 @@ void Locker::handle_client_lease(MClientLease *m)
 	m->h.seq = ++l->seq;
 	m->clear_payload();
 
-	utime_t now = ceph_clock_now();
+	utime_t now = ceph_clock_now(g_ceph_context);
 	now += mdcache->client_lease_durations[pool];
 	mdcache->touch_client_lease(l, pool, now);
 
@@ -3667,7 +3502,7 @@ void Locker::handle_client_lease(MClientLease *m)
     break;
 
   default:
-    ceph_abort(); // implement me
+    assert(0); // implement me
     break;
   }
 }
@@ -3732,6 +3567,7 @@ void Locker::revoke_client_leases(SimpleLock *lock)
 					      dn->get_name()),
 			     l->client);
   }
+  assert(n == lock->get_num_client_lease());
 }
 
 
@@ -3791,7 +3627,7 @@ SimpleLock *Locker::get_lock(int lock_type, MDSCacheObjectInfo &info)
 
   default:
     dout(7) << "get_lock don't know lock_type " << lock_type << dendl;
-    ceph_abort();
+    assert(0);
     break;
   }
 
@@ -3833,7 +3669,7 @@ void Locker::handle_lock(MLock *m)
     
   default:
     dout(7) << "handle_lock got otype " << m->get_lock_type() << dendl;
-    ceph_abort();
+    assert(0);
     break;
   }
 }
@@ -3902,8 +3738,6 @@ void Locker::handle_simple_lock(SimpleLock *lock, MLock *m)
     if (lock->is_leased())
       revoke_client_leases(lock);
     eval_gather(lock, true);
-    if (lock->is_unstable_and_locked())
-      mds->mdlog->flush();
     break;
 
 
@@ -4046,7 +3880,7 @@ bool Locker::simple_sync(SimpleLock *lock, bool *need_issue)
     case LOCK_LOCK: lock->set_state(LOCK_LOCK_SYNC); break;
     case LOCK_XSYN: lock->set_state(LOCK_XSYN_SYNC); break;
     case LOCK_EXCL: lock->set_state(LOCK_EXCL_SYNC); break;
-    default: ceph_abort();
+    default: assert(0);
     }
 
     int gather = 0;
@@ -4124,7 +3958,7 @@ void Locker::simple_excl(SimpleLock *lock, bool *need_issue)
   case LOCK_LOCK: lock->set_state(LOCK_LOCK_EXCL); break;
   case LOCK_SYNC: lock->set_state(LOCK_SYNC_EXCL); break;
   case LOCK_XSYN: lock->set_state(LOCK_XSYN_EXCL); break;
-  default: ceph_abort();
+  default: assert(0);
   }
   
   int gather = 0;
@@ -4186,7 +4020,7 @@ void Locker::simple_lock(SimpleLock *lock, bool *need_issue)
     (static_cast<ScatterLock *>(lock))->clear_unscatter_wanted();
     break;
   case LOCK_TSYN: lock->set_state(LOCK_TSYN_LOCK); break;
-  default: ceph_abort();
+  default: assert(0);
   }
 
   int gather = 0;
@@ -4268,7 +4102,7 @@ void Locker::simple_xlock(SimpleLock *lock)
   switch (lock->get_state()) {
   case LOCK_LOCK: 
   case LOCK_XLOCKDONE: lock->set_state(LOCK_LOCK_XLOCK); break;
-  default: ceph_abort();
+  default: assert(0);
   }
 
   int gather = 0;
@@ -4335,13 +4169,13 @@ Some notes on scatterlocks.
 
 */
 
-class C_Locker_ScatterWB : public LockerLogContext {
+class C_Locker_ScatterWB : public LockerContext {
   ScatterLock *lock;
   MutationRef mut;
 public:
   C_Locker_ScatterWB(Locker *l, ScatterLock *sl, MutationRef& m) :
-    LockerLogContext(l), lock(sl), mut(m) {}
-  void finish(int r) override { 
+    LockerContext(l), lock(sl), mut(m) {}
+  void finish(int r) { 
     locker->scatter_writebehind_finish(lock, mut); 
   }
 };
@@ -4352,7 +4186,7 @@ void Locker::scatter_writebehind(ScatterLock *lock)
   dout(10) << "scatter_writebehind " << in->inode.mtime << " on " << *lock << " on " << *in << dendl;
 
   // journal
-  MutationRef mut(new MutationImpl());
+  MutationRef mut(new MutationImpl);
   mut->ls = mds->mdlog->get_current_segment();
 
   // forcefully take a wrlock
@@ -4362,8 +4196,8 @@ void Locker::scatter_writebehind(ScatterLock *lock)
 
   in->pre_cow_old_inode();  // avoid cow mayhem
 
-  auto &pi = in->project_inode();
-  pi.inode.version = in->pre_dirty();
+  inode_t *pi = in->project_inode();
+  pi->version = in->pre_dirty();
 
   in->finish_scatter_gather_update(lock->get_type());
   lock->start_flush();
@@ -4475,7 +4309,7 @@ void Locker::mark_updated_scatterlock(ScatterLock *lock)
 	     << " - already on list since " << lock->get_update_stamp() << dendl;
   } else {
     updated_scatterlocks.push_back(lock->get_updated_item());
-    utime_t now = ceph_clock_now();
+    utime_t now = ceph_clock_now(g_ceph_context);
     lock->set_update_stamp(now);
     dout(10) << "mark_updated_scatterlock " << *lock
 	     << " - added at " << now << dendl;
@@ -4498,7 +4332,7 @@ void Locker::scatter_nudge(ScatterLock *lock, MDSInternalContextBase *c, bool fo
     dout(10) << "scatter_nudge waiting for unfreeze on " << *p << dendl;
     if (c) 
       p->add_waiter(MDSCacheObject::WAIT_UNFREEZE, c);
-    else if (lock->is_dirty())
+    else
       // just requeue.  not ideal.. starvation prone..
       updated_scatterlocks.push_back(lock->get_updated_item());
     return;
@@ -4508,7 +4342,7 @@ void Locker::scatter_nudge(ScatterLock *lock, MDSInternalContextBase *c, bool fo
     dout(10) << "scatter_nudge waiting for single auth on " << *p << dendl;
     if (c) 
       p->add_waiter(MDSCacheObject::WAIT_SINGLEAUTH, c);
-    else if (lock->is_dirty())
+    else
       // just requeue.  not ideal.. starvation prone..
       updated_scatterlocks.push_back(lock->get_updated_item());
     return;
@@ -4565,7 +4399,7 @@ void Locker::scatter_nudge(ScatterLock *lock, MDSInternalContextBase *c, bool fo
 	    simple_sync(lock);
 	  break;
 	default:
-	  ceph_abort();
+	  assert(0);
 	}
 	++count;
 	if (lock->is_stable() && count == 2) {
@@ -4589,8 +4423,7 @@ void Locker::scatter_nudge(ScatterLock *lock, MDSInternalContextBase *c, bool fo
 	     << *lock << " on " << *p << dendl;
     // request unscatter?
     mds_rank_t auth = lock->get_parent()->authority().first;
-    if (!mds->is_cluster_degraded() ||
-	mds->mdsmap->is_clientreplay_or_active_or_stopping(auth))
+    if (mds->mdsmap->is_clientreplay_or_active_or_stopping(auth))
       mds->send_message_mds(new MLock(lock, LOCK_AC_NUDGE, mds->get_nodeid()), auth);
 
     // wait...
@@ -4598,8 +4431,7 @@ void Locker::scatter_nudge(ScatterLock *lock, MDSInternalContextBase *c, bool fo
       lock->add_waiter(SimpleLock::WAIT_STABLE, c);
 
     // also, requeue, in case we had wrong auth or something
-    if (lock->is_dirty())
-      updated_scatterlocks.push_back(lock->get_updated_item());
+    updated_scatterlocks.push_back(lock->get_updated_item());
   }
 }
 
@@ -4608,7 +4440,7 @@ void Locker::scatter_tick()
   dout(10) << "scatter_tick" << dendl;
   
   // updated
-  utime_t now = ceph_clock_now();
+  utime_t now = ceph_clock_now(g_ceph_context);
   int n = updated_scatterlocks.size();
   while (!updated_scatterlocks.empty()) {
     ScatterLock *lock = updated_scatterlocks.front();
@@ -4642,10 +4474,10 @@ void Locker::scatter_tempsync(ScatterLock *lock, bool *need_issue)
   CInode *in = static_cast<CInode *>(lock->get_parent());
 
   switch (lock->get_state()) {
-  case LOCK_SYNC: ceph_abort();   // this shouldn't happen
+  case LOCK_SYNC: assert(0);   // this shouldn't happen
   case LOCK_LOCK: lock->set_state(LOCK_LOCK_TSYN); break;
   case LOCK_MIX: lock->set_state(LOCK_MIX_TSYN); break;
-  default: ceph_abort();
+  default: assert(0);
   }
 
   int gather = 0;
@@ -4862,7 +4694,7 @@ void Locker::file_eval(ScatterLock *lock, bool *need_issue)
 	     in->is_dir() && in->has_subtree_or_exporting_dirfrag())  // if we are a delegation point, stay where we are
 	   //((wanted & CEPH_CAP_RD) || 
 	   //in->is_replicated() || 
-	   //lock->is_leased() ||
+	   //lock->get_num_client_lease() || 
 	   //(!loner && lock->get_state() == LOCK_EXCL)) &&
 	   ) {
     dout(7) << "file_eval stable, bump to sync " << *lock 
@@ -4908,7 +4740,7 @@ void Locker::scatter_mix(ScatterLock *lock, bool *need_issue)
     case LOCK_EXCL: lock->set_state(LOCK_EXCL_MIX); break;
     case LOCK_XSYN: lock->set_state(LOCK_XSYN_MIX); break;
     case LOCK_TSYN: lock->set_state(LOCK_TSYN_MIX); break;
-    default: ceph_abort();
+    default: assert(0);
     }
 
     int gather = 0;
@@ -4981,7 +4813,7 @@ void Locker::file_excl(ScatterLock *lock, bool *need_issue)
   case LOCK_MIX: lock->set_state(LOCK_MIX_EXCL); break;
   case LOCK_LOCK: lock->set_state(LOCK_LOCK_EXCL); break;
   case LOCK_XSYN: lock->set_state(LOCK_XSYN_EXCL); break;
-  default: ceph_abort();
+  default: assert(0);
   }
   int gather = 0;
   
@@ -5038,7 +4870,7 @@ void Locker::file_xsyn(SimpleLock *lock, bool *need_issue)
 
   switch (lock->get_state()) {
   case LOCK_EXCL: lock->set_state(LOCK_EXCL_XSYN); break;
-  default: ceph_abort();
+  default: assert(0);
   }
   
   int gather = 0;
@@ -5132,8 +4964,6 @@ void Locker::handle_file_lock(ScatterLock *lock, MLock *m)
     if (lock->get_state() == LOCK_MIX) {
       lock->set_state(LOCK_MIX_SYNC);
       eval_gather(lock, true);
-      if (lock->is_unstable_and_locked())
-	mds->mdlog->flush();
       break;
     }
 
@@ -5155,21 +4985,15 @@ void Locker::handle_file_lock(ScatterLock *lock, MLock *m)
     switch (lock->get_state()) {
     case LOCK_SYNC: lock->set_state(LOCK_SYNC_LOCK); break;
     case LOCK_MIX: lock->set_state(LOCK_MIX_LOCK); break;
-    default: ceph_abort();
+    default: assert(0);
     }
 
     eval_gather(lock, true);
-    if (lock->is_unstable_and_locked())
-      mds->mdlog->flush();
-
     break;
 
   case LOCK_AC_LOCKFLUSHED:
     (static_cast<ScatterLock *>(lock))->finish_flush();
     (static_cast<ScatterLock *>(lock))->clear_flushed();
-    // wake up scatter_nudge waiters
-    if (lock->is_stable())
-      lock->finish_waiters(SimpleLock::WAIT_STABLE);
     break;
     
   case LOCK_AC_MIX:
@@ -5181,14 +5005,12 @@ void Locker::handle_file_lock(ScatterLock *lock, MLock *m)
       // MIXED
       lock->set_state(LOCK_SYNC_MIX);
       eval_gather(lock, true);
-      if (lock->is_unstable_and_locked())
-	mds->mdlog->flush();
       break;
     } 
-
+    
     // ok
-    lock->set_state(LOCK_MIX);
     lock->decode_locked_state(m->get_data());
+    lock->set_state(LOCK_MIX);
 
     if (caps)
       issue_caps(in);
@@ -5315,11 +5137,11 @@ void Locker::handle_file_lock(ScatterLock *lock, MLock *m)
 	      << " on " << *lock->get_parent() << dendl;
       scatter_nudge(lock, 0, true);
       mds->mdlog->flush();
-    }
+    }    
     break;
 
   default:
-    ceph_abort();
+    assert(0);
   }  
   
   m->put();

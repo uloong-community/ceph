@@ -1,4 +1,5 @@
 tasks:
+- ceph-fuse:
 - workunit:
     clients:
       all:

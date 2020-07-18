@@ -11,6 +11,7 @@
  * Foundation.  See file COPYING.
  *
  */
+#include <memory>
 #include "include/memory.h"
 #include <errno.h>
 #include <map>
@@ -33,11 +34,14 @@
 #endif
 
 #include "messages/MMonHealth.h"
+#include "include/types.h"
+#include "include/Context.h"
 #include "include/assert.h"
 #include "common/Formatter.h"
 #include "common/errno.h"
 
 #include "mon/Monitor.h"
+#include "mon/QuorumService.h"
 #include "mon/DataHealthService.h"
 
 #define dout_subsys ceph_subsys_mon
@@ -65,10 +69,16 @@ void DataHealthService::start_epoch()
 }
 
 void DataHealthService::get_health(
+    Formatter *f,
     list<pair<health_status_t,string> >& summary,
     list<pair<health_status_t,string> > *detail)
 {
   dout(10) << __func__ << dendl;
+  if (f) {
+    f->open_object_section("data_health");
+    f->open_array_section("mons");
+  }
+
   for (map<entity_inst_t,DataStats>::iterator it = stats.begin();
        it != stats.end(); ++it) {
     string mon_name = mon->monmap->get_name(it->first.addr);
@@ -91,8 +101,8 @@ void DataHealthService::get_health(
         health_detail.append("; ");
       stringstream ss;
       ss << "store is getting too big! "
-         << byte_u_t(stats.store_stats.bytes_total)
-         << " >= " << byte_u_t(g_conf->mon_data_size_warn);
+         << prettybyte_t(stats.store_stats.bytes_total)
+         << " >= " << prettybyte_t(g_conf->mon_data_size_warn);
       health_detail.append(ss.str());
     }
 
@@ -104,6 +114,22 @@ void DataHealthService::get_health(
       if (detail)
 	detail->push_back(make_pair(health_status, ss.str()));
     }
+
+    if (f) {
+      f->open_object_section("mon");
+      f->dump_string("name", mon_name.c_str());
+      // leave this unenclosed by an object section to avoid breaking backward-compatibility
+      stats.dump(f);
+      f->dump_stream("health") << health_status;
+      if (health_status != HEALTH_OK)
+        f->dump_string("health_detail", health_detail);
+      f->close_section();
+    }
+  }
+
+  if (f) {
+    f->close_section(); // mons
+    f->close_section(); // data_health
   }
 }
 
@@ -117,7 +143,7 @@ int DataHealthService::update_store_stats(DataStats &ours)
   ours.store_stats.bytes_sst = extra["sst"];
   ours.store_stats.bytes_log = extra["log"];
   ours.store_stats.bytes_misc = extra["misc"];
-  ours.last_update = ceph_clock_now();
+  ours.last_update = ceph_clock_now(g_ceph_context);
 
   return 0;
 }
@@ -134,10 +160,10 @@ int DataHealthService::update_stats()
     return err;
   }
   dout(0) << __func__ << " avail " << ours.fs_stats.avail_percent << "%"
-          << " total " << byte_u_t(ours.fs_stats.byte_total)
-          << ", used " << byte_u_t(ours.fs_stats.byte_used)
-          << ", avail " << byte_u_t(ours.fs_stats.byte_avail) << dendl;
-  ours.last_update = ceph_clock_now();
+          << " total " << prettybyte_t(ours.fs_stats.byte_total)
+          << ", used " << prettybyte_t(ours.fs_stats.byte_used)
+          << ", avail " << prettybyte_t(ours.fs_stats.byte_avail) << dendl;
+  ours.last_update = ceph_clock_now(g_ceph_context);
 
   return update_store_stats(ours);
 }
@@ -197,7 +223,7 @@ void DataHealthService::service_tick()
     if (ours.fs_stats.avail_percent != last_warned_percent)
       mon->clog->warn()
 	<< "reached concerning levels of available space on local monitor storage"
-	<< " (" << ours.fs_stats.avail_percent << "% free)";
+	<< " (" << ours.fs_stats.avail_percent << "% free)\n";
     last_warned_percent = ours.fs_stats.avail_percent;
   } else {
     last_warned_percent = 0;

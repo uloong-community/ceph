@@ -21,10 +21,10 @@ struct C_HandleComplete : public Context {
     : replay_handler(_replay_handler) {
     replay_handler->get();
   }
-  ~C_HandleComplete() override {
+  virtual ~C_HandleComplete() {
     replay_handler->put();
   }
-  void finish(int r) override {
+  virtual void finish(int r) {
     replay_handler->handle_complete(r);
   }
 };
@@ -36,10 +36,10 @@ struct C_HandleEntriesAvailable : public Context {
       : replay_handler(_replay_handler) {
     replay_handler->get();
   }
-  ~C_HandleEntriesAvailable() override {
+  virtual ~C_HandleEntriesAvailable() {
     replay_handler->put();
   }
-  void finish(int r) override {
+  virtual void finish(int r) {
     replay_handler->handle_entries_available();
   }
 };

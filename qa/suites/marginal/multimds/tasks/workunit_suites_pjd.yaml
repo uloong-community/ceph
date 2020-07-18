@@ -2,8 +2,7 @@ overrides:
   ceph:
     conf:
       client:
-        fuse default permissions: false
-        fuse set user groups: true
+        fuse_default_permissions: 1
 tasks:
 - workunit:
     clients:

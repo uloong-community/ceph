@@ -46,7 +46,7 @@ public:
   JournalMetadata(ContextWQ *work_queue, SafeTimer *timer, Mutex *timer_lock,
                   librados::IoCtx &ioctx, const std::string &oid,
                   const std::string &client_id, const Settings &settings);
-  ~JournalMetadata() override;
+  ~JournalMetadata();
 
   void init(Context *on_init);
   void shut_down(Context *on_finish);
@@ -181,11 +181,11 @@ private:
     C_WatchCtx(JournalMetadata *_journal_metadata)
       : journal_metadata(_journal_metadata) {}
 
-    void handle_notify(uint64_t notify_id, uint64_t cookie,
-                               uint64_t notifier_id, bufferlist& bl) override {
+    virtual void handle_notify(uint64_t notify_id, uint64_t cookie,
+                               uint64_t notifier_id, bufferlist& bl) {
       journal_metadata->handle_watch_notify(notify_id, cookie);
     }
-    void handle_error(uint64_t cookie, int err) override {
+    virtual void handle_error(uint64_t cookie, int err) {
       journal_metadata->handle_watch_error(err);
     }
   };
@@ -197,10 +197,10 @@ private:
       : journal_metadata(_journal_metadata) {
       journal_metadata->m_async_op_tracker.start_op();
     }
-    ~C_WatchReset() override {
+    virtual ~C_WatchReset() {
       journal_metadata->m_async_op_tracker.finish_op();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       journal_metadata->handle_watch_reset();
     }
   };
@@ -212,10 +212,10 @@ private:
       : journal_metadata(_journal_metadata) {
       journal_metadata->m_async_op_tracker.start_op();
     }
-    ~C_CommitPositionTask() override {
+    virtual ~C_CommitPositionTask() {
       journal_metadata->m_async_op_tracker.finish_op();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       Mutex::Locker locker(journal_metadata->m_lock);
       journal_metadata->handle_commit_position_task();
     };
@@ -229,10 +229,10 @@ private:
       : journal_metadata(_journal_metadata), on_safe(_on_safe) {
       journal_metadata->m_async_op_tracker.start_op();
     }
-    ~C_AioNotify() override {
+    virtual ~C_AioNotify() {
       journal_metadata->m_async_op_tracker.finish_op();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       journal_metadata->handle_notified(r);
       if (on_safe != nullptr) {
         on_safe->complete(0);
@@ -248,10 +248,10 @@ private:
       : journal_metadata(_journal_metadata), on_safe(_on_safe) {
       journal_metadata->m_async_op_tracker.start_op();
     }
-    ~C_NotifyUpdate() override {
+    virtual ~C_NotifyUpdate() {
       journal_metadata->m_async_op_tracker.finish_op();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       if (r == 0) {
         journal_metadata->async_notify_update(on_safe);
         return;
@@ -271,10 +271,10 @@ private:
       Mutex::Locker locker(journal_metadata->m_lock);
       journal_metadata->m_async_op_tracker.start_op();
     }
-    ~C_ImmutableMetadata() override {
+    virtual ~C_ImmutableMetadata() {
       journal_metadata->m_async_op_tracker.finish_op();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       journal_metadata->handle_immutable_metadata(r, on_finish);
     }
   };
@@ -290,10 +290,10 @@ private:
       Mutex::Locker locker(journal_metadata->m_lock);
       journal_metadata->m_async_op_tracker.start_op();
     }
-    ~C_Refresh() override {
+    virtual ~C_Refresh() {
       journal_metadata->m_async_op_tracker.finish_op();
     }
-    void finish(int r) override {
+    virtual void finish(int r) {
       journal_metadata->handle_refresh_complete(this, r);
     }
   };

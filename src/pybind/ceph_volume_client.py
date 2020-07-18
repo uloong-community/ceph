@@ -31,6 +31,7 @@ class RadosError(Exception):
 
 
 RADOS_TIMEOUT = 10
+SNAP_DIR = ".snap"
 
 log = logging.getLogger(__name__)
 
@@ -180,7 +181,7 @@ class RankEvicter(threading.Thread):
     def run(self):
         try:
             self._evict()
-        except Exception as e:
+        except Exception, e:
             self.success = False
             self.exception = e
         else:
@@ -203,8 +204,7 @@ CEPHFSVOLUMECLIENT_VERSION_HISTORY = """
     CephFSVolumeClient Version History:
 
     * 1 - Initial version
-    * 2 - Added get_object, put_object, delete_object methods to CephFSVolumeClient
-    * 3 - Allow volumes to be created without RADOS namespace isolation
+
 """
 
 
@@ -228,7 +228,9 @@ class CephFSVolumeClient(object):
     """
 
     # Current version
-    version = 3
+    version = 1
+    # Earliest compatible version
+    compat_version = 1
 
     # Where shall we create our volumes?
     POOL_PREFIX = "fsvolume_"
@@ -527,7 +529,7 @@ class CephFSVolumeClient(object):
         # We can't query the actual cluster config remotely, but since this is
         # just a heuristic we'll assume that the ceph.conf we have locally reflects
         # that in use in the rest of the cluster.
-        pg_warn_max_per_osd = int(self.rados.conf_get('mon_max_pg_per_osd'))
+        pg_warn_max_per_osd = int(self.rados.conf_get('mon_pg_warn_max_per_osd'))
 
         other_pgs = 0
         for pool in osd_map['pools']:
@@ -596,9 +598,9 @@ class CephFSVolumeClient(object):
             try:
                 self.fs.stat(subpath)
             except cephfs.ObjectNotFound:
-                self.fs.mkdir(subpath, 0o755)
+                self.fs.mkdir(subpath, 0755)
 
-    def create_volume(self, volume_path, size=None, data_isolated=False, namespace_isolated=True):
+    def create_volume(self, volume_path, size=None, data_isolated=False):
         """
         Set up metadata, pools and auth for a volume.
 
@@ -608,7 +610,6 @@ class CephFSVolumeClient(object):
         :param volume_path: VolumePath instance
         :param size: In bytes, or None for no size limit
         :param data_isolated: If true, create a separate OSD pool for this volume
-        :param namespace_isolated: If true, use separate RADOS namespace for this volume
         :return:
         """
         path = self._get_path(volume_path)
@@ -631,22 +632,15 @@ class CephFSVolumeClient(object):
                 })
             self.fs.setxattr(path, 'ceph.dir.layout.pool', pool_name, 0)
 
-        # enforce security isolation, use separate namespace for this volume
-        if namespace_isolated:
-            namespace = "{0}{1}".format(self.pool_ns_prefix, volume_path.volume_id)
-            log.info("create_volume: {0}, using rados namespace {1} to isolate data.".format(volume_path, namespace))
-            self.fs.setxattr(path, 'ceph.dir.layout.pool_namespace', namespace, 0)
-        else:
-            # If volume's namespace layout is not set, then the volume's pool
-            # layout remains unset and will undesirably change with ancestor's
-            # pool layout changes.
-            pool_name = self._get_ancestor_xattr(path, "ceph.dir.layout.pool")
-            self.fs.setxattr(path, 'ceph.dir.layout.pool', pool_name, 0)
+        # enforce security isolation, use seperate namespace for this volume
+        namespace = "{0}{1}".format(self.pool_ns_prefix, volume_path.volume_id)
+        log.info("create_volume: {0}, using rados namespace {1} to isolate data.".format(volume_path, namespace))
+        self.fs.setxattr(path, 'ceph.dir.layout.pool_namespace', namespace, 0)
 
         # Create a volume meta file, if it does not already exist, to store
         # data about auth ids having access to the volume
         fd = self.fs.open(self._volume_metadata_path(volume_path),
-                          os.O_CREAT, 0o755)
+                          os.O_CREAT, 0755)
         self.fs.close(fd)
 
         return {
@@ -796,7 +790,7 @@ class CephFSVolumeClient(object):
         @contextmanager
         def fn():
             while(1):
-                fd = self.fs.open(path, os.O_CREAT, 0o755)
+                fd = self.fs.open(path, os.O_CREAT, 0755)
                 self.fs.flock(fd, fcntl.LOCK_EX, self._id)
 
                 # The locked file will be cleaned up sometime. It could be
@@ -857,7 +851,7 @@ class CephFSVolumeClient(object):
         that encoded the metadata.
         """
         data['compat_version'] = 1
-        data['version'] = self.version
+        data['version'] = 1
         return self._metadata_set(self._auth_metadata_path(auth_id), data)
 
     def _volume_metadata_path(self, volume_path):
@@ -910,7 +904,7 @@ class CephFSVolumeClient(object):
         that encoded the metadata.
         """
         data['compat_version'] = 1
-        data['version'] = self.version
+        data['version'] = 1
         return self._metadata_set(self._volume_metadata_path(volume_path), data)
 
     def authorize(self, volume_path, auth_id, readonly=False, tenant_id=None):
@@ -1029,23 +1023,15 @@ class CephFSVolumeClient(object):
         # First I need to work out what the data pool is for this share:
         # read the layout
         pool_name = self._get_ancestor_xattr(path, "ceph.dir.layout.pool")
-
-        try:
-            namespace = self.fs.getxattr(path, "ceph.dir.layout.pool_namespace")
-        except cephfs.NoData:
-            namespace = None
+        namespace = self.fs.getxattr(path, "ceph.dir.layout.pool_namespace")
 
         # Now construct auth capabilities that give the guest just enough
         # permissions to access the share
         client_entity = "client.{0}".format(auth_id)
         want_access_level = 'r' if readonly else 'rw'
         want_mds_cap = 'allow {0} path={1}'.format(want_access_level, path)
-        if namespace:
-            want_osd_cap = 'allow {0} pool={1} namespace={2}'.format(
-                want_access_level, pool_name, namespace)
-        else:
-            want_osd_cap = 'allow {0} pool={1}'.format(want_access_level,
-                                                       pool_name)
+        want_osd_cap = 'allow {0} pool={1} namespace={2}'.format(
+            want_access_level, pool_name, namespace)
 
         try:
             existing = self._rados_command(
@@ -1073,41 +1059,26 @@ class CephFSVolumeClient(object):
             # auth caps.
             unwanted_access_level = 'r' if want_access_level is 'rw' else 'rw'
             unwanted_mds_cap = 'allow {0} path={1}'.format(unwanted_access_level, path)
-            if namespace:
-                unwanted_osd_cap = 'allow {0} pool={1} namespace={2}'.format(
-                    unwanted_access_level, pool_name, namespace)
-            else:
-                unwanted_osd_cap = 'allow {0} pool={1}'.format(
-                    unwanted_access_level, pool_name)
+            unwanted_osd_cap = 'allow {0} pool={1} namespace={2}'.format(
+                unwanted_access_level, pool_name, namespace)
 
-            def cap_update(
-                    orig_mds_caps, orig_osd_caps, want_mds_cap,
-                    want_osd_cap, unwanted_mds_cap, unwanted_osd_cap):
+            def cap_update(orig, want, unwanted):
+                # Updates the existing auth caps such that there is a single
+                # occurrence of wanted auth caps and no occurrence of
+                # conflicting auth caps.
 
-                if not orig_mds_caps:
-                    return want_mds_cap, want_osd_cap
+                if not orig:
+                    return want
 
-                mds_cap_tokens = orig_mds_caps.split(",")
-                osd_cap_tokens = orig_osd_caps.split(",")
+                cap_tokens = set(orig.split(","))
 
-                if want_mds_cap in mds_cap_tokens:
-                    return orig_mds_caps, orig_osd_caps
+                cap_tokens.discard(unwanted)
+                cap_tokens.add(want)
 
-                if unwanted_mds_cap in mds_cap_tokens:
-                    mds_cap_tokens.remove(unwanted_mds_cap)
-                    osd_cap_tokens.remove(unwanted_osd_cap)
+                return ",".join(cap_tokens)
 
-                mds_cap_tokens.append(want_mds_cap)
-                osd_cap_tokens.append(want_osd_cap)
-
-                return ",".join(mds_cap_tokens), ",".join(osd_cap_tokens)
-
-            orig_mds_caps = cap['caps'].get('mds', "")
-            orig_osd_caps = cap['caps'].get('osd', "")
-
-            mds_cap_str, osd_cap_str = cap_update(
-                orig_mds_caps, orig_osd_caps, want_mds_cap, want_osd_cap,
-                unwanted_mds_cap, unwanted_osd_cap)
+            osd_cap_str = cap_update(cap['caps'].get('osd', ""), want_osd_cap, unwanted_osd_cap)
+            mds_cap_str = cap_update(cap['caps'].get('mds', ""), want_mds_cap, unwanted_mds_cap)
 
             caps = self._rados_command(
                 'auth caps',
@@ -1214,23 +1185,16 @@ class CephFSVolumeClient(object):
         client_entity = "client.{0}".format(auth_id)
         path = self._get_path(volume_path)
         pool_name = self._get_ancestor_xattr(path, "ceph.dir.layout.pool")
-        try:
-            namespace = self.fs.getxattr(path, "ceph.dir.layout.pool_namespace")
-        except cephfs.NoData:
-            namespace = None
+        namespace = self.fs.getxattr(path, "ceph.dir.layout.pool_namespace")
 
         # The auth_id might have read-only or read-write mount access for the
         # volume path.
         access_levels = ('r', 'rw')
-        want_mds_caps = ['allow {0} path={1}'.format(access_level, path)
-                         for access_level in access_levels]
-        if namespace:
-            want_osd_caps = ['allow {0} pool={1} namespace={2}'.format(access_level, pool_name, namespace)
-                             for access_level in access_levels]
-        else:
-            want_osd_caps = ['allow {0} pool={1}'.format(access_level, pool_name)
-                             for access_level in access_levels]
-
+        want_mds_caps = {'allow {0} path={1}'.format(access_level, path)
+                         for access_level in access_levels}
+        want_osd_caps = {'allow {0} pool={1} namespace={2}'.format(
+                         access_level, pool_name, namespace)
+                         for access_level in access_levels}
 
         try:
             existing = self._rados_command(
@@ -1240,25 +1204,14 @@ class CephFSVolumeClient(object):
                 }
             )
 
-            def cap_remove(orig_mds_caps, orig_osd_caps, want_mds_caps, want_osd_caps):
-                mds_cap_tokens = orig_mds_caps.split(",")
-                osd_cap_tokens = orig_osd_caps.split(",")
-
-                for want_mds_cap, want_osd_cap in zip(want_mds_caps, want_osd_caps):
-                    if want_mds_cap in mds_cap_tokens:
-                        mds_cap_tokens.remove(want_mds_cap)
-                        osd_cap_tokens.remove(want_osd_cap)
-                        break
-
-                return ",".join(mds_cap_tokens), ",".join(osd_cap_tokens)
+            def cap_remove(orig, want):
+                cap_tokens = set(orig.split(","))
+                return ",".join(cap_tokens.difference(want))
 
             cap = existing[0]
-            orig_mds_caps = cap['caps'].get('mds', "")
-            orig_osd_caps = cap['caps'].get('osd', "")
-            mds_cap_str, osd_cap_str = cap_remove(orig_mds_caps, orig_osd_caps,
-                                                  want_mds_caps, want_osd_caps)
-
-            if not mds_cap_str:
+            osd_cap_str = cap_remove(cap['caps'].get('osd', ""), want_osd_caps)
+            mds_cap_str = cap_remove(cap['caps'].get('mds', ""), want_mds_caps)
+            if (not osd_cap_str) and (not mds_cap_str):
                 self._rados_command('auth del', {'entity': client_entity}, decode=False)
             else:
                 self._rados_command(
@@ -1346,12 +1299,12 @@ class CephFSVolumeClient(object):
 
     def _snapshot_path(self, dir_path, snapshot_name):
         return os.path.join(
-            dir_path, self.rados.conf_get('client_snapdir'), snapshot_name
+            dir_path, SNAP_DIR, snapshot_name
         )
 
     def _snapshot_create(self, dir_path, snapshot_name):
         # TODO: raise intelligible exception for clusters where snaps are disabled
-        self.fs.mkdir(self._snapshot_path(dir_path, snapshot_name), 0o755)
+        self.fs.mkdir(self._snapshot_path(dir_path, snapshot_name), 0755)
 
     def _snapshot_destroy(self, dir_path, snapshot_name):
         """
@@ -1391,58 +1344,3 @@ class CephFSVolumeClient(object):
         src_snapshot_path = self._snapshot_path(self._get_path(src_volume_path), src_snapshot_name)
 
         self._cp_r(src_snapshot_path, dest_fs_path)
-
-    def put_object(self, pool_name, object_name, data):
-        """
-        Synchronously write data to an object.
-
-        :param pool_name: name of the pool
-        :type pool_name: str
-        :param object_name: name of the object
-        :type object_name: str
-        :param data: data to write
-        :type data: bytes
-        """
-        ioctx = self.rados.open_ioctx(pool_name)
-        max_size = int(self.rados.conf_get('osd_max_write_size')) * 1024 * 1024
-        if len(data) > max_size:
-            msg = ("Data to be written to object '{0}' exceeds "
-                   "{1} bytes".format(object_name, max_size))
-            log.error(msg)
-            raise CephFSVolumeClientError(msg)
-        try:
-            ioctx.write_full(object_name, data)
-        finally:
-            ioctx.close()
-
-    def get_object(self, pool_name, object_name):
-        """
-        Synchronously read data from object.
-
-        :param pool_name: name of the pool
-        :type pool_name: str
-        :param object_name: name of the object
-        :type object_name: str
-
-        :returns: bytes - data read from object
-        """
-        ioctx = self.rados.open_ioctx(pool_name)
-        max_size = int(self.rados.conf_get('osd_max_write_size')) * 1024 * 1024
-        try:
-            bytes_read = ioctx.read(object_name, max_size)
-            if ((len(bytes_read) == max_size) and
-                    (ioctx.read(object_name, 1, offset=max_size))):
-                log.warning("Size of object {0} exceeds '{1}' bytes "
-                            "read".format(object_name, max_size))
-        finally:
-            ioctx.close()
-        return bytes_read
-
-    def delete_object(self, pool_name, object_name):
-        ioctx = self.rados.open_ioctx(pool_name)
-        try:
-            ioctx.remove_object(object_name)
-        except rados.ObjectNotFound:
-            log.warn("Object '{0}' was already removed".format(object_name))
-        finally:
-            ioctx.close()

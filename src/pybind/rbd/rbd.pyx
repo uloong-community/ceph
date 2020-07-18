@@ -14,9 +14,6 @@ method.
 # Copyright 2011 Josh Durgin
 # Copyright 2015 Hector Martin <marcan@marcan.st>
 
-import cython
-import sys
-
 from cpython cimport PyObject, ref, exc
 from libc cimport errno
 from libc.stdint cimport *
@@ -40,12 +37,8 @@ cdef extern from "Python.h":
 
 cdef extern from "time.h":
     ctypedef long int time_t
-    cdef struct timespec:
-        time_t tv_sec
-        long tv_nsec
 
-cdef extern from "limits.h":
-    cdef uint64_t INT64_MAX
+ctypedef int (*librbd_progress_fn_t)(uint64_t offset, uint64_t total, void* ptr)
 
 cdef extern from "rbd/librbd.h" nogil:
     enum:
@@ -56,7 +49,6 @@ cdef extern from "rbd/librbd.h" nogil:
         _RBD_FEATURE_FAST_DIFF "RBD_FEATURE_FAST_DIFF"
         _RBD_FEATURE_DEEP_FLATTEN "RBD_FEATURE_DEEP_FLATTEN"
         _RBD_FEATURE_JOURNALING "RBD_FEATURE_JOURNALING"
-        _RBD_FEATURE_DATA_POOL "RBD_FEATURE_DATA_POOL"
 
         _RBD_FEATURES_INCOMPATIBLE "RBD_FEATURES_INCOMPATIBLE"
         _RBD_FEATURES_RW_INCOMPATIBLE "RBD_FEATURES_RW_INCOMPATIBLE"
@@ -72,7 +64,6 @@ cdef extern from "rbd/librbd.h" nogil:
         _RBD_IMAGE_OPTION_ORDER "RBD_IMAGE_OPTION_ORDER"
         _RBD_IMAGE_OPTION_STRIPE_UNIT "RBD_IMAGE_OPTION_STRIPE_UNIT"
         _RBD_IMAGE_OPTION_STRIPE_COUNT "RBD_IMAGE_OPTION_STRIPE_COUNT"
-        _RBD_IMAGE_OPTION_DATA_POOL "RBD_IMAGE_OPTION_DATA_POOL"
 
         RBD_MAX_BLOCK_NAME_SIZE
         RBD_MAX_IMAGE_NAME_SIZE
@@ -80,7 +71,6 @@ cdef extern from "rbd/librbd.h" nogil:
     ctypedef void* rados_ioctx_t
     ctypedef void* rbd_image_t
     ctypedef void* rbd_image_options_t
-    ctypedef void *rbd_completion_t
 
     ctypedef struct rbd_image_info_t:
         uint64_t size
@@ -137,20 +127,6 @@ cdef extern from "rbd/librbd.h" nogil:
         _RBD_LOCK_MODE_EXCLUSIVE "RBD_LOCK_MODE_EXCLUSIVE"
         _RBD_LOCK_MODE_SHARED "RBD_LOCK_MODE_SHARED"
 
-    ctypedef enum rbd_trash_image_source_t:
-        _RBD_TRASH_IMAGE_SOURCE_USER "RBD_TRASH_IMAGE_SOURCE_USER",
-        _RBD_TRASH_IMAGE_SOURCE_MIRRORING "RBD_TRASH_IMAGE_SOURCE_MIRRORING"
-
-    ctypedef struct rbd_trash_image_info_t:
-        char *id
-        char *name
-        rbd_trash_image_source_t source
-        time_t deletion_time
-        time_t deferment_end_time
-
-    ctypedef void (*rbd_callback_t)(rbd_completion_t cb, void *arg)
-    ctypedef int (*librbd_progress_fn_t)(uint64_t offset, uint64_t total, void* ptr)
-
     void rbd_version(int *major, int *minor, int *extra)
 
     void rbd_image_options_create(rbd_image_options_t* opts)
@@ -178,17 +154,6 @@ cdef extern from "rbd/librbd.h" nogil:
     int rbd_remove(rados_ioctx_t io, const char *name)
     int rbd_rename(rados_ioctx_t src_io_ctx, const char *srcname,
                    const char *destname)
-
-    int rbd_trash_move(rados_ioctx_t io, const char *name, uint64_t delay)
-    int rbd_trash_get(rados_ioctx_t io, const char *id,
-                      rbd_trash_image_info_t *info)
-    void rbd_trash_get_cleanup(rbd_trash_image_info_t *info)
-    int rbd_trash_list(rados_ioctx_t io, rbd_trash_image_info_t *trash_entries,
-                       size_t *num_entries)
-    void rbd_trash_list_cleanup(rbd_trash_image_info_t *trash_entries,
-                                size_t num_entries)
-    int rbd_trash_remove(rados_ioctx_t io, const char *id, int force)
-    int rbd_trash_restore(rados_ioctx_t io, const char *id, const char *name)
 
     int rbd_mirror_mode_get(rados_ioctx_t io, rbd_mirror_mode_t *mirror_mode)
     int rbd_mirror_mode_set(rados_ioctx_t io, rbd_mirror_mode_t mirror_mode)
@@ -228,17 +193,14 @@ cdef extern from "rbd/librbd.h" nogil:
                             uint8_t enabled)
     int rbd_get_stripe_unit(rbd_image_t image, uint64_t *stripe_unit)
     int rbd_get_stripe_count(rbd_image_t image, uint64_t *stripe_count)
-    int rbd_get_create_timestamp(rbd_image_t image, timespec *timestamp)
     int rbd_get_overlap(rbd_image_t image, uint64_t *overlap)
     int rbd_get_id(rbd_image_t image, char *id, size_t id_len)
     int rbd_get_block_name_prefix(rbd_image_t image, char *prefix,
                                   size_t prefix_len)
-    int64_t rbd_get_data_pool_id(rbd_image_t image)
-    int rbd_get_parent_info2(rbd_image_t image,
-                             char *parent_poolname, size_t ppoolnamelen,
-                             char *parent_name, size_t pnamelen,
-                             char *parent_id, size_t pidlen,
-                             char *parent_snapname, size_t psnapnamelen)
+    int rbd_get_parent_info(rbd_image_t image,
+                            char *parent_poolname, size_t ppoolnamelen,
+                            char *parent_name, size_t pnamelen,
+                            char *parent_snapname, size_t psnapnamelen)
     int rbd_get_flags(rbd_image_t image, uint64_t *flags)
     ssize_t rbd_read2(rbd_image_t image, uint64_t ofs, size_t len,
                       char *buf, int op_flags)
@@ -252,8 +214,6 @@ cdef extern from "rbd/librbd.h" nogil:
     void rbd_snap_list_end(rbd_snap_info_t *snaps)
     int rbd_snap_create(rbd_image_t image, const char *snapname)
     int rbd_snap_remove(rbd_image_t image, const char *snapname)
-    int rbd_snap_remove2(rbd_image_t image, const char *snapname, uint32_t flags,
-			 librbd_progress_fn_t cb, void *cbdata)
     int rbd_snap_rollback(rbd_image_t image, const char *snapname)
     int rbd_snap_rename(rbd_image_t image, const char *snapname,
                         const char* dstsnapsname)
@@ -261,9 +221,6 @@ cdef extern from "rbd/librbd.h" nogil:
     int rbd_snap_unprotect(rbd_image_t image, const char *snap_name)
     int rbd_snap_is_protected(rbd_image_t image, const char *snap_name,
                               int *is_protected)
-    int rbd_snap_get_limit(rbd_image_t image, uint64_t *limit)
-    int rbd_snap_set_limit(rbd_image_t image, uint64_t limit)
-    int rbd_snap_get_timestamp(rbd_image_t image, uint64_t snap_id, timespec *timestamp)
     int rbd_snap_set(rbd_image_t image, const char *snapname)
     int rbd_flatten(rbd_image_t image)
     int rbd_rebuild_object_map(rbd_image_t image, librbd_progress_fn_t cb,
@@ -317,29 +274,6 @@ cdef extern from "rbd/librbd.h" nogil:
                                     rbd_mirror_image_status_t *mirror_image_status,
                                     size_t status_size)
 
-    int rbd_aio_write2(rbd_image_t image, uint64_t off, size_t len,
-                       const char *buf, rbd_completion_t c, int op_flags)
-    int rbd_aio_read2(rbd_image_t image, uint64_t off, size_t len,
-                      char *buf, rbd_completion_t c, int op_flags)
-    int rbd_aio_discard(rbd_image_t image, uint64_t off, uint64_t len,
-                        rbd_completion_t c)
-
-    int rbd_aio_create_completion(void *cb_arg, rbd_callback_t complete_cb,
-                                  rbd_completion_t *c)
-    int rbd_aio_is_complete(rbd_completion_t c)
-    int rbd_aio_wait_for_complete(rbd_completion_t c)
-    ssize_t rbd_aio_get_return_value(rbd_completion_t c)
-    void rbd_aio_release(rbd_completion_t c)
-    int rbd_aio_flush(rbd_image_t image, rbd_completion_t c)
-
-    int rbd_metadata_get(rbd_image_t image, const char *key, char *value,
-                         size_t *val_len)
-    int rbd_metadata_set(rbd_image_t image, const char *key, const char *value)
-    int rbd_metadata_remove(rbd_image_t image, const char *key)
-    int rbd_metadata_list(rbd_image_t image, const char *start, uint64_t max,
-                          char *keys, size_t *key_len, char *values,
-                          size_t *vals_len)
-
 RBD_FEATURE_LAYERING = _RBD_FEATURE_LAYERING
 RBD_FEATURE_STRIPINGV2 = _RBD_FEATURE_STRIPINGV2
 RBD_FEATURE_EXCLUSIVE_LOCK = _RBD_FEATURE_EXCLUSIVE_LOCK
@@ -347,7 +281,6 @@ RBD_FEATURE_OBJECT_MAP = _RBD_FEATURE_OBJECT_MAP
 RBD_FEATURE_FAST_DIFF = _RBD_FEATURE_FAST_DIFF
 RBD_FEATURE_DEEP_FLATTEN = _RBD_FEATURE_DEEP_FLATTEN
 RBD_FEATURE_JOURNALING = _RBD_FEATURE_JOURNALING
-RBD_FEATURE_DATA_POOL = _RBD_FEATURE_DATA_POOL
 
 RBD_FEATURES_INCOMPATIBLE = _RBD_FEATURES_INCOMPATIBLE
 RBD_FEATURES_RW_INCOMPATIBLE = _RBD_FEATURES_RW_INCOMPATIBLE
@@ -381,52 +314,37 @@ RBD_IMAGE_OPTION_FEATURES = _RBD_IMAGE_OPTION_FEATURES
 RBD_IMAGE_OPTION_ORDER = _RBD_IMAGE_OPTION_ORDER
 RBD_IMAGE_OPTION_STRIPE_UNIT = _RBD_IMAGE_OPTION_STRIPE_UNIT
 RBD_IMAGE_OPTION_STRIPE_COUNT = _RBD_IMAGE_OPTION_STRIPE_COUNT
-RBD_IMAGE_OPTION_DATA_POOL = _RBD_IMAGE_OPTION_DATA_POOL
+
 
 class Error(Exception):
     pass
 
 
-class OSError(Error):
-    """ `OSError` class, derived from `Error` """
-    def __init__(self, message, errno=None):
-        super(OSError, self).__init__(message)
-        self.errno = errno
-
-    def __str__(self):
-        msg = super(OSError, self).__str__()
-        if self.errno is None:
-            return msg
-        return '[errno {0}] {1}'.format(self.errno, msg)
-
-    def __reduce__(self):
-        return (self.__class__, (self.message, self.errno))
-
-class PermissionError(OSError):
+class PermissionError(Error):
     pass
 
 
-class ImageNotFound(OSError):
+class ImageNotFound(Error):
     pass
 
 
-class ImageExists(OSError):
+class ImageExists(Error):
     pass
 
 
-class IOError(OSError):
+class IOError(Error):
     pass
 
 
-class NoSpace(OSError):
+class NoSpace(Error):
     pass
 
 
-class IncompleteWriteError(OSError):
+class IncompleteWriteError(Error):
     pass
 
 
-class InvalidArgument(OSError):
+class InvalidArgument(Error):
     pass
 
 
@@ -434,34 +352,31 @@ class LogicError(Error):
     pass
 
 
-class ReadOnlyImage(OSError):
+class ReadOnlyImage(Error):
     pass
 
 
-class ImageBusy(OSError):
+class ImageBusy(Error):
     pass
 
 
-class ImageHasSnapshots(OSError):
+class ImageHasSnapshots(Error):
     pass
 
 
-class FunctionNotSupported(OSError):
+class FunctionNotSupported(Error):
     pass
 
 
-class ArgumentOutOfRange(OSError):
+class ArgumentOutOfRange(Error):
     pass
 
 
-class ConnectionShutdown(OSError):
+class ConnectionShutdown(Error):
     pass
 
 
-class Timeout(OSError):
-    pass
-
-class DiskQuotaExceeded(OSError):
+class Timeout(Error):
     pass
 
 
@@ -479,7 +394,6 @@ cdef errno_to_exception = {
     errno.EDOM      : ArgumentOutOfRange,
     errno.ESHUTDOWN : ConnectionShutdown,
     errno.ETIMEDOUT : Timeout,
-    errno.EDQUOT    : DiskQuotaExceeded,
 }
 
 cdef make_ex(ret, msg):
@@ -494,15 +408,15 @@ cdef make_ex(ret, msg):
     """
     ret = abs(ret)
     if ret in errno_to_exception:
-        return errno_to_exception[ret](msg, errno=ret)
+        return errno_to_exception[ret](msg)
     else:
-        return OSError(msg, errno=ret)
+        return Error(msg + (": error code %d" % ret))
 
 
 cdef rados_ioctx_t convert_ioctx(rados.Ioctx ioctx) except? NULL:
     return <rados_ioctx_t>ioctx.io
 
-cdef int no_op_progress_callback(uint64_t offset, uint64_t total, void* ptr) nogil:
+cdef int no_op_progress_callback(uint64_t offset, uint64_t total, void* ptr):
     return 0
 
 def cstr(val, name, encoding="utf-8", opt=False):
@@ -520,9 +434,7 @@ def cstr(val, name, encoding="utf-8", opt=False):
         return None
     if isinstance(val, bytes):
         return val
-    elif isinstance(val, str):
-        return val.encode(encoding)
-    elif sys.version_info < (3, 0) and isinstance(val, unicode):
+    elif isinstance(val, unicode):
         return val.encode(encoding)
     else:
         raise InvalidArgument('%s must be a string' % name)
@@ -551,113 +463,6 @@ cdef void* realloc_chk(void* ptr, size_t size) except NULL:
         raise MemoryError("realloc failed")
     return ret
 
-cdef class Completion
-
-cdef void __aio_complete_cb(rbd_completion_t completion, void *args) with gil:
-    """
-    Callback to oncomplete() for asynchronous operations
-    """
-    cdef Completion cb = <Completion>args
-    cb._complete()
-
-
-cdef class Completion(object):
-    """completion object"""
-
-    cdef:
-        object image
-        object oncomplete
-        rbd_completion_t rbd_comp
-        PyObject* buf
-        bint persisted
-        object exc_info
-
-    def __cinit__(self, image, object oncomplete):
-        self.oncomplete = oncomplete
-        self.image = image
-        self.persisted = False
-
-    def is_complete(self):
-        """
-        Has an asynchronous operation completed?
-
-        This does not imply that the callback has finished.
-
-        :returns: True if the operation is completed
-        """
-        with nogil:
-            ret = rbd_aio_is_complete(self.rbd_comp)
-        return ret == 1
-
-    def wait_for_complete_and_cb(self):
-        """
-        Wait for an asynchronous operation to complete
-
-        This method waits for the callback to execute, if one was provided.
-        It will also re-raise any exceptions raised by the callback. You
-        should call this to "reap" asynchronous completions and ensure that
-        any exceptions in the callbacks are handled, as an exception internal
-        to this module may have occurred.
-        """
-        with nogil:
-            rbd_aio_wait_for_complete(self.rbd_comp)
-
-        if self.exc_info:
-            raise self.exc_info[0], self.exc_info[1], self.exc_info[2]
-
-    def get_return_value(self):
-        """
-        Get the return value of an asychronous operation
-
-        The return value is set when the operation is complete.
-
-        :returns: int - return value of the operation
-        """
-        with nogil:
-            ret = rbd_aio_get_return_value(self.rbd_comp)
-        return ret
-
-    def __dealloc__(self):
-        """
-        Release a completion
-
-        This is automatically called when the completion object is freed.
-        """
-        ref.Py_XDECREF(self.buf)
-        self.buf = NULL
-        if self.rbd_comp != NULL:
-            with nogil:
-                rbd_aio_release(self.rbd_comp)
-                self.rbd_comp = NULL
-
-    cdef void _complete(self):
-        try:
-            self.__unpersist()
-            if self.oncomplete:
-                self.oncomplete(self)
-        # In the event that something raises an exception during the next 2
-        # lines of code, we will not be able to catch it, and this may result
-        # in the app not noticing a failed callback. However, this should only
-        # happen in extreme circumstances (OOM, etc.). KeyboardInterrupt
-        # should not be a problem because the callback thread from librbd
-        # ought to have SIGINT blocked.
-        except:
-            self.exc_info = sys.exc_info()
-
-    cdef __persist(self):
-        if self.oncomplete is not None and not self.persisted:
-            # Increment our own reference count to make sure the completion
-            # is not freed until the callback is called. The completion is
-            # allowed to be freed if there is no callback.
-            ref.Py_INCREF(self)
-            self.persisted = True
-
-    cdef __unpersist(self):
-        if self.persisted:
-            ref.Py_DECREF(self)
-            self.persisted = False
-
-
 class RBD(object):
     """
     This class wraps librbd CRUD functions.
@@ -676,8 +481,7 @@ class RBD(object):
         return (major, minor, extra)
 
     def create(self, ioctx, name, size, order=None, old_format=True,
-               features=None, stripe_unit=None, stripe_count=None,
-               data_pool=None):
+               features=None, stripe_unit=0, stripe_count=0):
         """
         Create an rbd image.
 
@@ -695,19 +499,16 @@ class RBD(object):
         :type old_format: bool
         :param features: bitmask of features to enable
         :type features: int
-        :param stripe_unit: stripe unit in bytes (default None to let librbd decide)
+        :param stripe_unit: stripe unit in bytes (default 0 for object size)
         :type stripe_unit: int
         :param stripe_count: objects to stripe over before looping
         :type stripe_count: int
-        :param data_pool: optional separate pool for data blocks
-        :type data_pool: str
         :raises: :class:`ImageExists`
         :raises: :class:`TypeError`
         :raises: :class:`InvalidArgument`
         :raises: :class:`FunctionNotSupported`
         """
         name = cstr(name, 'name')
-        data_pool = cstr(data_pool, 'data_pool', opt=True)
         cdef:
             rados_ioctx_t _ioctx = convert_ioctx(ioctx)
             char *_name = name
@@ -717,13 +518,9 @@ class RBD(object):
         if order is not None:
             _order = order
         if old_format:
-            if (features or
-                ((stripe_unit is not None) and stripe_unit != 0) or
-                ((stripe_count is not None) and stripe_count != 0) or
-                data_pool):
-                raise InvalidArgument('format 1 images do not support feature '
-                                      'masks, non-default striping, nor data '
-                                      'pool')
+            if features or stripe_unit != 0 or stripe_count != 0:
+                raise InvalidArgument('format 1 images do not support feature'
+                                      ' masks or non-default striping')
             with nogil:
                 ret = rbd_create(_ioctx, _name, _size, &_order)
         else:
@@ -735,20 +532,13 @@ class RBD(object):
                     rbd_image_options_set_uint64(opts,
                                                  RBD_IMAGE_OPTION_FEATURES,
                                                  features)
-                if order is not None:
-                    rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
-                                                 _order)
-                if stripe_unit is not None:
-                    rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
-                                                 stripe_unit)
-                if stripe_count is not None:
-                    rbd_image_options_set_uint64(opts,
-                                                 RBD_IMAGE_OPTION_STRIPE_COUNT,
-                                                 stripe_count)
-                if data_pool is not None:
-                    rbd_image_options_set_string(opts,
-                                                 RBD_IMAGE_OPTION_DATA_POOL,
-                                                 data_pool)
+                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
+                                             _order)
+                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
+                                             stripe_unit)
+                rbd_image_options_set_uint64(opts,
+                                             RBD_IMAGE_OPTION_STRIPE_COUNT,
+                                             stripe_count)
                 with nogil:
                     ret = rbd_create4(_ioctx, _name, _size, opts)
             finally:
@@ -757,8 +547,7 @@ class RBD(object):
             raise make_ex(ret, 'error creating image')
 
     def clone(self, p_ioctx, p_name, p_snapname, c_ioctx, c_name,
-              features=None, order=None, stripe_unit=None, stripe_count=None,
-              data_pool=None):
+              features=None, order=None, stripe_unit=0, stripe_count=0):
         """
         Clone a parent rbd snapshot into a COW sparse child.
 
@@ -776,12 +565,10 @@ class RBD(object):
         :type features: int
         :param order: the image is split into (2**order) byte objects
         :type order: int
-        :param stripe_unit: stripe unit in bytes (default None to let librbd decide)
+        :param stripe_unit: stripe unit in bytes (default 0 for object size)
         :type stripe_unit: int
         :param stripe_count: objects to stripe over before looping
         :type stripe_count: int
-        :param data_pool: optional separate pool for data blocks
-        :type data_pool: str
         :raises: :class:`TypeError`
         :raises: :class:`InvalidArgument`
         :raises: :class:`ImageExists`
@@ -791,7 +578,6 @@ class RBD(object):
         p_snapname = cstr(p_snapname, 'p_snapname')
         p_name = cstr(p_name, 'p_name')
         c_name = cstr(c_name, 'c_name')
-        data_pool = cstr(data_pool, 'data_pool', opt=True)
         cdef:
             rados_ioctx_t _p_ioctx = convert_ioctx(p_ioctx)
             rados_ioctx_t _c_ioctx = convert_ioctx(c_ioctx)
@@ -799,24 +585,20 @@ class RBD(object):
             char *_p_snapname = p_snapname
             char *_c_name = c_name
             rbd_image_options_t opts
+        if order is None:
+            order = 0
 
         rbd_image_options_create(&opts)
         try:
             if features is not None:
                 rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_FEATURES,
                                              features)
-            if order is not None:
-                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
-                                             order)
-            if stripe_unit is not None:
-                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
-                                             stripe_unit)
-            if stripe_count is not None:
-                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_COUNT,
-                                             stripe_count)
-            if data_pool is not None:
-                rbd_image_options_set_string(opts, RBD_IMAGE_OPTION_DATA_POOL,
-                                             data_pool)
+            rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
+                                         order)
+            rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
+                                         stripe_unit)
+            rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_COUNT,
+                                         stripe_count)
             with nogil:
                 ret = rbd_clone3(_p_ioctx, _p_name, _p_snapname,
                                  _c_ioctx, _c_name, opts)
@@ -846,7 +628,7 @@ class RBD(object):
                     break
                 elif ret != -errno.ERANGE:
                     raise make_ex(ret, 'error listing images')
-            return [decode_cstr(name) for name in c_names[:ret].split(b'\0')
+            return [decode_cstr(name) for name in c_names[:ret].split('\0')
                     if name]
         finally:
             free(c_names)
@@ -899,124 +681,6 @@ class RBD(object):
             ret = rbd_rename(_ioctx, _src, _dest)
         if ret != 0:
             raise make_ex(ret, 'error renaming image')
-
-    def trash_move(self, ioctx, name, delay=0):
-        """
-        Move an RBD image to the trash.
-        :param ioctx: determines which RADOS pool the image is in
-        :type ioctx: :class:`rados.Ioctx`
-        :param name: the name of the image to remove
-        :type name: str
-        :param delay: time delay in seconds before the image can be deleted
-                      from trash
-        :type delay: int
-        :raises: :class:`ImageNotFound`
-        """
-        name = cstr(name, 'name')
-        cdef:
-            rados_ioctx_t _ioctx = convert_ioctx(ioctx)
-            char *_name = name
-            uint64_t _delay = delay
-        with nogil:
-            ret = rbd_trash_move(_ioctx, _name, _delay)
-        if ret != 0:
-            raise make_ex(ret, 'error moving image to trash')
-
-    def trash_remove(self, ioctx, image_id, force=False):
-        """
-        Delete an RBD image from trash. If image deferment time has not
-        expired :class:`PermissionError` is raised.
-        :param ioctx: determines which RADOS pool the image is in
-        :type ioctx: :class:`rados.Ioctx`
-        :param image_id: the id of the image to remove
-        :type image_id: str
-        :param force: force remove even if deferment time has not expired
-        :type force: bool
-        :raises: :class:`ImageNotFound`, :class:`PermissionError`
-        """
-        image_id = cstr(image_id, 'image_id')
-        cdef:
-            rados_ioctx_t _ioctx = convert_ioctx(ioctx)
-            char *_image_id = image_id
-            int _force = force
-        with nogil:
-            ret = rbd_trash_remove(_ioctx, _image_id, _force)
-        if ret != 0:
-            raise make_ex(ret, 'error deleting image from trash')
-
-    def trash_get(self, ioctx, image_id):
-        """
-        Retrieve RBD image info from trash
-        :param ioctx: determines which RADOS pool the image is in
-        :type ioctx: :class:`rados.Ioctx`
-        :param image_id: the id of the image to restore
-        :type image_id: str
-        :returns: dict - contains the following keys:
-
-            * ``id`` (str) - image id
-
-            * ``name`` (str) - image name
-
-            * ``source`` (str) - source of deletion
-
-            * ``deletion_time`` (datetime) - time of deletion
-
-            * ``deferment_end_time`` (datetime) - time that an image is allowed
-              to be removed from trash
-
-        :raises: :class:`ImageNotFound`
-        """
-        image_id = cstr(image_id, 'image_id')
-        cdef:
-            rados_ioctx_t _ioctx = convert_ioctx(ioctx)
-            char *_image_id = image_id
-            rbd_trash_image_info_t c_info
-        with nogil:
-            ret = rbd_trash_get(_ioctx, _image_id, &c_info)
-        if ret != 0:
-            raise make_ex(ret, 'error restoring image from trash')
-
-        __source_string = ['USER', 'MIRRORING']
-        info = {
-            'id'          : decode_cstr(c_info.id),
-            'name'        : decode_cstr(c_info.name),
-            'source'      : __source_string[c_info.source],
-            'deletion_time' : datetime.utcfromtimestamp(c_info.deletion_time),
-            'deferment_end_time' : datetime.utcfromtimestamp(c_info.deferment_end_time)
-            }
-        rbd_trash_get_cleanup(&c_info)
-        return info
-
-    def trash_list(self, ioctx):
-        """
-        List all entries from trash.
-        :param ioctx: determines which RADOS pool the image is in
-        :type ioctx: :class:`rados.Ioctx`
-        :returns: :class:`TrashIterator`
-        """
-        return TrashIterator(ioctx)
-
-    def trash_restore(self, ioctx, image_id, name):
-        """
-        Restore an RBD image from trash.
-        :param ioctx: determines which RADOS pool the image is in
-        :type ioctx: :class:`rados.Ioctx`
-        :param image_id: the id of the image to restore
-        :type image_id: str
-        :param name: the new name of the restored image
-        :type name: str
-        :raises: :class:`ImageNotFound`
-        """
-        image_id = cstr(image_id, 'image_id')
-        name = cstr(name, 'name')
-        cdef:
-            rados_ioctx_t _ioctx = convert_ioctx(ioctx)
-            char *_image_id = image_id
-            char *_name = name
-        with nogil:
-            ret = rbd_trash_restore(_ioctx, _image_id, _name)
-        if ret != 0:
-            raise make_ex(ret, 'error restoring image from trash')
 
     def mirror_mode_get(self, ioctx):
         """
@@ -1291,7 +955,7 @@ cdef class MirrorImageStatusIterator(object):
                         },
                     'state'       : self.images[i].state,
                     'description' : decode_cstr(self.images[i].description),
-                    'last_update' : datetime.utcfromtimestamp(self.images[i].last_update),
+                    'last_update' : datetime.fromtimestamp(self.images[i].last_update),
                     'up'          : self.images[i].up,
                     }
             if self.size < self.max_read:
@@ -1406,31 +1070,6 @@ cdef class Image(object):
         """
         self.close()
         return False
-
-    def __get_completion(self, oncomplete):
-        """
-        Constructs a completion to use with asynchronous operations
-
-        :param oncomplete: callback for the completion
-
-        :raises: :class:`Error`
-        :returns: completion object
-        """
-
-        completion_obj = Completion(self, oncomplete)
-
-        cdef:
-            rbd_completion_t completion
-            PyObject* p_completion_obj= <PyObject*>completion_obj
-
-        with nogil:
-            ret = rbd_aio_create_completion(p_completion_obj, __aio_complete_cb,
-                                            &completion)
-        if ret < 0:
-            raise make_ex(ret, "error getting a completion")
-
-        completion_obj.rbd_comp = completion
-        return completion_obj
 
     def close(self):
         """
@@ -1554,14 +1193,6 @@ cdef class Image(object):
         finally:
             free(prefix)
 
-    def data_pool_id(self):
-        """
-        Get the pool id of the pool where the data of this RBD image is stored.
-
-        :returns: int - the pool id
-        """
-        return rbd_get_data_pool_id(self.image)
-
     def parent_info(self):
         """
         Get information about a cloned image's parent (if any)
@@ -1582,8 +1213,8 @@ cdef class Image(object):
                 name = <char *>realloc_chk(name, size)
                 snapname = <char *>realloc_chk(snapname, size)
                 with nogil:
-                    ret = rbd_get_parent_info2(self.image, pool, size, name,
-                                               size, NULL, 0, snapname, size)
+                    ret = rbd_get_parent_info(self.image, pool, size, name,
+                                              size, snapname, size)
                 if ret == -errno.ERANGE:
                     size *= 2
 
@@ -1594,32 +1225,6 @@ cdef class Image(object):
             free(pool)
             free(name)
             free(snapname)
-
-    def parent_id(self):
-        """
-        Get image id of a cloned image's parent (if any)
-
-        :returns: str - the parent id
-        :raises: :class:`ImageNotFound` if the image doesn't have a parent
-        """
-        cdef:
-            int ret = -errno.ERANGE
-            size_t size = 32
-            char *parent_id = NULL
-        try:
-            while ret == -errno.ERANGE and size <= 4096:
-                parent_id = <char *>realloc_chk(parent_id, size)
-                with nogil:
-                    ret = rbd_get_parent_info2(self.image, NULL, 0, NULL, 0,
-                                               parent_id, size, NULL, 0)
-                if ret == -errno.ERANGE:
-                    size *= 2
-
-            if ret != 0:
-                raise make_ex(ret, 'error getting parent id for image %s' % (self.name,))
-            return decode_cstr(parent_id)
-        finally:
-            free(parent_id)
 
     def old_format(self):
         """
@@ -1650,7 +1255,7 @@ cdef class Image(object):
 
     def features(self):
         """
-        Get the features bitmask of the image.
+        Gets the features bitmask of the image.
 
         :returns: int - the features bitmask of the image
         """
@@ -1663,7 +1268,7 @@ cdef class Image(object):
 
     def update_features(self, features, enabled):
         """
-        Update the features bitmask of the image by enabling/disabling
+        Updates the features bitmask of the image by enabling/disabling
         a single feature.  The feature must support the ability to be
         dynamically enabled/disabled.
 
@@ -1684,7 +1289,7 @@ cdef class Image(object):
 
     def overlap(self):
         """
-        Get the number of overlapping bytes between the image and its parent
+        Gets the number of overlapping bytes between the image and its parent
         image. If open to a snapshot, returns the overlap between the snapshot
         and the parent image.
 
@@ -1700,7 +1305,7 @@ cdef class Image(object):
 
     def flags(self):
         """
-        Get the flags bitmask of the image.
+        Gets the flags bitmask of the image.
 
         :returns: int - the flags bitmask of the image
         """
@@ -1713,7 +1318,7 @@ cdef class Image(object):
 
     def is_exclusive_lock_owner(self):
         """
-        Get the status of the image exclusive lock.
+        Gets the status of the image exclusive lock.
 
         :returns: bool - true if the image is exclusively locked
         """
@@ -1725,7 +1330,7 @@ cdef class Image(object):
         return owner == 1
 
     def copy(self, dest_ioctx, dest_name, features=None, order=None,
-             stripe_unit=None, stripe_count=None, data_pool=None):
+             stripe_unit=0, stripe_count=0):
         """
         Copy the image to another location.
 
@@ -1737,20 +1342,19 @@ cdef class Image(object):
         :type features: int
         :param order: the image is split into (2**order) byte objects
         :type order: int
-        :param stripe_unit: stripe unit in bytes (default None to let librbd decide)
+        :param stripe_unit: stripe unit in bytes (default 0 for object size)
         :type stripe_unit: int
         :param stripe_count: objects to stripe over before looping
         :type stripe_count: int
-        :param data_pool: optional separate pool for data blocks
-        :type data_pool: str
         :raises: :class:`TypeError`
         :raises: :class:`InvalidArgument`
         :raises: :class:`ImageExists`
         :raises: :class:`FunctionNotSupported`
         :raises: :class:`ArgumentOutOfRange`
         """
+        if order is None:
+            order = 0
         dest_name = cstr(dest_name, 'dest_name')
-        data_pool = cstr(data_pool, 'data_pool', opt=True)
         cdef:
             rados_ioctx_t _dest_ioctx = convert_ioctx(dest_ioctx)
             char *_dest_name = dest_name
@@ -1761,18 +1365,12 @@ cdef class Image(object):
             if features is not None:
                 rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_FEATURES,
                                              features)
-            if order is not None:
-                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
-                                             order)
-            if stripe_unit is not None:
-                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
-                                             stripe_unit)
-            if stripe_count is not None:
-                rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_COUNT,
-                                             stripe_count)
-            if data_pool is not None:
-                rbd_image_options_set_string(opts, RBD_IMAGE_OPTION_DATA_POOL,
-                                             data_pool)
+            rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_ORDER,
+                                         order)
+            rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_UNIT,
+                                         stripe_unit)
+            rbd_image_options_set_uint64(opts, RBD_IMAGE_OPTION_STRIPE_COUNT,
+                                         stripe_count)
             with nogil:
                 ret = rbd_copy3(self.image, _dest_ioctx, _dest_name, opts)
         finally:
@@ -1837,25 +1435,6 @@ cdef class Image(object):
             ret = rbd_snap_remove(self.image, _name)
         if ret != 0:
             raise make_ex(ret, 'error removing snapshot %s from %s' % (name, self.name))
-
-    def remove_snap2(self, name, flags):
-        """
-        Delete a snapshot of the image.
-
-        :param name: the name of the snapshot
-        :param flags: the flags for removal
-        :type name: str
-        :raises: :class:`IOError`, :class:`ImageBusy`
-        """
-        name = cstr(name, 'name')
-        cdef:
-            char *_name = name
-            uint32_t _flags = flags
-            librbd_progress_fn_t prog_cb = &no_op_progress_callback
-        with nogil:
-            ret = rbd_snap_remove2(self.image, _name, _flags, prog_cb, NULL)
-        if ret != 0:
-            raise make_ex(ret, 'error removing snapshot %s from %s with flags %llx' % (name, self.name, flags))
 
     def rollback_to_snap(self, name):
         """
@@ -1925,59 +1504,6 @@ cdef class Image(object):
             raise make_ex(ret, 'error checking if snapshot %s@%s is protected' % (self.name, name))
         return is_protected == 1
 
-    def get_snap_limit(self):
-        """
-        Get the snapshot limit for an image.
-        """
-
-        cdef:
-            uint64_t limit
-        with nogil:
-            ret = rbd_snap_get_limit(self.image, &limit)
-        if ret != 0:
-            raise make_ex(ret, 'error getting snapshot limit for %s' % self.name)
-        return limit
-
-    def set_snap_limit(self, limit):
-        """
-        Set the snapshot limit for an image.
-
-        :param limit: the new limit to set
-        """
-
-        cdef:
-            uint64_t _limit = limit
-        with nogil:
-            ret = rbd_snap_set_limit(self.image, _limit)
-        if ret != 0:
-            raise make_ex(ret, 'error setting snapshot limit for %s' % self.name)
-        return ret
-
-    def get_snap_timestamp(self, snap_id):
-        """
-        Get the snapshot timestamp for an image.
-        :param snap_id: the snapshot id of a snap shot
-        """
-        cdef:
-            timespec timestamp
-            uint64_t _snap_id = snap_id
-        with nogil:
-            ret = rbd_snap_get_timestamp(self.image, _snap_id, &timestamp)
-        if ret != 0:
-            raise make_ex(ret, 'error getting snapshot timestamp for image: %s, snap_id: %d' % (self.name, snap_id))
-        return datetime.utcfromtimestamp(timestamp.tv_sec)
-
-    def remove_snap_limit(self):
-        """
-        Remove the snapshot limit for an image, essentially setting
-        the limit to the maximum size allowed by the implementation.
-        """
-        with nogil:
-            ret = rbd_snap_set_limit(self.image, UINT64_MAX)
-        if ret != 0:
-            raise make_ex(ret, 'error removing snapshot limit for %s' % self.name)
-        return ret
-
     def set_snap(self, name):
         """
         Set the snapshot to read from. Writes will raise ReadOnlyImage
@@ -2028,7 +1554,7 @@ cdef class Image(object):
             if ret < 0:
                 raise make_ex(ret, 'error reading %s %ld~%ld' % (self.name, offset, length))
 
-            if ret != <ssize_t>length:
+            if ret != length:
                 _PyBytes_Resize(&ret_s, ret)
 
             return <object>ret_s
@@ -2121,11 +1647,11 @@ cdef class Image(object):
         with nogil:
             ret = rbd_write2(self.image, _offset, length, _data, _fadvise_flags)
 
-        if ret == <ssize_t>length:
+        if ret == length:
             return ret
         elif ret < 0:
             raise make_ex(ret, "error writing to %s" % (self.name,))
-        elif ret < <ssize_t>length:
+        elif ret < length:
             raise IncompleteWriteError("Wrote only %ld out of %ld bytes" % (ret, length))
         else:
             raise LogicError("logic error: rbd_write(%s) \
@@ -2164,7 +1690,7 @@ written." % (self.name, ret, length))
 
     def stripe_unit(self):
         """
-        Return the stripe unit used for the image.
+        Returns the stripe unit used for the image.
         """
         cdef uint64_t stripe_unit
         with nogil:
@@ -2175,7 +1701,7 @@ written." % (self.name, ret, length))
 
     def stripe_count(self):
         """
-        Return the stripe count used for the image.
+        Returns the stripe count used for the image.
         """
         cdef uint64_t stripe_count
         with nogil:
@@ -2183,18 +1709,6 @@ written." % (self.name, ret, length))
         if ret != 0:
             raise make_ex(ret, 'error getting stripe count for image %s' % (self.name))
         return stripe_count
-
-    def create_timestamp(self):
-        """
-        Return the create timestamp for the image.
-        """
-        cdef:
-            timespec timestamp
-        with nogil:
-            ret = rbd_get_create_timestamp(self.image, &timestamp)
-        if ret != 0:
-            raise make_ex(ret, 'error getting create timestamp for image: %s' % (self.name))
-        return datetime.utcfromtimestamp(timestamp.tv_sec)
 
     def flatten(self):
         """
@@ -2207,7 +1721,7 @@ written." % (self.name, ret, length))
 
     def rebuild_object_map(self):
         """
-        Rebuild the object map for the image HEAD or currently set snapshot
+        Rebuilds the object map for the image HEAD or currently set snapshot
         """
         cdef librbd_progress_fn_t prog_cb = &no_op_progress_callback
         with nogil:
@@ -2238,8 +1752,8 @@ written." % (self.name, ret, length))
                     raise make_ex(ret, 'error listing images')
             if ret == 0:
                 return []
-            pools = map(decode_cstr, c_pools[:pools_size - 1].split(b'\0'))
-            images = map(decode_cstr, c_images[:images_size - 1].split(b'\0'))
+            pools = map(decode_cstr, c_pools[:pools_size - 1].split('\0'))
+            images = map(decode_cstr, c_images[:images_size - 1].split('\0'))
             return list(zip(pools, images))
         finally:
             free(c_pools)
@@ -2286,9 +1800,9 @@ written." % (self.name, ret, length))
                     raise make_ex(ret, 'error listing images')
             if ret == 0:
                 return []
-            clients = map(decode_cstr, c_clients[:clients_size - 1].split(b'\0'))
-            cookies = map(decode_cstr, c_cookies[:cookies_size - 1].split(b'\0'))
-            addrs = map(decode_cstr, c_addrs[:addrs_size - 1].split(b'\0'))
+            clients = map(decode_cstr, c_clients[:clients_size - 1].split('\0'))
+            cookies = map(decode_cstr, c_cookies[:cookies_size - 1].split('\0'))
+            addrs = map(decode_cstr, c_addrs[:addrs_size - 1].split('\0'))
             return {
                 'tag'       : decode_cstr(c_tag),
                 'exclusive' : exclusive == 1,
@@ -2522,237 +2036,13 @@ written." % (self.name, ret, length))
                 },
             'state'       : c_status.state,
             'description' : decode_cstr(c_status.description),
-            'last_update' : datetime.utcfromtimestamp(c_status.last_update),
+            'last_update' : datetime.fromtimestamp(c_status.last_update),
             'up'          : c_status.up,
             }
         free(c_status.name)
         free(c_status.info.global_id)
         free(c_status.description)
         return status
-
-    def aio_read(self, offset, length, oncomplete, fadvise_flags=0):
-        """
-        Asynchronously read data from the image
-
-        Raises :class:`InvalidArgument` if part of the range specified is
-        outside the image.
-
-        oncomplete will be called with the returned read value as
-        well as the completion:
-
-        oncomplete(completion, data_read)
-
-        :param offset: the offset to start reading at
-        :type offset: int
-        :param length: how many bytes to read
-        :type length: int
-        :param oncomplete: what to do when the read is complete
-        :type oncomplete: completion
-        :param fadvise_flags: fadvise flags for this read
-        :type fadvise_flags: int
-        :returns: :class:`Completion` - the completion object
-        :raises: :class:`InvalidArgument`, :class:`IOError`
-        """
-
-        cdef:
-            char *ret_buf
-            uint64_t _offset = offset
-            size_t _length = length
-            int _fadvise_flags = fadvise_flags
-            Completion completion
-
-        def oncomplete_(completion_v):
-            cdef Completion _completion_v = completion_v
-            return_value = _completion_v.get_return_value()
-            if return_value > 0 and return_value != length:
-                _PyBytes_Resize(&_completion_v.buf, return_value)
-            return oncomplete(_completion_v, <object>_completion_v.buf if return_value >= 0 else None)
-
-        completion = self.__get_completion(oncomplete_)
-        completion.buf = PyBytes_FromStringAndSize(NULL, length)
-        ret_buf = PyBytes_AsString(completion.buf)
-        try:
-            completion.__persist()
-            with nogil:
-                ret = rbd_aio_read2(self.image, _offset, _length, ret_buf,
-                                    completion.rbd_comp, _fadvise_flags)
-            if ret < 0:
-                raise make_ex(ret, 'error reading %s %ld~%ld' %
-                              (self.name, offset, length))
-        except:
-            completion.__unpersist()
-            raise
-
-        return completion
-
-    def aio_write(self, data, offset, oncomplete, fadvise_flags=0):
-        """
-        Asynchronously write data to the image
-
-        Raises :class:`InvalidArgument` if part of the write would fall outside
-        the image.
-
-        oncomplete will be called with the completion:
-
-        oncomplete(completion)
-
-        :param data: the data to be written
-        :type data: bytes
-        :param offset: the offset to start writing at
-        :type offset: int
-        :param oncomplete: what to do when the write is complete
-        :type oncomplete: completion
-        :param fadvise_flags: fadvise flags for this write
-        :type fadvise_flags: int
-        :returns: :class:`Completion` - the completion object
-        :raises: :class:`InvalidArgument`, :class:`IOError`
-        """
-
-        cdef:
-            uint64_t _offset = offset
-            char *_data = data
-            size_t _length = len(data)
-            int _fadvise_flags = fadvise_flags
-            Completion completion
-
-        completion = self.__get_completion(oncomplete)
-        try:
-            completion.__persist()
-            with nogil:
-                ret = rbd_aio_write2(self.image, _offset, _length, _data,
-                                     completion.rbd_comp, _fadvise_flags)
-            if ret < 0:
-                raise make_ex(ret, 'error writing %s %ld~%ld' %
-                              (self.name, offset, _length))
-        except:
-            completion.__unpersist()
-            raise
-
-        return completion
-
-    def aio_discard(self, offset, length, oncomplete):
-        """
-        Asynchronously trim the range from the image. It will be logically
-        filled with zeroes.
-        """
-
-        cdef:
-            uint64_t _offset = offset
-            size_t _length = length
-            Completion completion
-
-        completion = self.__get_completion(oncomplete)
-        try:
-            completion.__persist()
-            with nogil:
-                ret = rbd_aio_discard(self.image, _offset, _length,
-                                     completion.rbd_comp)
-            if ret < 0:
-                raise make_ex(ret, 'error discarding %s %ld~%ld' %
-                              (self.name, offset, _length))
-        except:
-            completion.__unpersist()
-            raise
-
-        return completion
-
-    def aio_flush(self, oncomplete):
-        """
-        Asyncronously wait until all writes are fully flushed if caching is
-        enabled.
-        """
-
-        cdef Completion completion = self.__get_completion(oncomplete)
-        try:
-            completion.__persist()
-            with nogil:
-                ret = rbd_aio_flush(self.image, completion.rbd_comp)
-            if ret < 0:
-                raise make_ex(ret, 'error flushing')
-        except:
-            completion.__unpersist()
-            raise
-
-        return completion
-
-    def metadata_get(self, key):
-        """
-        Get image metadata for the given key.
-
-        :param key: metadata key
-        :type key: str
-        :returns: str - image id
-        """
-        key = cstr(key, 'key')
-        cdef:
-            char *_key = key
-            size_t size = 4096
-            char *value = NULL
-            int ret
-        try:
-            while True:
-                value = <char *>realloc_chk(value, size)
-                with nogil:
-                    ret = rbd_metadata_get(self.image, _key, value, &size)
-                if ret != -errno.ERANGE:
-                    break
-            if ret == -errno.ENOENT:
-                raise KeyError('no metadata %s for image %s' % (key, self.name))
-            if ret != 0:
-                raise make_ex(ret, 'error getting metadata %s for image %s' %
-                              (key, self.name,))
-            return decode_cstr(value)
-        finally:
-            free(value)
-
-    def metadata_set(self, key, value):
-        """
-        Set image metadata for the given key.
-
-        :param key: metadata key
-        :type key: str
-        :param value: metadata value
-        :type value: str
-        """
-        key = cstr(key, 'key')
-        value = cstr(value, 'value')
-        cdef:
-            char *_key = key
-            char *_value = value
-        with nogil:
-            ret = rbd_metadata_set(self.image, _key, _value)
-
-        if ret != 0:
-            raise make_ex(ret, 'error setting metadata %s for image %s' %
-                          (key, self.name,))
-
-
-    def metadata_remove(self, key):
-        """
-        Remove image metadata for the given key.
-
-        :param key: metadata key
-        :type key: str
-        """
-        key = cstr(key, 'key')
-        cdef:
-            char *_key = key
-        with nogil:
-            ret = rbd_metadata_remove(self.image, _key)
-
-        if ret == -errno.ENOENT:
-            raise KeyError('no metadata %s for image %s' % (key, self.name))
-        if ret != 0:
-            raise make_ex(ret, 'error removing metadata %s for image %s' %
-                          (key, self.name,))
-
-    def metadata_list(self):
-        """
-        List image metadata.
-
-        :returns: :class:`MetadataIterator`
-        """
-        return MetadataIterator(self)
 
 cdef class LockOwnerIterator(object):
     """
@@ -2802,73 +2092,6 @@ cdef class LockOwnerIterator(object):
             rbd_lock_get_owners_cleanup(self.lock_owners, self.num_lock_owners)
             free(self.lock_owners)
 
-cdef class MetadataIterator(object):
-    """
-    Iterator over metadata list for an image.
-
-    Yields ``(key, value)`` tuple.
-
-    * ``key`` (str) - metadata key
-    * ``value`` (str) - metadata value
-    """
-
-    cdef:
-        object image_name
-        rbd_image_t image
-        char *last_read
-        uint64_t max_read
-        object next_chunk
-
-    def __init__(self, Image image):
-        self.image_name = image.name
-        self.image = image.image
-        self.last_read = strdup("")
-        self.max_read = 32
-        self.get_next_chunk()
-
-    def __iter__(self):
-        while len(self.next_chunk) > 0:
-            for pair in self.next_chunk:
-                yield pair
-            if len(self.next_chunk) < self.max_read:
-                break
-            self.get_next_chunk()
-
-    def __dealloc__(self):
-        if self.last_read:
-            free(self.last_read)
-
-    def get_next_chunk(self):
-        cdef:
-            char *c_keys = NULL
-            size_t keys_size = 4096
-            char *c_vals = NULL
-            size_t vals_size = 4096
-        try:
-            while True:
-                c_keys = <char *>realloc_chk(c_keys, keys_size)
-                c_vals = <char *>realloc_chk(c_vals, vals_size)
-                with nogil:
-                    ret = rbd_metadata_list(self.image, self.last_read,
-                                            self.max_read, c_keys, &keys_size,
-                                            c_vals, &vals_size)
-                if ret >= 0:
-                    break
-                elif ret != -errno.ERANGE:
-                    raise make_ex(ret, 'error listing metadata for image %s' %
-                                  (self.image_name,))
-            keys = [decode_cstr(key) for key in
-                        c_keys[:keys_size].split(b'\0') if key]
-            vals = [decode_cstr(val) for val in
-                        c_vals[:vals_size].split(b'\0') if val]
-            if len(keys) > 0:
-                free(self.last_read)
-                self.last_read = strdup(keys[-1])
-            self.next_chunk = zip(keys, vals)
-        finally:
-            free(c_keys)
-            free(c_vals)
-
 cdef class SnapIterator(object):
     """
     Iterator over snapshot info for an image.
@@ -2886,16 +2109,14 @@ cdef class SnapIterator(object):
 
     cdef rbd_snap_info_t *snaps
     cdef int num_snaps
-    cdef object image
 
     def __init__(self, Image image):
-        self.image = image
         self.snaps = NULL
         self.num_snaps = 10
         while True:
             self.snaps = <rbd_snap_info_t*>realloc_chk(self.snaps,
-                                                       self.num_snaps *
-                                                       sizeof(rbd_snap_info_t))
+                                                   self.num_snaps *
+                                                   sizeof(rbd_snap_info_t))
             with nogil:
                 ret = rbd_snap_list(image.image, self.snaps, &self.num_snaps)
             if ret >= 0:
@@ -2916,62 +2137,3 @@ cdef class SnapIterator(object):
         if self.snaps:
             rbd_snap_list_end(self.snaps)
             free(self.snaps)
-
-cdef class TrashIterator(object):
-    """
-    Iterator over trash entries.
-
-    Yields a dictionary containing trash info of an image.
-
-    Keys are:
-
-        * `id` (str) - image id
-
-        * `name` (str) - image name
-
-        * `source` (str) - source of deletion
-
-        * `deletion_time` (datetime) - time of deletion
-
-        * `deferment_end_time` (datetime) - time that an image is allowed to be
-                                            removed from trash
-    """
-
-    cdef:
-        rados_ioctx_t ioctx
-        size_t num_entries
-        rbd_trash_image_info_t *entries
-
-    def __init__(self, ioctx):
-        self.ioctx = convert_ioctx(ioctx)
-        self.num_entries = 1024
-        self.entries = NULL
-        while True:
-            self.entries = <rbd_trash_image_info_t*>realloc_chk(self.entries,
-                                                                self.num_entries *
-                                                                sizeof(rbd_trash_image_info_t))
-            with nogil:
-                ret = rbd_trash_list(self.ioctx, self.entries, &self.num_entries)
-            if ret >= 0:
-                self.num_entries = ret
-                break
-            elif ret != -errno.ERANGE:
-                raise make_ex(ret, 'error listing trash entries')
-
-    __source_string = ['USER', 'MIRRORING']
-
-    def __iter__(self):
-        for i in range(self.num_entries):
-            yield {
-                'id'          : decode_cstr(self.entries[i].id),
-                'name'        : decode_cstr(self.entries[i].name),
-                'source'      : TrashIterator.__source_string[self.entries[i].source],
-                'deletion_time' : datetime.utcfromtimestamp(self.entries[i].deletion_time),
-                'deferment_end_time' : datetime.utcfromtimestamp(self.entries[i].deferment_end_time)
-                }
-
-    def __dealloc__(self):
-        rbd_trash_list_cleanup(self.entries, self.num_entries)
-        if self.entries:
-            free(self.entries)
-

@@ -4,13 +4,15 @@
 #ifndef CEPH_THROTTLE_H
 #define CEPH_THROTTLE_H
 
-#include <map>
+#include "Mutex.h"
+#include "Cond.h"
 #include <list>
-#include <chrono>
-#include <atomic>
+#include <map>
 #include <iostream>
 #include <condition_variable>
+#include <chrono>
 #include <stdexcept>
+#include "include/atomic.h"
 
 #include "Cond.h"
 #include "include/Context.h"
@@ -30,7 +32,7 @@ class Throttle {
   CephContext *cct;
   const std::string name;
   PerfCounters *logger;
-  std::atomic<int64_t> count = { 0 }, max = { 0 };
+  ceph::atomic_t count, max;
   Mutex lock;
   list<Cond*> cond;
   const bool use_perf;
@@ -44,8 +46,8 @@ public:
 private:
   void _reset_max(int64_t m);
   bool _should_wait(int64_t c) const {
-    int64_t m = max;
-    int64_t cur = count;
+    int64_t m = max.read();
+    int64_t cur = count.read();
     return
       m &&
       ((c <= m && cur + c > m) || // normally stay under max
@@ -60,21 +62,14 @@ public:
    * @returns the number of taken slots
    */
   int64_t get_current() const {
-    return count;
+    return count.read();
   }
 
   /**
    * get the max number of slots
    * @returns the max number of slots
    */
-  int64_t get_max() const { return max; }
-
-  /**
-   * return true if past midpoint
-   */
-  bool past_midpoint() const {
-    return count >= max / 2;
-  }
+  int64_t get_max() const { return max.read(); }
 
   /**
    * set the new max number, and wait until the number of taken slots drains
@@ -115,11 +110,6 @@ public:
    * @returns number of requests being hold after this
    */
   int64_t put(int64_t c = 1);
-   /**
-   * reset the zero to the stock
-   */
-  void reset();
-
   bool should_wait(int64_t c) const {
     return _should_wait(c);
   }
@@ -153,13 +143,9 @@ public:
  *
  * delay = 0, r \in [0, l)
  * delay = (r - l) * (e / (h - l)), r \in [l, h)
- * delay = e + (r - h)((m - e)/(1 - h))
+ * delay = h + (r - h)((m - e)/(1 - h))
  */
 class BackoffThrottle {
-  CephContext *cct;
-  const std::string name;
-  PerfCounters *logger;
-
   std::mutex lock;
   using locker = std::unique_lock<std::mutex>;
 
@@ -167,8 +153,6 @@ class BackoffThrottle {
 
   /// allocated once to avoid constantly allocating new ones
   vector<std::condition_variable> conds;
-
-  const bool use_perf;
 
   /// pointers into conds
   list<std::condition_variable*> waiters;
@@ -229,9 +213,9 @@ public:
   uint64_t get_current();
   uint64_t get_max();
 
-  BackoffThrottle(CephContext *cct, const std::string& n,
-    unsigned expected_concurrency, ///< [in] determines size of conds
-    bool _use_perf = true);
+  BackoffThrottle(
+    unsigned expected_concurrency ///< [in] determines size of conds
+    ) : conds(expected_concurrency) {}
   ~BackoffThrottle();
 };
 
@@ -265,6 +249,17 @@ private:
   uint32_t waiters = 0;
 };
 
+class C_SimpleThrottle : public Context {
+public:
+  C_SimpleThrottle(SimpleThrottle *throttle) : m_throttle(throttle) {
+    m_throttle->start_op();
+  }
+  virtual void finish(int r) {
+    m_throttle->end_op(r);
+  }
+private:
+  SimpleThrottle *m_throttle;
+};
 
 class OrderedThrottle;
 
@@ -275,7 +270,7 @@ public:
   }
 
 protected:
-  void finish(int r) override;
+  virtual void finish(int r);
 
 private:
   OrderedThrottle *m_ordered_throttle;

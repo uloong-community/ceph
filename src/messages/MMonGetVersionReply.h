@@ -31,21 +31,21 @@ class MMonGetVersionReply : public Message {
 public:
   MMonGetVersionReply() : Message(CEPH_MSG_MON_GET_VERSION_REPLY, HEAD_VERSION) { }
 
-  const char *get_type_name() const override {
+  const char *get_type_name() const {
     return "mon_get_version_reply";
   }
 
-  void print(ostream& o) const override {
+  void print(ostream& o) const {
     o << "mon_get_version_reply(handle=" << handle << " version=" << version << ")";
   }
 
-  void encode_payload(uint64_t features) override {
+  void encode_payload(uint64_t features) {
     ::encode(handle, payload);
     ::encode(version, payload);
     ::encode(oldest_version, payload);
   }
 
-  void decode_payload() override {
+  void decode_payload() {
     bufferlist::iterator p = payload.begin();
     ::decode(handle, p);
     ::decode(version, p);
@@ -53,12 +53,12 @@ public:
       ::decode(oldest_version, p);
   }
 
-  ceph_tid_t handle = 0;
-  version_t version = 0;
-  version_t oldest_version = 0;
+  ceph_tid_t handle;
+  version_t version;
+  version_t oldest_version;
 
 private:
-  ~MMonGetVersionReply() override {}
+  ~MMonGetVersionReply() {}
 };
 
 #endif

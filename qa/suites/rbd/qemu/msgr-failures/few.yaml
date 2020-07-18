@@ -4,4 +4,4 @@ overrides:
       global:
         ms inject socket failures: 5000
     log-whitelist:
-    - but it is still running
+    - wrongly marked me down

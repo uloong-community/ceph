@@ -10,7 +10,6 @@
 #include "librbd/Utils.h"
 #include "tools/rbd_mirror/ProgressContext.h"
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rbd_mirror
 #undef dout_prefix
 #define dout_prefix *_dout << "rbd::mirror::image_sync::ImageCopyRequest: " \
@@ -39,8 +38,7 @@ ImageCopyRequest<I>::ImageCopyRequest(I *local_image_ctx, I *remote_image_ctx,
     m_progress_ctx(progress_ctx),
     m_lock(unique_lock_name("ImageCopyRequest::m_lock", this)),
     m_updating_sync_point(false), m_update_sync_ctx(nullptr),
-    m_update_sync_point_interval(m_local_image_ctx->cct->_conf->template get_val<double>(
-      "rbd_mirror_sync_point_update_age")),
+    m_update_sync_point_interval(g_ceph_context->_conf->rbd_mirror_sync_point_update_age),
     m_client_meta_copy(*client_meta) {
   assert(!m_client_meta_copy.sync_points.empty());
 }
@@ -143,7 +141,7 @@ void ImageCopyRequest<I>::send_object_copies() {
   bool complete;
   {
     Mutex::Locker locker(m_lock);
-    for (int i = 0; i < cct->_conf->get_val<int64_t>("rbd_concurrent_management_ops"); ++i) {
+    for (int i = 0; i < cct->_conf->rbd_concurrent_management_ops; ++i) {
       send_next_object_copy();
       if (m_ret_val < 0 && m_current_ops == 0) {
         break;
@@ -161,9 +159,8 @@ void ImageCopyRequest<I>::send_object_copies() {
   {
     Mutex::Locker timer_locker(*m_timer_lock);
     if (m_update_sync_ctx) {
-      m_update_sync_ctx = m_timer->add_event_after(
-        m_update_sync_point_interval,
-	m_update_sync_ctx);
+      m_timer->add_event_after(m_update_sync_point_interval,
+                               m_update_sync_ctx);
     }
   }
 
@@ -366,8 +363,7 @@ int ImageCopyRequest<I>::compute_snap_map() {
   librados::snap_t snap_id_end;
   {
     RWLock::RLocker snap_locker(m_remote_image_ctx->snap_lock);
-    snap_id_end = m_remote_image_ctx->get_snap_id(
-	cls::rbd::UserSnapshotNamespace(), m_sync_point->snap_name);
+    snap_id_end = m_remote_image_ctx->get_snap_id(m_sync_point->snap_name);
     if (snap_id_end == CEPH_NOSNAP) {
       derr << ": failed to locate snapshot: "
            << m_sync_point->snap_name << dendl;
@@ -376,7 +372,7 @@ int ImageCopyRequest<I>::compute_snap_map() {
 
     if (!m_sync_point->from_snap_name.empty()) {
       snap_id_start = m_remote_image_ctx->get_snap_id(
-        cls::rbd::UserSnapshotNamespace(), m_sync_point->from_snap_name);
+        m_sync_point->from_snap_name);
       if (snap_id_start == CEPH_NOSNAP) {
         derr << ": failed to locate from snapshot: "
              << m_sync_point->from_snap_name << dendl;

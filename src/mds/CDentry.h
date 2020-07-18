@@ -18,17 +18,15 @@
 #define CEPH_CDENTRY_H
 
 #include <string>
-#include <boost/utility/string_view.hpp>
 #include <set>
 
-#include "include/counter.h"
 #include "include/types.h"
 #include "include/buffer_fwd.h"
 #include "include/lru.h"
 #include "include/elist.h"
 #include "include/filepath.h"
+#include "mdstypes.h"
 
-#include "MDSCacheObject.h"
 #include "SimpleLock.h"
 #include "LocalLock.h"
 #include "ScrubHeader.h"
@@ -48,17 +46,80 @@ class Session;
 bool operator<(const CDentry& l, const CDentry& r);
 
 // dentry
-class CDentry : public MDSCacheObject, public LRUObject, public Counter<CDentry> {
-public:
-  MEMPOOL_CLASS_HELPERS();
-  friend class CDir;
+class CDentry : public MDSCacheObject, public LRUObject {
+  /*
+   * This class uses a boost::pool to handle allocation. This is *not*
+   * thread-safe, so don't do allocations from multiple threads!
+   *
+   * Alternatively, switch the pool to use a boost::singleton_pool.
+   */
 
+private:
+  static boost::pool<> pool;
+public:
+  static void *operator new(size_t num_bytes) { 
+    void *n = pool.malloc();
+    if (!n)
+      throw std::bad_alloc();
+    return n;
+  }
+  void operator delete(void *p) {
+    pool.free(p);
+  }
+
+public:
+  // -- state --
+  static const int STATE_NEW =          (1<<0);
+  static const int STATE_FRAGMENTING =  (1<<1);
+  static const int STATE_PURGING =      (1<<2);
+  static const int STATE_BADREMOTEINO = (1<<3);
+  static const int STATE_EVALUATINGSTRAY = (1<<4);
+  // stray dentry needs notification of releasing reference
+  static const int STATE_STRAY =	STATE_NOTIFYREF;
+
+  // -- pins --
+  static const int PIN_INODEPIN =     1;  // linked inode is pinned
+  static const int PIN_FRAGMENTING = -2;  // containing dir is refragmenting
+  static const int PIN_PURGING =      3;
+  static const int PIN_SCRUBPARENT =  4;
+
+  const char *pin_name(int p) const {
+    switch (p) {
+    case PIN_INODEPIN: return "inodepin";
+    case PIN_FRAGMENTING: return "fragmenting";
+    case PIN_PURGING: return "purging";
+    case PIN_SCRUBPARENT: return "scrubparent";
+    default: return generic_pin_name(p);
+    }
+  }
+
+  // -- wait --
+  //static const int WAIT_LOCK_OFFSET = 8;
+
+  void add_waiter(uint64_t tag, MDSInternalContextBase *c);
+
+  static const unsigned EXPORT_NONCE = 1;
+
+  bool is_lt(const MDSCacheObject *r) const {
+    return *this < *static_cast<const CDentry*>(r);
+  }
+
+public:
+  std::string name;
+  __u32 hash;
+  snapid_t first, last;
+
+  dentry_key_t key() { 
+    return dentry_key_t(last, name.c_str(), hash);
+  }
+
+public:
   struct linkage_t {
-    CInode *inode = nullptr;
-    inodeno_t remote_ino = 0;
-    unsigned char remote_d_type = 0;
+    CInode *inode;
+    inodeno_t remote_ino;
+    unsigned char remote_d_type;
     
-    linkage_t() {}
+    linkage_t() : inode(0), remote_ino(0), remote_d_type(0) {}
 
     // dentry type is primary || remote || null
     // inode ptr is required for primary, optional for remote, undefined for null
@@ -80,76 +141,72 @@ public:
     void link_remote(CInode *in);
   };
 
+protected:
+  CDir *dir;     // containing dirfrag
+  linkage_t linkage;
+  list<linkage_t> projected;
+  
+  version_t version;  // dir version when last touched.
+  version_t projected_version;  // what it will be when i unlock/commit.
 
-  // -- state --
-  static const int STATE_NEW =          (1<<0);
-  static const int STATE_FRAGMENTING =  (1<<1);
-  static const int STATE_PURGING =      (1<<2);
-  static const int STATE_BADREMOTEINO = (1<<3);
-  static const int STATE_EVALUATINGSTRAY = (1<<4);
-  static const int STATE_PURGINGPINNED =  (1<<5);
-  static const int STATE_BOTTOMLRU =    (1<<6);
-  // stray dentry needs notification of releasing reference
-  static const int STATE_STRAY =	STATE_NOTIFYREF;
-  static const int MASK_STATE_IMPORT_KEPT = STATE_BOTTOMLRU;
+public:
+  elist<CDentry*>::item item_dirty;
+  elist<CDentry*>::item item_stray;
 
-  // -- pins --
-  static const int PIN_INODEPIN =     1;  // linked inode is pinned
-  static const int PIN_FRAGMENTING = -2;  // containing dir is refragmenting
-  static const int PIN_PURGING =      3;
-  static const int PIN_SCRUBPARENT =  4;
-
-  static const unsigned EXPORT_NONCE = 1;
+protected:
+  friend class Migrator;
+  friend class Locker;
+  friend class MDCache;
+  friend class StrayManager;
+  friend class CInode;
+  friend class C_MDC_XlockRequest;
 
 
-  CDentry(boost::string_view n, __u32 h,
+public:
+  // lock
+  static LockType lock_type;
+  static LockType versionlock_type;
+
+  SimpleLock lock;
+  LocalLock versionlock;
+
+ public:
+  // cons
+  CDentry(const std::string& n, __u32 h,
 	  snapid_t f, snapid_t l) :
-    hash(h),
+    name(n), hash(h),
     first(f), last(l),
+    dir(0),
+    version(0), projected_version(0),
     item_dirty(this),
     lock(this, &lock_type),
-    versionlock(this, &versionlock_type),
-    name(n)
-  {}
-  CDentry(boost::string_view n, __u32 h, inodeno_t ino, unsigned char dt,
+    versionlock(this, &versionlock_type) {
+    g_num_dn++;
+    g_num_dna++;
+  }
+  CDentry(const std::string& n, __u32 h, inodeno_t ino, unsigned char dt,
 	  snapid_t f, snapid_t l) :
-    hash(h),
+    name(n), hash(h),
     first(f), last(l),
+    dir(0),
+    version(0), projected_version(0),
     item_dirty(this),
     lock(this, &lock_type),
-    versionlock(this, &versionlock_type),
-    name(n)
-  {
+    versionlock(this, &versionlock_type) {
+    g_num_dn++;
+    g_num_dna++;
     linkage.remote_ino = ino;
     linkage.remote_d_type = dt;
   }
-
-  const char *pin_name(int p) const override {
-    switch (p) {
-    case PIN_INODEPIN: return "inodepin";
-    case PIN_FRAGMENTING: return "fragmenting";
-    case PIN_PURGING: return "purging";
-    case PIN_SCRUBPARENT: return "scrubparent";
-    default: return generic_pin_name(p);
-    }
+  ~CDentry() {
+    g_num_dn--;
+    g_num_dns++;
   }
 
-  // -- wait --
-  //static const int WAIT_LOCK_OFFSET = 8;
-
-  void add_waiter(uint64_t tag, MDSInternalContextBase *c) override;
-
-  bool is_lt(const MDSCacheObject *r) const override {
-    return *this < *static_cast<const CDentry*>(r);
-  }
-
-  dentry_key_t key() {
-    return dentry_key_t(last, name.c_str(), hash);
-  }
 
   const CDir *get_dir() const { return dir; }
   CDir *get_dir() { return dir; }
-  boost::string_view get_name() const { return boost::string_view(name); }
+  const std::string& get_name() const { return name; }
 
   __u32 get_hash() const { return hash; }
 
@@ -161,7 +218,9 @@ public:
     projected.push_back(linkage_t());
     return &projected.back();
   }
-  void push_projected_linkage();
+  void push_projected_linkage() {
+    _project_linkage();
+  }
   void push_projected_linkage(inodeno_t ino, char d_type) {
     linkage_t *p = _project_linkage();
     p->remote_ino = ino;
@@ -177,13 +236,6 @@ public:
       return &projected.back();
     return &linkage;
   }
-
-  const linkage_t *get_projected_linkage() const {
-    if (!projected.empty())
-      return &projected.back();
-    return &linkage;
-  }
-
   CInode *get_projected_inode() {
     return get_projected_linkage()->inode;
   }
@@ -197,21 +249,21 @@ public:
   }
 
   // ref counts: pin ourselves in the LRU when we're pinned.
-  void first_get() override {
+  void first_get() {
     lru_pin();
   }
-  void last_put() override {
+  void last_put() {
     lru_unpin();
   }
-  void _put() override;
+  void _put();
 
   // auth pins
-  bool can_auth_pin() const override;
-  void auth_pin(void *by) override;
-  void auth_unpin(void *by) override;
+  bool can_auth_pin() const;
+  void auth_pin(void *by);
+  void auth_unpin(void *by);
   void adjust_nested_auth_pins(int adjustment, int diradj, void *by);
-  bool is_frozen() const override;
-  bool is_freezing() const override;
+  bool is_frozen() const;
+  bool is_freezing() const;
   int get_num_dir_auth_pins() const;
   
   // remote links
@@ -232,7 +284,7 @@ public:
   version_t get_projected_version() const { return projected_version; }
   void set_projected_version(version_t v) { projected_version = v; }
   
-  mds_authority_t authority() const override;
+  mds_authority_t authority() const;
 
   version_t pre_dirty(version_t min=0);
   void _mark_dirty(LogSegment *ls);
@@ -244,7 +296,7 @@ public:
   void clear_new() { state_clear(STATE_NEW); }
   
   // -- replication
-  void encode_replica(mds_rank_t mds, bufferlist& bl, bool need_recover) {
+  void encode_replica(mds_rank_t mds, bufferlist& bl) {
     if (!is_replicated())
       lock.replicate_relax();
 
@@ -253,8 +305,8 @@ public:
     ::encode(first, bl);
     ::encode(linkage.remote_ino, bl);
     ::encode(linkage.remote_d_type, bl);
-    lock.encode_state_for_replica(bl);
-    ::encode(need_recover, bl);
+    __s32 ls = lock.get_replica_state();
+    ::encode(ls, bl);
   }
   void decode_replica(bufferlist::iterator& p, bool is_new);
 
@@ -267,7 +319,7 @@ public:
     ::encode(version, bl);
     ::encode(projected_version, bl);
     ::encode(lock, bl);
-    ::encode(get_replicas(), bl);
+    ::encode(replica_map, bl);
     get(PIN_TEMPEXPORTING);
   }
   void finish_export() {
@@ -289,29 +341,31 @@ public:
     ::decode(version, blp);
     ::decode(projected_version, blp);
     ::decode(lock, blp);
-    ::decode(get_replicas(), blp);
+    ::decode(replica_map, blp);
 
     // twiddle
-    state &= MASK_STATE_IMPORT_KEPT;
+    state = 0;
     state_set(CDentry::STATE_AUTH);
     if (nstate & STATE_DIRTY)
       _mark_dirty(ls);
-    if (is_replicated())
+    if (!replica_map.empty())
       get(PIN_REPLICATED);
-    replica_nonce = 0;
   }
 
   // -- locking --
-  SimpleLock* get_lock(int type) override {
+  SimpleLock* get_lock(int type) {
     assert(type == CEPH_LOCK_DN);
     return &lock;
   }
-  void set_object_info(MDSCacheObjectInfo &info) override;
-  void encode_lock_state(int type, bufferlist& bl) override;
-  void decode_lock_state(int type, bufferlist& bl) override;
+  void set_object_info(MDSCacheObjectInfo &info);
+  void encode_lock_state(int type, bufferlist& bl);
+  void decode_lock_state(int type, bufferlist& bl);
+
 
   // ---------------------------------------------
   // replicas (on clients)
+ public:
+  map<client_t,ClientLease*> client_lease_map;
 
   bool is_any_leases() const {
     return !client_lease_map.empty();
@@ -338,44 +392,12 @@ public:
   void remove_client_lease(ClientLease *r, Locker *locker);  // returns remaining mask (if any), and kicks locker eval_gathers
   void remove_client_leases(Locker *locker);
 
-  ostream& print_db_line_prefix(ostream& out) override;
-  void print(ostream& out) override;
+  
+  ostream& print_db_line_prefix(ostream& out);
+  void print(ostream& out);
   void dump(Formatter *f) const;
 
-
-  __u32 hash;
-  snapid_t first, last;
-
-  elist<CDentry*>::item item_dirty, item_dir_dirty;
-  elist<CDentry*>::item item_stray;
-
-  // lock
-  static LockType lock_type;
-  static LockType versionlock_type;
-
-  SimpleLock lock; // FIXME referenced containers not in mempool
-  LocalLock versionlock; // FIXME referenced containers not in mempool
-
-  mempool::mds_co::map<client_t,ClientLease*> client_lease_map;
-
-
-protected:
-  friend class Migrator;
-  friend class Locker;
-  friend class MDCache;
-  friend class StrayManager;
-  friend class CInode;
-  friend class C_MDC_XlockRequest;
-
-  CDir *dir = nullptr;     // containing dirfrag
-  linkage_t linkage;
-  mempool::mds_co::list<linkage_t> projected;
-
-  version_t version = 0;  // dir version when last touched.
-  version_t projected_version = 0;  // what it will be when i unlock/commit.
-
-private:
-  mempool::mds_co::string name;
+  friend class CDir;
 };
 
 ostream& operator<<(ostream& out, const CDentry& dn);

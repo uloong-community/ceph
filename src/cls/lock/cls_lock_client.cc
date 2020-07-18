@@ -15,10 +15,16 @@
 #include "include/types.h"
 #include "msg/msg_types.h"
 #include "include/rados/librados.hpp"
-#include "include/utime.h"
- 
+
 using namespace librados;
 
+#include <iostream>
+
+#include <errno.h>
+#include <stdlib.h>
+#include <time.h>
+
+#include "cls/lock/cls_lock_types.h"
 #include "cls/lock/cls_lock_ops.h"
 #include "cls/lock/cls_lock_client.h"
 
@@ -75,15 +81,6 @@ namespace rados {
         ObjectWriteOperation op;
         unlock(&op, name, cookie);
         return ioctx->operate(oid, &op);
-      }
-
-      int aio_unlock(IoCtx *ioctx, const string& oid,
-		     const string& name, const string& cookie,
-		     librados::AioCompletion *completion)
-      {
-        ObjectWriteOperation op;
-        unlock(&op, name, cookie);
-        return ioctx->aio_operate(oid, completion, &op);
       }
 
       void break_lock(ObjectWriteOperation *rados_op,

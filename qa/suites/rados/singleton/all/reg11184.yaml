@@ -1,6 +1,5 @@
 roles:
-- - mon.a
-  - mgr.x
+- - mon.0
   - osd.0
   - osd.1
   - osd.2
@@ -15,13 +14,7 @@ overrides:
     conf:
       osd:
         debug osd: 5
-    log-whitelist:
-      - overall HEALTH_
-      - \(OSDMAP_FLAGS\)
-      - \(OSD_
-      - \(PG_
-      - \(SMALLER_PGP_NUM\)
-      - \(OBJECT_
+
 tasks:
 - install:
 - ceph:

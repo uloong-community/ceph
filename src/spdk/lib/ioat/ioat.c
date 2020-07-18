@@ -32,21 +32,24 @@
  */
 
 #include "ioat_internal.h"
+#include "ioat_pci.h"
 
-#include "spdk/env.h"
-#include "spdk/util.h"
+/** List of channels that have been attached but are not yet assigned to a thread.
+ *
+ * Must hold g_ioat_driver.lock while manipulating this list.
+ */
+static SLIST_HEAD(, spdk_ioat_chan) ioat_free_channels;
 
-#include "spdk_internal/log.h"
-
-#include <pthread.h>
+/** IOAT channel assigned to this thread (or NULL if not assigned yet). */
+static __thread struct spdk_ioat_chan *ioat_thread_channel;
 
 struct ioat_driver {
-	pthread_mutex_t			lock;
+	ioat_mutex_t	lock;
 	TAILQ_HEAD(, spdk_ioat_chan)	attached_chans;
 };
 
 static struct ioat_driver g_ioat_driver = {
-	.lock = PTHREAD_MUTEX_INITIALIZER,
+	.lock = IOAT_MUTEX_INITIALIZER,
 	.attached_chans = TAILQ_HEAD_INITIALIZER(g_ioat_driver.attached_chans),
 };
 
@@ -94,13 +97,12 @@ ioat_map_pci_bar(struct spdk_ioat_chan *ioat)
 {
 	int regs_bar, rc;
 	void *addr;
-	uint64_t phys_addr, size;
 
 	regs_bar = 0;
-	rc = spdk_pci_device_map_bar(ioat->device, regs_bar, &addr, &phys_addr, &size);
+	rc = ioat_pcicfg_map_bar(ioat->device, regs_bar, 0, &addr);
 	if (rc != 0 || addr == NULL) {
-		SPDK_ERRLOG("pci_device_map_range failed with error code %d\n",
-			    rc);
+		ioat_printf(ioat, "%s: pci_device_map_range failed with error code %d\n",
+			    __func__, rc);
 		return -1;
 	}
 
@@ -116,7 +118,7 @@ ioat_unmap_pci_bar(struct spdk_ioat_chan *ioat)
 	void *addr = (void *)ioat->regs;
 
 	if (addr) {
-		rc = spdk_pci_device_unmap_bar(ioat->device, 0, addr);
+		rc = ioat_pcicfg_unmap_bar(ioat->device, 0, addr);
 	}
 	return rc;
 }
@@ -206,7 +208,7 @@ ioat_prep_copy(struct spdk_ioat_chan *ioat, uint64_t dst,
 	struct ioat_descriptor *desc;
 	union spdk_ioat_hw_desc *hw_desc;
 
-	assert(len <= ioat->max_xfer_size);
+	ioat_assert(len <= ioat->max_xfer_size);
 
 	if (ioat_get_ring_space(ioat) < 1) {
 		return NULL;
@@ -237,7 +239,7 @@ ioat_prep_fill(struct spdk_ioat_chan *ioat, uint64_t dst,
 	struct ioat_descriptor *desc;
 	union spdk_ioat_hw_desc *hw_desc;
 
-	assert(len <= ioat->max_xfer_size);
+	ioat_assert(len <= ioat->max_xfer_size);
 
 	if (ioat_get_ring_space(ioat) < 1) {
 		return NULL;
@@ -274,10 +276,10 @@ static int ioat_reset_hw(struct spdk_ioat_chan *ioat)
 
 	timeout = 20; /* in milliseconds */
 	while (is_ioat_active(status) || is_ioat_idle(status)) {
-		spdk_delay_us(1000);
+		ioat_delay_us(1000);
 		timeout--;
 		if (timeout == 0) {
-			SPDK_ERRLOG("timed out waiting for suspend\n");
+			ioat_printf(ioat, "%s: timed out waiting for suspend\n", __func__);
 			return -1;
 		}
 		status = ioat_get_chansts(ioat);
@@ -294,10 +296,10 @@ static int ioat_reset_hw(struct spdk_ioat_chan *ioat)
 
 	timeout = 20;
 	while (ioat_reset_pending(ioat)) {
-		spdk_delay_us(1000);
+		ioat_delay_us(1000);
 		timeout--;
 		if (timeout == 0) {
-			SPDK_ERRLOG("timed out waiting for reset\n");
+			ioat_printf(ioat, "%s: timed out waiting for reset\n", __func__);
 			return -1;
 		}
 	}
@@ -320,7 +322,7 @@ ioat_process_channel_events(struct spdk_ioat_chan *ioat)
 	completed_descriptor = status & SPDK_IOAT_CHANSTS_COMPLETED_DESCRIPTOR_MASK;
 
 	if (is_ioat_halted(status)) {
-		SPDK_ERRLOG("Channel halted (%x)\n", ioat->regs->chanerr);
+		ioat_printf(ioat, "%s: Channel halted (%x)\n", __func__, ioat->regs->chanerr);
 		return -1;
 	}
 
@@ -354,11 +356,11 @@ ioat_channel_destruct(struct spdk_ioat_chan *ioat)
 	}
 
 	if (ioat->hw_ring) {
-		spdk_free(ioat->hw_ring);
+		ioat_free(ioat->hw_ring);
 	}
 
 	if (ioat->comp_update) {
-		spdk_free((void *)ioat->comp_update);
+		ioat_free((void *)ioat->comp_update);
 		ioat->comp_update = NULL;
 	}
 
@@ -371,17 +373,17 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 	uint8_t xfercap, version;
 	uint64_t status;
 	int i, num_descriptors;
-	uint64_t comp_update_bus_addr = 0;
+	uint64_t comp_update_bus_addr;
 
 	if (ioat_map_pci_bar(ioat) != 0) {
-		SPDK_ERRLOG("ioat_map_pci_bar() failed\n");
+		ioat_printf(ioat, "%s: ioat_map_pci_bar() failed\n", __func__);
 		return -1;
 	}
 
 	version = ioat->regs->cbver;
 	if (version < SPDK_IOAT_VER_3_0) {
-		SPDK_ERRLOG(" unsupported IOAT version %u.%u\n",
-			    version >> 4, version & 0xF);
+		ioat_printf(ioat, "%s: unsupported IOAT version %u.%u\n",
+			    __func__, version >> 4, version & 0xF);
 		return -1;
 	}
 
@@ -398,13 +400,13 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 		ioat->max_xfer_size = 1ULL << 32;
 	} else if (xfercap < 12) {
 		/* XFCERCAP must be at least 12 (4 KB) according to the spec. */
-		SPDK_ERRLOG("invalid XFERCAP value %u\n", xfercap);
+		ioat_printf(ioat, "%s: invalid XFERCAP value %u\n", __func__, xfercap);
 		return -1;
 	} else {
 		ioat->max_xfer_size = 1U << xfercap;
 	}
 
-	ioat->comp_update = spdk_zmalloc(sizeof(*ioat->comp_update), SPDK_IOAT_CHANCMP_ALIGN,
+	ioat->comp_update = ioat_zmalloc(NULL, sizeof(*ioat->comp_update), SPDK_IOAT_CHANCMP_ALIGN,
 					 &comp_update_bus_addr);
 	if (ioat->comp_update == NULL) {
 		return -1;
@@ -419,7 +421,7 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 		return -1;
 	}
 
-	ioat->hw_ring = spdk_zmalloc(num_descriptors * sizeof(union spdk_ioat_hw_desc), 64,
+	ioat->hw_ring = ioat_zmalloc(NULL, num_descriptors * sizeof(union spdk_ioat_hw_desc), 64,
 				     &ioat->hw_ring_phys_addr);
 	if (!ioat->hw_ring) {
 		return -1;
@@ -444,7 +446,7 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 
 	i = 100;
 	while (i-- > 0) {
-		spdk_delay_us(100);
+		ioat_delay_us(100);
 		status = ioat_get_chansts(ioat);
 		if (is_ioat_idle(status))
 			break;
@@ -453,8 +455,8 @@ ioat_channel_start(struct spdk_ioat_chan *ioat)
 	if (is_ioat_idle(status)) {
 		ioat_process_channel_events(ioat);
 	} else {
-		SPDK_ERRLOG("could not start channel: status = %p\n error = %#x\n",
-			    (void *)status, ioat->regs->chanerr);
+		ioat_printf(ioat, "%s: could not start channel: status = %p\n error = %#x\n",
+			    __func__, (void *)status, ioat->regs->chanerr);
 		return -1;
 	}
 
@@ -474,9 +476,9 @@ ioat_attach(void *device)
 	}
 
 	/* Enable PCI busmaster. */
-	spdk_pci_device_cfg_read32(device, &cmd_reg, 4);
+	ioat_pcicfg_read32(device, &cmd_reg, 4);
 	cmd_reg |= 0x4;
-	spdk_pci_device_cfg_write32(device, cmd_reg, 4);
+	ioat_pcicfg_write32(device, cmd_reg, 4);
 
 	ioat->device = device;
 
@@ -485,6 +487,8 @@ ioat_attach(void *device)
 		free(ioat);
 		return NULL;
 	}
+
+	SLIST_INSERT_HEAD(&ioat_free_channels, ioat, next);
 
 	return ioat;
 }
@@ -521,7 +525,7 @@ ioat_enum_cb(void *ctx, struct spdk_pci_device *pci_dev)
 		 */
 		ioat = ioat_attach(pci_dev);
 		if (ioat == NULL) {
-			SPDK_ERRLOG("ioat_attach() failed\n");
+			ioat_printf(NULL, "ioat_attach() failed\n");
 			return -1;
 		}
 
@@ -539,15 +543,15 @@ spdk_ioat_probe(void *cb_ctx, spdk_ioat_probe_cb probe_cb, spdk_ioat_attach_cb a
 	int rc;
 	struct ioat_enum_ctx enum_ctx;
 
-	pthread_mutex_lock(&g_ioat_driver.lock);
+	ioat_mutex_lock(&g_ioat_driver.lock);
 
 	enum_ctx.probe_cb = probe_cb;
 	enum_ctx.attach_cb = attach_cb;
 	enum_ctx.cb_ctx = cb_ctx;
 
-	rc = spdk_pci_ioat_enumerate(ioat_enum_cb, &enum_ctx);
+	rc = ioat_pci_enumerate(ioat_enum_cb, &enum_ctx);
 
-	pthread_mutex_unlock(&g_ioat_driver.lock);
+	ioat_mutex_unlock(&g_ioat_driver.lock);
 
 	return rc;
 }
@@ -560,9 +564,10 @@ spdk_ioat_detach(struct spdk_ioat_chan *ioat)
 	/* ioat should be in the free list (not registered to a thread)
 	 * when calling ioat_detach().
 	 */
-	pthread_mutex_lock(&driver->lock);
+	ioat_mutex_lock(&driver->lock);
+	SLIST_REMOVE(&ioat_free_channels, ioat, spdk_ioat_chan, next);
 	TAILQ_REMOVE(&driver->attached_chans, ioat, tailq);
-	pthread_mutex_unlock(&driver->lock);
+	ioat_mutex_unlock(&driver->lock);
 
 	ioat_channel_destruct(ioat);
 	free(ioat);
@@ -570,13 +575,55 @@ spdk_ioat_detach(struct spdk_ioat_chan *ioat)
 	return 0;
 }
 
+int
+spdk_ioat_register_thread(void)
+{
+	struct ioat_driver	*driver = &g_ioat_driver;
+
+	if (ioat_thread_channel) {
+		ioat_printf(NULL, "%s: thread already registered\n", __func__);
+		return -1;
+	}
+
+	ioat_mutex_lock(&driver->lock);
+
+	ioat_thread_channel = SLIST_FIRST(&ioat_free_channels);
+	if (ioat_thread_channel) {
+		SLIST_REMOVE_HEAD(&ioat_free_channels, next);
+	}
+
+	ioat_mutex_unlock(&driver->lock);
+
+	return ioat_thread_channel ? 0 : -1;
+}
+
+void
+spdk_ioat_unregister_thread(void)
+{
+	struct ioat_driver	*driver = &g_ioat_driver;
+
+	if (!ioat_thread_channel) {
+		return;
+	}
+
+	ioat_mutex_lock(&driver->lock);
+
+	SLIST_INSERT_HEAD(&ioat_free_channels, ioat_thread_channel, next);
+	ioat_thread_channel = NULL;
+
+	ioat_mutex_unlock(&driver->lock);
+}
+
+#define min(a, b) (((a)<(b))?(a):(b))
+
 #define _2MB_PAGE(ptr)		((ptr) & ~(0x200000 - 1))
 #define _2MB_OFFSET(ptr)	((ptr) &  (0x200000 - 1))
 
 int64_t
-spdk_ioat_submit_copy(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_cb cb_fn,
+spdk_ioat_submit_copy(void *cb_arg, spdk_ioat_req_cb cb_fn,
 		      void *dst, const void *src, uint64_t nbytes)
 {
+	struct spdk_ioat_chan	*ioat;
 	struct ioat_descriptor	*last_desc;
 	uint64_t	remaining, op_size;
 	uint64_t	vdst, vsrc;
@@ -584,6 +631,7 @@ spdk_ioat_submit_copy(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_c
 	uint64_t	pdst_page, psrc_page;
 	uint32_t	orig_head;
 
+	ioat = ioat_thread_channel;
 	if (!ioat) {
 		return -1;
 	}
@@ -592,24 +640,18 @@ spdk_ioat_submit_copy(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_c
 
 	vdst = (uint64_t)dst;
 	vsrc = (uint64_t)src;
-	vdst_page = vsrc_page = 0;
-	pdst_page = psrc_page = SPDK_VTOPHYS_ERROR;
+	vsrc_page = _2MB_PAGE(vsrc);
+	vdst_page = _2MB_PAGE(vdst);
+	psrc_page = ioat_vtophys((void *)vsrc_page);
+	pdst_page = ioat_vtophys((void *)vdst_page);
 
 	remaining = nbytes;
-	while (remaining) {
-		if (_2MB_PAGE(vsrc) != vsrc_page) {
-			vsrc_page = _2MB_PAGE(vsrc);
-			psrc_page = spdk_vtophys((void *)vsrc_page);
-		}
 
-		if (_2MB_PAGE(vdst) != vdst_page) {
-			vdst_page = _2MB_PAGE(vdst);
-			pdst_page = spdk_vtophys((void *)vdst_page);
-		}
+	while (remaining) {
 		op_size = remaining;
-		op_size = spdk_min(op_size, (0x200000 - _2MB_OFFSET(vsrc)));
-		op_size = spdk_min(op_size, (0x200000 - _2MB_OFFSET(vdst)));
-		op_size = spdk_min(op_size, ioat->max_xfer_size);
+		op_size = min(op_size, (0x200000 - _2MB_OFFSET(vsrc)));
+		op_size = min(op_size, (0x200000 - _2MB_OFFSET(vdst)));
+		op_size = min(op_size, ioat->max_xfer_size);
 		remaining -= op_size;
 
 		last_desc = ioat_prep_copy(ioat,
@@ -624,6 +666,15 @@ spdk_ioat_submit_copy(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_c
 		vsrc += op_size;
 		vdst += op_size;
 
+		if (_2MB_PAGE(vsrc) != vsrc_page) {
+			vsrc_page = _2MB_PAGE(vsrc);
+			psrc_page = ioat_vtophys((void *)vsrc_page);
+		}
+
+		if (_2MB_PAGE(vdst) != vdst_page) {
+			vdst_page = _2MB_PAGE(vdst);
+			pdst_page = ioat_vtophys((void *)vdst_page);
+		}
 	}
 	/* Issue null descriptor for null transfer */
 	if (nbytes == 0) {
@@ -647,20 +698,22 @@ spdk_ioat_submit_copy(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_c
 }
 
 int64_t
-spdk_ioat_submit_fill(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_cb cb_fn,
+spdk_ioat_submit_fill(void *cb_arg, spdk_ioat_req_cb cb_fn,
 		      void *dst, uint64_t fill_pattern, uint64_t nbytes)
 {
+	struct spdk_ioat_chan	*ioat;
 	struct ioat_descriptor	*last_desc = NULL;
 	uint64_t	remaining, op_size;
 	uint64_t	vdst;
 	uint32_t	orig_head;
 
+	ioat = ioat_thread_channel;
 	if (!ioat) {
 		return -1;
 	}
 
 	if (!(ioat->dma_capabilities & SPDK_IOAT_ENGINE_FILL_SUPPORTED)) {
-		SPDK_ERRLOG("Channel does not support memory fill\n");
+		ioat_printf(ioat, "Channel does not support memory fill\n");
 		return -1;
 	}
 
@@ -671,11 +724,11 @@ spdk_ioat_submit_fill(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_c
 
 	while (remaining) {
 		op_size = remaining;
-		op_size = spdk_min(op_size, ioat->max_xfer_size);
+		op_size = min(op_size, ioat->max_xfer_size);
 		remaining -= op_size;
 
 		last_desc = ioat_prep_fill(ioat,
-					   spdk_vtophys((void *)vdst),
+					   ioat_vtophys((void *)vdst),
 					   fill_pattern,
 					   op_size);
 
@@ -703,8 +756,11 @@ spdk_ioat_submit_fill(struct spdk_ioat_chan *ioat, void *cb_arg, spdk_ioat_req_c
 }
 
 uint32_t
-spdk_ioat_get_dma_capabilities(struct spdk_ioat_chan *ioat)
+spdk_ioat_get_dma_capabilities(void)
 {
+	struct spdk_ioat_chan	*ioat;
+
+	ioat = ioat_thread_channel;
 	if (!ioat) {
 		return 0;
 	}
@@ -712,9 +768,11 @@ spdk_ioat_get_dma_capabilities(struct spdk_ioat_chan *ioat)
 }
 
 int
-spdk_ioat_process_events(struct spdk_ioat_chan *ioat)
+spdk_ioat_process_events(void)
 {
-	return ioat_process_channel_events(ioat);
-}
+	if (!ioat_thread_channel) {
+		return -1;
+	}
 
-SPDK_LOG_REGISTER_TRACE_FLAG("ioat", SPDK_TRACE_IOAT)
+	return ioat_process_channel_events(ioat_thread_channel);
+}

@@ -20,18 +20,16 @@
 #include <pthread.h>
 #include <string>
 #include <include/assert.h>
-#include "acconfig.h"
 #include "lockdep.h"
+#include "include/atomic.h"
 #include "common/valgrind.h"
-
-#include <atomic>
 
 class RWLock final
 {
   mutable pthread_rwlock_t L;
   std::string name;
   mutable int id;
-  mutable std::atomic<unsigned> nrlock = { 0 }, nwlock = { 0 };
+  mutable atomic_t nrlock, nwlock;
   bool track, lockdep;
 
   std::string unique_name(const char* name) const;
@@ -41,9 +39,8 @@ public:
   const RWLock& operator=(const RWLock& other) = delete;
 
   RWLock(const std::string &n, bool track_lock=true, bool ld=true, bool prioritize_write=false)
-    : name(n), id(-1), track(track_lock),
+    : name(n), id(-1), nrlock(0), nwlock(0), track(track_lock),
       lockdep(ld) {
-#if defined(HAVE_PTHREAD_RWLOCKATTR_SETKIND_NP)
     if (prioritize_write) {
       pthread_rwlockattr_t attr;
       pthread_rwlockattr_init(&attr);
@@ -53,10 +50,7 @@ public:
       pthread_rwlockattr_setkind_np(&attr,
           PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
       pthread_rwlock_init(&L, &attr);
-    } else 
-#endif 
-    // Next block is in {} to possibly connect to the above if when code is used.
-    {
+    } else {
       pthread_rwlock_init(&L, NULL);
     }
     ANNOTATE_BENIGN_RACE_SIZED(&id, sizeof(id), "RWLock lockdep id");
@@ -67,12 +61,12 @@ public:
 
   bool is_locked() const {
     assert(track);
-    return (nrlock > 0) || (nwlock > 0);
+    return (nrlock.read() > 0) || (nwlock.read() > 0);
   }
 
   bool is_wlocked() const {
     assert(track);
-    return (nwlock > 0);
+    return (nwlock.read() > 0);
   }
   ~RWLock() {
     // The following check is racy but we are about to destroy
@@ -87,11 +81,11 @@ public:
 
   void unlock(bool lockdep=true) const {
     if (track) {
-      if (nwlock > 0) {
-        nwlock--;
+      if (nwlock.read() > 0) {
+        nwlock.dec();
       } else {
-        assert(nrlock > 0);
-        nrlock--;
+        assert(nrlock.read() > 0);
+        nrlock.dec();
       }
     }
     if (lockdep && this->lockdep && g_lockdep)
@@ -107,12 +101,12 @@ public:
     assert(r == 0);
     if (lockdep && g_lockdep) id = lockdep_locked(name.c_str(), id);
     if (track)
-      nrlock++;
+      nrlock.inc();
   }
   bool try_get_read() const {
     if (pthread_rwlock_tryrdlock(&L) == 0) {
       if (track)
-         nrlock++;
+         nrlock.inc();
       if (lockdep && g_lockdep) id = lockdep_locked(name.c_str(), id);
       return true;
     }
@@ -131,7 +125,7 @@ public:
     if (lockdep && this->lockdep && g_lockdep)
       id = lockdep_locked(name.c_str(), id);
     if (track)
-      nwlock++;
+      nwlock.inc();
 
   }
   bool try_get_write(bool lockdep=true) {
@@ -139,7 +133,7 @@ public:
       if (lockdep && this->lockdep && g_lockdep)
 	id = lockdep_locked(name.c_str(), id);
       if (track)
-         nwlock++;
+         nwlock.inc();
       return true;
     }
     return false;

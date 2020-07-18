@@ -11,12 +11,10 @@
  * Foundation.  See file COPYING.
  *
  */
-
-#ifndef TEXT_TABLE_H_
-#define TEXT_TABLE_H_
-
 #include <vector>
 #include <sstream>
+#include <iomanip>
+#include <string>
 #include "include/assert.h"
 
 /**
@@ -160,6 +158,3 @@ public:
 
   void clear();
 };
-
-#endif
-

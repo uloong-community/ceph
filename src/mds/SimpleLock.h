@@ -16,9 +16,7 @@
 #ifndef CEPH_SIMPLELOCK_H
 #define CEPH_SIMPLELOCK_H
 
-#include <boost/intrusive_ptr.hpp>
-
-#include "MDSCacheObject.h"
+#include "mdstypes.h"
 #include "MDSContext.h"
 
 // -- lock types --
@@ -39,14 +37,13 @@ inline const char *get_lock_type_name(int t) {
   case CEPH_LOCK_INO: return "ino";
   case CEPH_LOCK_IFLOCK: return "iflock";
   case CEPH_LOCK_IPOLICY: return "ipolicy";
-  default: ceph_abort(); return 0;
+  default: assert(0); return 0;
   }
 }
 
 #include "include/memory.h"
-
 struct MutationImpl;
-typedef boost::intrusive_ptr<MutationImpl> MutationRef;
+typedef ceph::shared_ptr<MutationImpl> MutationRef;
 
 extern "C" {
 #include "locks.h"
@@ -146,7 +143,7 @@ public:
 
     case LOCK_SNAP_SYNC: return "snap->sync";
 
-    default: ceph_abort(); return 0;
+    default: assert(0); return 0;
     }
   }
 
@@ -167,25 +164,19 @@ protected:
 
   // lock state
   __s16 state;
-  __s16 state_flags;
-
-  enum {
-    LEASED		= 1 << 0,
-    NEED_RECOVER	= 1 << 1,
-  };
 
 private:
-  int num_rdlock;
+  __s16 num_rdlock;
+  __s32 num_client_lease;
 
-  // XXX not in mempool
   struct unstable_bits_t {
     set<__s32> gather_set;  // auth+rep.  >= 0 is mds, < 0 is client
 
     // local state
-    int num_wrlock = 0, num_xlock = 0;
+    int num_wrlock, num_xlock;
     MutationRef xlock_by;
-    client_t xlock_by_client = -1;
-    client_t excl_client = -1;
+    client_t xlock_by_client;
+    client_t excl_client;
 
     bool empty() {
       return
@@ -197,20 +188,25 @@ private:
 	excl_client == -1;
     }
 
-    unstable_bits_t() {}
+    unstable_bits_t() : num_wrlock(0),
+			num_xlock(0),
+			xlock_by(),
+			xlock_by_client(-1),
+			excl_client(-1) {}
   };
 
-  mutable std::unique_ptr<unstable_bits_t> _unstable;
+  mutable unstable_bits_t *_unstable;
 
   bool have_more() const { return _unstable ? true : false; }
   unstable_bits_t *more() const {
     if (!_unstable)
-      _unstable.reset(new unstable_bits_t);
-    return _unstable.get();
+      _unstable = new unstable_bits_t;
+    return _unstable;
   }
   void try_clear_more() {
     if (_unstable && _unstable->empty()) {
-      _unstable.reset();
+      delete _unstable;
+      _unstable = NULL;
     }
   }
 
@@ -229,10 +225,13 @@ public:
     type(lt),
     parent(o), 
     state(LOCK_SYNC),
-    state_flags(0),
-    num_rdlock(0)
+    num_rdlock(0),
+    num_client_lease(0),
+    _unstable(NULL)
   {}
-  virtual ~SimpleLock() {}
+  virtual ~SimpleLock() {
+    delete _unstable;
+  }
 
   virtual bool is_scatterlock() const {
     return false;
@@ -261,7 +260,7 @@ public:
     case CEPH_LOCK_IFLOCK:   return 8 +10*SimpleLock::WAIT_BITS;
     case CEPH_LOCK_IPOLICY:  return 8 +11*SimpleLock::WAIT_BITS;
     default:
-      ceph_abort();
+      assert(0);
     }
   }
 
@@ -325,28 +324,19 @@ public:
     //assert(!is_stable() || gather_set.size() == 0);  // gather should be empty in stable states.
     return s;
   }
-  void set_state_rejoin(int s, list<MDSInternalContextBase*>& waiters, bool survivor) {
-    assert(!get_parent()->is_auth());
-
-    // If lock in the replica object was not in SYNC state when auth mds of the object failed.
-    // Auth mds of the object may take xlock on the lock and change the object when replaying
-    // unsafe requests.
-    if (!survivor || state != LOCK_SYNC)
-      mark_need_recover();
-
-    state = s;
-
+  void set_state_rejoin(int s, list<MDSInternalContextBase*>& waiters) {
+    if (!is_stable() && get_parent()->is_auth()) {
+      state = s;
+      get_parent()->auth_unpin(this);
+    } else {
+      state = s;
+    }
     if (is_stable())
       take_waiting(SimpleLock::WAIT_ALL, waiters);
   }
 
   bool is_stable() const {
     return get_sm()->states[state].next == 0;
-  }
-  bool is_unstable_and_locked() const {
-    if (is_stable())
-      return false;
-    return is_rdlocked() || is_wrlocked() || is_xlocked();
   }
   int get_next_state() {
     return get_sm()->states[state].next;
@@ -381,9 +371,10 @@ public:
   }
 
   void init_gather() {
-    for (const auto p : parent->get_replicas()) {
-      more()->gather_set.insert(p.first);
-    }
+    for (compact_map<mds_rank_t,unsigned>::iterator p = parent->replicas_begin();
+	 p != parent->replicas_end();
+	 ++p)
+      more()->gather_set.insert(p->first);
   }
   bool is_gathering() const {
     return have_more() && !more()->gather_set.empty();
@@ -533,30 +524,25 @@ public:
   }
   
   // lease
-  bool is_leased() const {
-    return state_flags & LEASED;
-  }
   void get_client_lease() {
-    assert(!is_leased());
-    state_flags |= LEASED;
+    num_client_lease++;
   }
   void put_client_lease() {
-    assert(is_leased());
-    state_flags &= ~LEASED;
+    assert(num_client_lease > 0);
+    num_client_lease--;
+    if (num_client_lease == 0) {
+      try_clear_more();
+    }
+  }
+  bool is_leased() const {
+    return num_client_lease > 0;
+  }
+  int get_num_client_lease() const {
+    return num_client_lease;
   }
 
   bool is_used() const {
-    return is_xlocked() || is_rdlocked() || is_wrlocked() || is_leased();
-  }
-
-  bool needs_recover() const {
-    return state_flags & NEED_RECOVER;
-  }
-  void mark_need_recover() {
-    state_flags |= NEED_RECOVER;
-  }
-  void clear_need_recover() {
-    state_flags &= ~NEED_RECOVER;
+    return is_xlocked() || is_rdlocked() || is_wrlocked() || num_client_lease;
   }
 
   // encode/decode
@@ -588,10 +574,10 @@ public:
     if (is_new)
       state = s;
   }
-  void decode_state_rejoin(bufferlist::iterator& p, list<MDSInternalContextBase*>& waiters, bool survivor) {
+  void decode_state_rejoin(bufferlist::iterator& p, list<MDSInternalContextBase*>& waiters) {
     __s16 s;
     ::decode(s, p);
-    set_state_rejoin(s, waiters, survivor);
+    set_state_rejoin(s, waiters);
   }
 
 
@@ -670,8 +656,8 @@ public:
     out << get_state_name(get_state());
     if (!get_gather_set().empty())
       out << " g=" << get_gather_set();
-    if (is_leased())
-      out << " l";
+    if (num_client_lease)
+      out << " l=" << num_client_lease;
     if (is_rdlocked()) 
       out << " r=" << get_num_rdlocks();
     if (is_wrlocked()) 

@@ -11,7 +11,7 @@ tasks:
       k: 4
       m: 3
       c: 2
-      crush-failure-domain: osd
+      ruleset-failure-domain: osd
     op_weights:
       read: 100
       write: 0

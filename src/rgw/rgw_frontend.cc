@@ -9,11 +9,10 @@
 #include "include/assert.h"
 
 
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
 
 int RGWFrontendConfig::parse_config(const string& config,
-				    std::multimap<string, string>& config_map)
+				    map<string, string>& config_map)
 {
   list<string> config_list;
   get_str_list(config, " ", config_list);
@@ -33,7 +32,7 @@ int RGWFrontendConfig::parse_config(const string& config,
     ssize_t pos = entry.find('=');
     if (pos < 0) {
       dout(0) << "framework conf key: " << entry << dendl;
-      config_map.emplace(std::move(entry), "");
+      config_map[entry] = "";
       continue;
     }
 
@@ -44,7 +43,7 @@ int RGWFrontendConfig::parse_config(const string& config,
     }
 
     dout(0) << "framework conf key: " << key << ", val: " << val << dendl;
-    config_map.emplace(std::move(key), std::move(val));
+    config_map[key] = val;
   }
 
   return 0;
@@ -53,7 +52,7 @@ int RGWFrontendConfig::parse_config(const string& config,
 bool RGWFrontendConfig::get_val(const string& key, const string& def_val,
 				string *out)
 {
- auto iter = config_map.find(key);
+ map<string, string>::iterator iter = config_map.find(key);
  if (iter == config_map.end()) {
    *out = def_val;
    return false;

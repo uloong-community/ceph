@@ -2,8 +2,7 @@
 // vim: ts=8 sw=2 smarttab
 
 #include "include/compat.h"
-
-#include <boost/utility/string_ref.hpp>
+#include <mutex>
 
 #include <curl/curl.h>
 #include <curl/easy.h>
@@ -16,9 +15,6 @@
 
 #include "rgw_coroutine.h"
 
-#include <atomic>
-
-#define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
 
 struct rgw_http_req_data : public RefCountedObject {
@@ -26,7 +22,7 @@ struct rgw_http_req_data : public RefCountedObject {
   curl_slist *h;
   uint64_t id;
   int ret;
-  std::atomic<bool> done = { false };
+  atomic_t done;
   RGWHTTPClient *client;
   void *user_info;
   bool registered;
@@ -60,12 +56,12 @@ struct rgw_http_req_data : public RefCountedObject {
 
     easy_handle = NULL;
     h = NULL;
-    done = true;
+    done.set(1);
     cond.Signal();
   }
 
   bool is_done() {
-    return done;
+    return done.read() != 0;
   }
 
   int get_retcode() {
@@ -158,7 +154,7 @@ void* RGWCurlHandles::entry()
       if (saved_curl.empty())
         break;
     } else {
-      utime_t release = ceph_clock_now() + utime_t(MAXIDLE,0);
+      utime_t release = ceph_clock_now(g_ceph_context) + utime_t(MAXIDLE,0);
       cleaner_cond.WaitUntil(cleaner_lock, release);
     }
     mono_time now = mono_clock::now();
@@ -211,62 +207,47 @@ void rgw_release_all_curl_handles()
 /*
  * the simple set of callbacks will be called on RGWHTTPClient::process()
  */
-/* Static methods - callbacks for libcurl. */
-size_t RGWHTTPClient::simple_receive_http_header(void * const ptr,
-                                                 const size_t size,
-                                                 const size_t nmemb,
-                                                 void * const _info)
+static size_t simple_receive_http_header(void *ptr, size_t size, size_t nmemb, void *_info)
 {
   RGWHTTPClient *client = static_cast<RGWHTTPClient *>(_info);
-  const size_t len = size * nmemb;
+  size_t len = size * nmemb;
   int ret = client->receive_header(ptr, size * nmemb);
   if (ret < 0) {
-    dout(0) << "WARNING: client->receive_header() returned ret="
-            << ret << dendl;
+    dout(0) << "WARNING: client->receive_header() returned ret=" << ret << dendl;
   }
 
   return len;
 }
 
-size_t RGWHTTPClient::simple_receive_http_data(void * const ptr,
-                                               const size_t size,
-                                               const size_t nmemb,
-                                               void * const _info)
+static size_t simple_receive_http_data(void *ptr, size_t size, size_t nmemb, void *_info)
 {
   RGWHTTPClient *client = static_cast<RGWHTTPClient *>(_info);
-  const size_t len = size * nmemb;
+  size_t len = size * nmemb;
   int ret = client->receive_data(ptr, size * nmemb);
   if (ret < 0) {
-    dout(0) << "WARNING: client->receive_data() returned ret="
-            << ret << dendl;
+    dout(0) << "WARNING: client->receive_data() returned ret=" << ret << dendl;
   }
 
   return len;
 }
 
-size_t RGWHTTPClient::simple_send_http_data(void * const ptr,
-                                            const size_t size,
-                                            const size_t nmemb,
-                                            void * const _info)
+static size_t simple_send_http_data(void *ptr, size_t size, size_t nmemb, void *_info)
 {
   RGWHTTPClient *client = static_cast<RGWHTTPClient *>(_info);
   int ret = client->send_data(ptr, size * nmemb);
   if (ret < 0) {
-    dout(0) << "WARNING: client->send_data() returned ret="
-            << ret << dendl;
+    dout(0) << "WARNING: client->receive_data() returned ret=" << ret << dendl;
   }
 
   return ret;
 }
 
+
 /*
  * the following set of callbacks will be called either on RGWHTTPManager::process(),
  * or via the RGWHTTPManager async processing.
  */
-size_t RGWHTTPClient::receive_http_header(void * const ptr,
-                                          const size_t size,
-                                          const size_t nmemb,
-                                          void * const _info)
+static size_t receive_http_header(void *ptr, size_t size, size_t nmemb, void *_info)
 {
   rgw_http_req_data *req_data = static_cast<rgw_http_req_data *>(_info);
   size_t len = size * nmemb;
@@ -285,10 +266,7 @@ size_t RGWHTTPClient::receive_http_header(void * const ptr,
   return len;
 }
 
-size_t RGWHTTPClient::receive_http_data(void * const ptr,
-                                        const size_t size,
-                                        const size_t nmemb,
-                                        void * const _info)
+static size_t receive_http_data(void *ptr, size_t size, size_t nmemb, void *_info)
 {
   rgw_http_req_data *req_data = static_cast<rgw_http_req_data *>(_info);
   size_t len = size * nmemb;
@@ -307,10 +285,7 @@ size_t RGWHTTPClient::receive_http_data(void * const ptr,
   return len;
 }
 
-size_t RGWHTTPClient::send_http_data(void * const ptr,
-                                     const size_t size,
-                                     const size_t nmemb,
-                                     void * const _info)
+static size_t send_http_data(void *ptr, size_t size, size_t nmemb, void *_info)
 {
   rgw_http_req_data *req_data = static_cast<rgw_http_req_data *>(_info);
 
@@ -350,13 +325,8 @@ static curl_slist *headers_to_slist(param_vec_t& headers)
       }
     }
 
-    // curl won't send headers with empty values unless it ends with a ; instead
-    if (p.second.empty()) {
-      val.append(1, ';');
-    } else {
-      val.append(": ");
-      val.append(p.second);
-    }
+    val.append(": ");
+    val.append(p.second);
     h = curl_slist_append(h, val.c_str());
   }
 
@@ -401,8 +371,6 @@ int RGWHTTPClient::process(const char *method, const char *url)
   curl_easy_setopt(curl_handle, CURLOPT_WRITEFUNCTION, simple_receive_http_data);
   curl_easy_setopt(curl_handle, CURLOPT_WRITEDATA, (void *)this);
   curl_easy_setopt(curl_handle, CURLOPT_ERRORBUFFER, (void *)error_buf);
-  curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_TIME, cct->_conf->rgw_curl_low_speed_time);
-  curl_easy_setopt(curl_handle, CURLOPT_LOW_SPEED_LIMIT, cct->_conf->rgw_curl_low_speed_limit);
   if (h) {
     curl_easy_setopt(curl_handle, CURLOPT_HTTPHEADER, (void *)h);
   }
@@ -422,7 +390,7 @@ int RGWHTTPClient::process(const char *method, const char *url)
 
   CURLcode status = curl_easy_perform(curl_handle);
   if (status) {
-    dout(0) << "curl_easy_perform returned status " << status << " error: " << error_buf << dendl;
+    dout(0) << "curl_easy_perform returned error: " << error_buf << dendl;
     ret = -EINVAL;
   }
   curl_easy_getinfo(curl_handle, CURLINFO_RESPONSE_CODE, &http_status);
@@ -451,7 +419,7 @@ int RGWHTTPClient::get_req_retcode()
 /*
  * init request, will be used later with RGWHTTPManager
  */
-int RGWHTTPClient::init_request(const char *method, const char *url, rgw_http_req_data *_req_data, bool send_data_hint)
+int RGWHTTPClient::init_request(const char *method, const char *url, rgw_http_req_data *_req_data)
 {
   assert(!req_data);
   _req_data->get();
@@ -481,23 +449,16 @@ int RGWHTTPClient::init_request(const char *method, const char *url, rgw_http_re
   curl_easy_setopt(easy_handle, CURLOPT_WRITEFUNCTION, receive_http_data);
   curl_easy_setopt(easy_handle, CURLOPT_WRITEDATA, (void *)req_data);
   curl_easy_setopt(easy_handle, CURLOPT_ERRORBUFFER, (void *)req_data->error_buf);
-  curl_easy_setopt(easy_handle, CURLOPT_LOW_SPEED_TIME, cct->_conf->rgw_curl_low_speed_time);
-  curl_easy_setopt(easy_handle, CURLOPT_LOW_SPEED_LIMIT, cct->_conf->rgw_curl_low_speed_limit);
   if (h) {
     curl_easy_setopt(easy_handle, CURLOPT_HTTPHEADER, (void *)h);
   }
   curl_easy_setopt(easy_handle, CURLOPT_READFUNCTION, send_http_data);
   curl_easy_setopt(easy_handle, CURLOPT_READDATA, (void *)req_data);
-  if (send_data_hint || is_upload_request(method)) {
+  if (is_upload_request(method)) {
     curl_easy_setopt(easy_handle, CURLOPT_UPLOAD, 1L);
   }
   if (has_send_len) {
     curl_easy_setopt(easy_handle, CURLOPT_INFILESIZE, (void *)send_len); 
-  }
-  if (!verify_ssl) {
-    curl_easy_setopt(easy_handle, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(easy_handle, CURLOPT_SSL_VERIFYHOST, 0L);
-    dout(20) << "ssl verification is set to off" << dendl;
   }
   curl_easy_setopt(easy_handle, CURLOPT_PRIVATE, (void *)req_data);
 
@@ -526,54 +487,6 @@ RGWHTTPClient::~RGWHTTPClient()
 
     req_data->put();
   }
-}
-
-
-int RGWHTTPHeadersCollector::receive_header(void * const ptr, const size_t len)
-{
-  const boost::string_ref header_line(static_cast<const char * const>(ptr), len);
-
-  /* We're tokening the line that way due to backward compatibility. */
-  const size_t sep_loc = header_line.find_first_of(" \t:");
-
-  if (boost::string_ref::npos == sep_loc) {
-    /* Wrongly formatted header? Just skip it. */
-    return 0;
-  }
-
-  header_name_t name(header_line.substr(0, sep_loc));
-  if (0 == relevant_headers.count(name)) {
-    /* Not interested in this particular header. */
-    return 0;
-  }
-
-  const auto value_part = header_line.substr(sep_loc + 1);
-
-  /* Skip spaces and tabs after the separator. */
-  const size_t val_loc_s = value_part.find_first_not_of(' ');
-  const size_t val_loc_e = value_part.find_first_of("\r\n");
-
-  if (boost::string_ref::npos == val_loc_s ||
-      boost::string_ref::npos == val_loc_e) {
-    /* Empty value case. */
-    found_headers.emplace(name, header_value_t());
-  } else {
-    found_headers.emplace(name, header_value_t(
-        value_part.substr(val_loc_s, val_loc_e - val_loc_s)));
-  }
-
-  return 0;
-}
-
-int RGWHTTPTransceiver::send_data(void* ptr, size_t len)
-{
-  int length_to_copy = 0;
-  if (post_data_index < post_data.length()) {
-    length_to_copy = min(post_data.length() - post_data_index, len);
-    memcpy(ptr, post_data.data() + post_data_index, length_to_copy);
-    post_data_index += length_to_copy;
-  }
-  return length_to_copy;
 }
 
 
@@ -890,11 +803,11 @@ void RGWHTTPManager::manage_pending_requests()
   }
 }
 
-int RGWHTTPManager::add_request(RGWHTTPClient *client, const char *method, const char *url, bool send_data_hint)
+int RGWHTTPManager::add_request(RGWHTTPClient *client, const char *method, const char *url)
 {
   rgw_http_req_data *req_data = new rgw_http_req_data;
 
-  int ret = client->init_request(method, url, req_data, send_data_hint);
+  int ret = client->init_request(method, url, req_data);
   if (ret < 0) {
     req_data->put();
     req_data = NULL;
@@ -1002,7 +915,7 @@ int RGWHTTPManager::process_requests(bool wait_for_data, bool *done)
  */
 int RGWHTTPManager::complete_requests()
 {
-  bool done = false;
+  bool done;
   int ret;
   do {
     ret = process_requests(true, &done);
@@ -1046,14 +959,14 @@ int RGWHTTPManager::set_threaded()
 
 void RGWHTTPManager::stop()
 {
-  if (is_stopped) {
+  if (is_stopped.read()) {
     return;
   }
 
-  is_stopped = true;
+  is_stopped.set(1);
 
   if (is_threaded) {
-    going_down = true;
+    going_down.set(1);
     signal_thread();
     reqs_thread->join();
     delete reqs_thread;
@@ -1081,7 +994,7 @@ void *RGWHTTPManager::reqs_thread_entry()
 
   ldout(cct, 20) << __func__ << ": start" << dendl;
 
-  while (!going_down) {
+  while (!going_down.read()) {
     int ret = do_curl_wait(cct, (CURLM *)multi_handle, thread_pipe[0]);
     if (ret < 0) {
       dout(0) << "ERROR: do_curl_wait() returned: " << ret << dendl;
@@ -1121,9 +1034,6 @@ void *RGWHTTPManager::reqs_thread_entry()
         switch (result) {
           case CURLE_OK:
             break;
-          case CURLE_OPERATION_TIMEDOUT:
-            dout(0) << "WARNING: curl operation timed out, network average transfer speed less than " 
-              << cct->_conf->rgw_curl_low_speed_limit << " Bytes per second during " << cct->_conf->rgw_curl_low_speed_time << " seconds." << dendl;
           default:
             dout(20) << "ERROR: msg->data.result=" << result << " req_data->id=" << id << " http_status=" << http_status << dendl;
 	    break;

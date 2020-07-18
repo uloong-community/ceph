@@ -1,10 +1,11 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// -*- mode:C; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
 #ifndef CEPH_TEST_LIBRBD_MOCK_IMAGE_CTX_H
 #define CEPH_TEST_LIBRBD_MOCK_IMAGE_CTX_H
 
 #include "include/rados/librados.hpp"
+#include "test/librbd/mock/MockAioImageRequestWQ.h"
 #include "test/librbd/mock/MockContextWQ.h"
 #include "test/librbd/mock/MockExclusiveLock.h"
 #include "test/librbd/mock/MockImageState.h"
@@ -13,17 +14,14 @@
 #include "test/librbd/mock/MockObjectMap.h"
 #include "test/librbd/mock/MockOperations.h"
 #include "test/librbd/mock/MockReadahead.h"
-#include "test/librbd/mock/io/MockImageRequestWQ.h"
 #include "common/RWLock.h"
 #include "common/WorkQueue.h"
-#include "common/zipkin_trace.h"
 #include "librbd/ImageCtx.h"
 #include "gmock/gmock.h"
 #include <string>
 
 namespace librbd {
 
-namespace cache { class MockImageCache; }
 namespace operation {
 template <typename> class ResizeRequest;
 }
@@ -37,13 +35,11 @@ struct MockImageCtx {
     assert(s_instance != nullptr);
     return s_instance;
   }
-  MOCK_METHOD0(destroy, void());
 
   MockImageCtx(librbd::ImageCtx &image_ctx)
     : image_ctx(&image_ctx),
       cct(image_ctx.cct),
       perfcounter(image_ctx.perfcounter),
-      snap_namespace(image_ctx.snap_namespace),
       snap_name(image_ctx.snap_name),
       snap_id(image_ctx.snap_id),
       snap_exists(image_ctx.snap_exists),
@@ -66,7 +62,6 @@ struct MockImageCtx {
       parent_lock(image_ctx.parent_lock),
       object_map_lock(image_ctx.object_map_lock),
       async_ops_lock(image_ctx.async_ops_lock),
-      copyup_list_lock(image_ctx.copyup_list_lock),
       order(image_ctx.order),
       size(image_ctx.size),
       features(image_ctx.features),
@@ -79,9 +74,8 @@ struct MockImageCtx {
       name(image_ctx.name),
       parent_md(image_ctx.parent_md),
       format_string(image_ctx.format_string),
-      group_spec(image_ctx.group_spec),
       layout(image_ctx.layout),
-      io_work_queue(new io::MockImageRequestWQ()),
+      aio_work_queue(new MockAioImageRequestWQ()),
       op_work_queue(new MockContextWQ()),
       readahead_max_bytes(image_ctx.readahead_max_bytes),
       event_socket(image_ctx.event_socket),
@@ -89,11 +83,9 @@ struct MockImageCtx {
       state(new MockImageState()),
       image_watcher(NULL), object_map(NULL),
       exclusive_lock(NULL), journal(NULL),
-      trace_endpoint(image_ctx.trace_endpoint),
       concurrent_management_ops(image_ctx.concurrent_management_ops),
       blacklist_on_break_lock(image_ctx.blacklist_on_break_lock),
       blacklist_expire_seconds(image_ctx.blacklist_expire_seconds),
-      sparse_read_threshold_bytes(image_ctx.sparse_read_threshold_bytes),
       journal_order(image_ctx.journal_order),
       journal_splay_width(image_ctx.journal_splay_width),
       journal_commit_age(image_ctx.journal_commit_age),
@@ -106,10 +98,7 @@ struct MockImageCtx {
           image_ctx.journal_max_concurrent_object_sets),
       mirroring_resync_after_disconnect(
           image_ctx.mirroring_resync_after_disconnect),
-      mirroring_replay_delay(image_ctx.mirroring_replay_delay),
-      non_blocking_aio(image_ctx.non_blocking_aio),
-      blkin_trace_all(image_ctx.blkin_trace_all),
-      enable_alloc_hint(image_ctx.enable_alloc_hint)
+      non_blocking_aio(image_ctx.non_blocking_aio)
   {
     md_ctx.dup(image_ctx.md_ctx);
     data_ctx.dup(image_ctx.data_ctx);
@@ -128,7 +117,7 @@ struct MockImageCtx {
     delete operations;
     delete image_watcher;
     delete op_work_queue;
-    delete io_work_queue;
+    delete aio_work_queue;
   }
 
   void wait_for_async_requests() {
@@ -148,37 +137,23 @@ struct MockImageCtx {
   MOCK_METHOD0(init_layout, void());
 
   MOCK_CONST_METHOD1(get_object_name, std::string(uint64_t));
-  MOCK_CONST_METHOD0(get_object_size, uint64_t());
   MOCK_CONST_METHOD0(get_current_size, uint64_t());
   MOCK_CONST_METHOD1(get_image_size, uint64_t(librados::snap_t));
   MOCK_CONST_METHOD1(get_object_count, uint64_t(librados::snap_t));
-  MOCK_CONST_METHOD1(get_read_flags, int(librados::snap_t));
-  MOCK_CONST_METHOD2(get_snap_id,
-		     librados::snap_t(cls::rbd::SnapshotNamespace snap_namespace,
-				      std::string in_snap_name));
+  MOCK_CONST_METHOD1(get_snap_id, librados::snap_t(std::string in_snap_name));
   MOCK_CONST_METHOD1(get_snap_info, const SnapInfo*(librados::snap_t));
-  MOCK_CONST_METHOD2(get_snap_namespace, int(librados::snap_t,
-					     cls::rbd::SnapshotNamespace *out_snap_namespace));
   MOCK_CONST_METHOD2(get_parent_spec, int(librados::snap_t in_snap_id,
-                                          ParentSpec *pspec));
-  MOCK_CONST_METHOD2(get_parent_overlap, int(librados::snap_t in_snap_id,
-                                             uint64_t *overlap));
-  MOCK_CONST_METHOD2(prune_parent_extents, uint64_t(vector<pair<uint64_t,uint64_t> >& ,
-                                                    uint64_t));
+                                          parent_spec *pspec));
 
   MOCK_CONST_METHOD2(is_snap_protected, int(librados::snap_t in_snap_id,
                                             bool *is_protected));
   MOCK_CONST_METHOD2(is_snap_unprotected, int(librados::snap_t in_snap_id,
                                               bool *is_unprotected));
 
-  MOCK_METHOD8(add_snap, void(cls::rbd::SnapshotNamespace in_snap_namespace,
-			      std::string in_snap_name,
-			      librados::snap_t id,
-			      uint64_t in_size, const ParentInfo &parent,
-			      uint8_t protection_status, uint64_t flags, utime_t timestamp));
-  MOCK_METHOD3(rm_snap, void(cls::rbd::SnapshotNamespace in_snap_namespace,
-			     std::string in_snap_name,
-			     librados::snap_t id));
+  MOCK_METHOD6(add_snap, void(std::string in_snap_name, librados::snap_t id,
+                              uint64_t in_size, parent_info parent,
+                              uint8_t protection_status, uint64_t flags));
+  MOCK_METHOD2(rm_snap, void(std::string in_snap_name, librados::snap_t id));
 
   MOCK_METHOD0(user_flushed, void());
   MOCK_METHOD1(flush, void(Context *));
@@ -206,25 +181,16 @@ struct MockImageCtx {
   MOCK_CONST_METHOD0(get_exclusive_lock_policy, exclusive_lock::Policy*());
 
   MOCK_CONST_METHOD0(get_journal_policy, journal::Policy*());
-  MOCK_CONST_METHOD1(set_journal_policy, void(journal::Policy*));
 
-  MOCK_METHOD8(aio_read_from_cache, void(object_t, uint64_t, bufferlist *,
-                                         size_t, uint64_t, Context *, int, ZTracer::Trace *));
-  MOCK_METHOD8(write_to_cache, void(object_t, const bufferlist&, size_t,
-                                    uint64_t, Context *, int, uint64_t, ZTracer::Trace *));
-  MOCK_METHOD2(apply_metadata, int(const std::map<std::string, bufferlist> &,
-                                   bool));
-
-  MOCK_CONST_METHOD0(get_stripe_count, uint64_t());
-  MOCK_CONST_METHOD0(get_stripe_period, uint64_t());
-
-  MOCK_CONST_METHOD0(is_writeback_cache_enabled, bool());
+  MOCK_METHOD7(aio_read_from_cache, void(object_t, uint64_t, bufferlist *,
+                                         size_t, uint64_t, Context *, int));
+  MOCK_METHOD7(write_to_cache, void(object_t, const bufferlist&, size_t,
+                                    uint64_t, Context *, int, uint64_t));
 
   ImageCtx *image_ctx;
   CephContext *cct;
   PerfCounters *perfcounter;
 
-  cls::rbd::SnapshotNamespace snap_namespace;
   std::string snap_name;
   uint64_t snap_id;
   bool snap_exists;
@@ -232,7 +198,7 @@ struct MockImageCtx {
   ::SnapContext snapc;
   std::vector<librados::snap_t> snaps;
   std::map<librados::snap_t, SnapInfo> snap_info;
-  std::map<std::pair<cls::rbd::SnapshotNamespace, std::string>, librados::snap_t> snap_ids;
+  std::map<std::string, librados::snap_t> snap_ids;
 
   ObjectCacher *object_cacher;
   ObjectCacher::ObjectSet *object_set;
@@ -257,7 +223,6 @@ struct MockImageCtx {
   RWLock &parent_lock;
   RWLock &object_map_lock;
   Mutex &async_ops_lock;
-  Mutex &copyup_list_lock;
 
   uint8_t order;
   uint64_t size;
@@ -269,9 +234,8 @@ struct MockImageCtx {
   std::string header_oid;
   std::string id;
   std::string name;
-  ParentInfo parent_md;
+  parent_info parent_md;
   char *format_string;
-  cls::rbd::GroupSpec group_spec;
 
   file_layout_t layout;
 
@@ -279,12 +243,9 @@ struct MockImageCtx {
   xlist<AsyncRequest<MockImageCtx>*> async_requests;
   std::list<Context*> async_requests_waiters;
 
-  std::map<uint64_t, io::CopyupRequest<MockImageCtx>*> copyup_list;
 
-  io::MockImageRequestWQ *io_work_queue;
+  MockAioImageRequestWQ *aio_work_queue;
   MockContextWQ *op_work_queue;
-
-  cache::MockImageCache *image_cache = nullptr;
 
   MockReadahead readahead;
   uint64_t readahead_max_bytes;
@@ -300,12 +261,9 @@ struct MockImageCtx {
   MockExclusiveLock *exclusive_lock;
   MockJournal *journal;
 
-  ZTracer::Endpoint trace_endpoint;
-
   int concurrent_management_ops;
   bool blacklist_on_break_lock;
   uint32_t blacklist_expire_seconds;
-  uint64_t sparse_read_threshold_bytes;
   uint8_t journal_order;
   uint8_t journal_splay_width;
   double journal_commit_age;
@@ -316,10 +274,7 @@ struct MockImageCtx {
   uint32_t journal_max_payload_bytes;
   int journal_max_concurrent_object_sets;
   bool mirroring_resync_after_disconnect;
-  int mirroring_replay_delay;
   bool non_blocking_aio;
-  bool blkin_trace_all;
-  bool enable_alloc_hint;
 };
 
 } // namespace librbd

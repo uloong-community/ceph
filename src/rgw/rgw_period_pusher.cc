@@ -7,7 +7,8 @@
 #include "rgw_period_pusher.h"
 #include "rgw_cr_rest.h"
 #include "common/errno.h"
-#include <boost/asio/yield.hpp>
+
+#include "rgw_boost_asio_yield.h"
 
 #define dout_subsys ceph_subsys_rgw
 

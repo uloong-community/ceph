@@ -2,7 +2,6 @@ roles:
 - - mon.a
   - mon.b
   - mon.c
-  - mgr.x
   - osd.0
   - osd.1
   - osd.2
@@ -14,12 +13,7 @@ tasks:
 - install:
 - ceph:
     log-whitelist:
-      - but it is still running
-      - overall HEALTH_
-      - \(OSDMAP_FLAGS\)
-      - \(OSD_
-      - \(PG_
-      - \(OBJECT_
+    - wrongly marked me down
     conf:
       osd:
         osd min pg log entries: 5

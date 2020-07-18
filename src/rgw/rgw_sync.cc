@@ -20,10 +20,9 @@
 #include "rgw_cr_rados.h"
 #include "rgw_cr_rest.h"
 #include "rgw_http_client.h"
+#include "rgw_boost_asio_yield.h"
 
 #include "cls/lock/cls_lock_client.h"
-
-#include <boost/asio/yield.hpp>
 
 #define dout_subsys ceph_subsys_rgw
 
@@ -34,7 +33,7 @@ static string mdlog_sync_status_oid = "mdlog.sync-status";
 static string mdlog_sync_status_shard_prefix = "mdlog.sync-status.shard";
 static string mdlog_sync_full_sync_index_prefix = "meta.full-sync.index";
 
-RGWSyncErrorLogger::RGWSyncErrorLogger(RGWRados *_store, const string &oid_prefix, int _num_shards) : store(_store), num_shards(_num_shards) {
+RGWSyncErrorLogger::RGWSyncErrorLogger(RGWRados *_store, const string oid_prefix, int _num_shards) : store(_store), num_shards(_num_shards) {
   for (int i = 0; i < num_shards; i++) {
     oids.push_back(get_shard_oid(oid_prefix, i));
   }
@@ -53,7 +52,7 @@ RGWCoroutine *RGWSyncErrorLogger::log_error_cr(const string& source_zone, const 
   ::encode(info, bl);
   store->time_log_prepare_entry(entry, real_clock::now(), section, name, bl);
 
-  uint32_t shard_id = ++counter % num_shards;
+  uint32_t shard_id = counter.inc() % num_shards;
 
 
   return new RGWRadosTimelogAddCR(store, oids[shard_id], entry);
@@ -199,7 +198,7 @@ public:
                                                                  sync_env(_sync_env),
                                                                  period(period), num_shards(_num_shards),
                                                                  mdlog_info(_mdlog_info), shard_id(0) {}
-  bool spawn_next() override;
+  bool spawn_next();
 };
 
 class RGWListRemoteMDLogCR : public RGWShardCollectCR {
@@ -224,7 +223,7 @@ public:
     shards.swap(_shards);
     iter = shards.begin();
   }
-  bool spawn_next() override;
+  bool spawn_next();
 };
 
 RGWRemoteMetaLog::~RGWRemoteMetaLog()
@@ -291,7 +290,7 @@ int RGWRemoteMetaLog::init()
 
 void RGWRemoteMetaLog::finish()
 {
-  going_down = true;
+  going_down.set(1);
   stop();
 }
 
@@ -308,9 +307,11 @@ int RGWMetaSyncStatusManager::init()
     return -EIO;
   }
 
-  int r = rgw_init_ioctx(store->get_rados_handle(), store->get_zone_params().log_pool, ioctx, true);
+  const char *log_pool = store->get_zone_params().log_pool.name.c_str();
+  librados::Rados *rados = store->get_rados_handle();
+  int r = rados->ioctx_create(log_pool, ioctx);
   if (r < 0) {
-    lderr(store->ctx()) << "ERROR: failed to open log pool (" << store->get_zone_params().log_pool << " ret=" << r << dendl;
+    lderr(store->ctx()) << "ERROR: failed to open log pool (" << store->get_zone_params().log_pool.name << " ret=" << r << dendl;
     return r;
   }
 
@@ -332,7 +333,7 @@ int RGWMetaSyncStatusManager::init()
   int num_shards = sync_status.sync_info.num_shards;
 
   for (int i = 0; i < num_shards; i++) {
-    shard_objs[i] = rgw_raw_obj(store->get_zone_params().log_pool, sync_env.shard_obj_name(i));
+    shard_objs[i] = rgw_obj(store->get_zone_params().log_pool, sync_env.shard_obj_name(i));
   }
 
   RWLock::WLocker wl(ts_to_shard_lock);
@@ -380,7 +381,7 @@ class RGWAsyncReadMDLogEntries : public RGWAsyncRadosRequest {
   bool *truncated;
 
 protected:
-  int _send_request() override {
+  int _send_request() {
     real_time from_time;
     real_time end_time;
 
@@ -414,7 +415,7 @@ class RGWReadMDLogEntriesCR : public RGWSimpleCoroutine {
   list<cls_log_entry> *entries;
   bool *truncated;
 
-  RGWAsyncReadMDLogEntries *req{nullptr};
+  RGWAsyncReadMDLogEntries *req;
 
 public:
   RGWReadMDLogEntriesCR(RGWMetaSyncEnv *_sync_env, RGWMetadataLog* mdlog,
@@ -424,13 +425,13 @@ public:
       shard_id(_shard_id), pmarker(_marker), max_entries(_max_entries),
       entries(_entries), truncated(_truncated) {}
 
-  ~RGWReadMDLogEntriesCR() override {
+  ~RGWReadMDLogEntriesCR() {
     if (req) {
       req->finish();
     }
   }
 
-  int send_request() override {
+  int send_request() {
     marker = *pmarker;
     req = new RGWAsyncReadMDLogEntries(this, stack->create_completion_notifier(),
                                        sync_env->store, mdlog, shard_id, &marker,
@@ -439,7 +440,7 @@ public:
     return 0;
   }
 
-  int request_complete() override {
+  int request_complete() {
     int ret = req->get_ret_status();
     if (ret >= 0 && !entries->empty()) {
      *pmarker = marker;
@@ -463,7 +464,7 @@ public:
     : RGWCoroutine(env->store->ctx()), env(env), http_op(NULL),
       period(period), shard_id(_shard_id), shard_info(_shard_info) {}
 
-  int operate() override {
+  int operate() {
     auto store = env->store;
     RGWRESTConn *conn = store->rest_master_conn;
     reenter(this) {
@@ -523,7 +524,7 @@ public:
     : RGWSimpleCoroutine(env->store->ctx()), sync_env(env), http_op(NULL),
       period(period), shard_id(_shard_id), marker(_marker), max_entries(_max_entries), result(_result) {}
 
-  int send_request() override {
+  int send_request() {
     RGWRESTConn *conn = sync_env->conn;
     RGWRados *store = sync_env->store;
 
@@ -558,7 +559,7 @@ public:
     return 0;
   }
 
-  int request_complete() override {
+  int request_complete() {
     int ret = http_op->wait(result);
     http_op->put();
     if (ret < 0 && ret != -ENOENT) {
@@ -602,13 +603,13 @@ public:
       status(status), shards_info(status.num_shards),
       lease_cr(nullptr), lease_stack(nullptr) {}
 
-  ~RGWInitSyncStatusCoroutine() override {
+  ~RGWInitSyncStatusCoroutine() {
     if (lease_cr) {
       lease_cr->abort();
     }
   }
 
-  int operate() override {
+  int operate() {
     int ret;
     reenter(this) {
       yield {
@@ -616,8 +617,7 @@ public:
 	uint32_t lock_duration = cct->_conf->rgw_sync_lease_period;
         string lock_name = "sync_lock";
         RGWRados *store = sync_env->store;
-        lease_cr.reset(new RGWContinuousLeaseCR(sync_env->async_rados, store,
-                                                rgw_raw_obj(store->get_zone_params().log_pool, sync_env->status_oid()),
+	lease_cr.reset(new RGWContinuousLeaseCR(sync_env->async_rados, store, store->get_zone_params().log_pool, sync_env->status_oid(),
                                                 lock_name, lock_duration, this));
         lease_stack.reset(spawn(lease_cr.get(), false));
       }
@@ -633,9 +633,8 @@ public:
       yield {
         set_status("writing sync status");
         RGWRados *store = sync_env->store;
-        call(new RGWSimpleRadosWriteCR<rgw_meta_sync_info>(sync_env->async_rados, store,
-                                                           rgw_raw_obj(store->get_zone_params().log_pool, sync_env->status_oid()),
-                                                           status));
+        call(new RGWSimpleRadosWriteCR<rgw_meta_sync_info>(sync_env->async_rados, store, store->get_zone_params().log_pool,
+				 sync_env->status_oid(), status));
       }
 
       if (retcode < 0) {
@@ -663,19 +662,16 @@ public:
 	  marker.next_step_marker = info.marker;
 	  marker.timestamp = info.last_update;
           RGWRados *store = sync_env->store;
-          spawn(new RGWSimpleRadosWriteCR<rgw_meta_sync_marker>(sync_env->async_rados,
-                                                                store,
-                                                                rgw_raw_obj(store->get_zone_params().log_pool, sync_env->shard_obj_name(i)),
-                                                                marker), true);
+          spawn(new RGWSimpleRadosWriteCR<rgw_meta_sync_marker>(sync_env->async_rados, store, store->get_zone_params().log_pool,
+				                          sync_env->shard_obj_name(i), marker), true);
         }
       }
       yield {
         set_status("changing sync state: build full sync maps");
 	status.state = rgw_meta_sync_info::StateBuildingFullSyncMaps;
         RGWRados *store = sync_env->store;
-        call(new RGWSimpleRadosWriteCR<rgw_meta_sync_info>(sync_env->async_rados, store,
-                                                           rgw_raw_obj(store->get_zone_params().log_pool, sync_env->status_oid()),
-                                                           status));
+        call(new RGWSimpleRadosWriteCR<rgw_meta_sync_info>(sync_env->async_rados, store, store->get_zone_params().log_pool,
+				 sync_env->status_oid(), status));
       }
       set_status("drop lock lease");
       yield lease_cr->go_down();
@@ -715,9 +711,9 @@ bool RGWReadSyncStatusMarkersCR::spawn_next()
     return false;
   }
   using CR = RGWSimpleRadosReadCR<rgw_meta_sync_marker>;
-  rgw_raw_obj obj{env->store->get_zone_params().log_pool,
-                  env->shard_obj_name(shard_id)};
-  spawn(new CR(env->async_rados, env->store, obj, &markers[shard_id]), false);
+  const auto& pool = env->store->get_zone_params().log_pool;
+  const auto& oid = env->shard_obj_name(shard_id);
+  spawn(new CR(env->async_rados, env->store, pool, oid, &markers[shard_id]), false);
   shard_id++;
   return true;
 }
@@ -741,9 +737,9 @@ int RGWReadSyncStatusCoroutine::operate()
     using ReadInfoCR = RGWSimpleRadosReadCR<rgw_meta_sync_info>;
     yield {
       bool empty_on_enoent = false; // fail on ENOENT
-      rgw_raw_obj obj{sync_env->store->get_zone_params().log_pool,
-                      sync_env->status_oid()};
-      call(new ReadInfoCR(sync_env->async_rados, sync_env->store, obj,
+      const auto& pool = sync_env->store->get_zone_params().log_pool;
+      const auto& oid = sync_env->status_oid();
+      call(new ReadInfoCR(sync_env->async_rados, sync_env->store, pool, oid,
                           &sync_status->sync_info, empty_on_enoent));
     }
     if (retcode < 0) {
@@ -775,20 +771,7 @@ class RGWFetchAllMetaCR : public RGWCoroutine {
 
   list<string> sections;
   list<string>::iterator sections_iter;
-
-  struct meta_list_result {
-    list<string> keys;
-    string marker;
-    uint64_t count{0};
-    bool truncated{false};
-
-    void decode_json(JSONObj *obj) {
-      JSONDecoder::decode_json("keys", keys, obj);
-      JSONDecoder::decode_json("marker", marker, obj);
-      JSONDecoder::decode_json("count", count, obj);
-      JSONDecoder::decode_json("truncated", truncated, obj);
-    }
-  } result;
+  list<string> result;
   list<string>::iterator iter;
 
   std::unique_ptr<RGWShardedOmapCRManager> entries_index;
@@ -797,8 +780,6 @@ class RGWFetchAllMetaCR : public RGWCoroutine {
   boost::intrusive_ptr<RGWCoroutinesStack> lease_stack;
   bool lost_lock;
   bool failed;
-
-  string marker;
 
   map<uint32_t, rgw_meta_sync_marker>& markers;
 
@@ -810,7 +791,7 @@ public:
                                                       lost_lock(false), failed(false), markers(_markers) {
   }
 
-  ~RGWFetchAllMetaCR() override {
+  ~RGWFetchAllMetaCR() {
   }
 
   void append_section_from_set(set<string>& all_sections, const string& name) {
@@ -838,7 +819,7 @@ public:
               std::back_inserter(sections));
   }
 
-  int operate() override {
+  int operate() {
     RGWRESTConn *conn = sync_env->conn;
 
     reenter(this) {
@@ -846,9 +827,7 @@ public:
         set_status(string("acquiring lock (") + sync_env->status_oid() + ")");
 	uint32_t lock_duration = cct->_conf->rgw_sync_lease_period;
         string lock_name = "sync_lock";
-        lease_cr.reset(new RGWContinuousLeaseCR(sync_env->async_rados,
-                                                sync_env->store,
-                                                rgw_raw_obj(sync_env->store->get_zone_params().log_pool, sync_env->status_oid()),
+	lease_cr.reset(new RGWContinuousLeaseCR(sync_env->async_rados, sync_env->store, sync_env->store->get_zone_params().log_pool, sync_env->status_oid(),
                                                 lock_name, lock_duration, this));
         lease_stack.reset(spawn(lease_cr.get(), false));
       }
@@ -878,47 +857,41 @@ public:
       rearrange_sections();
       sections_iter = sections.begin();
       for (; sections_iter != sections.end(); ++sections_iter) {
-        do {
-          yield {
-#define META_FULL_SYNC_CHUNK_SIZE "1000"
-            string entrypoint = string("/admin/metadata/") + *sections_iter;
-            rgw_http_param_pair pairs[] = { { "max-entries", META_FULL_SYNC_CHUNK_SIZE },
-              { "marker", result.marker.c_str() },
-              { NULL, NULL } };
-            result.keys.clear();
-            call(new RGWReadRESTResourceCR<meta_list_result >(cct, conn, sync_env->http_manager,
-                                                              entrypoint, pairs, &result));
+        yield {
+	  string entrypoint = string("/admin/metadata/") + *sections_iter;
+          /* FIXME: need a better scaling solution here, requires streaming output */
+	  call(new RGWReadRESTResourceCR<list<string> >(cct, conn, sync_env->http_manager,
+				       entrypoint, NULL, &result));
+	}
+        if (get_ret_status() < 0) {
+          ldout(cct, 0) << "ERROR: failed to fetch metadata section: " << *sections_iter << dendl;
+          yield entries_index->finish();
+          yield lease_cr->go_down();
+          drain_all();
+          return set_cr_error(get_ret_status());
+        }
+        iter = result.begin();
+        for (; iter != result.end(); ++iter) {
+          if (!lease_cr->is_locked()) {
+            lost_lock = true;
+            break;
           }
-          if (get_ret_status() < 0) {
-            ldout(cct, 0) << "ERROR: failed to fetch metadata section: " << *sections_iter << dendl;
-            yield entries_index->finish();
-            yield lease_cr->go_down();
-            drain_all();
-            return set_cr_error(get_ret_status());
-          }
-          iter = result.keys.begin();
-          for (; iter != result.keys.end(); ++iter) {
-            if (!lease_cr->is_locked()) {
-              lost_lock = true;
-              break;
-            }
-            yield; // allow entries_index consumer to make progress
+          yield; // allow entries_index consumer to make progress
 
-            ldout(cct, 20) << "list metadata: section=" << *sections_iter << " key=" << *iter << dendl;
-            string s = *sections_iter + ":" + *iter;
-            int shard_id;
-            RGWRados *store = sync_env->store;
-            int ret = store->meta_mgr->get_log_shard_id(*sections_iter, *iter, &shard_id);
-            if (ret < 0) {
-              ldout(cct, 0) << "ERROR: could not determine shard id for " << *sections_iter << ":" << *iter << dendl;
-              ret_status = ret;
-              break;
-            }
-            if (!entries_index->append(s, shard_id)) {
-              break;
-            }
+          ldout(cct, 20) << "list metadata: section=" << *sections_iter << " key=" << *iter << dendl;
+          string s = *sections_iter + ":" + *iter;
+          int shard_id;
+          RGWRados *store = sync_env->store;
+          int ret = store->meta_mgr->get_log_shard_id(*sections_iter, *iter, &shard_id);
+          if (ret < 0) {
+            ldout(cct, 0) << "ERROR: could not determine shard id for " << *sections_iter << ":" << *iter << dendl;
+            ret_status = ret;
+            break;
           }
-        } while (result.truncated);
+          if (!entries_index->append(s, shard_id)) {
+            break;
+          }
+	}
       }
       yield {
         if (!entries_index->finish()) {
@@ -930,9 +903,8 @@ public:
           int shard_id = (int)iter->first;
           rgw_meta_sync_marker& marker = iter->second;
           marker.total_entries = entries_index->get_total_entries(shard_id);
-          spawn(new RGWSimpleRadosWriteCR<rgw_meta_sync_marker>(sync_env->async_rados, sync_env->store,
-                                                                rgw_raw_obj(sync_env->store->get_zone_params().log_pool, sync_env->shard_obj_name(shard_id)),
-                                                                marker), true);
+          spawn(new RGWSimpleRadosWriteCR<rgw_meta_sync_marker>(sync_env->async_rados, sync_env->store, sync_env->store->get_zone_params().log_pool,
+                                                                sync_env->shard_obj_name(shard_id), marker), true);
         }
       }
 
@@ -991,7 +963,7 @@ public:
 						      pbl(_pbl) {
   }
 
-  int operate() override {
+  int operate() {
     RGWRESTConn *conn = sync_env->conn;
     reenter(this) {
       yield {
@@ -1032,7 +1004,7 @@ class RGWAsyncMetaStoreEntry : public RGWAsyncRadosRequest {
   string raw_key;
   bufferlist bl;
 protected:
-  int _send_request() override {
+  int _send_request() {
     int ret = store->meta_mgr->put(raw_key, bl, RGWMetadataHandler::APPLY_ALWAYS);
     if (ret < 0) {
       ldout(store->ctx(), 0) << "ERROR: can't store key: " << raw_key << " ret=" << ret << dendl;
@@ -1062,20 +1034,20 @@ public:
                                           raw_key(_raw_key), bl(_bl), req(NULL) {
   }
 
-  ~RGWMetaStoreEntryCR() override {
+  ~RGWMetaStoreEntryCR() {
     if (req) {
       req->finish();
     }
   }
 
-  int send_request() override {
+  int send_request() {
     req = new RGWAsyncMetaStoreEntry(this, stack->create_completion_notifier(),
 			           sync_env->store, raw_key, bl);
     sync_env->async_rados->queue(req);
     return 0;
   }
 
-  int request_complete() override {
+  int request_complete() {
     return req->get_ret_status();
   }
 };
@@ -1084,7 +1056,7 @@ class RGWAsyncMetaRemoveEntry : public RGWAsyncRadosRequest {
   RGWRados *store;
   string raw_key;
 protected:
-  int _send_request() override {
+  int _send_request() {
     int ret = store->meta_mgr->remove(raw_key);
     if (ret < 0) {
       ldout(store->ctx(), 0) << "ERROR: can't remove key: " << raw_key << " ret=" << ret << dendl;
@@ -1111,20 +1083,20 @@ public:
                                           raw_key(_raw_key), req(NULL) {
   }
 
-  ~RGWMetaRemoveEntryCR() override {
+  ~RGWMetaRemoveEntryCR() {
     if (req) {
       req->finish();
     }
   }
 
-  int send_request() override {
+  int send_request() {
     req = new RGWAsyncMetaRemoveEntry(this, stack->create_completion_notifier(),
 			           sync_env->store, raw_key);
     sync_env->async_rados->queue(req);
     return 0;
   }
 
-  int request_complete() override {
+  int request_complete() {
     int r = req->get_ret_status();
     if (r == -ENOENT) {
       r = 0;
@@ -1150,7 +1122,7 @@ public:
                                                                 marker_oid(_marker_oid),
                                                                 sync_marker(_marker) {}
 
-  RGWCoroutine *store_marker(const string& new_marker, uint64_t index_pos, const real_time& timestamp) override {
+  RGWCoroutine *store_marker(const string& new_marker, uint64_t index_pos, const real_time& timestamp) {
     sync_marker.marker = new_marker;
     if (index_pos > 0) {
       sync_marker.pos = index_pos;
@@ -1162,22 +1134,14 @@ public:
 
     ldout(sync_env->cct, 20) << __func__ << "(): updating marker marker_oid=" << marker_oid << " marker=" << new_marker << " realm_epoch=" << sync_marker.realm_epoch << dendl;
     RGWRados *store = sync_env->store;
-    return new RGWSimpleRadosWriteCR<rgw_meta_sync_marker>(sync_env->async_rados,
-                                                           store,
-                                                           rgw_raw_obj(store->get_zone_params().log_pool, marker_oid),
-                                                           sync_marker);
+    return new RGWSimpleRadosWriteCR<rgw_meta_sync_marker>(sync_env->async_rados, store, store->get_zone_params().log_pool,
+				 marker_oid, sync_marker);
   }
 };
 
 int RGWMetaSyncSingleEntryCR::operate() {
   reenter(this) {
 #define NUM_TRANSIENT_ERROR_RETRIES 10
-
-    if (error_injection &&
-        rand() % 10000 < cct->_conf->rgw_sync_meta_inject_err_probability * 10000.0) {
-      ldout(sync_env->cct, 0) << __FILE__ << ":" << __LINE__ << ": injecting meta sync error on key=" << raw_key << dendl;
-      return set_cr_error(-EIO);
-    }
 
     if (op_status != MDLOG_STATUS_COMPLETE) {
       ldout(sync_env->cct, 20) << "skipping pending operation" << dendl;
@@ -1276,7 +1240,7 @@ public:
       *new_marker = marker;
     }
   }
-  ~RGWCloneMetaLogCoroutine() override {
+  ~RGWCloneMetaLogCoroutine() {
     if (http_op) {
       http_op->put();
     }
@@ -1285,7 +1249,7 @@ public:
     }
   }
 
-  int operate() override;
+  int operate();
 
   int state_init();
   int state_read_shard_status();
@@ -1299,7 +1263,7 @@ public:
 class RGWMetaSyncShardCR : public RGWCoroutine {
   RGWMetaSyncEnv *sync_env;
 
-  const rgw_pool& pool;
+  const rgw_bucket& pool;
   const std::string& period; //< currently syncing period id
   const epoch_t realm_epoch; //< realm_epoch of period
   RGWMetadataLog* mdlog; //< log of syncing period
@@ -1310,8 +1274,8 @@ class RGWMetaSyncShardCR : public RGWCoroutine {
   string max_marker;
   const std::string& period_marker; //< max marker stored in next period
 
-  std::set<std::string> entries;
-  std::set<std::string>::iterator iter;
+  map<string, bufferlist> entries;
+  map<string, bufferlist>::iterator iter;
 
   string oid;
 
@@ -1349,7 +1313,7 @@ class RGWMetaSyncShardCR : public RGWCoroutine {
   int total_entries = 0;
 
 public:
-  RGWMetaSyncShardCR(RGWMetaSyncEnv *_sync_env, const rgw_pool& _pool,
+  RGWMetaSyncShardCR(RGWMetaSyncEnv *_sync_env, const rgw_bucket& _pool,
                      const std::string& period, epoch_t realm_epoch,
                      RGWMetadataLog* mdlog, uint32_t _shard_id,
                      rgw_meta_sync_marker& _marker,
@@ -1362,7 +1326,7 @@ public:
     *reset_backoff = false;
   }
 
-  ~RGWMetaSyncShardCR() override {
+  ~RGWMetaSyncShardCR() {
     delete marker_tracker;
     if (lease_cr) {
       lease_cr->abort();
@@ -1374,7 +1338,7 @@ public:
     marker_tracker = mt;
   }
 
-  int operate() override {
+  int operate() {
     int r;
     while (true) {
       switch (sync_marker.state) {
@@ -1441,7 +1405,7 @@ public:
         }
       }
 
-      ldout(sync_env->cct, 4) << *this << ": adjusting marker pos=" << sync_marker.marker << dendl;
+      ldout(sync_env->cct, 0) << *this << ": adjusting marker pos=" << sync_marker.marker << dendl;
       stack_to_pos.erase(iter);
     }
   }
@@ -1458,8 +1422,8 @@ public:
 	uint32_t lock_duration = cct->_conf->rgw_sync_lease_period;
         string lock_name = "sync_lock";
         RGWRados *store = sync_env->store;
-        lease_cr.reset(new RGWContinuousLeaseCR(sync_env->async_rados, store,
-                                                rgw_raw_obj(pool, sync_env->shard_obj_name(shard_id)),
+	lease_cr.reset(new RGWContinuousLeaseCR(sync_env->async_rados, store, pool,
+                                                sync_env->shard_obj_name(shard_id),
                                                 lock_name, lock_duration, this));
         lease_stack.reset(spawn(lease_cr.get(), false));
         lost_lock = false;
@@ -1492,8 +1456,7 @@ public:
           lost_lock = true;
           break;
         }
-        yield call(new RGWRadosGetOmapKeysCR(sync_env->store, rgw_raw_obj(pool, oid),
-                                             marker, &entries, max_entries));
+        yield call(new RGWRadosGetOmapKeysCR(sync_env->store, pool, oid, marker, &entries, max_entries));
         if (retcode < 0) {
           ldout(sync_env->cct, 0) << "ERROR: " << __func__ << "(): RGWRadosGetOmapKeysCR() returned ret=" << retcode << dendl;
           yield lease_cr->go_down();
@@ -1502,20 +1465,20 @@ public:
         }
         iter = entries.begin();
         for (; iter != entries.end(); ++iter) {
-          marker = *iter;
-          ldout(sync_env->cct, 20) << __func__ << ": full sync: " << marker << dendl;
+          ldout(sync_env->cct, 20) << __func__ << ": full sync: " << iter->first << dendl;
           total_entries++;
-          if (!marker_tracker->start(marker, total_entries, real_time())) {
-            ldout(sync_env->cct, 0) << "ERROR: cannot start syncing " << marker << ". Duplicate entry?" << dendl;
+          if (!marker_tracker->start(iter->first, total_entries, real_time())) {
+            ldout(sync_env->cct, 0) << "ERROR: cannot start syncing " << iter->first << ". Duplicate entry?" << dendl;
           } else {
             // fetch remote and write locally
             yield {
-              RGWCoroutinesStack *stack = spawn(new RGWMetaSyncSingleEntryCR(sync_env, marker, marker, MDLOG_STATUS_COMPLETE, marker_tracker), false);
+              RGWCoroutinesStack *stack = spawn(new RGWMetaSyncSingleEntryCR(sync_env, iter->first, iter->first, MDLOG_STATUS_COMPLETE, marker_tracker), false);
               // stack_to_pos holds a reference to the stack
-              stack_to_pos[stack] = marker;
-              pos_to_prev[marker] = marker;
+              stack_to_pos[stack] = iter->first;
+              pos_to_prev[iter->first] = marker;
             }
           }
+          marker = iter->first;
         }
         collect_children();
       } while ((int)entries.size() == max_entries && can_adjust_marker);
@@ -1535,11 +1498,11 @@ public:
 	  temp_marker->marker = std::move(temp_marker->next_step_marker);
 	  temp_marker->next_step_marker.clear();
 	  temp_marker->realm_epoch = realm_epoch;
-	  ldout(sync_env->cct, 4) << *this << ": saving marker pos=" << temp_marker->marker << " realm_epoch=" << realm_epoch << dendl;
+	  ldout(sync_env->cct, 0) << *this << ": saving marker pos=" << temp_marker->marker << " realm_epoch=" << realm_epoch << dendl;
 
 	  using WriteMarkerCR = RGWSimpleRadosWriteCR<rgw_meta_sync_marker>;
 	  yield call(new WriteMarkerCR(sync_env->async_rados, sync_env->store,
-				       rgw_raw_obj(pool, sync_env->shard_obj_name(shard_id)),
+				       pool, sync_env->shard_obj_name(shard_id),
 				       *temp_marker));
         }
 
@@ -1590,9 +1553,9 @@ public:
           uint32_t lock_duration = cct->_conf->rgw_sync_lease_period;
           string lock_name = "sync_lock";
           RGWRados *store = sync_env->store;
-          lease_cr.reset( new RGWContinuousLeaseCR(sync_env->async_rados, store,
-                                                   rgw_raw_obj(pool, sync_env->shard_obj_name(shard_id)),
-                                                   lock_name, lock_duration, this));
+          lease_cr.reset(new RGWContinuousLeaseCR(sync_env->async_rados, store, pool,
+                                                  sync_env->shard_obj_name(shard_id),
+                                                  lock_name, lock_duration, this));
           lease_stack.reset(spawn(lease_cr.get(), false));
           lost_lock = false;
         }
@@ -1608,7 +1571,7 @@ public:
       }
       // if the period has advanced, we can't use the existing marker
       if (sync_marker.realm_epoch < realm_epoch) {
-        ldout(sync_env->cct, 4) << "clearing marker=" << sync_marker.marker
+        ldout(sync_env->cct, 0) << "clearing marker=" << sync_marker.marker
             << " from old realm_epoch=" << sync_marker.realm_epoch
             << " (now " << realm_epoch << ')' << dendl;
         sync_marker.realm_epoch = realm_epoch;
@@ -1740,7 +1703,7 @@ class RGWMetaSyncShardControlCR : public RGWBackoffControlCR
 {
   RGWMetaSyncEnv *sync_env;
 
-  const rgw_pool& pool;
+  const rgw_bucket& pool;
   const std::string& period;
   epoch_t realm_epoch;
   RGWMetadataLog* mdlog;
@@ -1750,7 +1713,7 @@ class RGWMetaSyncShardControlCR : public RGWBackoffControlCR
 
   static constexpr bool exit_on_error = false; // retry on all errors
 public:
-  RGWMetaSyncShardControlCR(RGWMetaSyncEnv *_sync_env, const rgw_pool& _pool,
+  RGWMetaSyncShardControlCR(RGWMetaSyncEnv *_sync_env, const rgw_bucket& _pool,
                             const std::string& period, epoch_t realm_epoch,
                             RGWMetadataLog* mdlog, uint32_t _shard_id,
                             const rgw_meta_sync_marker& _marker,
@@ -1765,17 +1728,16 @@ public:
                                   shard_id, sync_marker, period_marker, backoff_ptr());
   }
 
-  RGWCoroutine *alloc_finisher_cr() override {
+  RGWCoroutine *alloc_finisher_cr() {
     RGWRados *store = sync_env->store;
-    return new RGWSimpleRadosReadCR<rgw_meta_sync_marker>(sync_env->async_rados, store,
-                                                          rgw_raw_obj(pool, sync_env->shard_obj_name(shard_id)),
-                                                          &sync_marker);
+    return new RGWSimpleRadosReadCR<rgw_meta_sync_marker>(sync_env->async_rados, store, pool,
+                                                               sync_env->shard_obj_name(shard_id), &sync_marker);
   }
 };
 
 class RGWMetaSyncCR : public RGWCoroutine {
   RGWMetaSyncEnv *sync_env;
-  const rgw_pool& pool;
+  const rgw_bucket& pool;
   RGWPeriodHistory::Cursor cursor; //< sync position in period history
   RGWPeriodHistory::Cursor next; //< next period in history
   rgw_meta_sync_status sync_status;
@@ -1798,7 +1760,7 @@ public:
       pool(sync_env->store->get_zone_params().log_pool),
       cursor(cursor), sync_status(_sync_status) {}
 
-  int operate() override {
+  int operate() {
     reenter(this) {
       // loop through one period at a time
       for (;;) {
@@ -1874,8 +1836,8 @@ public:
         sync_status.sync_info.period = cursor.get_period().get_id();
         sync_status.sync_info.realm_epoch = cursor.get_epoch();
         yield call(new RGWSimpleRadosWriteCR<rgw_meta_sync_info>(sync_env->async_rados,
-                                                                 sync_env->store,
-                                                                 rgw_raw_obj(pool, sync_env->status_oid()),
+                                                                 sync_env->store, pool,
+                                                                 sync_env->status_oid(),
                                                                  sync_status.sync_info));
       }
     }
@@ -1947,9 +1909,8 @@ int RGWRemoteMetaLog::init_sync_status()
 
 int RGWRemoteMetaLog::store_sync_info(const rgw_meta_sync_info& sync_info)
 {
-  return run(new RGWSimpleRadosWriteCR<rgw_meta_sync_info>(async_rados, store,
-                                                           rgw_raw_obj(store->get_zone_params().log_pool, sync_env.status_oid()),
-                                                           sync_info));
+  return run(new RGWSimpleRadosWriteCR<rgw_meta_sync_info>(async_rados, store, store->get_zone_params().log_pool,
+				 sync_env.status_oid(), sync_info));
 }
 
 // return a cursor to the period at our sync position
@@ -2004,7 +1965,7 @@ int RGWRemoteMetaLog::run_sync()
   // get shard count and oldest log period from master
   rgw_mdlog_info mdlog_info;
   for (;;) {
-    if (going_down) {
+    if (going_down.read()) {
       ldout(store->ctx(), 1) << __func__ << "(): going down" << dendl;
       return 0;
     }
@@ -2025,7 +1986,7 @@ int RGWRemoteMetaLog::run_sync()
 
   rgw_meta_sync_status sync_status;
   do {
-    if (going_down) {
+    if (going_down.read()) {
       ldout(store->ctx(), 1) << __func__ << "(): going down" << dendl;
       return 0;
     }
@@ -2124,7 +2085,7 @@ int RGWRemoteMetaLog::run_sync()
         ldout(store->ctx(), 0) << "ERROR: bad sync state!" << dendl;
         return -EIO;
     }
-  } while (!going_down);
+  } while (!going_down.read());
 
   return 0;
 }
@@ -2186,7 +2147,8 @@ int RGWCloneMetaLogCoroutine::state_read_shard_status()
 {
   const bool add_ref = false; // default constructs with refs=1
 
-  completion.reset(new RGWMetadataLogInfoCompletion(
+  using CompletionRef = boost::intrusive_ptr<RGWMetadataLogInfoCompletion>;
+  completion = CompletionRef(new RGWMetadataLogInfoCompletion(
     [this](int ret, const cls_log_header& header) {
       if (ret < 0) {
         ldout(cct, 1) << "ERROR: failed to read mdlog info with "
@@ -2248,7 +2210,7 @@ int RGWCloneMetaLogCoroutine::state_send_rest_request()
     log_error() << "failed to send http operation: " << http_op->to_str() << " ret=" << ret << std::endl;
     http_op->put();
     http_op = NULL;
-    return set_cr_error(ret);
+    return ret;
   }
 
   return io_block(0);
@@ -2334,24 +2296,25 @@ class PurgeLogShardsCR : public RGWShardCollectCR {
   RGWRados *const store;
   const RGWMetadataLog* mdlog;
   const int num_shards;
-  rgw_raw_obj obj;
+  const rgw_bucket& pool;
   int i{0};
 
   static constexpr int max_concurrent = 16;
 
  public:
   PurgeLogShardsCR(RGWRados *store, const RGWMetadataLog* mdlog,
-                   const rgw_pool& pool, int num_shards)
+                   const rgw_bucket& pool, int num_shards)
     : RGWShardCollectCR(store->ctx(), max_concurrent),
-      store(store), mdlog(mdlog), num_shards(num_shards), obj(pool, "")
+      store(store), mdlog(mdlog), num_shards(num_shards), pool(pool)
   {}
 
   bool spawn_next() override {
     if (i == num_shards) {
       return false;
     }
-    mdlog->get_shard_oid(i++, obj.oid);
-    spawn(new RGWRadosRemoveCR(store, obj), false);
+    std::string oid;
+    mdlog->get_shard_oid(i++, oid);
+    spawn(new RGWRadosRemoveCR(store, pool, oid), false);
     return true;
   }
 };
@@ -2905,7 +2868,8 @@ int MetaPeerTrimCR::operate()
 class MetaTrimPollCR : public RGWCoroutine {
   RGWRados *const store;
   const utime_t interval; //< polling interval
-  const rgw_raw_obj obj;
+  const rgw_bucket& pool;
+  const std::string& oid;
   const std::string name{"meta_trim"}; //< lock name
   const std::string cookie;
 
@@ -2916,7 +2880,7 @@ class MetaTrimPollCR : public RGWCoroutine {
  public:
   MetaTrimPollCR(RGWRados *store, utime_t interval)
     : RGWCoroutine(store->ctx()), store(store), interval(interval),
-      obj(store->get_zone_params().log_pool, RGWMetadataLogHistory::oid),
+      pool(store->get_zone_params().log_pool), oid(RGWMetadataLogHistory::oid),
       cookie(RGWSimpleRadosLockCR::gen_random_cookie(cct))
   {}
 
@@ -2933,7 +2897,7 @@ int MetaTrimPollCR::operate()
       // prevent others from trimming for our entire wait interval
       set_status("acquiring trim lock");
       yield call(new RGWSimpleRadosLockCR(store->get_async_rados(), store,
-                                          obj, name, cookie, interval.sec()));
+                                          pool, oid, name, cookie, interval.sec()));
       if (retcode < 0) {
         ldout(cct, 4) << "failed to lock: " << cpp_strerror(retcode) << dendl;
         continue;
@@ -2946,7 +2910,7 @@ int MetaTrimPollCR::operate()
         // on errors, unlock so other gateways can try
         set_status("unlocking");
         yield call(new RGWSimpleRadosUnlockCR(store->get_async_rados(), store,
-                                              obj, name, cookie));
+                                              pool, oid, name, cookie));
       }
     }
   }

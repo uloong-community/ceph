@@ -6,7 +6,6 @@ import os
 from textwrap import dedent
 import time
 from teuthology.orchestra.run import CommandFailedError
-from tasks.cephfs.fuse_mount import FuseMount
 from tasks.cephfs.cephfs_test_case import CephFSTestCase
 
 
@@ -233,8 +232,7 @@ class FullnessTestCase(CephFSTestCase):
         self.mount_a.run_python(template.format(
             fill_mb=self.fill_mb,
             file_path=file_path,
-            full_wait=full_wait,
-            is_fuse=isinstance(self.mount_a, FuseMount)
+            full_wait=full_wait
         ))
 
     def test_full_fclose(self):
@@ -250,7 +248,7 @@ class FullnessTestCase(CephFSTestCase):
             print "writing some data through which we expect to succeed"
             bytes = 0
             f = os.open("{file_path}", os.O_WRONLY | os.O_CREAT)
-            bytes += os.write(f, 'a' * 512 * 1024)
+            bytes += os.write(f, 'a' * 4096)
             os.fsync(f)
             print "fsync'ed data successfully, will now attempt to fill fs"
 
@@ -260,10 +258,10 @@ class FullnessTestCase(CephFSTestCase):
             # from write
             full = False
 
-            for n in range(0, int({fill_mb} * 0.9)):
+            for n in range(0, {fill_mb}):
                 bytes += os.write(f, 'x' * 1024 * 1024)
-                print "wrote {{0}} bytes via buffered write, may repeat".format(bytes)
-            print "done writing {{0}} bytes".format(bytes)
+                print "wrote bytes via buffered write, may repeat"
+            print "done writing bytes"
 
             # OK, now we should sneak in under the full condition
             # due to the time it takes the OSDs to report to the
@@ -271,32 +269,25 @@ class FullnessTestCase(CephFSTestCase):
             os.fsync(f)
             print "successfully fsync'ed prior to getting full state reported"
 
-            # buffered write, add more dirty data to the buffer
-            print "starting buffered write"
-            try:
-                for n in range(0, int({fill_mb} * 0.2)):
-                    bytes += os.write(f, 'x' * 1024 * 1024)
-                    print "sleeping a bit as we've exceeded 90% of our expected full ratio"
-                    time.sleep({full_wait})
-            except OSError:
-                pass;
+            # Now wait for the full flag to get set so that our
+            # next flush IO will fail
+            time.sleep(30)
 
+            # A buffered IO, should succeed
+            print "starting buffered write we expect to succeed"
+            os.write(f, 'x' * 4096)
             print "wrote, now waiting 30s and then doing a close we expect to fail"
 
             # Wait long enough for a background flush that should fail
             time.sleep(30)
 
-            if {is_fuse}:
-                # ...and check that the failed background flush is reflected in fclose
-                try:
-                    os.close(f)
-                except OSError:
-                    print "close() returned an error as expected"
-                else:
-                    raise RuntimeError("close() failed to raise error")
-            else:
-                # The kernel cephfs client does not raise errors on fclose
+            # ...and check that the failed background flush is reflected in fclose
+            try:
                 os.close(f)
+            except OSError:
+                print "close() returned an error as expected"
+            else:
+                raise RuntimeError("close() failed to raise error")
 
             os.unlink("{file_path}")
             """)
@@ -331,7 +322,7 @@ class FullnessTestCase(CephFSTestCase):
             # from write
             full = False
 
-            for n in range(0, int({fill_mb} * 1.1)):
+            for n in range(0, {fill_mb} + 1):
                 try:
                     bytes += os.write(f, 'x' * 1024 * 1024)
                     print "wrote bytes via buffered write, moving on to fsync"
@@ -349,21 +340,22 @@ class FullnessTestCase(CephFSTestCase):
                 else:
                     print "Not full yet after %.2f MB" % (bytes / (1024.0 * 1024.0))
 
-                if n > {fill_mb} * 0.9:
+                if n > {fill_mb} * 0.8:
                     # Be cautious in the last region where we expect to hit
                     # the full condition, so that we don't overshoot too dramatically
-                    print "sleeping a bit as we've exceeded 90% of our expected full ratio"
+                    print "sleeping a bit as we've exceeded 80% of our expected full ratio"
                     time.sleep({full_wait})
 
             if not full:
                 raise RuntimeError("Failed to reach fullness after writing %d bytes" % bytes)
 
-            # close() should not raise an error because we already caught it in
-            # fsync.  There shouldn't have been any more writeback errors
-            # since then because all IOs got cancelled on the full flag.
-            print "calling close"
-            os.close(f)
-            print "close() did not raise error"
+            # The error sticks to the inode until we dispose of it
+            try:
+                os.close(f)
+            except OSError:
+                print "Saw error from close() as expected"
+            else:
+                raise RuntimeError("Did not see expected error from close()")
 
             os.unlink("{file_path}")
             """)
@@ -390,12 +382,12 @@ class TestQuotaFull(FullnessTestCase):
                                             "max_bytes", "{0}".format(self.pool_capacity))
 
     def is_full(self):
-        return self.fs.is_full()
+        return self.fs.is_pool_full(self.fs.get_data_pool_name())
 
 
 class TestClusterFull(FullnessTestCase):
     """
-    Test data pool fullness, which indicates that an OSD has become too full
+    Test cluster-wide fullness, which indicates that an OSD has become too full
     """
     pool_capacity = None
     REQUIRE_MEMSTORE = True
@@ -404,10 +396,12 @@ class TestClusterFull(FullnessTestCase):
         super(TestClusterFull, self).setUp()
 
         if self.pool_capacity is None:
-            max_avail = self.fs.get_pool_df(self._data_pool_name())['max_avail']
-            full_ratio = float(self.fs.get_config("mon_osd_full_ratio", service_type="mon"))
-            TestClusterFull.pool_capacity = int(max_avail * full_ratio)
-            TestClusterFull.fill_mb = (self.pool_capacity / (1024 * 1024))
+            # This is a hack to overcome weird fluctuations in the reported
+            # `max_avail` attribute of pools that sometimes occurs in between
+            # tests (reason as yet unclear, but this dodges the issue)
+            TestClusterFull.pool_capacity = self.fs.get_pool_df(self._data_pool_name())['max_avail']
+            mon_osd_full_ratio = float(self.fs.get_config("mon_osd_full_ratio"))
+            TestClusterFull.fill_mb = int(1.05 * mon_osd_full_ratio * (self.pool_capacity / (1024.0 * 1024.0)))
 
     def is_full(self):
         return self.fs.is_full()

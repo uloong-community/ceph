@@ -89,11 +89,11 @@ private:
   struct C_ConsistentAck : public Context {
     FutureImplPtr future;
     C_ConsistentAck(FutureImpl *_future) : future(_future) {}
-    void complete(int r) override {
+    virtual void complete(int r) {
       future->consistent(r);
       future.reset();
     }
-    void finish(int r) override {}
+    virtual void finish(int r) {}
   };
 
   uint64_t m_tag_tid;

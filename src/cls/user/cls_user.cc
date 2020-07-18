@@ -1,15 +1,29 @@
 // -*- mode:C; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
+#include <iostream>
+
+#include <string.h>
+#include <stdlib.h>
 #include <errno.h>
 
+#include "include/types.h"
 #include "include/utime.h"
 #include "objclass/objclass.h"
 
+#include "cls_user_types.h"
 #include "cls_user_ops.h"
 
 CLS_VER(1,0)
 CLS_NAME(user)
+
+cls_handle_t h_class;
+cls_method_handle_t h_user_set_buckets_info;
+cls_method_handle_t h_user_complete_stats_sync;
+cls_method_handle_t h_user_remove_bucket;
+cls_method_handle_t h_user_list_buckets;
+cls_method_handle_t h_user_get_header;
+cls_method_handle_t h_user_reset_stats;
 
 static int write_entry(cls_method_context_t hctx, const string& key, const cls_user_bucket_entry& entry)
 {
@@ -157,12 +171,7 @@ static int cls_user_set_buckets_info(cls_method_context_t hctx, bufferlist *in, 
     CLS_LOG(20, "storing entry for key=%s size=%lld count=%lld",
             key.c_str(), (long long)update_entry.size, (long long)update_entry.count);
 
-    // sync entry stats when not an op.add, as when the case is op.add if its a
-    // new entry we already have copied update_entry earlier, OTOH, for an existing entry
-    // we end up clobbering the existing stats for the bucket
-    if (!op.add){
-      apply_entry_stats(update_entry, &entry);
-    }
+    apply_entry_stats(update_entry, &entry);
     entry.user_stats_sync = true;
 
     ret = write_entry(hctx, key, entry);
@@ -291,9 +300,8 @@ static int cls_user_list_buckets(cls_method_context_t hctx, bufferlist *in, buff
     max_entries = MAX_ENTRIES;
 
   string match_prefix;
-  cls_user_list_buckets_ret ret;
 
-  int rc = cls_cxx_map_get_vals(hctx, from_index, match_prefix, max_entries, &keys, &ret.truncated);
+  int rc = cls_cxx_map_get_vals(hctx, from_index, match_prefix, max_entries + 1, &keys);
   if (rc < 0)
     return rc;
 
@@ -301,20 +309,21 @@ static int cls_user_list_buckets(cls_method_context_t hctx, bufferlist *in, buff
           from_index.c_str(),
           to_index.c_str(),
           match_prefix.c_str());
+  cls_user_list_buckets_ret ret;
 
   list<cls_user_bucket_entry>& entries = ret.entries;
   map<string, bufferlist>::iterator iter = keys.begin();
 
+  bool done = false;
   string marker;
 
-  for (; iter != keys.end(); ++iter) {
+  size_t i;
+  for (i = 0; i < max_entries && iter != keys.end(); ++i, ++iter) {
     const string& index = iter->first;
     marker = index;
 
-    if (to_index_valid && to_index.compare(index) <= 0) {
-      ret.truncated = false;
+    if (to_index_valid && to_index.compare(index) <= 0)
       break;
-    }
 
     bufferlist& bl = iter->second;
     bufferlist::iterator biter = bl.begin();
@@ -327,9 +336,12 @@ static int cls_user_list_buckets(cls_method_context_t hctx, bufferlist *in, buff
     }
   }
 
-  if (ret.truncated) {
+  if (iter == keys.end())
+    done = true;
+  else
     ret.marker = marker;
-  }
+
+  ret.truncated = !done;
 
   ::encode(ret, *out);
 
@@ -369,17 +381,18 @@ static int cls_user_reset_stats(cls_method_context_t hctx, bufferlist *in, buffe
 
   try {
     auto bliter = in->begin();
-    ::decode(op, bliter);
+    decode(op, bliter);
   } catch (buffer::error& err) {
     CLS_LOG(0, "ERROR: cls_user_reset_op(): failed to decode op");
     return -EINVAL;
   }
   cls_user_header header;
-  bool truncated = false;
   string from_index, prefix;
+#define MAX_ENTRIES 1000
+  int rc;
+  map<string, bufferlist> keys;
   do {
-    map<string, bufferlist> keys;
-    int rc = cls_cxx_map_get_vals(hctx, from_index, prefix, MAX_ENTRIES, &keys, &truncated);
+    rc = cls_cxx_map_get_vals(hctx, from_index, prefix, MAX_ENTRIES, &keys);
 
     if (rc < 0)
       return rc;
@@ -394,28 +407,21 @@ static int cls_user_reset_stats(cls_method_context_t hctx, bufferlist *in, buffe
 	CLS_LOG(0, "ERROR: failed to decode bucket entry for %s", kv.first.c_str());
 	return -EIO;
       }
+      from_index = kv.first;
       add_header_stats(&header.stats, e);
     }
-  } while (truncated);
+  } while (keys.size() == MAX_ENTRIES);
 
   bufferlist bl;
   header.last_stats_update = op.time;
-  ::encode(header, bl);
+  encode(header, bl);
 
   return cls_cxx_map_write_header(hctx, &bl);
 }
 
-CLS_INIT(user)
+void __cls_init()
 {
   CLS_LOG(1, "Loaded user class!");
-
-  cls_handle_t h_class;
-  cls_method_handle_t h_user_set_buckets_info;
-  cls_method_handle_t h_user_complete_stats_sync;
-  cls_method_handle_t h_user_remove_bucket;
-  cls_method_handle_t h_user_list_buckets;
-  cls_method_handle_t h_user_get_header;
-  cls_method_handle_t h_user_reset_stats;
 
   cls_register("user", &h_class);
 
@@ -423,7 +429,7 @@ CLS_INIT(user)
   cls_register_cxx_method(h_class, "set_buckets_info", CLS_METHOD_RD | CLS_METHOD_WR,
                           cls_user_set_buckets_info, &h_user_set_buckets_info);
   cls_register_cxx_method(h_class, "complete_stats_sync", CLS_METHOD_RD | CLS_METHOD_WR,
-                          cls_user_complete_stats_sync, &h_user_complete_stats_sync);
+                          cls_user_complete_stats_sync, &h_user_set_buckets_info);
   cls_register_cxx_method(h_class, "remove_bucket", CLS_METHOD_RD | CLS_METHOD_WR, cls_user_remove_bucket, &h_user_remove_bucket);
   cls_register_cxx_method(h_class, "list_buckets", CLS_METHOD_RD, cls_user_list_buckets, &h_user_list_buckets);
   cls_register_cxx_method(h_class, "get_header", CLS_METHOD_RD, cls_user_get_header, &h_user_get_header);

@@ -94,7 +94,7 @@ def repair_test_1(manager, corrupter, chooser, scrub_type):
         log.info("scrubbing")
         manager.do_pg_scrub(pool, 0, scrub_type)
 
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' in s)
+        assert manager.pg_inconsistent(pool, 0)
 
         # repair
         log.info("repairing")
@@ -104,7 +104,7 @@ def repair_test_1(manager, corrupter, chooser, scrub_type):
         manager.do_pg_scrub(pool, 0, scrub_type)
 
         # verify consistent
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' not in s)
+        assert not manager.pg_inconsistent(pool, 0)
         log.info("done")
 
 
@@ -147,13 +147,13 @@ def repair_test_2(ctx, manager, config, chooser):
         log.info("scrubbing")
         manager.do_pg_scrub(pool, 0, 'deep-scrub')
 
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' in s)
+        assert manager.pg_inconsistent(pool, 0)
 
         # Regression test for bug #4778, should still
         # be inconsistent after scrub
         manager.do_pg_scrub(pool, 0, 'scrub')
 
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' in s)
+        assert manager.pg_inconsistent(pool, 0)
 
         # Additional corruptions including 2 types for file1
         log.info("corrupting more objects")
@@ -166,7 +166,7 @@ def repair_test_2(ctx, manager, config, chooser):
         log.info("scrubbing")
         manager.do_pg_scrub(pool, 0, 'deep-scrub')
 
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' in s)
+        assert manager.pg_inconsistent(pool, 0)
 
         # repair
         log.info("repairing")
@@ -176,7 +176,7 @@ def repair_test_2(ctx, manager, config, chooser):
         time.sleep(10)
 
         # verify consistent
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' not in s)
+        assert not manager.pg_inconsistent(pool, 0)
 
         # In the future repair might determine state of
         # inconsistency itself, verify with a deep-scrub
@@ -184,7 +184,7 @@ def repair_test_2(ctx, manager, config, chooser):
         manager.do_pg_scrub(pool, 0, 'deep-scrub')
 
         # verify consistent
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' not in s)
+        assert not manager.pg_inconsistent(pool, 0)
 
         log.info("done")
 
@@ -230,7 +230,7 @@ def repair_test_erasure_code(manager, corrupter, victim, scrub_type):
         log.info("scrubbing")
         manager.do_pg_scrub(pool, 0, scrub_type)
 
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' in s)
+        assert manager.pg_inconsistent(pool, 0)
 
         # repair
         log.info("repairing")
@@ -240,7 +240,7 @@ def repair_test_erasure_code(manager, corrupter, victim, scrub_type):
         manager.do_pg_scrub(pool, 0, scrub_type)
 
         # verify consistent
-        manager.with_pg_state(pool, 0, lambda s: 'inconsistent' not in s)
+        assert not manager.pg_inconsistent(pool, 0)
         log.info("done")
 
 
@@ -274,8 +274,9 @@ def task(ctx, config):
           - 'scrub 0 missing, 1 inconsistent objects'
           - 'scrub [0-9]+ errors'
           - 'size 1 != size'
+          - '!= size 1 from shard'
           - 'attr name mismatch'
-          - 'Regular scrub request, deep-scrub details will be lost'
+          - 'Regular scrub request, losing deep-scrub details'
         conf:
           osd:
             filestore debug inject read err: true
@@ -288,7 +289,7 @@ def task(ctx, config):
         'repair_test task only accepts a dict for config'
 
     manager = ctx.managers['ceph']
-    manager.wait_for_all_osds_up()
+    manager.wait_for_all_up()
 
     manager.raw_cluster_cmd('osd', 'set', 'noscrub')
     manager.raw_cluster_cmd('osd', 'set', 'nodeep-scrub')
@@ -303,6 +304,3 @@ def task(ctx, config):
     repair_test_2(ctx, manager, config, choose_replica)
 
     repair_test_erasure_code(manager, hinfoerr, 'primary', "deep-scrub")
-
-    manager.raw_cluster_cmd('osd', 'unset', 'noscrub')
-    manager.raw_cluster_cmd('osd', 'unset', 'nodeep-scrub')

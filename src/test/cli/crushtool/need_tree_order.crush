@@ -52,7 +52,7 @@ root root {
 
 # rules
 rule data {
-	id 1
+	ruleset 1
 	type replicated
 	min_size 2
 	max_size 2

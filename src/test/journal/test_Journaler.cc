@@ -1,18 +1,13 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
-#include "include/stringify.h"
-
 #include "journal/Journaler.h"
 #include "journal/Settings.h"
-
+#include "include/stringify.h"
+#include "gtest/gtest.h"
 #include "test/librados/test.h"
 #include "test/journal/RadosTestFixture.h"
-
-#include "gtest/gtest.h"
-
-// reinclude our assert to clobber the system one
-#include "include/assert.h"
+#include "include/stringify.h"
 
 class TestJournaler : public RadosTestFixture {
 public:
@@ -23,22 +18,20 @@ public:
     return stringify(++_journal_id);
   }
 
-  void SetUp() override {
+  virtual void SetUp() {
     RadosTestFixture::SetUp();
     m_journal_id = get_temp_journal_id();
     m_journaler = new journal::Journaler(m_work_queue, m_timer, &m_timer_lock,
                                          m_ioctx, m_journal_id, CLIENT_ID, {});
   }
 
-  void TearDown() override {
+  virtual void TearDown() {
     delete m_journaler;
     RadosTestFixture::TearDown();
   }
 
   int create_journal(uint8_t order, uint8_t splay_width) {
-    C_SaferCond cond;
-    m_journaler->create(order, splay_width, -1, &cond);
-    return cond.wait();
+    return m_journaler->create(order, splay_width, -1);
   }
 
   int init_journaler() {

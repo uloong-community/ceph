@@ -4,26 +4,11 @@
 #include <errno.h>
 #include "test/librados/test.h"
 #include "test/librados/TestCase.h"
-#include "include/scope_guard.h"
 
 using namespace librados;
 
 std::string RadosTestNS::pool_name;
 rados_t RadosTestNS::s_cluster = NULL;
-
-namespace {
-
-void init_rand() {
-  static bool seeded = false;
-  if (!seeded) {
-    seeded = true;
-    int seed = getpid();
-    std::cout << "seed " << seed << std::endl;
-    srand(seed);
-  }
-}
-
-} // anonymous namespace
 
 void RadosTestNS::SetUpTestCase()
 {
@@ -47,8 +32,7 @@ void RadosTestNS::SetUp()
 
 void RadosTestNS::TearDown()
 {
-  if (cleanup)
-    cleanup_all_objects(ioctx);
+  cleanup_all_objects(ioctx);
   rados_ioctx_destroy(ioctx);
 }
 
@@ -58,10 +42,7 @@ void RadosTestNS::cleanup_all_objects(rados_ioctx_t ioctx)
   rados_ioctx_snap_set_read(ioctx, LIBRADOS_SNAP_HEAD);
   rados_ioctx_set_namespace(ioctx, LIBRADOS_ALL_NSPACES);
   rados_list_ctx_t list_ctx;
-
   ASSERT_EQ(0, rados_nobjects_list_open(ioctx, &list_ctx));
-  auto sg = make_scope_guard([&] { rados_nobjects_list_close(list_ctx); });
-
   int r;
   const char *entry = NULL;
   const char *key = NULL;
@@ -72,6 +53,7 @@ void RadosTestNS::cleanup_all_objects(rados_ioctx_t ioctx)
     rados_ioctx_set_namespace(ioctx, nspace);
     ASSERT_EQ(0, rados_remove(ioctx, entry));
   }
+  rados_nobjects_list_close(list_ctx);
 }
 
 std::string RadosTestPPNS::pool_name;
@@ -98,8 +80,7 @@ void RadosTestPPNS::SetUp()
 
 void RadosTestPPNS::TearDown()
 {
-  if (cleanup)
-    cleanup_all_objects(ioctx);
+  cleanup_all_objects(ioctx);
   ioctx.close();
 }
 
@@ -181,8 +162,7 @@ void RadosTestParamPPNS::SetUp()
 
 void RadosTestParamPPNS::TearDown()
 {
-  if (cleanup)
-    cleanup_all_objects(ioctx);
+  cleanup_all_objects(ioctx);
   ioctx.close();
 }
 
@@ -226,8 +206,7 @@ void RadosTestECNS::SetUp()
 
 void RadosTestECNS::TearDown()
 {
-  if (cleanup)
-    cleanup_all_objects(ioctx);
+  cleanup_all_objects(ioctx);
   rados_ioctx_destroy(ioctx);
 }
 
@@ -257,8 +236,7 @@ void RadosTestECPPNS::SetUp()
 
 void RadosTestECPPNS::TearDown()
 {
-  if (cleanup)
-    cleanup_all_objects(ioctx);
+  cleanup_all_objects(ioctx);
   ioctx.close();
 }
 
@@ -289,10 +267,8 @@ void RadosTest::SetUp()
 
 void RadosTest::TearDown()
 {
-  if (cleanup) {
-    cleanup_default_namespace(ioctx);
-    cleanup_namespace(ioctx, nspace);
-  }
+  cleanup_default_namespace(ioctx);
+  cleanup_namespace(ioctx, nspace);
   rados_ioctx_destroy(ioctx);
 }
 
@@ -308,10 +284,7 @@ void RadosTest::cleanup_namespace(rados_ioctx_t ioctx, std::string ns)
   rados_ioctx_snap_set_read(ioctx, LIBRADOS_SNAP_HEAD);
   rados_ioctx_set_namespace(ioctx, ns.c_str());
   rados_list_ctx_t list_ctx;
-
   ASSERT_EQ(0, rados_nobjects_list_open(ioctx, &list_ctx));
-  auto sg = make_scope_guard([&] { rados_nobjects_list_close(list_ctx); });
-
   int r;
   const char *entry = NULL;
   const char *key = NULL;
@@ -320,6 +293,7 @@ void RadosTest::cleanup_namespace(rados_ioctx_t ioctx, std::string ns)
     rados_ioctx_locator_set_key(ioctx, key);
     ASSERT_EQ(0, rados_remove(ioctx, entry));
   }
+  rados_nobjects_list_close(list_ctx);
 }
 
 std::string RadosTestPP::pool_name;
@@ -327,8 +301,6 @@ Rados RadosTestPP::s_cluster;
 
 void RadosTestPP::SetUpTestCase()
 {
-  init_rand();
-
   pool_name = get_temp_pool_name();
   ASSERT_EQ("", create_one_pool_pp(pool_name, s_cluster));
 }
@@ -350,10 +322,8 @@ void RadosTestPP::SetUp()
 
 void RadosTestPP::TearDown()
 {
-  if (cleanup) {
-    cleanup_default_namespace(ioctx);
-    cleanup_namespace(ioctx, nspace);
-  }
+  cleanup_default_namespace(ioctx);
+  cleanup_namespace(ioctx, nspace);
   ioctx.close();
 }
 
@@ -368,38 +338,17 @@ void RadosTestPP::cleanup_namespace(librados::IoCtx ioctx, std::string ns)
 {
   ioctx.snap_set_read(librados::SNAP_HEAD);
   ioctx.set_namespace(ns);
-  int tries = 600;
-  while (--tries) {
-    int got_enoent = 0;
-    for (NObjectIterator it = ioctx.nobjects_begin();
-	 it != ioctx.nobjects_end(); ++it) {
-      ioctx.locator_set_key(it->get_locator());
-      ObjectWriteOperation op;
-      op.remove();
-      librados::AioCompletion *completion = s_cluster.aio_create_completion();
-      auto sg = make_scope_guard([&] { completion->release(); });
-      ASSERT_EQ(0, ioctx.aio_operate(it->get_oid(), completion, &op,
-				     librados::OPERATION_IGNORE_CACHE));
-      completion->wait_for_safe();
-      if (completion->get_return_value() == -ENOENT) {
-	++got_enoent;
-	std::cout << " got ENOENT removing " << it->get_oid() << std::endl;
-      } else {
-	ASSERT_EQ(0, completion->get_return_value());
-      }
-    }
-    if (!got_enoent) {
-      break;
-    }
-    std::cout << " got ENOENT on " << got_enoent
-	      << " objects, waiting a bit for snap"
-	      << " trimming before retrying " << tries << " more times..."
-	      << std::endl;
-    sleep(1);
-  }
-  if (tries == 0) {
-    std::cout << "failed to clean up" << std::endl;
-    ASSERT_TRUE(false);
+  for (NObjectIterator it = ioctx.nobjects_begin();
+       it != ioctx.nobjects_end(); ++it) {
+    ioctx.locator_set_key(it->get_locator());
+    ObjectWriteOperation op;
+    op.remove();
+    librados::AioCompletion *completion = s_cluster.aio_create_completion();
+    ASSERT_EQ(0, ioctx.aio_operate(it->get_oid(), completion, &op,
+				   librados::OPERATION_IGNORE_CACHE));
+    completion->wait_for_safe();
+    ASSERT_EQ(0, completion->get_return_value());
+    completion->release();
   }
 }
 
@@ -470,10 +419,8 @@ void RadosTestParamPP::SetUp()
 
 void RadosTestParamPP::TearDown()
 {
-  if (cleanup) {
-    cleanup_default_namespace(ioctx);
-    cleanup_namespace(ioctx, nspace);
-  }
+  cleanup_default_namespace(ioctx);
+  cleanup_namespace(ioctx, nspace);
   ioctx.close();
 }
 
@@ -524,10 +471,8 @@ void RadosTestEC::SetUp()
 
 void RadosTestEC::TearDown()
 {
-  if (cleanup) {
-    cleanup_default_namespace(ioctx);
-    cleanup_namespace(ioctx, nspace);
-  }
+  cleanup_default_namespace(ioctx);
+  cleanup_namespace(ioctx, nspace);
   rados_ioctx_destroy(ioctx);
 }
 
@@ -559,10 +504,8 @@ void RadosTestECPP::SetUp()
 
 void RadosTestECPP::TearDown()
 {
-  if (cleanup) {
-    cleanup_default_namespace(ioctx);
-    cleanup_namespace(ioctx, nspace);
-  }
+  cleanup_default_namespace(ioctx);
+  cleanup_namespace(ioctx, nspace);
   ioctx.close();
 }
 

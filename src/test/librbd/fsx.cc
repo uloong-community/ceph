@@ -88,8 +88,6 @@ int			logcount = 0;	/* total ops */
  * TRUNCATE:	-	4
  * FALLOCATE:	-	5
  * PUNCH HOLE:	-	6
- * WRITESAME:	-	7
- * COMPAREANDWRITE:	-	8
  *
  * When mapped read/writes are disabled, they are simply converted to normal
  * reads and writes. When fallocate/fpunch calls are disabled, they are
@@ -113,12 +111,10 @@ int			logcount = 0;	/* total ops */
 #define OP_TRUNCATE	4
 #define OP_FALLOCATE	5
 #define OP_PUNCH_HOLE	6
-#define OP_WRITESAME	7
-#define OP_COMPARE_AND_WRITE	8
 /* rbd-specific operations */
-#define OP_CLONE        9
-#define OP_FLATTEN	10
-#define OP_MAX_FULL	11
+#define OP_CLONE        7
+#define OP_FLATTEN	8
+#define OP_MAX_FULL	9
 
 /* operation modifiers */
 #define OP_CLOSEOPEN	100
@@ -147,7 +143,6 @@ unsigned long	debugstart = 0;		/* -D flag */
 int	flush_enabled = 0;		/* -f flag */
 int	holebdy = 1;			/* -h flag */
 bool    journal_replay = false;         /* -j flah */
-int	keep_on_success = 0;		/* -k flag */
 int	do_fsync = 0;			/* -y flag */
 unsigned long	maxfilelen = 256 * 1024;	/* -l flag */
 int	sizechecks = 1;			/* -n flag disables them */
@@ -174,12 +169,23 @@ int	randomize_parent_overlap = 1;
 int 	mapped_reads = 0;		/* -R flag disables it */
 int	fsxgoodfd = 0;
 int	o_direct = 0;			/* -Z flag */
+int	aio = 0;
 
 int num_clones = 0;
 
 int page_size;
 int page_mask;
 int mmap_mask;
+#ifdef AIO
+int aio_rw(int rw, int fd, char *buf, unsigned len, unsigned offset);
+#define READ 0
+#define WRITE 1
+#define fsxread(a,b,c,d)	aio_rw(READ, a,b,c,d)
+#define fsxwrite(a,b,c,d)	aio_rw(WRITE, a,b,c,d)
+#else
+#define fsxread(a,b,c,d)	read(a,b,c)
+#define fsxwrite(a,b,c,d)	write(a,b,c)
+#endif
 
 FILE *	fsxlogf = NULL;
 int badoff = -1;
@@ -265,12 +271,12 @@ struct ReplayHandler : public journal::ReplayHandler {
                   on_finish(on_finish) {
         }
 
-        void get() override {
+        virtual void get() {
         }
-        void put() override {
+        virtual void put() {
         }
 
-        void handle_entries_available() override {
+        virtual void handle_entries_available() {
                 while (true) {
                         journal::ReplayEntry replay_entry;
                         if (!journaler->try_pop_front(&replay_entry)) {
@@ -281,7 +287,7 @@ struct ReplayHandler : public journal::ReplayHandler {
                 }
         }
 
-        void handle_complete(int r) override {
+        virtual void handle_complete(int r) {
                 on_finish->complete(r);
         }
 };
@@ -511,10 +517,6 @@ struct rbd_operations {
 		     const char *dst_imagename, int *order, int stripe_unit,
 		     int stripe_count);
 	int (*flatten)(struct rbd_ctx *ctx);
-	ssize_t (*writesame)(struct rbd_ctx *ctx, uint64_t off, size_t len,
-			     const char *buf, size_t data_len);
-        ssize_t (*compare_and_write)(struct rbd_ctx *ctx, uint64_t off, size_t len,
-                                     const char *cmp_buf, const char *buf);
 };
 
 char *pool;			/* name of the pool our test image is in */
@@ -662,51 +664,6 @@ librbd_discard(struct rbd_ctx *ctx, uint64_t off, uint64_t len)
 	return librbd_verify_object_map(ctx);
 }
 
-ssize_t
-librbd_writesame(struct rbd_ctx *ctx, uint64_t off, size_t len,
-                 const char *buf, size_t data_len)
-{
-	ssize_t n;
-	int ret;
-
-	n = rbd_writesame(ctx->image, off, len, buf, data_len, 0);
-	if (n < 0) {
-		prt("rbd_writesame(%llu, %zu) failed\n", off, len);
-		return n;
-	}
-
-	ret = librbd_verify_object_map(ctx);
-	if (ret < 0) {
-		return ret;
-	}
-	return n;
-}
-
-ssize_t
-librbd_compare_and_write(struct rbd_ctx *ctx, uint64_t off, size_t len,
-                         const char *cmp_buf, const char *buf)
-{
-        ssize_t n;
-        int ret;
-        uint64_t mismatch_off = 0;
-
-        n = rbd_compare_and_write(ctx->image, off, len, cmp_buf, buf, &mismatch_off, 0);
-        if (n == -EINVAL) {
-                return n;
-        } else if (n < 0) {
-                prt("rbd_compare_and_write mismatch(%llu, %zu, %llu) failed\n",
-                    off, len, mismatch_off);
-                return n;
-        }
-
-        ret = librbd_verify_object_map(ctx);
-        if (ret < 0) {
-                return ret;
-        }
-        return n;
-
-}
-
 int
 librbd_get_size(struct rbd_ctx *ctx, uint64_t *size)
 {
@@ -767,7 +724,8 @@ __librbd_clone(struct rbd_ctx *ctx, const char *src_snapname,
 
 	uint64_t features = RBD_FEATURES_ALL;
 	if (krbd) {
-		features &= ~(RBD_FEATURE_OBJECT_MAP     |
+		features &= ~(RBD_FEATURE_EXCLUSIVE_LOCK |
+		              RBD_FEATURE_OBJECT_MAP     |
                               RBD_FEATURE_FAST_DIFF      |
                               RBD_FEATURE_DEEP_FLATTEN   |
                               RBD_FEATURE_JOURNALING);
@@ -823,9 +781,7 @@ const struct rbd_operations librbd_operations = {
 	librbd_get_size,
 	librbd_resize,
 	librbd_clone,
-	librbd_flatten,
-	librbd_writesame,
-	librbd_compare_and_write,
+	librbd_flatten
 };
 
 int
@@ -1078,7 +1034,6 @@ const struct rbd_operations krbd_operations = {
 	krbd_resize,
 	krbd_clone,
 	krbd_flatten,
-	NULL,
 };
 
 int
@@ -1201,7 +1156,6 @@ const struct rbd_operations nbd_operations = {
 	krbd_resize,
 	nbd_clone,
 	krbd_flatten,
-	NULL,
 };
 
 struct rbd_ctx ctx = RBD_CTX_INIT;
@@ -1328,26 +1282,6 @@ logdump(void)
 						     lp->args[0] + lp->args[1])
 				prt("\t******PPPP");
 			break;
-		case OP_WRITESAME:
-			prt("WRITESAME    0x%x thru 0x%x\t(0x%x bytes) data_size 0x%x",
-			    lp->args[0], lp->args[0] + lp->args[1] - 1,
-			    lp->args[1], lp->args[2]);
-			if (badoff >= lp->args[0] &&
-				badoff < lp->args[0] + lp->args[1])
-				prt("\t***WSWSWSWS");
-			break;
-		case OP_COMPARE_AND_WRITE:
-                        prt("COMPARE_AND_WRITE    0x%x thru 0x%x\t(0x%x bytes)",
-                            lp->args[0], lp->args[0] + lp->args[1] - 1,
-                            lp->args[1]);
-                        if (lp->args[0] > lp->args[2])
-                            prt(" HOLE");
-                        else if (lp->args[0] + lp->args[1] > lp->args[2])
-                            prt(" EXTEND");
-                        if ((badoff >= lp->args[0] || badoff >=lp->args[2]) &&
-                                badoff < lp->args[0] + lp->args[1])
-                                prt("\t***WWWW");
-                        break;
 		case OP_CLONE:
 			prt("CLONE");
 			break;
@@ -1564,8 +1498,6 @@ create_image()
 		simple_err("Error creating ioctx", r);
 		goto failed_krbd;
 	}
-        rados_application_enable(ioctx, "rbd", 1);
-
 	if (clone_calls || journal_replay) {
                 uint64_t features = 0;
                 if (clone_calls) {
@@ -1653,9 +1585,8 @@ doread(unsigned offset, unsigned size)
 		((progressinterval && testcalls % progressinterval == 0)  ||
 		(debug &&
 		       (monitorstart == -1 ||
-			(static_cast<long>(offset + size) > monitorstart &&
-			 (monitorend == -1 ||
-			  static_cast<long>(offset) <= monitorend))))))
+			(offset + size > monitorstart &&
+			(monitorend == -1 || offset <= monitorend))))))
 		prt("%lu read\t0x%x thru\t0x%x\t(0x%x bytes)\n", testcalls,
 		    offset, offset + size - 1, size);
 
@@ -1754,9 +1685,8 @@ dowrite(unsigned offset, unsigned size)
 		((progressinterval && testcalls % progressinterval == 0) ||
 		       (debug &&
 		       (monitorstart == -1 ||
-			(static_cast<long>(offset + size) > monitorstart &&
-			 (monitorend == -1 ||
-			  static_cast<long>(offset) <= monitorend))))))
+			(offset + size > monitorstart &&
+			 (monitorend == -1 || (long)offset <= monitorend))))))
 		prt("%lu write\t0x%x thru\t0x%x\t(0x%x bytes)\n", testcalls,
 		    offset, offset + size - 1, size);
 
@@ -1860,167 +1790,6 @@ do_punch_hole(unsigned offset, unsigned length)
 	max_len = max_offset + length <= file_size ? length :
 			file_size - max_offset;
 	memset(good_buf + max_offset, '\0', max_len);
-}
-
-unsigned get_data_size(unsigned size)
-{
-	unsigned i;
-	unsigned hint;
-	unsigned max = sqrt((double)size) + 1;
-	unsigned good = 1;
-	unsigned curr = good;
-
-	hint = get_random() % max;
-
-	for (i = 1; i < max && curr < hint; i++) {
-		if (size % i == 0) {
-			good = curr;
-			curr = i;
-		}
-	}
-
-	if (curr == hint)
-		good = curr;
-
-	return good;
-}
-
-void
-dowritesame(unsigned offset, unsigned size)
-{
-	ssize_t ret;
-	off_t newsize;
-	unsigned buf_off;
-	unsigned data_size;
-	int n;
-
-	offset -= offset % writebdy;
-	if (o_direct)
-		size -= size % writebdy;
-	if (size == 0) {
-		if (!quiet && testcalls > simulatedopcount && !o_direct)
-			prt("skipping zero size writesame\n");
-		log4(OP_SKIPPED, OP_WRITESAME, offset, size);
-		return;
-	}
-
-	data_size = get_data_size(size);
-
-	log4(OP_WRITESAME, offset, size, data_size);
-
-	gendata(original_buf, good_buf, offset, data_size);
-	if (file_size < offset + size) {
-		newsize = ceil(((double)offset + size) / truncbdy) * truncbdy;
-		if (file_size < newsize)
-			memset(good_buf + file_size, '\0', newsize - file_size);
-		file_size = newsize;
-		if (lite) {
-			warn("Lite file size bug in fsx!");
-			report_failure(162);
-		}
-		ret = ops->resize(&ctx, newsize);
-		if (ret < 0) {
-			prterrcode("dowritesame: ops->resize", ret);
-			report_failure(163);
-		}
-	}
-
-	for (n = size / data_size, buf_off = data_size; n > 1; n--) {
-		memcpy(good_buf + offset + buf_off, good_buf + offset, data_size);
-		buf_off += data_size;
-	}
-
-	if (testcalls <= simulatedopcount)
-		return;
-
-	if (!quiet &&
-		((progressinterval && testcalls % progressinterval == 0) ||
-		       (debug &&
-		       (monitorstart == -1 ||
-			(static_cast<long>(offset + size) > monitorstart &&
-			 (monitorend == -1 ||
-			  static_cast<long>(offset) <= monitorend))))))
-		prt("%lu writesame\t0x%x thru\t0x%x\tdata_size\t0x%x(0x%x bytes)\n", testcalls,
-		    offset, offset + size - 1, data_size, size);
-
-	ret = ops->writesame(&ctx, offset, size, good_buf + offset, data_size);
-	if (ret != (ssize_t)size) {
-		if (ret < 0)
-			prterrcode("dowritesame: ops->writesame", ret);
-		else
-			prt("short writesame: 0x%x bytes instead of 0x%x\n",
-			    ret, size);
-		report_failure(164);
-	}
-
-	if (flush_enabled)
-		doflush(offset, size);
-}
-
-void
-docompareandwrite(unsigned offset, unsigned size)
-{
-        int ret;
-
-        if (skip_partial_discard) {
-                if (!quiet && testcalls > simulatedopcount)
-                        prt("compare and write disabled\n");
-                log4(OP_SKIPPED, OP_COMPARE_AND_WRITE, offset, size);
-                return;
-        }
-
-        offset -= offset % writebdy;
-        if (o_direct)
-                size -= size % writebdy;
-
-        if (size == 0) {
-                if (!quiet && testcalls > simulatedopcount && !o_direct)
-                        prt("skipping zero size read\n");
-                log4(OP_SKIPPED, OP_READ, offset, size);
-                return;
-        }
-
-        if (size + offset > file_size) {
-                if (!quiet && testcalls > simulatedopcount)
-                        prt("skipping seek/compare past end of file\n");
-                log4(OP_SKIPPED, OP_COMPARE_AND_WRITE, offset, size);
-                return;
-        }
-
-        memcpy(temp_buf + offset, good_buf + offset, size);
-	gendata(original_buf, good_buf, offset, size);
-        log4(OP_COMPARE_AND_WRITE, offset, size, 0);
-
-        if (testcalls <= simulatedopcount)
-                return;
-
-        if (!quiet &&
-		((progressinterval && testcalls % progressinterval == 0) ||
-		       (debug &&
-		       (monitorstart == -1 ||
-			(static_cast<long>(offset + size) > monitorstart &&
-			 (monitorend == -1 ||
-			  static_cast<long>(offset) <= monitorend))))))
-		prt("%lu compareandwrite\t0x%x thru\t0x%x\t(0x%x bytes)\n", testcalls,
-		    offset, offset + size - 1, size);
-
-        ret = ops->compare_and_write(&ctx, offset, size, temp_buf + offset,
-                                     good_buf + offset);
-        if (ret != (ssize_t)size) {
-                if (ret == -EINVAL) {
-                        memcpy(good_buf + offset, temp_buf + offset, size);
-                        return;
-                }
-                if (ret < 0)
-                        prterrcode("docompareandwrite: ops->compare_and_write", ret);
-                else
-                        prt("short write: 0x%x bytes instead of 0x%x\n", ret, size);
-                report_failure(151);
-                return;
-        }
-
-        if (flush_enabled)
-                doflush(offset, size);
 }
 
 void clone_filename(char *buf, size_t len, int clones)
@@ -2394,20 +2163,6 @@ test(void)
 			goto out;
 		}
 		break;
-	case OP_WRITESAME:
-		/* writesame not implemented */
-		if (!ops->writesame) {
-			log4(OP_SKIPPED, OP_WRITESAME, offset, size);
-			goto out;
-		}
-		break;
-        case OP_COMPARE_AND_WRITE:
-                /* compare_and_write not implemented */
-                if (!ops->compare_and_write) {
-                        log4(OP_SKIPPED, OP_COMPARE_AND_WRITE, offset, size);
-                        goto out;
-                }
-		break;
 	}
 
 	switch (op) {
@@ -2441,15 +2196,6 @@ test(void)
 		TRIM_OFF_LEN(offset, size, file_size);
 		do_punch_hole(offset, size);
 		break;
-
-	case OP_WRITESAME:
-		TRIM_OFF_LEN(offset, size, maxfilelen);
-		dowritesame(offset, size);
-		break;
-        case OP_COMPARE_AND_WRITE:
-                TRIM_OFF_LEN(offset, size, file_size);
-                docompareandwrite(offset, size);
-                break;
 
 	case OP_CLONE:
 		do_clone();
@@ -2487,14 +2233,13 @@ void
 usage(void)
 {
 	fprintf(stdout, "usage: %s",
-		"fsx [-dfjknqxyACFHKLORUWZ] [-b opnum] [-c Prob] [-h holebdy] [-l flen] [-m start:end] [-o oplen] [-p progressinterval] [-r readbdy] [-s style] [-t truncbdy] [-w writebdy] [-D startingop] [-N numops] [-P dirpath] [-S seed] pname iname\n\
+		"fsx [-dfjnqxyACFHKLORUWZ] [-b opnum] [-c Prob] [-h holebdy] [-l flen] [-m start:end] [-o oplen] [-p progressinterval] [-r readbdy] [-s style] [-t truncbdy] [-w writebdy] [-D startingop] [-N numops] [-P dirpath] [-S seed] pname iname\n\
 	-b opnum: beginning operation number (default 1)\n\
 	-c P: 1 in P chance of file close+open at each op (default infinity)\n\
 	-d: debug output for all operations\n\
 	-f: flush and invalidate cache after I/O\n\
 	-h holebdy: 4096 would make discards page aligned (default 1)\n\
 	-j: journal replay stress test\n\
-	-k: keep data on success (default 0)\n\
 	-l flen: the upper bound on file size (default 262144)\n\
 	-m startop:endop: monitor (print debug output) specified byte range (default 0:infinity)\n\
 	-n: no verifications of file size\n\
@@ -2508,6 +2253,9 @@ usage(void)
 	-x: preallocate file space before starting, XFS only (default 0)\n\
 	-y: synchronize changes to a file\n"
 
+#ifdef AIO
+"	-A: Use the AIO system calls\n"
+#endif
 "	-C: do not use clone calls\n\
 	-D startingop: debug output starting at specified operation\n"
 #ifdef FALLOCATE
@@ -2563,6 +2311,108 @@ getnum(char *s, char **e)
 		}
 	return (ret);
 }
+
+#ifdef AIO
+
+#define QSZ     1024
+io_context_t	io_ctx;
+struct iocb 	iocb;
+
+int aio_setup()
+{
+	int ret;
+	ret = io_queue_init(QSZ, &io_ctx);
+	if (ret != 0) {
+		fprintf(stderr, "aio_setup: io_queue_init failed: %s\n",
+                        strerror(ret));
+                return(-1);
+        }
+        return(0);
+}
+
+int
+__aio_rw(int rw, int fd, char *buf, unsigned len, unsigned offset)
+{
+	struct io_event event;
+	static struct timespec ts;
+	struct iocb *iocbs[] = { &iocb };
+	int ret;
+	long res;
+
+	if (rw == READ) {
+		io_prep_pread(&iocb, fd, buf, len, offset);
+	} else {
+		io_prep_pwrite(&iocb, fd, buf, len, offset);
+	}
+
+	ts.tv_sec = 30;
+	ts.tv_nsec = 0;
+	ret = io_submit(io_ctx, 1, iocbs);
+	if (ret != 1) {
+		fprintf(stderr, "errcode=%d\n", ret);
+		fprintf(stderr, "aio_rw: io_submit failed: %s\n",
+				strerror(ret));
+		goto out_error;
+	}
+
+	ret = io_getevents(io_ctx, 1, 1, &event, &ts);
+	if (ret != 1) {
+		if (ret == 0)
+			fprintf(stderr, "aio_rw: no events available\n");
+		else {
+			fprintf(stderr, "errcode=%d\n", -ret);
+			fprintf(stderr, "aio_rw: io_getevents failed: %s\n",
+				 	strerror(-ret));
+		}
+		goto out_error;
+	}
+	if (len != event.res) {
+		/*
+		 * The b0rked libaio defines event.res as unsigned.
+		 * However the kernel strucuture has it signed,
+		 * and it's used to pass negated error value.
+		 * Till the library is fixed use the temp var.
+		 */
+		res = (long)event.res;
+		if (res >= 0)
+			fprintf(stderr, "bad io length: %lu instead of %u\n",
+					res, len);
+		else {
+			fprintf(stderr, "errcode=%ld\n", -res);
+			fprintf(stderr, "aio_rw: async io failed: %s\n",
+					strerror(-res));
+			ret = res;
+			goto out_error;
+		}
+
+	}
+	return event.res;
+
+out_error:
+	/*
+	 * The caller expects error return in traditional libc
+	 * convention, i.e. -1 and the errno set to error.
+	 */
+	errno = -ret;
+	return -1;
+}
+
+int aio_rw(int rw, int fd, char *buf, unsigned len, unsigned offset)
+{
+	int ret;
+
+	if (aio) {
+		ret = __aio_rw(rw, fd, buf, len, offset);
+	} else {
+		if (rw == READ)
+			ret = read(fd, buf, len);
+		else
+			ret = write(fd, buf, len);
+	}
+	return ret;
+}
+
+#endif
 
 void
 test_fallocate()
@@ -2643,7 +2493,7 @@ main(int argc, char **argv)
 
 	setvbuf(stdout, (char *)0, _IOLBF, 0); /* line buffered stdout */
 
-	while ((ch = getopt(argc, argv, "b:c:dfh:jkl:m:no:p:qr:s:t:w:xyCD:FHKMLN:OP:RS:UWZ"))
+	while ((ch = getopt(argc, argv, "b:c:dfh:jl:m:no:p:qr:s:t:w:xyACD:FHKMLN:OP:RS:UWZ"))
 	       != EOF)
 		switch (ch) {
 		case 'b':
@@ -2678,9 +2528,6 @@ main(int argc, char **argv)
                 case 'j':
                         journal_replay = true;
                         break;
-		case 'k':
-			keep_on_success = 1;
-			break;
 		case 'l':
 			{
 				int _num = getnum(optarg, &endp);
@@ -2743,6 +2590,9 @@ main(int argc, char **argv)
 			break;
 		case 'y':
 			do_fsync = 1;
+			break;
+		case 'A':
+		        aio = 1;
 			break;
 		case 'C':
 			clone_calls = 0;
@@ -2874,6 +2724,11 @@ main(int argc, char **argv)
 		exit(93);
 	}
 
+#ifdef AIO
+	if (aio) 
+		aio_setup();
+#endif
+
 	original_buf = (char *) malloc(maxfilelen);
 	for (i = 0; i < (int)maxfilelen; i++)
 		original_buf[i] = get_random() % 256;
@@ -2945,28 +2800,23 @@ main(int argc, char **argv)
 		check_clone(num_clones - 1, false);
         }
 
-	if (!keep_on_success) {
-		while (num_clones >= 0) {
-			static bool remove_snap = false;
+	while (num_clones >= 0) {
+		static bool remove_snap = false;
 
-			if (journal_replay) {
-				char replayimagename[1024];
-				replay_imagename(replayimagename,
-						 sizeof(replayimagename),
-						 num_clones);
-				remove_image(ioctx, replayimagename,
-					     remove_snap,
-					     false);
-			}
+                if (journal_replay) {
+                        char replayimagename[1024];
+                        replay_imagename(replayimagename,
+                                         sizeof(replayimagename), num_clones);
+                        remove_image(ioctx, replayimagename, remove_snap,
+                                     false);
+                }
 
-			char clonename[128];
-			clone_imagename(clonename, 128, num_clones);
-			remove_image(ioctx, clonename, remove_snap,
-				     journal_replay);
+		char clonename[128];
+		clone_imagename(clonename, 128, num_clones);
+                remove_image(ioctx, clonename, remove_snap, journal_replay);
 
-			remove_snap = true;
-			num_clones--;
-		}
+                remove_snap = true;
+		num_clones--;
 	}
 
 	prt("All operations completed A-OK!\n");

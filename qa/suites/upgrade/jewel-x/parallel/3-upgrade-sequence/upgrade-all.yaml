@@ -3,10 +3,5 @@ meta:
    upgrade the ceph cluster
 upgrade-sequence:
    sequential:
-   - ceph.restart:
-       daemons: [mon.a, mon.b, mon.c]
-   - ceph.restart:
-       daemons: [mds.a, osd.0, osd.1, osd.2, osd.3]
-       wait-for-healthy: false
-       wait-for-osds-up: true
+   - ceph.restart: [mon.a, mon.b, mon.c, mds.a, osd.0, osd.1, osd.2, osd.3]
    - print: "**** done ceph.restart all"

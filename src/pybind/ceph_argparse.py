@@ -9,7 +9,6 @@ Copyright (C) 2013 Inktank Storage, Inc.
 
 LGPL2.  See file COPYING.
 """
-from __future__ import print_function
 import copy
 import errno
 import json
@@ -21,9 +20,6 @@ import stat
 import sys
 import threading
 import uuid
-
-
-FLAG_MGR = 8   # command is intended for mgr
 
 
 try:
@@ -49,13 +45,6 @@ class ArgumentNumber(ArgumentError):
 class ArgumentFormat(ArgumentError):
     """
     Argument value has wrong format
-    """
-    pass
-
-
-class ArgumentMissing(ArgumentError):
-    """
-    Argument value missing in a command
     """
     pass
 
@@ -272,7 +261,7 @@ class CephIPAddr(CephArgtype):
             type = 4
         if type == 4:
             port = s.find(':')
-            if port != -1:
+            if (port != -1):
                 a = s[:port]
                 p = s[port + 1:]
                 if int(p) > 65535:
@@ -366,10 +355,6 @@ class CephPgid(CephArgtype):
         if s.find('.') == -1:
             raise ArgumentFormat('pgid has no .')
         poolid, pgnum = s.split('.', 1)
-        try:
-            poolid = int(poolid)
-        except ValueError:
-            raise ArgumentFormat('pool {0} not integer'.format(poolid))
         if poolid < 0:
             raise ArgumentFormat('pool {0} < 0'.format(poolid))
         try:
@@ -398,19 +383,11 @@ class CephName(CephArgtype):
         if s == '*':
             self.val = s
             return
-        elif s == "mgr":
-            self.nametype = "mgr"
-            self.val = s
-            return
-        elif s == "mon":
-            self.nametype = "mon"
-            self.val = s
-            return
         if s.find('.') == -1:
             raise ArgumentFormat('CephName: no . in {0}'.format(s))
         else:
             t, i = s.split('.', 1)
-            if t not in ('osd', 'mon', 'client', 'mds', 'mgr'):
+            if t not in ('osd', 'mon', 'client', 'mds'):
                 raise ArgumentValid('unknown type ' + t)
             if t == 'osd':
                 if i != '*':
@@ -451,8 +428,6 @@ class CephOsdName(CephArgtype):
             i = int(i)
         except:
             raise ArgumentFormat('osd id ' + i + ' not integer')
-        if i < 0:
-            raise ArgumentFormat('osd id {0} is less than 0'.format(i))
         self.nametype = t
         self.nameid = i
         self.val = i
@@ -574,7 +549,7 @@ class CephPrefix(CephArgtype):
                 self.val = s
                 return
         else:
-            if s == self.prefix:
+            if (s == self.prefix):
                 self.val = s
                 return
 
@@ -682,19 +657,12 @@ def concise_sig(sig):
     return ' '.join([d.helpstr() for d in sig])
 
 
-def descsort_key(sh):
+def descsort(sh1, sh2):
     """
     sort descriptors by prefixes, defined as the concatenation of all simple
     strings in the descriptor; this works out to just the leading strings.
     """
-    return concise_sig(sh['sig'])
-
-
-def descsort(sh1, sh2):
-    """
-    Deprecated; use (key=descsort_key) instead of (cmp=descsort)
-    """
-    return cmp(descsort_key(sh1), descsort_key(sh2))
+    return cmp(concise_sig(sh1['sig']), concise_sig(sh2['sig']))
 
 
 def parse_funcsig(sig):
@@ -772,7 +740,7 @@ def parse_json_funcsigs(s, consumer):
     try:
         overall = json.loads(s)
     except Exception as e:
-        print("Couldn't parse JSON {0}: {1}".format(s, e), file=sys.stderr)
+        print >> sys.stderr, "Couldn't parse JSON {0}: {1}".format(s, e)
         raise e
     sigdict = {}
     for cmdtag, cmd in overall.items():
@@ -898,9 +866,9 @@ def store_arg(desc, d):
         d[desc.name] = desc.instance.val
 
 
-def validate(args, signature, flags=0, partial=False):
+def validate(args, signature, partial=False):
     """
-    validate(args, signature, flags=0, partial=False)
+    validate(args, signature, partial=False)
 
     args is a list of either words or k,v pairs representing a possible
     command input following format of signature.  Runs a validation; no
@@ -922,8 +890,6 @@ def validate(args, signature, flags=0, partial=False):
     reqsiglen = len([desc for desc in mysig if desc.req])
     matchcnt = 0
     d = dict()
-    save_exception = None
-
     for desc in mysig:
         setattr(desc, 'numseen', 0)
         while desc.numseen < desc.n:
@@ -931,12 +897,12 @@ def validate(args, signature, flags=0, partial=False):
 
             # no arg, but not required?  Continue consuming mysig
             # in case there are later required args
-            if myarg in (None, []) and not desc.req:
+            if not myarg and not desc.req:
                 break
 
             # out of arguments for a required param?
             # Either return (if partial validation) or raise
-            if myarg in (None, []) and desc.req:
+            if not myarg and desc.req:
                 if desc.N and desc.numseen < 1:
                     # wanted N, didn't even get 1
                     if partial:
@@ -951,7 +917,7 @@ def validate(args, signature, flags=0, partial=False):
                         return d
                     # special-case the "0 expected 1" case
                     if desc.numseen == 0 and desc.n == 1:
-                        raise ArgumentMissing(
+                        raise ArgumentNumber(
                             'missing required parameter {0}'.format(desc)
                         )
                     raise ArgumentNumber(
@@ -966,20 +932,19 @@ def validate(args, signature, flags=0, partial=False):
                 valid = True
             except ArgumentError as e:
                 valid = False
-                exc = e
             if not valid:
                 # argument mismatch
                 if not desc.req:
                     # if not required, just push back; it might match
                     # the next arg
-                    save_exception = [ myarg, exc ]
+                    save_exception = [ myarg, e ]
                     myargs.insert(0, myarg)
                     break
                 else:
                     # hm, it was required, so time to return/raise
                     if partial:
                         return d
-                    raise exc
+                    raise e
 
             # Whew, valid arg acquired.  Store in dict
             matchcnt += 1
@@ -993,11 +958,8 @@ def validate(args, signature, flags=0, partial=False):
 
     if myargs and not partial:
         if save_exception:
-            print(save_exception[0], 'not valid: ', save_exception[1], file=sys.stderr)
+            print >> sys.stderr, save_exception[0], 'not valid: ', str(save_exception[1])
         raise ArgumentError("unused arguments: " + str(myargs))
-
-    if flags & FLAG_MGR:
-        d['target'] = ('mgr','')
 
     # Finally, success
     return d
@@ -1016,7 +978,8 @@ def validate_command(sigdict, args, verbose=False):
     validated against sigdict.
     """
     if verbose:
-        print("validate_command: " + " ".join(args), file=sys.stderr)
+        print >> sys.stderr, \
+            "validate_command: " + " ".join(args)
     found = []
     valid_dict = {}
     if args:
@@ -1027,18 +990,20 @@ def validate_command(sigdict, args, verbose=False):
         for cmdtag, cmd in sigdict.items():
             sig = cmd['sig']
             matched = matchnum(args, sig, partial=True)
-            if matched > best_match_cnt:
+            if (matched > best_match_cnt):
                 if verbose:
-                    print("better match: {0} > {1}: {2}:{3} ".format(
-                        matched, best_match_cnt, cmdtag, concise_sig(sig)
-                    ), file=sys.stderr)
+                    print >> sys.stderr, \
+                        "better match: {0} > {1}: {2}:{3} ".\
+                        format(matched, best_match_cnt, cmdtag,
+                               concise_sig(sig))
                 best_match_cnt = matched
                 bestcmds = [{cmdtag: cmd}]
             elif matched == best_match_cnt:
                 if verbose:
-                    print("equal match: {0} > {1}: {2}:{3} ".format(
-                        matched, best_match_cnt, cmdtag, concise_sig(sig)
-                    ), file=sys.stderr)
+                    print >> sys.stderr, \
+                        "equal match: {0} > {1}: {2}:{3} ".\
+                        format(matched, best_match_cnt, cmdtag,
+                               concise_sig(sig))
                 bestcmds.append({cmdtag: cmd})
 
         # Sort bestcmds by number of args so we can try shortest first
@@ -1046,55 +1011,47 @@ def validate_command(sigdict, args, verbose=False):
         bestcmds_sorted = sorted(bestcmds, key=cmdsiglen)
 
         if verbose:
-            print("bestcmds_sorted: ", file=sys.stderr)
+            print >> sys.stderr, "bestcmds_sorted: "
             pprint.PrettyPrinter(stream=sys.stderr).pprint(bestcmds_sorted)
 
-        e = None
         # for everything in bestcmds, look for a true match
         for cmdsig in bestcmds_sorted:
             for cmd in cmdsig.values():
                 sig = cmd['sig']
                 try:
-                    valid_dict = validate(args, sig, flags=cmd.get('flags', 0))
+                    valid_dict = validate(args, sig)
                     found = cmd
                     break
                 except ArgumentPrefix:
                     # ignore prefix mismatches; we just haven't found
                     # the right command yet
                     pass
-                except ArgumentMissing as e:
-                    if len(bestcmds) == 1:
-                        found = cmd
-                    break
                 except ArgumentTooFew:
                     # It looked like this matched the beginning, but it
                     # didn't have enough args supplied.  If we're out of
                     # cmdsigs we'll fall out unfound; if we're not, maybe
                     # the next one matches completely.  Whine, but pass.
                     if verbose:
-                        print('Not enough args supplied for ',
-                              concise_sig(sig), file=sys.stderr)
+                        print >> sys.stderr, 'Not enough args supplied for ', \
+                            concise_sig(sig)
                 except ArgumentError as e:
                     # Solid mismatch on an arg (type, range, etc.)
                     # Stop now, because we have the right command but
                     # some other input is invalid
-                    found = cmd
-                    break
-            if found or e:
+                    print >> sys.stderr, "Invalid command: ", str(e)
+                    print >> sys.stderr, concise_sig(sig), ': ', cmd['help']
+                    return {}
+            if found:
                 break
 
-        if found:
-            if not valid_dict:
-                print("Invalid command:", e, file=sys.stderr)
-                print(concise_sig(sig), ': ', cmd['help'], file=sys.stderr)
-        else:
-            bestcmds = bestcmds[:10]
-            print('no valid command found; {0} closest matches:'.format(len(bestcmds)), file=sys.stderr)
-            for cmdsig in bestcmds:
-                for (cmdtag, cmd) in cmdsig.items():
-                    print(concise_sig(cmd['sig']), file=sys.stderr)
-        return valid_dict
+        if not found:
+            print >> sys.stderr, 'no valid command found; 10 closest matches:'
+            for cmdsig in bestcmds[:10]:
+                for (cmdtag, cmd) in cmdsig.iteritems():
+                    print >> sys.stderr, concise_sig(cmd['sig'])
+            return None
 
+        return valid_dict
 
 
 def find_cmd_target(childargs):
@@ -1103,7 +1060,7 @@ def find_cmd_target(childargs):
     should be sent to a monitor or an osd.  We do this before even
     asking for the 'real' set of command signatures, so we can ask the
     right daemon.
-    Returns ('osd', osdid), ('pg', pgid), ('mgr', '') or ('mon', '')
+    Returns ('osd', osdid), ('pg', pgid), or ('mon', '')
     """
     sig = parse_funcsig(['tell', {'name': 'target', 'type': 'CephName'}])
     try:
@@ -1216,7 +1173,7 @@ def run_in_thread(target, *args, **kwargs):
         interrupt = True
 
     if interrupt:
-        t.retval = -errno.EINTR, None, 'Interrupted!'
+        t.retval = -errno.EINTR
     if t.exception:
         raise t.exception
     return t.retval
@@ -1233,7 +1190,7 @@ def send_command_retry(*args, **kwargs):
             else:
                 raise
 
-def send_command(cluster, target=('mon', ''), cmd=None, inbuf=b'', timeout=0,
+def send_command(cluster, target=('mon', ''), cmd=None, inbuf='', timeout=0,
                  verbose=False):
     """
     Send a command to a daemon using librados's
@@ -1252,14 +1209,10 @@ def send_command(cluster, target=('mon', ''), cmd=None, inbuf=b'', timeout=0,
             osdid = target[1]
 
             if verbose:
-                print('submit {0} to osd.{1}'.format(cmd, osdid),
-                      file=sys.stderr)
+                print >> sys.stderr, 'submit {0} to osd.{1}'.\
+                    format(cmd, osdid)
             ret, outbuf, outs = run_in_thread(
                 cluster.osd_command, osdid, cmd, inbuf, timeout)
-
-        elif target[0] == 'mgr':
-            ret, outbuf, outs = run_in_thread(
-                cluster.mgr_command, cmd, inbuf, timeout)
 
         elif target[0] == 'pg':
             pgid = target[1]
@@ -1272,16 +1225,16 @@ def send_command(cluster, target=('mon', ''), cmd=None, inbuf=b'', timeout=0,
                 cmddict = dict(pgid=pgid)
             cmd = [json.dumps(cmddict)]
             if verbose:
-                print('submit {0} for pgid {1}'.format(cmd, pgid),
-                      file=sys.stderr)
+                print >> sys.stderr, 'submit {0} for pgid {1}'.\
+                    format(cmd, pgid)
             ret, outbuf, outs = run_in_thread(
                 cluster.pg_command, pgid, cmd, inbuf, timeout)
 
         elif target[0] == 'mon':
             if verbose:
-                print('{0} to {1}'.format(cmd, target[0]),
-                      file=sys.stderr)
-            if len(target) < 2 or target[1] == '':
+                print >> sys.stderr, '{0} to {1}'.\
+                    format(cmd, target[0])
+            if target[1] == '':
                 ret, outbuf, outs = run_in_thread(
                     cluster.mon_command, cmd, inbuf, timeout)
             else:
@@ -1291,8 +1244,8 @@ def send_command(cluster, target=('mon', ''), cmd=None, inbuf=b'', timeout=0,
             mds_spec = target[1]
 
             if verbose:
-                print('submit {0} to mds.{1}'.format(cmd, mds_spec),
-                      file=sys.stderr)
+                print >> sys.stderr, 'submit {0} to mds.{1}'.\
+                    format(cmd, mds_spec)
 
             try:
                 from cephfs import LibCephFS
@@ -1317,7 +1270,7 @@ def send_command(cluster, target=('mon', ''), cmd=None, inbuf=b'', timeout=0,
 
 
 def json_command(cluster, target=('mon', ''), prefix=None, argdict=None,
-                 inbuf=b'', timeout=0, verbose=False):
+                 inbuf='', timeout=0, verbose=False):
     """
     Format up a JSON command and send it with send_command() above.
     Prefix may be supplied separately or in argdict.  Any bulk input
@@ -1330,8 +1283,6 @@ def json_command(cluster, target=('mon', ''), prefix=None, argdict=None,
         cmddict.update({'prefix': prefix})
     if argdict:
         cmddict.update(argdict)
-        if 'target' in argdict:
-            target = argdict.get('target')
 
     # grab prefix for error messages
     prefix = cmddict['prefix']
@@ -1361,3 +1312,4 @@ def json_command(cluster, target=('mon', ''), prefix=None, argdict=None,
             raise
 
     return ret, outbuf, outs
+

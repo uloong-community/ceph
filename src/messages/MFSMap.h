@@ -38,21 +38,21 @@ class MFSMap : public Message {
 private:
   FSMap fsmap;
 
-  ~MFSMap() override {}
+  ~MFSMap() {}
 
 public:
-  const char *get_type_name() const override { return "fsmap"; }
-  void print(ostream& out) const override {
+  const char *get_type_name() const { return "mdsmap"; }
+  void print(ostream& out) const {
     out << "fsmap(e " << epoch << ")";
   }
 
   // marshalling
-  void decode_payload() override {
+  void decode_payload() {
     bufferlist::iterator p = payload.begin();
     ::decode(epoch, p);
     ::decode(fsmap, p);
   }
-  void encode_payload(uint64_t features) override {
+  void encode_payload(uint64_t features) {
     ::encode(epoch, payload);
     ::encode(fsmap, payload, features);
   }

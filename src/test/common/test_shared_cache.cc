@@ -22,9 +22,10 @@
 
 #include <stdio.h>
 #include <signal.h>
-#include "gtest/gtest.h"
 #include "common/Thread.h"
 #include "common/shared_cache.hpp"
+#include "common/ceph_argparse.h"
+#include "test/unit.h"
 
 class SharedLRUTest : public SharedLRU<unsigned int, int> {
 public:
@@ -53,7 +54,7 @@ public:
       value(_value),
       in_method(_in_method) { }
 
-    void * entry() override {
+    virtual void * entry() {
       switch (in_method) {
       case LOWER_BOUND:
         ptr = cache.lower_bound(key);

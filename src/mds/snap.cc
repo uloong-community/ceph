@@ -12,8 +12,6 @@
  * 
  */
 
-#include <boost/utility/string_view.hpp>
-
 #include "snap.h"
 
 #include "common/Formatter.h"
@@ -68,7 +66,7 @@ ostream& operator<<(ostream& out, const SnapInfo &sn)
 	     << "' " << sn.stamp << ")";
 }
 
-boost::string_view SnapInfo::get_long_name()
+const string& SnapInfo::get_long_name()
 {
   if (long_name.length() == 0) {
     char nm[80];
