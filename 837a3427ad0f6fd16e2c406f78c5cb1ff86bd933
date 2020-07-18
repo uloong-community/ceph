@@ -1,0 +1,4 @@
+  * New upstream release:
+    - Dropped all patched; no longer required.
+  * d/control: python-ceph - Dropped dependency on librgw1 and added dependency
+    on librbd1 (LP: #981130).
