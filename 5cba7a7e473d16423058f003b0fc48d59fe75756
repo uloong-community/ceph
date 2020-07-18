@@ -1,0 +1,9 @@
+  [ Billy Olsen ]
+  * Start ceph-all after static-network-up (LP: #1636322):
+    - d/p/start-ceph-all-after-network.patch: add dependency on
+      the static-network-up event before starting ceph-all.
+  [ James Page ]
+  * New upstream point release (LP: #1684527):
+    - d/p/disable-openssl-linking.patch: Dropped, no longer required.
+    - d/control: Add BD on libssl-dev to support optional runtime
+      loading of openssl in the radosgw.
