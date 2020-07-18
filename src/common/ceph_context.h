@@ -15,17 +15,14 @@
 #ifndef CEPH_CEPHCONTEXT_H
 #define CEPH_CEPHCONTEXT_H
 
-#include <iosfwd>
-#include <stdint.h>
-#include <string>
+#include <atomic>
 #include <set>
-
-#include "include/assert.h"
-#include "include/buffer_fwd.h"
-#include "include/atomic.h"
-#include "common/cmdparse.h"
-#include "include/Spinlock.h"
 #include <boost/noncopyable.hpp>
+
+#include "common/cmdparse.h"
+#include "common/code_environment.h"
+#include "crush/CrushLocation.h"
+#include "include/Spinlock.h"
 
 class AdminSocket;
 class CephContextServiceThread;
@@ -40,12 +37,10 @@ class CryptoHandler;
 namespace ceph {
   class PluginRegistry;
   class HeartbeatMap;
-  namespace log {
+  namespace logging {
     class Log;
   }
 }
-
-using ceph::bufferlist;
 
 /* A CephContext represents the context held by a single library user.
  * There can be multiple CephContexts in the same process.
@@ -56,21 +51,23 @@ using ceph::bufferlist;
  */
 class CephContext {
 public:
-  CephContext(uint32_t module_type_, int init_flags_ = 0);
+  CephContext(uint32_t module_type_,
+              enum code_environment_t code_env=CODE_ENVIRONMENT_UTILITY,
+              int init_flags_ = 0);
 
   // ref count!
 private:
   ~CephContext();
-  atomic_t nref;
+  std::atomic<unsigned> nref;
 public:
   CephContext *get() {
-    nref.inc();
+    ++nref;
     return this;
   }
   void put();
 
   md_config_t *_conf;
-  ceph::log::Log *_log;
+  ceph::logging::Log *_log;
 
   /* init ceph::crypto */
   void init_crypto();
@@ -124,7 +121,7 @@ public:
    * process an admin socket command
    */
   void do_command(std::string command, cmdmap_t& cmdmap, std::string format,
-		  bufferlist *out);
+		  ceph::bufferlist *out);
 
   template<typename T>
   void lookup_or_create_singleton_object(T*& p, const std::string &name) {
@@ -176,6 +173,33 @@ public:
     return _set_gid_string;
   }
 
+  class ForkWatcher {
+   public:
+    virtual ~ForkWatcher() {}
+    virtual void handle_pre_fork() = 0;
+    virtual void handle_post_fork() = 0;
+  };
+
+  void register_fork_watcher(ForkWatcher *w) {
+    ceph_spin_lock(&_fork_watchers_lock);
+    _fork_watchers.push_back(w);
+    ceph_spin_unlock(&_fork_watchers_lock);
+  }
+
+  void notify_pre_fork() {
+    ceph_spin_lock(&_fork_watchers_lock);
+    for (auto &&t : _fork_watchers)
+      t->handle_pre_fork();
+    ceph_spin_unlock(&_fork_watchers_lock);
+  }
+
+  void notify_post_fork() {
+    ceph_spin_lock(&_fork_watchers_lock);
+    for (auto &&t : _fork_watchers)
+      t->handle_post_fork();
+    ceph_spin_unlock(&_fork_watchers_lock);
+  }
+
 private:
   struct SingletonWrapper : boost::noncopyable {
     virtual ~SingletonWrapper() {}
@@ -185,7 +209,7 @@ private:
   struct TypedSingletonWrapper : public SingletonWrapper {
     TypedSingletonWrapper(T *p) : singleton(p) {
     }
-    virtual ~TypedSingletonWrapper() {
+    ~TypedSingletonWrapper() override {
       delete singleton;
     }
 
@@ -234,6 +258,9 @@ private:
   ceph_spinlock_t _associated_objs_lock;
   std::map<std::string, SingletonWrapper*> _associated_objs;
 
+  ceph_spinlock_t _fork_watchers_lock;
+  std::vector<ForkWatcher*> _fork_watchers;
+
   // crypto
   CryptoHandler *_crypto_none;
   CryptoHandler *_crypto_aes;
@@ -246,6 +273,10 @@ private:
   PluginRegistry *_plugin_registry;
 
   md_config_obs_t *_lockdep_obs;
+
+public:
+  CrushLocation crush_location;
+private:
 
   enum {
     l_cct_first,

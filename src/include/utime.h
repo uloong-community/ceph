@@ -24,6 +24,7 @@
 #include "include/timegm.h"
 #include "common/strtol.h"
 #include "common/ceph_time.h"
+#include "include/denc.h"
 
 
 // --------
@@ -64,6 +65,10 @@ public:
   }
   explicit utime_t(const ceph::real_time& rt) {
     ceph_timespec ts = real_clock::to_ceph_timespec(rt);
+    decode_timeval(&ts);
+  }
+  explicit utime_t(const ceph::coarse_real_time& crt) {
+    ceph_timespec ts = coarse_real_clock::to_ceph_timespec(crt);
     decode_timeval(&ts);
   }
   utime_t(const struct timeval &v) {
@@ -135,6 +140,12 @@ public:
     ::decode(tv.tv_nsec, p);
 #endif
   }
+
+  DENC(utime_t, v, p) {
+    denc(v.tv.tv_sec, p);
+    denc(v.tv.tv_nsec, p);
+  }
+
 
   void encode_timeval(struct ceph_timespec *t) const {
     t->tv_sec = tv.tv_sec;
@@ -381,6 +392,7 @@ public:
   }
 };
 WRITE_CLASS_ENCODER(utime_t)
+WRITE_CLASS_DENC(utime_t)
 
 
 // arithmetic operators

@@ -6,8 +6,10 @@
 
 #include "common/RWLock.h"
 #include "common/Cond.h"
-#include "include/atomic.h"
 #include "rgw_common.h"
+#include "rgw_string.h"
+
+#include <atomic>
 
 using param_pair_t = pair<string, string>;
 using param_vec_t = vector<param_pair_t>;
@@ -32,27 +34,68 @@ class RGWHTTPClient
   string last_url;
   bool verify_ssl; // Do not validate self signed certificates, default to false
 
-  atomic_t stopped;
+  std::atomic<unsigned> stopped { 0 };
 
 protected:
   CephContext *cct;
-
   param_vec_t headers;
-  int init_request(const char *method, const char *url, rgw_http_req_data *req_data);
-public:
 
+  int init_request(const char *method,
+                   const char *url,
+                   rgw_http_req_data *req_data,
+                   bool send_data_hint = false);
+
+  virtual int receive_header(void *ptr, size_t len) {
+    return 0;
+  }
+  virtual int receive_data(void *ptr, size_t len) {
+    return 0;
+  }
+  virtual int send_data(void *ptr, size_t len) {
+    return 0;
+  }
+
+  /* Callbacks for libcurl. */
+  static size_t simple_receive_http_header(void *ptr,
+                                           size_t size,
+                                           size_t nmemb,
+                                           void *_info);
+  static size_t receive_http_header(void *ptr,
+                                    size_t size,
+                                    size_t nmemb,
+                                    void *_info);
+
+  static size_t simple_receive_http_data(void *ptr,
+                                         size_t size,
+                                         size_t nmemb,
+                                         void *_info);
+  static size_t receive_http_data(void *ptr,
+                                  size_t size,
+                                  size_t nmemb,
+                                  void *_info);
+
+  static size_t simple_send_http_data(void *ptr,
+                                      size_t size,
+                                      size_t nmemb,
+                                      void *_info);
+  static size_t send_http_data(void *ptr,
+                               size_t size,
+                               size_t nmemb,
+                               void *_info);
+public:
   static const long HTTP_STATUS_NOSTATUS     = 0;
   static const long HTTP_STATUS_UNAUTHORIZED = 401;
+  static const long HTTP_STATUS_NOTFOUND     = 404;
 
   virtual ~RGWHTTPClient();
-  explicit RGWHTTPClient(CephContext *_cct)
+  explicit RGWHTTPClient(CephContext *cct)
     : send_len(0),
       has_send_len(false),
       http_status(HTTP_STATUS_NOSTATUS),
       req_data(nullptr),
       user_info(nullptr),
-      verify_ssl(true),
-      cct(_cct) {
+      verify_ssl(cct->_conf->rgw_verify_ssl),
+      cct(cct) {
   }
 
   void set_user_info(void *info) {
@@ -65,16 +108,6 @@ public:
 
   void append_header(const string& name, const string& val) {
     headers.push_back(pair<string, string>(name, val));
-  }
-
-  virtual int receive_header(void *ptr, size_t len) {
-    return 0;
-  }
-  virtual int receive_data(void *ptr, size_t len) {
-    return 0;
-  }
-  virtual int send_data(void *ptr, size_t len) {
-    return 0;
   }
 
   void set_send_length(size_t len) {
@@ -102,6 +135,85 @@ public:
   int get_req_retcode();
 };
 
+
+class RGWHTTPHeadersCollector : public RGWHTTPClient {
+public:
+  typedef std::string header_name_t;
+  typedef std::string header_value_t;
+  typedef std::set<header_name_t, ltstr_nocase> header_spec_t;
+
+  RGWHTTPHeadersCollector(CephContext * const cct,
+                          const header_spec_t relevant_headers)
+    : RGWHTTPClient(cct),
+      relevant_headers(relevant_headers) {
+  }
+
+  std::map<header_name_t, header_value_t, ltstr_nocase> get_headers() const {
+    return found_headers;
+  }
+
+  /* Throws std::out_of_range */
+  const header_value_t& get_header_value(const header_name_t& name) const {
+    return found_headers.at(name);
+  }
+
+protected:
+  int receive_header(void *ptr, size_t len) override;
+
+  int receive_data(void *ptr, size_t len) override {
+    return 0;
+  }
+
+  int send_data(void *ptr, size_t len) override {
+    return 0;
+  }
+
+private:
+  const std::set<header_name_t, ltstr_nocase> relevant_headers;
+  std::map<header_name_t, header_value_t, ltstr_nocase> found_headers;
+};
+
+
+class RGWHTTPTransceiver : public RGWHTTPHeadersCollector {
+  bufferlist * const read_bl;
+  std::string post_data;
+  size_t post_data_index;
+
+public:
+  RGWHTTPTransceiver(CephContext * const cct,
+                     bufferlist * const read_bl,
+                     const header_spec_t intercept_headers = {})
+    : RGWHTTPHeadersCollector(cct, intercept_headers),
+      read_bl(read_bl),
+      post_data_index(0) {
+  }
+
+  RGWHTTPTransceiver(CephContext * const cct,
+                     bufferlist * const read_bl,
+                     const bool verify_ssl,
+                     const header_spec_t intercept_headers = {})
+    : RGWHTTPHeadersCollector(cct, intercept_headers),
+      read_bl(read_bl),
+      post_data_index(0) {
+    set_verify_ssl(verify_ssl);
+  }
+
+  void set_post_data(const std::string& _post_data) {
+    this->post_data = _post_data;
+  }
+
+protected:
+  int send_data(void* ptr, size_t len) override;
+
+  int receive_data(void *ptr, size_t len) override {
+    read_bl->append((char *)ptr, len);
+    return 0;
+  }
+};
+
+typedef RGWHTTPTransceiver RGWPostHTTPData;
+
+
 class RGWCompletionManager;
 
 class RGWHTTPManager {
@@ -109,8 +221,8 @@ class RGWHTTPManager {
   RGWCompletionManager *completion_mgr;
   void *multi_handle;
   bool is_threaded;
-  atomic_t going_down;
-  atomic_t is_stopped;
+  std::atomic<unsigned> going_down { 0 };
+  std::atomic<unsigned> is_stopped { 0 };
 
   RWLock reqs_lock;
   map<uint64_t, rgw_http_req_data *> reqs;
@@ -137,7 +249,7 @@ class RGWHTTPManager {
 
   public:
     ReqsThread(RGWHTTPManager *_m) : manager(_m) {}
-    void *entry();
+    void *entry() override;
   };
 
   ReqsThread *reqs_thread;
@@ -153,7 +265,8 @@ public:
   int set_threaded();
   void stop();
 
-  int add_request(RGWHTTPClient *client, const char *method, const char *url);
+  int add_request(RGWHTTPClient *client, const char *method, const char *url,
+                  bool send_data_hint = false);
   int remove_request(RGWHTTPClient *client);
 
   /* only for non threaded case */

@@ -1,6 +1,12 @@
+overrides:
+  ceph:
+    conf:
+      client:
+        fuse set user groups: true
+        fuse default permissions: false
 tasks:
-- ceph-fuse:
 - workunit:
+    timeout: 6h
     clients:
       all:
         - suites/pjd.sh

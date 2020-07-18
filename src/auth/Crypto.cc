@@ -12,6 +12,9 @@
  */
 
 #include <sstream>
+#include <limits>
+#include <fcntl.h>
+
 #include "Crypto.h"
 #ifdef USE_CRYPTOPP
 # include <cryptopp/modes.h>
@@ -27,18 +30,17 @@
 #include "common/Clock.h"
 #include "common/armor.h"
 #include "common/ceph_crypto.h"
-#include "common/config.h"
-#include "common/debug.h"
 #include "common/hex.h"
 #include "common/safe_io.h"
 #include "include/ceph_fs.h"
 #include "include/compat.h"
-
+#include "common/Formatter.h"
+#include "common/debug.h"
 #include <errno.h>
 
 int get_random_bytes(char *buf, int len)
 {
-  int fd = TEMP_FAILURE_RETRY(::open("/dev/urandom", O_RDONLY));
+  int fd = TEMP_FAILURE_RETRY(::open("/dev/urandom", O_RDONLY|O_CLOEXEC));
   if (fd < 0)
     return -errno;
   int ret = safe_read_exact(fd, buf, len);
@@ -68,12 +70,12 @@ uint64_t get_random(uint64_t min_val, uint64_t max_val)
 class CryptoNoneKeyHandler : public CryptoKeyHandler {
 public:
   int encrypt(const bufferlist& in,
-	       bufferlist& out, std::string *error) const {
+	       bufferlist& out, std::string *error) const override {
     out = in;
     return 0;
   }
   int decrypt(const bufferlist& in,
-	      bufferlist& out, std::string *error) const {
+	      bufferlist& out, std::string *error) const override {
     out = in;
     return 0;
   }
@@ -82,17 +84,17 @@ public:
 class CryptoNone : public CryptoHandler {
 public:
   CryptoNone() { }
-  ~CryptoNone() {}
-  int get_type() const {
+  ~CryptoNone() override {}
+  int get_type() const override {
     return CEPH_CRYPTO_NONE;
   }
-  int create(bufferptr& secret) {
+  int create(bufferptr& secret) override {
     return 0;
   }
-  int validate_secret(const bufferptr& secret) {
+  int validate_secret(const bufferptr& secret) override {
     return 0;
   }
-  CryptoKeyHandler *get_key_handler(const bufferptr& secret, string& error) {
+  CryptoKeyHandler *get_key_handler(const bufferptr& secret, string& error) override {
     return new CryptoNoneKeyHandler;
   }
 };
@@ -104,13 +106,13 @@ public:
 class CryptoAES : public CryptoHandler {
 public:
   CryptoAES() { }
-  ~CryptoAES() {}
-  int get_type() const {
+  ~CryptoAES() override {}
+  int get_type() const override {
     return CEPH_CRYPTO_AES;
   }
-  int create(bufferptr& secret);
-  int validate_secret(const bufferptr& secret);
-  CryptoKeyHandler *get_key_handler(const bufferptr& secret, string& error);
+  int create(bufferptr& secret) override;
+  int validate_secret(const bufferptr& secret) override;
+  CryptoKeyHandler *get_key_handler(const bufferptr& secret, string& error) override;
 };
 
 #ifdef USE_CRYPTOPP
@@ -268,10 +270,12 @@ public:
       slot(NULL),
       key(NULL),
       param(NULL) {}
-  ~CryptoAESKeyHandler() {
+  ~CryptoAESKeyHandler() override {
     SECITEM_FreeItem(param, PR_TRUE);
-    PK11_FreeSymKey(key);
-    PK11_FreeSlot(slot);
+    if (key)
+      PK11_FreeSymKey(key);
+    if (slot)
+      PK11_FreeSlot(slot);
   }
 
   int init(const bufferptr& s, ostringstream& err) {
@@ -311,11 +315,11 @@ public:
   }
 
   int encrypt(const bufferlist& in,
-	      bufferlist& out, std::string *error) const {
+	      bufferlist& out, std::string *error) const override {
     return nss_aes_operation(CKA_ENCRYPT, mechanism, key, param, in, out, error);
   }
   int decrypt(const bufferlist& in,
-	       bufferlist& out, std::string *error) const {
+	       bufferlist& out, std::string *error) const override {
     return nss_aes_operation(CKA_DECRYPT, mechanism, key, param, in, out, error);
   }
 };
@@ -385,7 +389,7 @@ void CryptoKey::decode(bufferlist::iterator& bl)
   __u16 len;
   ::decode(len, bl);
   bufferptr tmp;
-  bl.copy(len, tmp);
+  bl.copy_deep(len, tmp);
   if (_set_secret(type, tmp) < 0)
     throw buffer::malformed_input("malformed secret");
 }
@@ -445,7 +449,7 @@ int CryptoKey::create(CephContext *cct, int t)
   r = _set_secret(t, s);
   if (r < 0)
     return r;
-  created = ceph_clock_now(cct);
+  created = ceph_clock_now();
   return r;
 }
 
