@@ -1,0 +1,4 @@
+  * New upstream point release (LP: #1684527):
+    - d/p/disable-openssl-linking.patch: Dropped, no longer required.
+    - d/control: Add BD on libssl-dev to support optional runtime
+      loading of openssl in the radosgw.
