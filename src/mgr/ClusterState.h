@@ -47,6 +47,8 @@ protected:
   PGMap pg_map;
   PGMap::Incremental pending_inc;
 
+  PGMapStatService pgservice;
+
   bufferlist health_json;
   bufferlist mon_status_json;
 
@@ -104,8 +106,8 @@ public:
   }
 
   template<typename Callback, typename...Args>
-  auto with_mutable_pgmap(Callback&& cb, Args&&...args) ->
-    decltype(cb(pg_map, std::forward<Args>(args)...))
+  auto with_pgservice(Callback&& cb, Args&&...args) const ->
+    decltype(cb(pgservice, std::forward<Args>(args)...))
   {
     Mutex::Locker l(lock);
     return std::forward<Callback>(cb)(pg_map, std::forward<Args>(args)...);

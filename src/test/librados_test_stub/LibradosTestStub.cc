@@ -152,9 +152,13 @@ extern "C" int rados_conf_parse_env(rados_t cluster, const char *var) {
   librados::TestRadosClient *client =
     reinterpret_cast<librados::TestRadosClient*>(cluster);
   md_config_t *conf = client->cct()->_conf;
-  conf->parse_env(var);
-  conf->apply_changes(NULL);
-  return 0;
+  std::vector<const char*> args;
+  env_to_vec(args, var);
+  int ret = conf->parse_argv(args);
+  if (ret == 0) {
+    conf->apply_changes(NULL);
+  }
+  return ret;
 }
 
 extern "C" int rados_conf_read_file(rados_t cluster, const char *path) {
@@ -421,8 +425,7 @@ int IoCtx::aio_operate(const std::string& oid, AioCompletion *c,
 
 int IoCtx::aio_operate(const std::string& oid, AioCompletion *c,
                        ObjectWriteOperation *op, snap_t seq,
-                       std::vector<snap_t>& snaps, int flags,
-                       const blkin_trace_info *trace_info) {
+                       std::vector<snap_t>& snaps) {
   TestIoCtxImpl *ctx = reinterpret_cast<TestIoCtxImpl*>(io_ctx_impl);
   TestObjectOperationImpl *ops = reinterpret_cast<TestObjectOperationImpl*>(op->impl);
 
@@ -432,20 +435,14 @@ int IoCtx::aio_operate(const std::string& oid, AioCompletion *c,
     snv[i] = snaps[i];
   SnapContext snapc(seq, snv);
 
-  return ctx->aio_operate(oid, *ops, c->pc, &snapc, flags);
-}
-
-int IoCtx::aio_operate(const std::string& oid, AioCompletion *c,
-                       ObjectWriteOperation *op, snap_t seq,
-                       std::vector<snap_t>& snaps) {
-  return aio_operate(oid, c, op, seq, snaps, 0, nullptr);
+  return ctx->aio_operate(oid, *ops, c->pc, &snapc, 0);
 }
 
 int IoCtx::aio_operate(const std::string& oid, AioCompletion *c,
                        ObjectWriteOperation *op, snap_t seq,
                        std::vector<snap_t>& snaps,
 		       const blkin_trace_info *trace_info) {
-  return aio_operate(oid, c, op, seq, snaps, 0, trace_info);
+  return aio_operate(oid, c, op, seq, snaps);
 }
 
 int IoCtx::aio_remove(const std::string& oid, AioCompletion *c) {
@@ -1010,13 +1007,6 @@ uint64_t Rados::get_instance_id() {
   return impl->get_instance_id();
 }
 
-int Rados::get_min_compatible_client(int8_t* min_compat_client,
-                                     int8_t* require_min_compat_client) {
-  TestRadosClient *impl = reinterpret_cast<TestRadosClient*>(client);
-  return impl->get_min_compatible_client(min_compat_client,
-                                         require_min_compat_client);
-}
-
 int Rados::init(const char * const id) {
   return rados_create(reinterpret_cast<rados_t *>(&client), id);
 }
@@ -1062,9 +1052,9 @@ int Rados::service_daemon_register(const std::string& service,
   return impl->service_daemon_register(service, name, metadata);
 }
 
-int Rados::service_daemon_update_status(std::map<std::string,std::string>&& status) {
+int Rados::service_daemon_update_status(const std::map<std::string,std::string>& status) {
   TestRadosClient *impl = reinterpret_cast<TestRadosClient*>(client);
-  return impl->service_daemon_update_status(std::move(status));
+  return impl->service_daemon_update_status(status);
 }
 
 int Rados::pool_create(const char *name) {
@@ -1158,7 +1148,6 @@ int cls_get_request_origin(cls_method_context_t hctx, entity_inst_t *origin) {
     ctx->io_ctx_impl->get_rados_client();
 
   struct sockaddr_in sin;
-  memset(&sin, 0, sizeof(sin));
   sin.sin_family = AF_INET;
   sin.sin_port = 0;
   inet_pton(AF_INET, "127.0.0.1", &sin.sin_addr);
@@ -1354,7 +1343,7 @@ int cls_log(int level, const char *format, ...) {
     int n = vsnprintf(buf, size, format, ap);
     va_end(ap);
     if ((n > -1 && n < size) || size > 8196) {
-      dout(ceph::dout::need_dynamic(level)) << buf << dendl;
+      dout(level) << buf << dendl;
       return n;
     }
     size *= 2;

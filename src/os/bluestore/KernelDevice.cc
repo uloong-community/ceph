@@ -26,26 +26,25 @@
 #include "common/debug.h"
 #include "common/blkdev.h"
 #include "common/align.h"
+#include "common/blkdev.h"
 
 #define dout_context cct
 #define dout_subsys ceph_subsys_bdev
 #undef dout_prefix
 #define dout_prefix *_dout << "bdev(" << this << " " << path << ") "
 
-KernelDevice::KernelDevice(CephContext* cct, aio_callback_t cb, void *cbpriv, aio_callback_t d_cb, void *d_cbpriv)
-  : BlockDevice(cct, cb, cbpriv),
+KernelDevice::KernelDevice(CephContext* cct, aio_callback_t cb, void *cbpriv)
+  : BlockDevice(cct),
     fd_direct(-1),
     fd_buffered(-1),
-    aio(false), dio(false),
+    size(0), block_size(0),
+    fs(NULL), aio(false), dio(false),
     debug_lock("KernelDevice::debug_lock"),
     aio_queue(cct->_conf->bdev_aio_max_queue_depth),
-    discard_callback(d_cb),
-    discard_callback_priv(d_cbpriv),
+    aio_callback(cb),
+    aio_callback_priv(cbpriv),
     aio_stop(false),
-    discard_started(false),
-    discard_stop(false),
     aio_thread(this),
-    discard_thread(this),
     injecting_crash(0)
 {
 }
@@ -131,6 +130,11 @@ int KernelDevice::open(const string& p)
   } else {
     size = st.st_size;
   }
+  if (cct->_conf->get_val<bool>("bdev_inject_bad_size")) {
+    derr << "injecting bad size; actual 0x" << std::hex << size
+	 << " but using 0x" << (size & ~block_size) << std::dec << dendl;
+    size &= ~(block_size);
+  }
 
   {
     char partition[PATH_MAX], devname[PATH_MAX];
@@ -142,9 +146,6 @@ int KernelDevice::open(const string& p)
     } else {
       dout(20) << __func__ << " devname " << devname << dendl;
       rotational = block_device_is_rotational(devname);
-      this->devname = devname;
-
-      _detect_vdo();
     }
   }
 
@@ -152,7 +153,9 @@ int KernelDevice::open(const string& p)
   if (r < 0) {
     goto out_fail;
   }
-  _discard_start();
+
+  fs = FS::create_by_fd(fd_direct);
+  assert(fs);
 
   // round size down to an even block
   size &= ~(block_size - 1);
@@ -160,9 +163,9 @@ int KernelDevice::open(const string& p)
   dout(1) << __func__
 	  << " size " << size
 	  << " (0x" << std::hex << size << std::dec << ", "
-	  << byte_u_t(size) << ")"
+	  << pretty_si_t(size) << "B)"
 	  << " block_size " << block_size
-	  << " (" << byte_u_t(block_size) << ")"
+	  << " (" << pretty_si_t(block_size) << "B)"
 	  << " " << (rotational ? "rotational" : "non-rotational")
 	  << dendl;
   return 0;
@@ -176,28 +179,14 @@ int KernelDevice::open(const string& p)
   return r;
 }
 
-int KernelDevice::get_devices(std::set<std::string> *ls)
-{
-  if (devname.empty()) {
-    return 0;
-  }
-  ls->insert(devname);
-  if (devname.find("dm-") == 0) {
-    get_dm_parents(devname, ls);
-  }
-  return 0;
-}
-
 void KernelDevice::close()
 {
   dout(1) << __func__ << dendl;
   _aio_stop();
-  _discard_stop();
 
-  if (vdo_fd >= 0) {
-    VOID_TEMP_FAILURE_RETRY(::close(vdo_fd));
-    vdo_fd = -1;
-  }
+  assert(fs);
+  delete fs;
+  fs = NULL;
 
   assert(fd_direct >= 0);
   VOID_TEMP_FAILURE_RETRY(::close(fd_direct));
@@ -217,7 +206,7 @@ static string get_dev_property(const char *dev, const char *property)
   return val;
 }
 
-int KernelDevice::collect_metadata(const string& prefix, map<string,string> *pm) const
+int KernelDevice::collect_metadata(string prefix, map<string,string> *pm) const
 {
   (*pm)[prefix + "rotational"] = stringify((int)(bool)rotational);
   (*pm)[prefix + "size"] = stringify(get_size());
@@ -227,12 +216,6 @@ int KernelDevice::collect_metadata(const string& prefix, map<string,string> *pm)
     (*pm)[prefix + "type"] = "hdd";
   } else {
     (*pm)[prefix + "type"] = "ssd";
-  }
-  if (vdo_fd >= 0) {
-    (*pm)[prefix + "vdo"] = "true";
-    uint64_t total, avail;
-    get_vdo_utilization(vdo_fd, &total, &avail);
-    (*pm)[prefix + "vdo_physical_size"] = stringify(total);
   }
 
   struct stat st;
@@ -280,26 +263,6 @@ int KernelDevice::collect_metadata(const string& prefix, map<string,string> *pm)
     (*pm)[prefix + "path"] = path;
   }
   return 0;
-}
-
-void KernelDevice::_detect_vdo()
-{
-  vdo_fd = get_vdo_stats_handle(devname.c_str(), &vdo_name);
-  if (vdo_fd >= 0) {
-    dout(1) << __func__ << " VDO volume " << vdo_name
-	    << " maps to " << devname << dendl;
-  } else {
-    dout(20) << __func__ << " no VDO volume maps to " << devname << dendl;
-  }
-  return;
-}
-
-bool KernelDevice::get_thin_utilization(uint64_t *total, uint64_t *avail) const
-{
-  if (vdo_fd < 0) {
-    return false;
-  }
-  return get_vdo_utilization(vdo_fd, total, avail);
 }
 
 int KernelDevice::flush()
@@ -372,40 +335,6 @@ void KernelDevice::_aio_stop()
     aio_thread.join();
     aio_stop = false;
     aio_queue.shutdown();
-  }
-}
-
-int KernelDevice::_discard_start()
-{
-    discard_thread.create("bstore_discard");
-    return 0;
-}
-
-void KernelDevice::_discard_stop()
-{
-  dout(10) << __func__ << dendl;
-  {
-    std::unique_lock<std::mutex> l(discard_lock);
-    while (!discard_started) {
-      discard_cond.wait(l);
-    }
-    discard_stop = true;
-    discard_cond.notify_all();
-  }
-  discard_thread.join();
-  {
-    std::lock_guard<std::mutex> l(discard_lock);
-    discard_stop = false;
-  }
-  dout(10) << __func__ << " stopped" << dendl;
-}
-
-void KernelDevice::discard_drain()
-{
-  dout(10) << __func__ << dendl;
-  std::unique_lock<std::mutex> l(discard_lock);
-  while (!discard_queued.empty() || discard_running) {
-    discard_cond.wait(l);
   }
 }
 
@@ -520,54 +449,6 @@ void KernelDevice::_aio_thread()
   dout(10) << __func__ << " end" << dendl;
 }
 
-void KernelDevice::_discard_thread()
-{
-  std::unique_lock<std::mutex> l(discard_lock);
-  assert(!discard_started);
-  discard_started = true;
-  discard_cond.notify_all();
-  while (true) {
-    assert(discard_finishing.empty());
-    if (discard_queued.empty()) {
-      if (discard_stop)
-	break;
-      dout(20) << __func__ << " sleep" << dendl;
-      discard_cond.notify_all(); // for the thread trying to drain...
-      discard_cond.wait(l);
-      dout(20) << __func__ << " wake" << dendl;
-    } else {
-      discard_finishing.swap(discard_queued);
-      discard_running = true;
-      l.unlock();
-      dout(20) << __func__ << " finishing" << dendl;
-      for (auto p = discard_finishing.begin();p != discard_finishing.end(); ++p) {
-	discard(p.get_start(), p.get_len());
-      }
-
-      discard_callback(discard_callback_priv, static_cast<void*>(&discard_finishing));
-      discard_finishing.clear();
-      l.lock();
-      discard_running = false;
-    }
-  }
-  dout(10) << __func__ << " finish" << dendl;
-  discard_started = false;
-}
-
-int KernelDevice::queue_discard(interval_set<uint64_t> &to_release)
-{
-  if (rotational)
-    return -1;
-
-  if (to_release.empty())
-    return 0;
-
-  std::lock_guard<std::mutex> l(discard_lock);
-  discard_queued.insert(to_release);
-  discard_cond.notify_all();
-  return 0;
-}
-
 void KernelDevice::_aio_log_start(
   IOContext *ioc,
   uint64_t offset,
@@ -650,7 +531,10 @@ void KernelDevice::aio_submit(IOContext *ioc)
   if (cct->_conf->bdev_debug_aio) {
     list<aio_t>::iterator p = ioc->running_aios.begin();
     while (p != e) {
-      dout(30) << __func__ << " " << *p << dendl;
+      for (auto& io : p->iov)
+	dout(30) << __func__ << "   iov " << (void*)io.iov_base
+		 << " len " << io.iov_len << dendl;
+
       std::lock_guard<std::mutex> l(debug_queue_lock);
       debug_aio_link(*p++);
     }
@@ -659,7 +543,7 @@ void KernelDevice::aio_submit(IOContext *ioc)
   void *priv = static_cast<void*>(ioc);
   int r, retries = 0;
   r = aio_queue.submit_batch(ioc->running_aios.begin(), e, 
-			     pending, priv, &retries);
+			     ioc->num_running.load(), priv, &retries);
   
   if (retries)
     derr << __func__ << " retries " << retries << dendl;
@@ -715,7 +599,11 @@ int KernelDevice::write(
   dout(20) << __func__ << " 0x" << std::hex << off << "~" << len << std::dec
 	   << (buffered ? " (buffered)" : " (direct)")
 	   << dendl;
-  assert(is_valid_io(off, len));
+  assert(off % block_size == 0);
+  assert(len % block_size == 0);
+  assert(len > 0);
+  assert(off < size);
+  assert(off + len <= size);
 
   if ((!buffered || bl.get_num_buffers() >= IOV_MAX) &&
       bl.rebuild_aligned_size_and_memory(block_size, block_size, IOV_MAX)) {
@@ -770,7 +658,10 @@ int KernelDevice::aio_write(
       ++injecting_crash;
     } else {
       bl.prepare_iov(&aio.iov);
-      dout(30) << aio << dendl;
+      for (unsigned i=0; i<aio.iov.size(); ++i) {
+	dout(30) << "aio " << i << " " << aio.iov[i].iov_base
+		 << " " << aio.iov[i].iov_len << dendl;
+      }
       aio.bl.claim_append(bl);
       aio.pwritev(off, len);
     }
@@ -787,19 +678,6 @@ int KernelDevice::aio_write(
   return 0;
 }
 
-int KernelDevice::discard(uint64_t offset, uint64_t len)
-{
-  int r = 0;
-  if (!rotational) {
-      dout(10) << __func__
-	       << " 0x" << std::hex << offset << "~" << len << std::dec
-	       << dendl;
-
-    r = block_device_discard(fd_direct, (int64_t)offset, (int64_t)len);
-  }
-  return r;
-}
-
 int KernelDevice::read(uint64_t off, uint64_t len, bufferlist *pbl,
 		      IOContext *ioc,
 		      bool buffered)
@@ -807,7 +685,11 @@ int KernelDevice::read(uint64_t off, uint64_t len, bufferlist *pbl,
   dout(5) << __func__ << " 0x" << std::hex << off << "~" << len << std::dec
 	  << (buffered ? " (buffered)" : " (direct)")
 	  << dendl;
-  assert(is_valid_io(off, len));
+  assert(off % block_size == 0);
+  assert(len % block_size == 0);
+  assert(len > 0);
+  assert(off < size);
+  assert(off + len <= size);
 
   _aio_log_start(ioc, off, len);
 
@@ -847,7 +729,10 @@ int KernelDevice::aio_read(
     ++ioc->num_pending;
     aio_t& aio = ioc->pending_aios.back();
     aio.pread(off, len);
-    dout(30) << aio << dendl;
+    for (unsigned i=0; i<aio.iov.size(); ++i) {
+      dout(30) << "aio " << i << " " << aio.iov[i].iov_base
+	       << " " << aio.iov[i].iov_len << dendl;
+    }
     pbl->append(aio.bl);
     dout(5) << __func__ << " 0x" << std::hex << off << "~" << len
 	    << std::dec << " aio " << &aio << dendl;

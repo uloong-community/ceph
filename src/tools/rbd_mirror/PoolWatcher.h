@@ -17,7 +17,6 @@
 #include <boost/functional/hash.hpp>
 #include <boost/optional.hpp>
 #include "include/assert.h"
-#include "tools/rbd_mirror/pool_watcher/Types.h"
 
 namespace librbd { struct ImageCtx; }
 
@@ -33,14 +32,17 @@ template <typename> struct Threads;
 template <typename ImageCtxT = librbd::ImageCtx>
 class PoolWatcher {
 public:
-  static PoolWatcher* create(Threads<ImageCtxT> *threads,
-                             librados::IoCtx &remote_io_ctx,
-                             pool_watcher::Listener &listener) {
-    return new PoolWatcher(threads, remote_io_ctx, listener);
-  }
+  struct Listener {
+    virtual ~Listener() {
+    }
+
+    virtual void handle_update(const std::string &mirror_uuid,
+                               ImageIds &&added_image_ids,
+                               ImageIds &&removed_image_ids) = 0;
+  };
 
   PoolWatcher(Threads<ImageCtxT> *threads, librados::IoCtx &remote_io_ctx,
-              pool_watcher::Listener &listener);
+              Listener &listener);
   ~PoolWatcher();
   PoolWatcher(const PoolWatcher&) = delete;
   PoolWatcher& operator=(const PoolWatcher&) = delete;
@@ -104,7 +106,7 @@ private:
 
   Threads<ImageCtxT> *m_threads;
   librados::IoCtx m_remote_io_ctx;
-  pool_watcher::Listener &m_listener;
+  Listener &m_listener;
 
   ImageIds m_refresh_image_ids;
   bufferlist m_out_bl;

@@ -34,8 +34,7 @@
 #ifndef SPDK_CUNIT_H
 #define SPDK_CUNIT_H
 
-#include "spdk/stdinc.h"
-
+#include <stdlib.h>
 #include <CUnit/Basic.h>
 
 /*

@@ -98,16 +98,14 @@ struct CephXServerChallenge {
   uint64_t server_challenge;
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 1;
-    encode(struct_v, bl);
-    encode(server_challenge, bl);
+    ::encode(struct_v, bl);
+    ::encode(server_challenge, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
     __u8 struct_v;
-    decode(struct_v, bl);
-    decode(server_challenge, bl);
+    ::decode(struct_v, bl);
+    ::decode(server_challenge, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXServerChallenge)
@@ -119,12 +117,10 @@ struct CephXRequestHeader {
   __u16 request_type;
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(request_type, bl);
+    ::encode(request_type, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(request_type, bl);
+    ::decode(request_type, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXRequestHeader)
@@ -134,14 +130,12 @@ struct CephXResponseHeader {
   int32_t status;
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(request_type, bl);
-    encode(status, bl);
+    ::encode(request_type, bl);
+    ::encode(status, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(request_type, bl);
-    decode(status, bl);
+    ::decode(request_type, bl);
+    ::decode(status, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXResponseHeader)
@@ -153,19 +147,17 @@ struct CephXTicketBlob {
   CephXTicketBlob() : secret_id(0) {}
 
   void encode(bufferlist& bl) const {
-     using ceph::encode;
      __u8 struct_v = 1;
-     encode(struct_v, bl);
-     encode(secret_id, bl);
-     encode(blob, bl);
+    ::encode(struct_v, bl);
+    ::encode(secret_id, bl);
+    ::encode(blob, bl);
   }
 
   void decode(bufferlist::iterator& bl) {
-     using ceph::decode;
-     __u8 struct_v;
-     decode(struct_v, bl);
-     decode(secret_id, bl);
-     decode(blob, bl);
+    __u8 struct_v;
+    ::decode(struct_v, bl);
+    ::decode(secret_id, bl);
+    ::decode(blob, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXTicketBlob)
@@ -177,20 +169,18 @@ struct CephXAuthenticate {
   CephXTicketBlob old_ticket;
 
   void encode(bufferlist& bl) const {
-     using ceph::encode;
-     __u8 struct_v = 1;
-     encode(struct_v, bl);
-     encode(client_challenge, bl);
-     encode(key, bl);
-     encode(old_ticket, bl);
+    __u8 struct_v = 1;
+    ::encode(struct_v, bl);
+    ::encode(client_challenge, bl);
+    ::encode(key, bl);
+    ::encode(old_ticket, bl);
   }
   void decode(bufferlist::iterator& bl) {
-     using ceph::decode;
-     __u8 struct_v;
-     decode(struct_v, bl);
-     decode(client_challenge, bl);
-     decode(key, bl);
-     decode(old_ticket, bl);
+    __u8 struct_v;
+    ::decode(struct_v, bl);
+    ::decode(client_challenge, bl);
+    ::decode(key, bl);
+    ::decode(old_ticket, bl);
  }
 };
 WRITE_CLASS_ENCODER(CephXAuthenticate)
@@ -199,14 +189,12 @@ struct CephXChallengeBlob {
   uint64_t server_challenge, client_challenge;
   
   void encode(bufferlist& bl) const {
-     using ceph::encode;
-    encode(server_challenge, bl);
-    encode(client_challenge, bl);
+    ::encode(server_challenge, bl);
+    ::encode(client_challenge, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(server_challenge, bl);
-    decode(client_challenge, bl);
+    ::decode(server_challenge, bl);
+    ::decode(client_challenge, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXChallengeBlob)
@@ -247,16 +235,14 @@ struct CephXServiceTicketRequest {
   uint32_t keys;
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 1;
-    encode(struct_v, bl);
-    encode(keys, bl);
+    ::encode(struct_v, bl);
+    ::encode(keys, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
     __u8 struct_v;
-    decode(struct_v, bl);
-    decode(keys, bl);
+    ::decode(struct_v, bl);
+    ::decode(keys, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXServiceTicketRequest)
@@ -269,16 +255,14 @@ WRITE_CLASS_ENCODER(CephXServiceTicketRequest)
 struct CephXAuthorizeReply {
   uint64_t nonce_plus_one;
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 1;
-    encode(struct_v, bl);
-    encode(nonce_plus_one, bl);
+    ::encode(struct_v, bl);
+    ::encode(nonce_plus_one, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
     __u8 struct_v;
-    decode(struct_v, bl);
-    decode(nonce_plus_one, bl);
+    ::decode(struct_v, bl);
+    ::decode(nonce_plus_one, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXAuthorizeReply)
@@ -368,18 +352,16 @@ struct CephXServiceTicket {
   utime_t validity;
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 1;
-    encode(struct_v, bl);
-    encode(session_key, bl);
-    encode(validity, bl);
+    ::encode(struct_v, bl);
+    ::encode(session_key, bl);
+    ::encode(validity, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
     __u8 struct_v;
-    decode(struct_v, bl);
-    decode(session_key, bl);
-    decode(validity, bl);
+    ::decode(struct_v, bl);
+    ::decode(session_key, bl);
+    ::decode(validity, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXServiceTicket)
@@ -390,18 +372,16 @@ struct CephXServiceTicketInfo {
   CryptoKey session_key;
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 1;
-    encode(struct_v, bl);
-    encode(ticket, bl);
-    encode(session_key, bl);
+    ::encode(struct_v, bl);
+    ::encode(ticket, bl);
+    ::encode(session_key, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
     __u8 struct_v;
-    decode(struct_v, bl);
-    decode(ticket, bl);
-    decode(session_key, bl);
+    ::decode(struct_v, bl);
+    ::decode(ticket, bl);
+    ::decode(session_key, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXServiceTicketInfo)
@@ -409,16 +389,14 @@ WRITE_CLASS_ENCODER(CephXServiceTicketInfo)
 struct CephXAuthorizeChallenge : public AuthAuthorizerChallenge {
   uint64_t server_challenge;
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 1;
-    encode(struct_v, bl);
-    encode(server_challenge, bl);
+    ::encode(struct_v, bl);
+    ::encode(server_challenge, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
     __u8 struct_v;
-    decode(struct_v, bl);
-    decode(server_challenge, bl);
+    ::decode(struct_v, bl);
+    ::decode(server_challenge, bl);
   }
 };
 WRITE_CLASS_ENCODER(CephXAuthorizeChallenge)
@@ -428,22 +406,21 @@ struct CephXAuthorize {
   bool have_challenge = false;
   uint64_t server_challenge_plus_one = 0;
   void encode(bufferlist& bl) const {
-    using ceph::encode;
     __u8 struct_v = 2;
-    encode(struct_v, bl);
-    encode(nonce, bl);
-    encode(have_challenge, bl);
-    encode(server_challenge_plus_one, bl);
+    ::encode(struct_v, bl);
+    ::encode(nonce, bl);
+    ::encode(have_challenge, bl);
+    ::encode(server_challenge_plus_one, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
     __u8 struct_v;
-    decode(struct_v, bl);
-    decode(nonce, bl);
+    ::decode(struct_v, bl);
+    ::decode(nonce, bl);
     if (struct_v >= 2) {
-      decode(have_challenge, bl);
-      decode(server_challenge_plus_one, bl);
+      ::decode(have_challenge, bl);
+      ::decode(server_challenge_plus_one, bl);
     }
+
   }
 };
 WRITE_CLASS_ENCODER(CephXAuthorize)
@@ -487,8 +464,8 @@ void decode_decrypt_enc_bl(CephContext *cct, T& t, CryptoKey key, bufferlist& bl
 
   bufferlist::iterator iter2 = bl.begin();
   __u8 struct_v;
-  decode(struct_v, iter2);
-  decode(magic, iter2);
+  ::decode(struct_v, iter2);
+  ::decode(magic, iter2);
   if (magic != AUTH_ENC_MAGIC) {
     ostringstream oss;
     oss << "bad magic in decode_decrypt, " << magic << " != " << AUTH_ENC_MAGIC;
@@ -496,7 +473,7 @@ void decode_decrypt_enc_bl(CephContext *cct, T& t, CryptoKey key, bufferlist& bl
     return;
   }
 
-  decode(t, iter2);
+  ::decode(t, iter2);
 }
 
 template <typename T>
@@ -505,10 +482,10 @@ void encode_encrypt_enc_bl(CephContext *cct, const T& t, const CryptoKey& key,
 {
   bufferlist bl;
   __u8 struct_v = 1;
-  encode(struct_v, bl);
+  ::encode(struct_v, bl);
   uint64_t magic = AUTH_ENC_MAGIC;
-  encode(magic, bl);
-  encode(t, bl);
+  ::encode(magic, bl);
+  ::encode(t, bl);
 
   key.encrypt(cct, bl, out, &error);
 }
@@ -519,7 +496,7 @@ int decode_decrypt(CephContext *cct, T& t, const CryptoKey& key,
 {
   bufferlist bl_enc;
   try {
-    decode(bl_enc, iter);
+    ::decode(bl_enc, iter);
     decode_decrypt_enc_bl(cct, t, key, bl_enc, error);
   }
   catch (buffer::error &e) {
@@ -539,8 +516,9 @@ int encode_encrypt(CephContext *cct, const T& t, const CryptoKey& key,
   if (!error.empty()){
     return CEPHX_CRYPT_ERR;
   }
-  encode(bl_enc, out);
+  ::encode(bl_enc, out);
   return 0;
 }
+
 
 #endif

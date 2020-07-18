@@ -24,7 +24,7 @@ Ceph Block Device APIs
 
 See `librbdpy`_.
 
-.. _librbdpy: ../rbd/api/librbdpy
+.. _librbdpy: ../rbd/librbdpy
 
 Ceph RADOS Gateway APIs
 =======================

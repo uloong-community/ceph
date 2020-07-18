@@ -16,7 +16,7 @@
 #ifndef BEACON_STATE_H
 #define BEACON_STATE_H
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "include/types.h"
 #include "include/Context.h"
@@ -42,7 +42,7 @@ class MDSRank;
 class Beacon : public Dispatcher
 {
 public:
-  Beacon(CephContext *cct_, MonClient *monc_, std::string_view name);
+  Beacon(CephContext *cct_, MonClient *monc_, boost::string_view name);
   ~Beacon() override;
 
   void init(MDSMap const *mdsmap);
@@ -89,7 +89,7 @@ private:
   mds_rank_t standby_for_rank;
   std::string standby_for_name;
   fs_cluster_id_t standby_for_fscid;
-  bool standby_replay = false;
+  bool standby_replay;
   MDSMap::DaemonState want_state;
 
   // Internal beacon state

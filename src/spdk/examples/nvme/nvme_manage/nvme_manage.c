@@ -31,7 +31,16 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <ctype.h>
+#include <string.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 
 #include "spdk/nvme.h"
 #include "spdk/env.h"
@@ -49,7 +58,6 @@ struct dev {
 
 static struct dev devs[MAX_DEVS];
 static int num_devs = 0;
-static int g_shm_id = -1;
 
 #define foreach_dev(iter) \
 	for (iter = devs; iter - devs < num_devs; iter++)
@@ -81,7 +89,7 @@ identify_common_ns_cb(void *cb_arg, const struct spdk_nvme_cpl *cpl)
 
 	if (cpl->status.sc != SPDK_NVME_SC_SUCCESS) {
 		/* Identify Namespace for NSID = FFFFFFFFh is optional, so failure is not fatal. */
-		spdk_dma_free(dev->common_ns_data);
+		spdk_free(dev->common_ns_data);
 		dev->common_ns_data = NULL;
 	}
 
@@ -103,7 +111,7 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 	/* Retrieve controller data */
 	dev->cdata = spdk_nvme_ctrlr_get_data(dev->ctrlr);
 
-	dev->common_ns_data = spdk_dma_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
+	dev->common_ns_data = spdk_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
 	if (dev->common_ns_data == NULL) {
 		fprintf(stderr, "common_ns_data allocation failure\n");
 		return;
@@ -119,7 +127,7 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 	if (spdk_nvme_ctrlr_cmd_admin_raw(ctrlr, &cmd, dev->common_ns_data,
 					  sizeof(struct spdk_nvme_ns_data), identify_common_ns_cb, dev) != 0) {
 		dev->outstanding_admin_cmds--;
-		spdk_dma_free(dev->common_ns_data);
+		spdk_free(dev->common_ns_data);
 		dev->common_ns_data = NULL;
 	}
 
@@ -194,9 +202,8 @@ display_namespace(struct spdk_nvme_ns *ns)
 	       (long long)nsdata->nuse / 1024 / 1024);
 	printf("Format Progress Indicator:   %s\n",
 	       nsdata->fpi.fpi_supported ? "Supported" : "Not Supported");
-	if (nsdata->fpi.fpi_supported && nsdata->fpi.percentage_remaining) {
+	if (nsdata->fpi.fpi_supported && nsdata->fpi.percentage_remaining)
 		printf("Formatted Percentage:	%d%%\n", 100 - nsdata->fpi.percentage_remaining);
-	}
 	printf("Number of LBA Formats:       %d\n", nsdata->nlbaf + 1);
 	printf("Current LBA Format:          LBA Format #%02d\n",
 	       nsdata->flbas.format);
@@ -282,24 +289,6 @@ display_controller_list(void)
 	}
 }
 
-static char *
-get_line(char *buf, int buf_size, FILE *f)
-{
-	char *ret;
-	size_t len;
-
-	ret = fgets(buf, buf_size, f);
-	if (ret == NULL) {
-		return NULL;
-	}
-
-	len = strlen(buf);
-	if (len > 0 && buf[len - 1] == '\n') {
-		buf[len - 1] = '\0';
-	}
-	return buf;
-}
-
 static struct dev *
 get_controller(void)
 {
@@ -318,7 +307,7 @@ get_controller(void)
 	printf("Please Input PCI Address(domain:bus:dev.func): \n");
 
 	while ((ch = getchar()) != '\n' && ch != EOF);
-	p = get_line(address, 64, stdin);
+	p = fgets(address, 64, stdin);
 	if (p == NULL) {
 		return NULL;
 	}
@@ -377,7 +366,7 @@ get_allocated_nsid(struct dev *dev)
 	struct spdk_nvme_ns_list *ns_list;
 	struct spdk_nvme_cmd cmd = {0};
 
-	ns_list = spdk_dma_zmalloc(sizeof(*ns_list), 4096, NULL);
+	ns_list = spdk_zmalloc(sizeof(*ns_list), 4096, NULL);
 	if (ns_list == NULL) {
 		printf("Allocation error\n");
 		return 0;
@@ -391,7 +380,7 @@ get_allocated_nsid(struct dev *dev)
 	if (spdk_nvme_ctrlr_cmd_admin_raw(dev->ctrlr, &cmd, ns_list, sizeof(*ns_list),
 					  identify_allocated_ns_cb, dev)) {
 		printf("Identify command failed\n");
-		spdk_dma_free(ns_list);
+		spdk_free(ns_list);
 		return 0;
 	}
 
@@ -407,7 +396,7 @@ get_allocated_nsid(struct dev *dev)
 		printf("%u\n", ns_list->ns_list[i]);
 	}
 
-	spdk_dma_free(ns_list);
+	spdk_free(ns_list);
 
 	printf("Please Input Namespace ID: \n");
 	if (!scanf("%u", &nsid)) {
@@ -424,8 +413,8 @@ ns_attach(struct dev *device, int attachment_op, int ctrlr_id, int ns_id)
 	int ret = 0;
 	struct spdk_nvme_ctrlr_list *ctrlr_list;
 
-	ctrlr_list = spdk_dma_zmalloc(sizeof(struct spdk_nvme_ctrlr_list),
-				      4096, NULL);
+	ctrlr_list = spdk_zmalloc(sizeof(struct spdk_nvme_ctrlr_list),
+				  4096, NULL);
 	if (ctrlr_list == NULL) {
 		printf("Allocation error (controller list)\n");
 		exit(1);
@@ -444,7 +433,7 @@ ns_attach(struct dev *device, int attachment_op, int ctrlr_id, int ns_id)
 		fprintf(stdout, "ns attach: Failed\n");
 	}
 
-	spdk_dma_free(ctrlr_list);
+	spdk_free(ctrlr_list);
 }
 
 static void
@@ -454,7 +443,7 @@ ns_manage_add(struct dev *device, uint64_t ns_size, uint64_t ns_capacity, int ns
 	uint32_t nsid;
 	struct spdk_nvme_ns_data *ndata;
 
-	ndata = spdk_dma_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
+	ndata = spdk_zmalloc(sizeof(struct spdk_nvme_ns_data), 4096, NULL);
 	if (ndata == NULL) {
 		printf("Allocation error (namespace data)\n");
 		exit(1);
@@ -475,7 +464,7 @@ ns_manage_add(struct dev *device, uint64_t ns_size, uint64_t ns_capacity, int ns
 		printf("Created namespace ID %u\n", nsid);
 	}
 
-	spdk_dma_free(ndata);
+	spdk_free(ndata);
 }
 
 static void
@@ -773,8 +762,6 @@ update_firmware_image(void)
 	void					*fw_image;
 	struct dev				*ctrlr;
 	const struct spdk_nvme_ctrlr_data	*cdata;
-	enum spdk_nvme_fw_commit_action		commit_action;
-	struct spdk_nvme_status			status;
 
 	ctrlr = get_controller();
 	if (ctrlr == NULL) {
@@ -791,7 +778,7 @@ update_firmware_image(void)
 
 	printf("Please Input The Path Of Firmware Image\n");
 
-	if (get_line(path, sizeof(path), stdin) == NULL) {
+	if (fgets(path, 256, stdin) == NULL) {
 		printf("Invalid path setting\n");
 		while (getchar() != '\n');
 		return;
@@ -817,7 +804,7 @@ update_firmware_image(void)
 
 	size = fw_stat.st_size;
 
-	fw_image = spdk_dma_zmalloc(size, 4096, NULL);
+	fw_image = spdk_zmalloc(size, 4096, NULL);
 	if (fw_image == NULL) {
 		printf("Allocation error\n");
 		close(fd);
@@ -827,7 +814,7 @@ update_firmware_image(void)
 	if (read(fd, fw_image, size) != ((ssize_t)(size))) {
 		printf("Read firmware image failed\n");
 		close(fd);
-		spdk_dma_free(fw_image);
+		spdk_free(fw_image);
 		return;
 	}
 	close(fd);
@@ -835,70 +822,29 @@ update_firmware_image(void)
 	printf("Please Input Slot(0 - 7): \n");
 	if (!scanf("%d", &slot)) {
 		printf("Invalid Slot\n");
-		spdk_dma_free(fw_image);
+		spdk_free(fw_image);
 		while (getchar() != '\n');
 		return;
 	}
 
-	commit_action = SPDK_NVME_FW_COMMIT_REPLACE_AND_ENABLE_IMG;
-	rc = spdk_nvme_ctrlr_update_firmware(ctrlr->ctrlr, fw_image, size, slot, commit_action, &status);
-	if (rc == -ENXIO && status.sct == SPDK_NVME_SCT_COMMAND_SPECIFIC &&
-	    status.sc == SPDK_NVME_SC_FIRMWARE_REQ_CONVENTIONAL_RESET) {
-		printf("conventional reset is needed to enable firmware !\n");
-	} else if (rc) {
+	rc = spdk_nvme_ctrlr_update_firmware(ctrlr->ctrlr, fw_image, size, slot);
+	if (rc) {
 		printf("spdk_nvme_ctrlr_update_firmware failed\n");
 	} else {
 		printf("spdk_nvme_ctrlr_update_firmware success\n");
 	}
-	spdk_dma_free(fw_image);
-}
-
-static void
-args_usage(const char *program_name)
-{
-	printf("%s [options]", program_name);
-	printf("\n");
-	printf("options:\n");
-	printf(" -i         shared memory group ID\n");
-}
-
-static int
-parse_args(int argc, char **argv)
-{
-	int op;
-
-	while ((op = getopt(argc, argv, "i:")) != -1) {
-		switch (op) {
-		case 'i':
-			g_shm_id = atoi(optarg);
-			break;
-		default:
-			args_usage(argv[0]);
-			return 1;
-		}
-	}
-
-	return 0;
+	spdk_free(fw_image);
 }
 
 int main(int argc, char **argv)
 {
-	int			i, rc;
+	int		i;
 	struct spdk_env_opts	opts;
-
-	rc = parse_args(argc, argv);
-	if (rc != 0) {
-		return rc;
-	}
 
 	spdk_env_opts_init(&opts);
 	opts.name = "nvme_manage";
 	opts.core_mask = "0x1";
-	opts.shm_id = g_shm_id;
-	if (spdk_env_init(&opts) < 0) {
-		fprintf(stderr, "Unable to initialize SPDK env\n");
-		return 1;
-	}
+	spdk_env_init(&opts);
 
 	if (spdk_nvme_probe(NULL, NULL, probe_cb, attach_cb, NULL) != 0) {
 		fprintf(stderr, "spdk_nvme_probe() failed\n");
@@ -914,10 +860,9 @@ int main(int argc, char **argv)
 		bool exit_flag = false;
 
 		if (!scanf("%d", &cmd)) {
-			printf("Invalid Command: command must be number 1-8\n");
+			printf("Invalid Command\n");
 			while (getchar() != '\n');
-			usage();
-			continue;
+			return 0;
 		}
 		switch (cmd) {
 		case 1:
@@ -949,9 +894,8 @@ int main(int argc, char **argv)
 			break;
 		}
 
-		if (exit_flag) {
+		if (exit_flag)
 			break;
-		}
 
 		while (getchar() != '\n');
 		printf("press Enter to display cmd menu ...\n");

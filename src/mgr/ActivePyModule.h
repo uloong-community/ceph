@@ -34,23 +34,45 @@
 class ActivePyModule;
 class ActivePyModules;
 
+/**
+ * A Ceph CLI command description provided from a Python module
+ */
+class ModuleCommand {
+public:
+  std::string cmdstring;
+  std::string helpstring;
+  std::string perm;
+  ActivePyModule *handler;
+};
+
 class ActivePyModule : public PyModuleRunner
 {
 private:
   health_check_map_t health_checks;
 
+  std::vector<ModuleCommand> commands;
+
+  int load_commands();
+
   // Optional, URI exposed by plugins that implement serve()
   std::string uri;
 
 public:
-  ActivePyModule(const PyModuleRef &py_module_,
+  ActivePyModule(const std::string &module_name_,
+      PyObject *pClass_,
+      const SafeThreadState &my_ts_,
       LogChannelRef clog_)
-    : PyModuleRunner(py_module_, clog_)
+    : PyModuleRunner(module_name_, pClass_, my_ts_, clog_)
   {}
 
   int load(ActivePyModules *py_modules);
   void notify(const std::string &notify_type, const std::string &notify_id);
   void notify_clog(const LogEntry &le);
+
+  const std::vector<ModuleCommand> &get_commands() const
+  {
+    return commands;
+  }
 
   int handle_command(
     const cmdmap_t &cmdmap,

@@ -30,7 +30,7 @@ using namespace libradosstriper;
 #include "common/TextTable.h"
 #include "include/stringify.h"
 #include "mds/inode_backtrace.h"
-#include "include/random.h"
+#include "auth/Crypto.h"
 #include <iostream>
 #include <fstream>
 
@@ -55,7 +55,6 @@ using namespace libradosstriper;
 #include "osd/ECUtil.h"
 
 using namespace librados;
-using ceph::util::generate_random_number;
 
 // two steps seem to be necessary to do this right
 #define STR(x) _STR(x)
@@ -84,10 +83,10 @@ void usage(ostream& out)
 "   rmsnap <snap-name>               remove snap <snap-name>\n"
 "\n"
 "OBJECT COMMANDS\n"
-"   get <obj-name> <outfile>         fetch object\n"
-"   put <obj-name> <infile> [--offset offset]\n"
+"   get <obj-name> [outfile]         fetch object\n"
+"   put <obj-name> [infile] [--offset offset]\n"
 "                                    write object with start offset (default:0)\n"
-"   append <obj-name> <infile>       append object\n"
+"   append <obj-name> [infile]       append object\n"
 "   truncate <obj-name> length       truncate object\n"
 "   create <obj-name>                create object\n"
 "   rm <obj-name> ...[--force-full]  [force no matter full or not]remove object(s)\n"
@@ -97,8 +96,6 @@ void usage(ostream& out)
 "   setxattr <obj-name> attr val\n"
 "   rmxattr <obj-name> attr\n"
 "   stat <obj-name>                  stat the named object\n"
-"   stat2 <obj-name>                 stat2 the named object (with high precision time)\n"
-"   touch <obj-name> [timestamp]     change the named object modification time\n"
 "   mapext <obj-name>\n"
 "   rollback <obj-name> <snap-name>  roll back object to snap <snap-name>\n"
 "\n"
@@ -117,7 +114,6 @@ void usage(ostream& out)
 "                                    in the object's object map\n"
 "   setomapval <obj-name> <key> <val>\n"
 "   rmomapkey <obj-name> <key>\n"
-"   clearomap <obj-name> [obj-name2 obj-name3...] clear all the omap keys for the specified objects\n"
 "   getomapheader <obj-name> [file]\n"
 "   setomapheader <obj-name> <val>\n"
 "   tmap-to-omap <obj-name>          convert tmap keys/values to omap\n"
@@ -126,11 +122,6 @@ void usage(ostream& out)
 "   listwatchers <obj-name>          list the watchers of this object\n"
 "   set-alloc-hint <obj-name> <expected-object-size> <expected-write-size>\n"
 "                                    set allocation hint for an object\n"
-"   set-redirect <object A> --target-pool <caspool> <target object A> [--with-reference]\n"
-"                                    set redirect target\n"
-"   set-chunk <object A> <offset> <length> --target-pool <caspool> <target object A> <taget-offset> [--with-reference]\n"
-"                                    convert an object to chunked object\n"
-"   tier-promote <obj-name>	     promote the object to the base tier\n"
 "\n"
 "IMPORT AND EXPORT\n"
 "   export [filename]\n"
@@ -175,8 +166,6 @@ void usage(ostream& out)
 "        select given pool by name\n"
 "   --target-pool=pool\n"
 "        select target pool by name\n"
-"   -f [--format plain|json|json-pretty]\n"
-"   --format=[--format plain|json|json-pretty]\n"
 "   -b op_size\n"
 "        set the block size for put/get ops and for write benchmarking\n"
 "   -o object_size\n"
@@ -186,6 +175,7 @@ void usage(ostream& out)
 "   -s name\n"
 "   --snap name\n"
 "        select given snap name for (read) IO\n"
+"   -i infile\n"
 "   --create\n"
 "        create the pool or directory that was specified\n"
 "   -N namespace\n"
@@ -240,7 +230,7 @@ void usage(ostream& out)
 
 unsigned default_op_size = 1 << 22;
 
-[[noreturn]] static void usage_exit()
+static void usage_exit()
 {
   usage(cerr);
   exit(1);
@@ -250,7 +240,7 @@ unsigned default_op_size = 1 << 22;
 template <typename I, typename T>
 static int rados_sistrtoll(I &i, T *val) {
   std::string err;
-  *val = strict_iecstrtoll(i->second.c_str(), &err);
+  *val = strict_sistrtoll(i->second.c_str(), &err);
   if (err != "") {
     cerr << "Invalid value for " << i->first << ": " << err << std::endl;
     return -EINVAL;
@@ -525,16 +515,22 @@ public:
 
 static const char alphanum_table[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-void gen_rand_alphanumeric(char *dest, int size) /* size should be the required string size + 1 */
+int gen_rand_alphanumeric(char *dest, int size) /* size should be the required string size + 1 */
 {
-  const int max = sizeof(alphanum_table) - 2;
+  int ret = get_random_bytes(dest, size);
+  if (ret < 0) {
+    cerr << "cannot get random bytes: " << cpp_strerror(ret) << std::endl;
+    return -1;
+  }
 
   int i;
   for (i=0; i<size - 1; i++) {
-    int pos = generate_random_number(0, max);
-    dest[i] = alphanum_table[pos];
+    int pos = (unsigned)dest[i];
+    dest[i] = alphanum_table[pos & 63];
   }
   dest[i] = '\0';
+
+  return 0;
 }
 
 struct obj_info {
@@ -559,7 +555,7 @@ public:
   int read_percent;
   int num_objs;
   size_t min_obj_len;
-  size_t max_obj_len;
+  uint64_t max_obj_len;
   size_t min_op_len;
   size_t max_op_len;
   size_t max_ops;
@@ -696,7 +692,7 @@ int LoadGen::bootstrap(const char *pool)
     gen_rand_alphanumeric(buf, 16);
     info.name = "obj-";
     info.name.append(buf);
-    info.len = generate_random_number(min_obj_len, max_obj_len);
+    info.len = get_random(min_obj_len, max_obj_len);
 
     // throttle...
     while (completions.size() > max_ops) {
@@ -758,14 +754,14 @@ void LoadGen::run_op(LoadGenOp *op)
 
 void LoadGen::gen_op(LoadGenOp *op)
 {
-  int i = generate_random_number<int>(0, objs.size() - 1);
+  int i = get_random(0, objs.size() - 1);
   obj_info& info = objs[i];
   op->oid = info.name;
 
-  size_t len = generate_random_number(min_op_len, max_op_len);
+  size_t len = get_random(min_op_len, max_op_len);
   if (len > info.len)
     len = info.len;
-  size_t off = generate_random_number<size_t>(0, info.len);
+  size_t off = get_random(0, info.len);
 
   if (off + len > info.len)
     off = info.len - len;
@@ -773,7 +769,7 @@ void LoadGen::gen_op(LoadGenOp *op)
   op->off = off;
   op->len = len;
 
-  i = generate_random_number(1, 100);
+  i = get_random(1, 100);
   if (i > read_percent)
     op->type = OP_WRITE;
   else
@@ -1386,7 +1382,7 @@ static void dump_shard(const shard_info_t& shard,
       object_info_t oi;
       bufferlist bl;
       bufferlist::iterator bliter = k->second.begin();
-      decode(oi, bliter);  // Can't be corrupted
+      ::decode(oi, bliter);  // Can't be corrupted
       f.open_object_section("object_info");
       oi.dump(&f);
       f.close_section();
@@ -1510,7 +1506,7 @@ static void dump_inconsistent(const inconsistent_obj_t& inc,
       auto k = shard.attrs.find(OI_ATTR);
       assert(k != shard.attrs.end()); // Can't be missing
       bufferlist::iterator bliter = k->second.begin();
-      decode(oi, bliter);  // Can't be corrupted
+      ::decode(oi, bliter);  // Can't be corrupted
       f.open_object_section("selected_object_info");
       oi.dump(&f);
       f.close_section();
@@ -1557,6 +1553,8 @@ static void dump_inconsistent(const inconsistent_snapset_t& inc,
     f.dump_string("error", "info_corrupted");
   if (inc.snapset_error())
     f.dump_string("error", "snapset_error");
+  if (inc.head_mismatch())
+    f.dump_string("error", "head_mismatch");
   if (inc.headless())
     f.dump_string("error", "headless");
   if (inc.size_mismatch())
@@ -1725,7 +1723,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
   bool omap_key_valid = false;
   std::string omap_key;
   std::string omap_key_pretty;
-  bool with_reference = false;
 
   Rados rados;
   IoCtx io_ctx;
@@ -1941,10 +1938,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
         omap_key_pretty = "(binary key)";
     }
   }
-  i = opts.find("with-reference");
-  if (i != opts.end()) {
-    with_reference = true;
-  }
 
   // open rados
   ret = rados.init_with_context(g_ceph_context);
@@ -2111,17 +2104,17 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
 
     if (!formatter) {
       tab.define_column("POOL_NAME", TextTable::LEFT, TextTable::LEFT);
-      tab.define_column("USED", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("OBJECTS", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("CLONES", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("COPIES", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("MISSING_ON_PRIMARY", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("UNFOUND", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("DEGRADED", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("RD_OPS", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("RD", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("WR_OPS", TextTable::RIGHT, TextTable::RIGHT);
-      tab.define_column("WR", TextTable::RIGHT, TextTable::RIGHT);
+      tab.define_column("USED", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("OBJECTS", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("CLONES", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("COPIES", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("MISSING_ON_PRIMARY", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("UNFOUND", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("DEGRADED", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("RD_OPS", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("RD", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("WR_OPS", TextTable::LEFT, TextTable::RIGHT);
+      tab.define_column("WR", TextTable::LEFT, TextTable::RIGHT);
     } else {
       formatter->open_object_section("stats");
       formatter->open_array_section("pools");
@@ -2133,7 +2126,7 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       librados::pool_stat_t& s = i->second;
       if (!formatter) {
         tab << pool_name
-            << byte_u_t(s.num_bytes)
+            << si_t(s.num_bytes)
             << s.num_objects
             << s.num_object_clones
             << s.num_object_copies
@@ -2141,9 +2134,9 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
             << s.num_objects_unfound
             << s.num_objects_degraded
             << s.num_rd
-            << byte_u_t(s.num_rd_kb << 10)
+            << si_t(s.num_rd_kb << 10)
             << s.num_wr
-            << byte_u_t(s.num_wr_kb << 10)
+            << si_t(s.num_wr_kb << 10)
             << TextTable::endrow;
       } else {
         formatter->open_object_section("pool");
@@ -2185,11 +2178,11 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       cout << std::endl;
       cout << "total_objects    " << tstats.num_objects
            << std::endl;
-      cout << "total_used       " << byte_u_t(tstats.kb_used << 10)
+      cout << "total_used       " << si_t(tstats.kb_used << 10)
            << std::endl;
-      cout << "total_avail      " << byte_u_t(tstats.kb_avail << 10)
+      cout << "total_avail      " << si_t(tstats.kb_avail << 10)
            << std::endl;
-      cout << "total_space      " << byte_u_t(tstats.kb << 10)
+      cout << "total_space      " << si_t(tstats.kb << 10)
            << std::endl;
     } else {
       formatter->close_section();
@@ -2211,17 +2204,12 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
 
     if (wildcard)
       io_ctx.set_namespace(all_nspaces);
-    bool use_stdout = (!output && (nargs.size() < 2 || (strcmp(nargs[1], "-") == 0)));
-    if (!use_stdout && !output) {
-      cerr << "Please use --output to specify the output file name" << std::endl;
-      ret = -1;
-      goto out;
-    }
+    bool use_stdout = (nargs.size() < 2) || (strcmp(nargs[1], "-") == 0);
     ostream *outstream;
     if(use_stdout)
       outstream = &cout;
     else
-      outstream = new ofstream(output);
+      outstream = new ofstream(nargs[1]);
 
     {
       if (formatter)
@@ -2332,52 +2320,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       utime_t t(mtime, 0);
       cout << pool_name << "/" << oid
            << " mtime " << t << ", size " << size << std::endl;
-    }
-  }
-  else if (strcmp(nargs[0], "stat2") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage_exit();
-    string oid(nargs[1]);
-    uint64_t size;
-    struct timespec mtime;
-    if (use_striper) {
-      ret = striper.stat2(oid, &size, &mtime);
-    } else {
-      ret = io_ctx.stat2(oid, &size, &mtime);
-    }
-    if (ret < 0) {
-      cerr << " error stat-ing " << pool_name << "/" << oid << ": "
-	   << cpp_strerror(ret) << std::endl;
-      goto out;
-    } else {
-      utime_t t(mtime);
-      cout << pool_name << "/" << oid
-	   << " mtime " << t << ", size " << size << std::endl;
-    }
-  } 
-  else if (strcmp(nargs[0], "touch") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage_exit();
-    string oid(nargs[1]);
-    time_t timestamp = time(NULL);
-    if (nargs.size() > 2) {
-      char* endptr = NULL;
-      timestamp = static_cast<time_t>(strtoll(nargs[2], &endptr, 10));
-      if (*endptr) {
-        cerr << "Invalid value for timestamp: '" << nargs[2] << "'" << std::endl;
-        ret = -EINVAL;
-        goto out;
-      }
-    }
-    
-    ObjectWriteOperation op;
-    op.create(false);
-    op.mtime(&timestamp);
-    ret = io_ctx.operate(oid, &op);
-    if (ret < 0) {
-      cerr << " error touch-ing " << pool_name << "/" << oid << ": "
-	   << cpp_strerror(ret) << std::endl;
-      goto out;
     }
   }
   else if (strcmp(nargs[0], "get") == 0) {
@@ -2673,21 +2615,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     } else {
       ret = 0;
     }
-  } else if (strcmp(nargs[0], "clearomap") == 0) {
-    if (!pool_name || nargs.size() < 2) {
-      usage_exit();
-    }
-
-    for (unsigned i=1; i < nargs.size(); i++){
-      string oid(nargs[i]);
-      ret = io_ctx.omap_clear(oid);
-      if (ret < 0) {
-        cerr << "error clearing omap keys " << pool_name << "/" << oid << "/"
-             << cpp_strerror(ret) << std::endl;
-        goto out;
-      }
-    }
-    ret = 0;
   } else if (strcmp(nargs[0], "listomapvals") == 0) {
     if (!pool_name || nargs.size() < 2)
       usage_exit();
@@ -2821,8 +2748,8 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       bufferlist header;
       map<string, bufferlist> kv;
       try {
-	decode(header, p);
-	decode(kv, p);
+	::decode(header, p);
+	::decode(kv, p);
       }
       catch (buffer::error& e) {
 	cerr << "error decoding tmap " << pool_name << "/" << oid << std::endl;
@@ -2848,9 +2775,9 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       string v(nargs[4]);
       bufferlist bl;
       char c = (strcmp(nargs[1], "set") == 0) ? CEPH_OSD_TMAP_SET : CEPH_OSD_TMAP_CREATE;
-      encode(c, bl);
-      encode(k, bl);
-      encode(v, bl);
+      ::encode(c, bl);
+      ::encode(k, bl);
+      ::encode(v, bl);
       ret = io_ctx.tmap_update(oid, bl);
     }
   }
@@ -2872,8 +2799,8 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     map<string, bufferlist> kv;
     bufferlist::iterator p = bl.begin();
     try {
-      decode(hdr, p);
-      decode(kv, p);
+      ::decode(hdr, p);
+      ::decode(kv, p);
     }
     catch (buffer::error& e) {
       cerr << "error decoding tmap " << pool_name << "/" << oid << std::endl;
@@ -2983,12 +2910,10 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     ret = rados.pool_delete(nargs[1]);
     if (ret >= 0) {
       cout << "successfully deleted pool " << nargs[1] << std::endl;
-    } else {
+    } else { //error
       cerr << "pool " << nargs[1] << " could not be removed" << std::endl;
-      if (ret == -EPERM) {
-	cerr << "Check your monitor configuration - `mon allow pool delete` is set to false by default,"
-	     << " change it to true to allow deletion of pools" << std::endl;
-      }
+      cerr << "Check your monitor configuration - `mon allow pool delete` is set to false by default,"
+     << " change it to true to allow deletion of pools" << std::endl;
     }
   }
   else if (strcmp(nargs[0], "purge") == 0) {
@@ -3196,7 +3121,7 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     string oid(nargs[1]);
     string msg(nargs[2]);
     bufferlist bl, replybl;
-    encode(msg, bl);
+    ::encode(msg, bl);
     ret = io_ctx.notify2(oid, bl, 10000, &replybl);
     if (ret != 0)
       cerr << "error calling notify: " << cpp_strerror(ret) << std::endl;
@@ -3204,8 +3129,8 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
       map<pair<uint64_t,uint64_t>,bufferlist> rm;
       set<pair<uint64_t,uint64_t> > missed;
       bufferlist::iterator p = replybl.begin();
-      decode(rm, p);
-      decode(missed, p);
+      ::decode(rm, p);
+      ::decode(missed, p);
       for (map<pair<uint64_t,uint64_t>,bufferlist>::iterator p = rm.begin();
 	   p != rm.end();
 	   ++p) {
@@ -3607,79 +3532,10 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     }
 
     ObjectWriteOperation op;
-    if (with_reference) {
-      op.set_redirect(target_obj, target_ctx, 0, CEPH_OSD_OP_FLAG_WITH_REFERENCE);
-    } else {
-      op.set_redirect(target_obj, target_ctx, 0);
-    }
+    op.set_redirect(target_obj, target_ctx, 0);
     ret = io_ctx.operate(nargs[1], &op);
     if (ret < 0) {
       cerr << "error set-redirect " << pool_name << "/" << nargs[1] << " => " << target << "/" << target_obj << ": " << cpp_strerror(ret) << std::endl;
-      goto out;
-    }
-  } else if (strcmp(nargs[0], "set-chunk") == 0) {
-    if (!pool_name)
-      usage_exit();
-
-    const char *target = target_pool_name;
-    if (!target)
-      target = pool_name;
-
-    uint64_t offset;
-    uint64_t length;
-    uint64_t tgt_offset;
-    string tgt_oid;
-    if (nargs.size() < 6) {
-      usage_exit();
-    } else {
-      char* endptr = NULL;
-      offset = strtoull(nargs[2], &endptr, 10);
-      if (*endptr) {
-	cerr << "Invalid value for size: '" << nargs[2] << "'" << std::endl;
-	ret = -EINVAL;
-	goto out;
-      }
-      length = strtoull(nargs[3], &endptr, 10);
-      if (*endptr) {
-	cerr << "Invalid value for size: '" << nargs[2] << "'" << std::endl;
-	ret = -EINVAL;
-	goto out;
-      }
-      tgt_oid = string(nargs[4]);
-      tgt_offset = strtoull(nargs[5], &endptr, 10);
-      if (*endptr) {
-	cerr << "Invalid value for size: '" << nargs[2] << "'" << std::endl;
-	ret = -EINVAL;
-	goto out;
-      }
-    }
-
-    IoCtx target_ctx;
-    ret = rados.ioctx_create(target, target_ctx);
-    ObjectWriteOperation op;
-    if (with_reference) {
-      op.set_chunk(offset, length, target_ctx, tgt_oid, tgt_offset, CEPH_OSD_OP_FLAG_WITH_REFERENCE);
-    } else {
-      op.set_chunk(offset, length, target_ctx, tgt_oid, tgt_offset);
-    }
-    ret = io_ctx.operate(nargs[1], &op);
-    if (ret < 0) {
-      cerr << "error set-chunk " << pool_name << "/" << nargs[1] << " " << " offset " << offset
-	    << " length " << length << " target_pool " << target 
-	    << "tgt_offset: " << tgt_offset << " : " << cpp_strerror(ret) << std::endl;
-      goto out;
-    }
-  } else if (strcmp(nargs[0], "tier-promote") == 0) {
-    if (!pool_name || nargs.size() < 2)
-      usage_exit();
-    string oid(nargs[1]);
-
-    ObjectWriteOperation op;
-    op.tier_promote();
-    ret = io_ctx.operate(oid, &op);
-    if (ret < 0) {
-      cerr << "error tier-promote " << pool_name << "/" << oid << " : " 
-	   << cpp_strerror(ret) << std::endl;
       goto out;
     }
   } else if (strcmp(nargs[0], "export") == 0) {
@@ -3780,14 +3636,7 @@ int main(int argc, const char **argv)
 {
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
-  if (args.empty()) {
-    cerr << argv[0] << ": -h or --help for usage" << std::endl;
-    exit(1);
-  }
-  if (ceph_argparse_need_usage(args)) {
-    usage(cout);
-    exit(0);
-  }
+  env_to_vec(args);
 
   std::map < std::string, std::string > opts;
   std::string val;
@@ -3823,6 +3672,11 @@ int main(int argc, const char **argv)
   for (i = args.begin(); i != args.end(); ) {
     if (ceph_argparse_double_dash(args, i)) {
       break;
+    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
+      usage(cout);
+      exit(0);
+    } else if (ceph_argparse_flag(args, i, "-f", "--force", (char*)NULL)) {
+      opts["force"] = "true";
     } else if (ceph_argparse_flag(args, i, "--force-full", (char*)NULL)) {
       opts["force-full"] = "true";
     } else if (ceph_argparse_flag(args, i, "-d", "--delete-after", (char*)NULL)) {
@@ -3896,7 +3750,7 @@ int main(int argc, const char **argv)
       opts["run-length"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--workers", (char*)NULL)) {
       opts["workers"] = val;
-    } else if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL)) {
+    } else if (ceph_argparse_witharg(args, i, &val, "--format", (char*)NULL)) {
       opts["format"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--lock-tag", (char*)NULL)) {
       opts["lock-tag"] = val;
@@ -3926,8 +3780,6 @@ int main(int argc, const char **argv)
       opts["with-clones"] = "true";
     } else if (ceph_argparse_witharg(args, i, &val, "--omap-key-file", (char*)NULL)) {
       opts["omap-key-file"] = val;
-    } else if (ceph_argparse_flag(args, i, "--with-reference", (char*)NULL)) {
-      opts["with-reference"] = "true";
     } else {
       if (val[0] == '-')
         usage_exit();

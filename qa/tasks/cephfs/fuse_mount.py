@@ -284,8 +284,8 @@ class FuseMount(CephFSMount):
                 # Permit a timeout, so that we do not block forever
                 run.wait([self.fuse_daemon], timeout)
         except MaxWhileTries:
-            log.error("process failed to terminate after unmount. This probably"
-                      " indicates a bug within ceph-fuse.")
+            log.error("process failed to terminate after unmount.  This probably"
+                      "indicates a bug within ceph-fuse.")
             raise
         except CommandFailedError:
             if require_clean:
@@ -319,7 +319,6 @@ class FuseMount(CephFSMount):
         """
         Terminate the client without removing the mount point.
         """
-        log.info('Killing ceph-fuse connection on {name}...'.format(name=self.client_remote.name))
         self.fuse_daemon.stdin.close()
         try:
             self.fuse_daemon.wait()
@@ -330,7 +329,6 @@ class FuseMount(CephFSMount):
         """
         Follow up ``kill`` to get to a clean unmounted state.
         """
-        log.info('Cleaning up killed ceph-fuse connection')
         self.umount()
         self.cleanup()
 
@@ -394,7 +392,7 @@ print find_socket("{client_name}")
 
         # Find the admin socket
         p = self.client_remote.run(args=[
-            'sudo', 'python2', '-c', pyscript
+            'python', '-c', pyscript
         ], stdout=StringIO())
         asok_path = p.stdout.getvalue().strip()
         log.info("Found client admin socket at {0}".format(asok_path))

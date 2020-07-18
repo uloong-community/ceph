@@ -104,7 +104,7 @@ bool SnapshotRemoveRequest::should_complete(int r) {
     finished = true;
     break;
   default:
-    ceph_abort();
+    assert(false);
     break;
   }
   return finished;

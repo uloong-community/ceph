@@ -33,11 +33,12 @@
 
 SPDK_ROOT_DIR := $(abspath $(CURDIR)/../../../..)
 include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
-include $(SPDK_ROOT_DIR)/mk/spdk.app.mk
 
 APP = pci_ut
 
 C_SRCS = pci_ut.c
+
+CFLAGS += $(ENV_CFLAGS)
 
 LIBS += $(ENV_LINKER_ARGS) -lcunit
 

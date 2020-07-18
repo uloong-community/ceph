@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 #
 # rbdmap Ceph RBD Mapping
 #
@@ -29,11 +29,11 @@ fi
 
 case "$1" in
   start)
-	rbdmap device map
+	rbdmap map
 	;;
 
   stop)
-	rbdmap device unmap
+	rbdmap unmap
 	;;
 
   restart|force-reload)
@@ -42,11 +42,11 @@ case "$1" in
 	;;
 
   reload)
-	rbdmap device map
+	rbdmap map
 	;;
 
   status)
-	rbd device list
+	rbd showmapped
 	;;
 
   *)

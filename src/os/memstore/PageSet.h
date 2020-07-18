@@ -24,6 +24,8 @@
 #include <boost/intrusive_ptr.hpp>
 
 #include "include/encoding.h"
+#include "include/Spinlock.h"
+
 
 struct Page {
   char *const data;
@@ -52,14 +54,12 @@ struct Page {
     }
   };
   void encode(bufferlist &bl, size_t page_size) const {
-    using ceph::encode;
     bl.append(buffer::copy(data, page_size));
-    encode(offset, bl);
+    ::encode(offset, bl);
   }
   void decode(bufferlist::iterator &p, size_t page_size) {
-    using ceph::decode;
     p.copy(page_size, data);
-    decode(offset, p);
+    ::decode(offset, p);
   }
 
   static Ref create(size_t page_size, uint64_t offset = 0) {
@@ -103,7 +103,7 @@ class PageSet {
   page_set pages;
   uint64_t page_size;
 
-  typedef std::mutex lock_type;
+  typedef Spinlock lock_type;
   lock_type mutex;
 
   void free_pages(iterator cur, iterator end) {
@@ -207,19 +207,17 @@ class PageSet {
   }
 
   void encode(bufferlist &bl) const {
-    using ceph::encode;
-    encode(page_size, bl);
+    ::encode(page_size, bl);
     unsigned count = pages.size();
-    encode(count, bl);
+    ::encode(count, bl);
     for (auto p = pages.rbegin(); p != pages.rend(); ++p)
       p->encode(bl, page_size);
   }
   void decode(bufferlist::iterator &p) {
-    using ceph::decode;
     assert(empty());
-    decode(page_size, p);
+    ::decode(page_size, p);
     unsigned count;
-    decode(count, p);
+    ::decode(count, p);
     auto cur = pages.end();
     for (unsigned i = 0; i < count; i++) {
       auto page = Page::create(page_size);

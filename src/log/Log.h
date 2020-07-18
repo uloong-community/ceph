@@ -4,8 +4,6 @@
 #ifndef __CEPH_LOG_LOG_H
 #define __CEPH_LOG_LOG_H
 
-#include <memory>
-
 #include "common/Thread.h"
 
 #include "EntryQueue.h"
@@ -20,7 +18,6 @@ class Entry;
 class Log : private Thread
 {
   Log **m_indirect_this;
-  log_clock clock;
 
   SubsystemMap *m_subs;
 
@@ -48,7 +45,7 @@ class Log : private Thread
 
   std::string m_log_stderr_prefix;
 
-  std::shared_ptr<Graylog> m_graylog;
+  shared_ptr<Graylog> m_graylog;
 
   bool m_stop;
 
@@ -63,12 +60,11 @@ class Log : private Thread
   void _log_message(const char *s, bool crash);
 
 public:
-  Log(SubsystemMap *s);
+  explicit Log(SubsystemMap *s);
   ~Log() override;
 
   void set_flush_on_exit();
 
-  void set_coarse_timestamps(bool coarse);
   void set_max_new(int n);
   void set_max_recent(int n);
   void set_log_file(std::string fn);
@@ -87,9 +83,9 @@ public:
   void start_graylog();
   void stop_graylog();
 
-  std::shared_ptr<Graylog> graylog() { return m_graylog; }
+  shared_ptr<Graylog> graylog() { return m_graylog; }
 
-  Entry *create_entry(int level, int subsys, const char* msg = nullptr);
+  Entry *create_entry(int level, int subsys);
   Entry *create_entry(int level, int subsys, size_t* expected_size);
   void submit_entry(Entry *e);
 

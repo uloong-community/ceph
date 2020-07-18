@@ -19,18 +19,7 @@
 
 #include <time.h>
 
-static inline utime_t ceph_clock_now()
-{
-#if defined(__linux__)
-  struct timespec tp;
-  clock_gettime(CLOCK_REALTIME, &tp);
-  utime_t n(tp);
-#else
-  struct timeval tv;
-  gettimeofday(&tv, nullptr);
-  utime_t n(&tv);
-#endif
-  return n;
-}
+extern utime_t ceph_clock_now();
+extern time_t ceph_clock_gettime();
 
 #endif

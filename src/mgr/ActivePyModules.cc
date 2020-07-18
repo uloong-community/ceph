@@ -12,6 +12,7 @@
  */
 
 // Include this first to get python headers earlier
+#include "BaseMgrModule.h"
 #include "Gil.h"
 
 #include "common/errno.h"
@@ -25,26 +26,24 @@
 #include "mgr/MgrContext.h"
 
 // For ::config_prefix
-#include "PyModule.h"
+#include "PyModuleRegistry.h"
 
 #include "ActivePyModules.h"
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_mgr
 #undef dout_prefix
-#define dout_prefix *_dout << "mgr " << __func__ << " "    
+#define dout_prefix *_dout << "mgr " << __func__ << " "
 
-ActivePyModules::ActivePyModules(PyModuleConfig &module_config_,
-          std::map<std::string, std::string> store_data,
+
+ActivePyModules::ActivePyModules(PyModuleConfig const &config_,
           DaemonStateIndex &ds, ClusterState &cs,
 	  MonClient &mc, LogChannelRef clog_, Objecter &objecter_,
           Client &client_, Finisher &f)
-  : module_config(module_config_), daemon_state(ds), cluster_state(cs),
+  : config_cache(config_), daemon_state(ds), cluster_state(cs),
     monc(mc), clog(clog_), objecter(objecter_), client(client_), finisher(f),
     lock("ActivePyModules")
-{
-  store_cache = std::move(store_data);
-}
+{}
 
 ActivePyModules::~ActivePyModules() = default;
 
@@ -188,13 +187,9 @@ PyObject *ActivePyModules::get_python(const std::string &what)
       }
     });
     return f.get();
-  } else if (what.substr(0, 6) == "config") {
+  } else if (what == "config") {
     PyFormatter f;
-    if (what == "config_options") {
-      g_conf->config_options(&f);  
-    } else if (what == "config") {
-      g_conf->show_config(&f);
-    }
+    g_conf->show_config(&f);
     return f.get();
   } else if (what == "mon_map") {
     PyFormatter f;
@@ -287,14 +282,6 @@ PyObject *ActivePyModules::get_python(const std::string &what)
         }
     );
     return f.get();
-  } else if (what == "io_rate") {
-    PyFormatter f;
-    cluster_state.with_pgmap(
-      [&f](const PGMap &pg_map) {
-        pg_map.dump_delta(&f);
-      }
-    );
-    return f.get();
   } else if (what == "df") {
     PyFormatter f;
 
@@ -313,21 +300,6 @@ PyObject *ActivePyModules::get_python(const std::string &what)
       pg_map.dump_osd_stats(&f);
     });
     return f.get();
-  } else if (what == "osd_pool_stats") {
-    int64_t poolid = -ENOENT;
-    string pool_name;
-    PyFormatter f;
-    cluster_state.with_pgmap([&](const PGMap& pg_map) {
-      return cluster_state.with_osdmap([&](const OSDMap& osdmap) {
-        f.open_array_section("pool_stats");
-        for (auto &p : osdmap.get_pools()) {
-          poolid = p.first;
-          pg_map.dump_pool_stats_and_io_rate(poolid, osdmap, &f, nullptr);
-        }
-        f.close_section();
-      });
-    });
-    return f.get();
   } else if (what == "health" || what == "mon_status") {
     PyFormatter f;
     bufferlist json;
@@ -336,7 +308,7 @@ PyObject *ActivePyModules::get_python(const std::string &what)
     } else if (what == "mon_status") {
       json = cluster_state.get_mon_status();
     } else {
-      ceph_abort();
+      assert(false);
     }
     f.dump_string("json", json.to_str());
     return f.get();
@@ -352,23 +324,26 @@ PyObject *ActivePyModules::get_python(const std::string &what)
   }
 }
 
-int ActivePyModules::start_one(PyModuleRef py_module)
+int ActivePyModules::start_one(std::string const &module_name,
+    PyObject *pClass, const SafeThreadState &pMyThreadState)
 {
   Mutex::Locker l(lock);
 
-  assert(modules.count(py_module->get_name()) == 0);
+  assert(modules.count(module_name) == 0);
 
-  modules[py_module->get_name()].reset(new ActivePyModule(py_module, clog));
+  modules[module_name].reset(new ActivePyModule(
+      module_name, pClass,
+      pMyThreadState, clog));
 
-  int r = modules[py_module->get_name()]->load(this);
+  int r = modules[module_name]->load(this);
   if (r != 0) {
     return r;
   } else {
-    dout(4) << "Starting thread for " << py_module->get_name() << dendl;
+    dout(4) << "Starting thread for " << module_name << dendl;
     // Giving Thread the module's module_name member as its
     // char* thread name: thread must not outlive module class lifetime.
-    modules[py_module->get_name()]->thread.create(
-        py_module->get_name().c_str());
+    modules[module_name]->thread.create(
+        modules[module_name]->get_name().c_str());
 
     return 0;
   }
@@ -438,27 +413,6 @@ void ActivePyModules::notify_all(const LogEntry &log_entry)
   }
 }
 
-bool ActivePyModules::get_store(const std::string &module_name,
-    const std::string &key, std::string *val) const
-{
-  PyThreadState *tstate = PyEval_SaveThread();
-  Mutex::Locker l(lock);
-  PyEval_RestoreThread(tstate);
-
-  const std::string global_key = PyModule::config_prefix
-    + module_name + "/" + key;
-
-  dout(4) << __func__ << " key: " << global_key << dendl;
-
-  auto i = store_cache.find(global_key);
-  if (i != store_cache.end()) {
-    *val = i->second;
-    return true;
-  } else {
-    return false;
-  }
-}
-
 bool ActivePyModules::get_config(const std::string &module_name,
     const std::string &key, std::string *val) const
 {
@@ -466,62 +420,55 @@ bool ActivePyModules::get_config(const std::string &module_name,
   Mutex::Locker l(lock);
   PyEval_RestoreThread(tstate);
 
-  const std::string global_key = PyModule::config_prefix
+  const std::string global_key = PyModuleRegistry::config_prefix
     + module_name + "/" + key;
 
-  dout(4) << __func__ << " key: " << global_key << dendl;
+  dout(4) << __func__ << "key: " << global_key << dendl;
 
-  Mutex::Locker lock(module_config.lock);
-  
-  auto i = module_config.config.find(global_key);
-  if (i != module_config.config.end()) {
-    *val = i->second;
+  if (config_cache.count(global_key)) {
+    *val = config_cache.at(global_key);
     return true;
   } else {
     return false;
   }
 }
 
-PyObject *ActivePyModules::get_store_prefix(const std::string &module_name,
+PyObject *ActivePyModules::get_config_prefix(const std::string &module_name,
     const std::string &prefix) const
 {
   PyThreadState *tstate = PyEval_SaveThread();
   Mutex::Locker l(lock);
   PyEval_RestoreThread(tstate);
 
-  const std::string base_prefix = PyModule::config_prefix
+  const std::string base_prefix = PyModuleRegistry::config_prefix
                                     + module_name + "/";
   const std::string global_prefix = base_prefix + prefix;
-  dout(4) << __func__ << " prefix: " << global_prefix << dendl;
+  dout(4) << __func__ << "prefix: " << global_prefix << dendl;
 
   PyFormatter f;
-  
-  Mutex::Locker lock(module_config.lock);
-  
-  for (auto p = store_cache.lower_bound(global_prefix);
-       p != store_cache.end() && p->first.find(global_prefix) == 0;
+  for (auto p = config_cache.lower_bound(global_prefix);
+       p != config_cache.end() && p->first.find(global_prefix) == 0;
        ++p) {
     f.dump_string(p->first.c_str() + base_prefix.size(), p->second);
   }
   return f.get();
 }
 
-void ActivePyModules::set_store(const std::string &module_name,
+void ActivePyModules::set_config(const std::string &module_name,
     const std::string &key, const boost::optional<std::string>& val)
 {
-  const std::string global_key = PyModule::config_prefix
+  const std::string global_key = PyModuleRegistry::config_prefix
                                    + module_name + "/" + key;
-  
+
   Command set_cmd;
   {
     PyThreadState *tstate = PyEval_SaveThread();
     Mutex::Locker l(lock);
     PyEval_RestoreThread(tstate);
-
     if (val) {
-      store_cache[global_key] = *val;
+      config_cache[global_key] = *val;
     } else {
-      store_cache.erase(global_key);
+      config_cache.erase(global_key);
     }
 
     std::ostringstream cmd_json;
@@ -551,11 +498,33 @@ void ActivePyModules::set_store(const std::string &module_name,
   }
 }
 
-void ActivePyModules::set_config(const std::string &module_name,
-    const std::string &key, const boost::optional<std::string>& val)
+std::vector<ModuleCommand> ActivePyModules::get_py_commands() const
 {
-  module_config.set_config(&monc, module_name, key, val);
+  Mutex::Locker l(lock);
+
+  std::vector<ModuleCommand> result;
+  for (const auto& i : modules) {
+    auto module = i.second.get();
+    auto mod_commands = module->get_commands();
+    for (auto j : mod_commands) {
+      result.push_back(j);
+    }
+  }
+
+  return result;
 }
+
+std::vector<MonCommand> ActivePyModules::get_commands() const
+{
+  std::vector<ModuleCommand> commands = get_py_commands();
+  std::vector<MonCommand> result;
+  for (auto &pyc: commands) {
+    result.push_back({pyc.cmdstring, pyc.helpstring, "mgr",
+                        pyc.perm, "cli", MonCommand::FLAG_MGR});
+  }
+  return result;
+}
+
 
 std::map<std::string, std::string> ActivePyModules::get_services() const
 {
@@ -625,7 +594,7 @@ PyObject* ActivePyModules::get_counter_python(
 }
 
 PyObject* ActivePyModules::get_perf_schema_python(
-    const std::string &svc_type,
+    const std::string svc_type,
     const std::string &svc_id)
 {
   PyThreadState *tstate = PyEval_SaveThread();
@@ -635,9 +604,9 @@ PyObject* ActivePyModules::get_perf_schema_python(
   DaemonStateCollection daemons;
 
   if (svc_type == "") {
-    daemons = daemon_state.get_all();
+    daemons = std::move(daemon_state.get_all());
   } else if (svc_id.empty()) {
-    daemons = daemon_state.get_by_service(svc_type);
+    daemons = std::move(daemon_state.get_by_service(svc_type));
   } else {
     auto key = DaemonKey(svc_type, svc_id);
     // so that the below can be a loop in all cases
@@ -668,7 +637,6 @@ PyObject* ActivePyModules::get_perf_schema_python(
 	}
 	f.dump_unsigned("type", type.type);
 	f.dump_unsigned("priority", type.priority);
-	f.dump_unsigned("units", type.unit);
 	f.close_section();
       }
       f.close_section();
@@ -761,23 +729,6 @@ void ActivePyModules::set_health_checks(const std::string& module_name,
   if (p != modules.end()) {
     p->second->set_health_checks(std::move(checks));
   }
-}
-
-int ActivePyModules::handle_command(
-  std::string const &module_name,
-  const cmdmap_t &cmdmap,
-  std::stringstream *ds,
-  std::stringstream *ss)
-{
-  lock.Lock();
-  auto mod_iter = modules.find(module_name);
-  if (mod_iter == modules.end()) {
-    *ss << "Module '" << module_name << "' is not available";
-    return -ENOENT;
-  }
-
-  lock.Unlock();
-  return mod_iter->second->handle_command(cmdmap, ds, ss);
 }
 
 void ActivePyModules::get_health_checks(health_check_map_t *checks)

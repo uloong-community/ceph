@@ -20,7 +20,7 @@
 
 class MExportDirPrepAck : public Message {
   dirfrag_t dirfrag;
-  bool success = false;
+  bool success;
 
  public:
   dirfrag_t get_dirfrag() { return dirfrag; }
@@ -41,15 +41,13 @@ public:
   }
 
   void decode_payload() override {
-    using ceph::decode;
     bufferlist::iterator p = payload.begin();
-    decode(dirfrag, p);
-    decode(success, p);
+    ::decode(dirfrag, p);
+    ::decode(success, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(dirfrag, payload);
-    encode(success, payload);
+    ::encode(dirfrag, payload);
+    ::encode(success, payload);
   }
 };
 

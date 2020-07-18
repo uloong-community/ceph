@@ -8,10 +8,6 @@ source $rootdir/scripts/autotest_common.sh
 
 timing_enter env
 
-timing_enter memory
-$testdir/memory/memory_ut
-timing_exit memory
-
 timing_enter vtophys
 $testdir/vtophys/vtophys
 timing_exit vtophys

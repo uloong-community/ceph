@@ -46,17 +46,16 @@ public:
   const char *get_type_name() const override { return "HB"; }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(load, payload);
-    encode(beat, payload);
-    encode(import_map, payload);
+    ::encode(load, payload);
+    ::encode(beat, payload);
+    ::encode(import_map, payload);
   }
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
     utime_t now(ceph_clock_now());
-    decode(load, now, p);
-    decode(beat, p);
-    decode(import_map, p);
+    ::decode(load, now, p);
+    ::decode(beat, p);
+    ::decode(import_map, p);
   }
 
 };

@@ -44,12 +44,11 @@ public:
       t.encode(monmapbl, features);
     }
 
-    using ceph::encode;
-    encode(monmapbl, payload);
+    ::encode(monmapbl, payload);
   }
   void decode_payload() override { 
     bufferlist::iterator p = payload.begin();
-    decode(monmapbl, p);
+    ::decode(monmapbl, p);
   }
 };
 

@@ -24,10 +24,7 @@
 #include "compact_map.h"
 
 #include "ceph_frag.h"
-#include "include/encoding.h"
 #include "include/assert.h"
-
-#include "common/dout.h"
 
 /*
  * 
@@ -457,29 +454,25 @@ public:
 
   // encoding
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(_splits, bl);
+    ::encode(_splits, bl);
   }
   void decode(bufferlist::iterator& p) {
-    using ceph::decode;
-    decode(_splits, p);
+    ::decode(_splits, p);
   }
   void encode_nohead(bufferlist& bl) const {
-    using ceph::encode;
     for (compact_map<frag_t,int32_t>::const_iterator p = _splits.begin();
 	 p != _splits.end();
 	 ++p) {
-      encode(p->first, bl);
-      encode(p->second, bl);
+      ::encode(p->first, bl);
+      ::encode(p->second, bl);
     }
   }
   void decode_nohead(int n, bufferlist::iterator& p) {
-    using ceph::decode;
     _splits.clear();
     while (n-- > 0) {
       frag_t f;
-      decode(f, p);
-      decode(_splits[f], p);
+      ::decode(f, p);
+      ::decode(_splits[f], p);
     }
   }
 

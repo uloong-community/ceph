@@ -66,7 +66,7 @@ protected:
   }
 
 private:
-  State m_state = STATE_LOAD_MAP;
+  State m_state;
   ceph::BitVector<2> &m_object_map;
   uint64_t m_snap_id;
   uint64_t m_next_snap_id;

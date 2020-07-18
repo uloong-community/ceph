@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -x
 #
 # Copyright (C) 2014 Red Hat <contact@redhat.com>
 #
@@ -14,7 +14,6 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU Library Public License for more details.
 #
-set -x
 source $CEPH_ROOT/qa/standalone/ceph-helpers.sh
 
 if [ `uname` = FreeBSD ]; then
@@ -43,7 +42,9 @@ walk(if type == "object" then del(.mtime) else . end)
 | walk(if type == "object" then del(.local_mtime) else . end)
 | walk(if type == "object" then del(.last_reqid) else . end)
 | walk(if type == "object" then del(.version) else . end)
-| walk(if type == "object" then del(.prior_version) else . end)'
+| walk(if type == "object" then del(.prior_version) else . end)
+| walk(if type == "object" then del(.redirect_target) else . end)
+| walk(if type == "object" then del(.legacy_snaps) else . end)'
 
 sortkeys='import json; import sys ; JSON=sys.stdin.read() ; ud = json.loads(JSON) ; print json.dumps(ud, sort_keys=True, indent=2)'
 
@@ -1334,7 +1335,7 @@ function TEST_corrupt_scrub_replicated() {
 EOF
 
     jq "$jqfilter" $dir/json | jq '.inconsistents' | python -c "$sortkeys" > $dir/csjson
-    multidiff $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
+    diff ${DIFFCOLOPTS} $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
     if test $getjson = "yes"
     then
         jq '.' $dir/json > save1.json
@@ -1514,36 +1515,41 @@ EOF
           "primary": true
         }
       ],
-      "selected_object_info": {
-        "alloc_hint_flags": 0,
-        "data_digest": "0x2ddbf8f5",
-        "expected_object_size": 0,
-        "expected_write_size": 0,
-        "flags": [
-          "dirty",
-          "omap",
-          "data_digest",
-          "omap_digest"
-        ],
-        "lost": 0,
-        "manifest": {
-          "type": 0
-        },
-        "oid": {
-          "hash": 3174666125,
-          "key": "",
-          "max": 0,
-          "namespace": "",
-          "oid": "ROBJ10",
-          "pool": 3,
-          "snapid": -2
-        },
-        "omap_digest": "0xc2025a24",
-        "size": 7,
-        "truncate_seq": 0,
-        "truncate_size": 0,
-        "user_version": 30,
-        "watchers": {}
+     "selected_object_info": {
+       "alloc_hint_flags": 0,
+       "data_digest": "0x2ddbf8f5",
+       "expected_object_size": 0,
+       "expected_write_size": 0,
+       "flags": [
+         "dirty",
+         "omap",
+         "data_digest",
+         "omap_digest"
+       ],
+       "last_reqid": "osd.0.0:50",
+       "local_mtime": "2018-04-05 14:33:26.762368",
+       "lost": 0,
+      "manifest": {
+         "type": 0
+       },
+       "mtime": "2018-04-05 14:33:26.762368",
+       "oid": {
+         "hash": 3174666125,
+         "key": "",
+         "max": 0,
+         "namespace": "",
+         "oid": "ROBJ10",
+         "pool": 3,
+         "snapid": -2
+       },
+       "omap_digest": "0xc2025a24",
+       "prior_version": "41'33",
+       "size": 7,
+       "truncate_seq": 0,
+       "truncate_size": 0,
+       "user_version": 30,
+       "version": "47'51",
+       "watchers": {}
       },
       "union_shard_errors": [
         "omap_digest_mismatch_info"
@@ -2443,7 +2449,7 @@ EOF
             "truncate_seq": 0,
             "truncate_size": 0,
             "data_digest": "0x2ddbf8f5",
-            "omap_digest": "0x2eecc539",
+           "omap_digest": "0x2eecc539",
             "expected_object_size": 0,
             "expected_write_size": 0,
             "alloc_hint_flags": 0,
@@ -2562,7 +2568,7 @@ EOF
 EOF
 
     jq "$jqfilter" $dir/json | jq '.inconsistents' | python -c "$sortkeys" > $dir/csjson
-    multidiff $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
+    diff ${DIFFCOLOPTS} $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
     if test $getjson = "yes"
     then
         jq '.' $dir/json > save2.json
@@ -3302,7 +3308,7 @@ function corrupt_scrub_erasure() {
 EOF
 
     jq "$jqfilter" $dir/json | jq '.inconsistents' | python -c "$sortkeys" > $dir/csjson
-    multidiff $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
+    diff ${DIFFCOLOPTS} $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
     if test $getjson = "yes"
     then
         jq '.' $dir/json > save3.json
@@ -4716,7 +4722,7 @@ EOF
     fi
 
     jq "$jqfilter" $dir/json | jq '.inconsistents' | python -c "$sortkeys" > $dir/csjson
-    multidiff $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
+    diff ${DIFFCOLOPTS} $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
     if test $getjson = "yes"
     then
       if [ "$allow_overwrites" = "true" ]
@@ -4865,14 +4871,14 @@ function TEST_corrupt_snapset_scrub_rep() {
 
     local pg=$(get_pg $poolname ROBJ0)
 
-    rados -p $poolname mksnap snap1
-    echo -n head_of_snapshot_data > $dir/change
-
     for i in $(seq 1 $total_objs) ; do
         objname=ROBJ${i}
 
         # Alternate corruption between osd.0 and osd.1
         local osd=$(expr $i % 2)
+
+        rados -p $poolname mksnap snap1
+        echo -n head_of_snapshot_data > $dir/change
 
         case $i in
         1)
@@ -4967,6 +4973,7 @@ function TEST_corrupt_snapset_scrub_rep() {
                 ]
               }
             ],
+            "head_exists": 1,
             "snap_context": {
               "seq": 1,
               "snaps": [
@@ -4982,6 +4989,7 @@ function TEST_corrupt_snapset_scrub_rep() {
           "size": 21,
           "snapset": {
             "clones": [],
+            "head_exists": 0,
             "snap_context": {
               "seq": 0,
               "snaps": []
@@ -5045,6 +5053,7 @@ function TEST_corrupt_snapset_scrub_rep() {
           "size": 21,
           "snapset": {
             "clones": [],
+            "head_exists": 0,
             "snap_context": {
               "seq": 0,
               "snaps": []
@@ -5067,6 +5076,7 @@ function TEST_corrupt_snapset_scrub_rep() {
                 ]
               }
             ],
+            "head_exists": 1,
             "snap_context": {
               "seq": 1,
               "snaps": [
@@ -5082,7 +5092,7 @@ function TEST_corrupt_snapset_scrub_rep() {
 EOF
 
     jq "$jqfilter" $dir/json | jq '.inconsistents' | python -c "$sortkeys" > $dir/csjson
-    multidiff $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
+    diff ${DIFFCOLOPTS} $dir/checkcsjson $dir/csjson || test $getjson = "yes" || return 1
     if test $getjson = "yes"
     then
         jq '.' $dir/json > save6.json

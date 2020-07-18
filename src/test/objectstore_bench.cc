@@ -20,7 +20,7 @@
 
 static void usage()
 {
-  cout << "usage: ceph_objectstore_bench [flags]\n"
+  derr << "usage: ceph_objectstore_bench [flags]\n"
       "	 --size\n"
       "	       total size in bytes\n"
       "	 --block-size\n"
@@ -30,7 +30,7 @@ static void usage()
       "	 --threads\n"
       "	       number of threads to carry out this workload\n"
       "	 --multi-object\n"
-    "	       have each thread write to a separate object\n" << std::endl;
+      "	       have each thread write to a separate object\n" << dendl;
   generic_server_usage();
 }
 
@@ -47,7 +47,7 @@ struct byte_units {
 
 bool byte_units::parse(const std::string &val, std::string *err)
 {
-  v = strict_iecstrtoll(val.c_str(), err);
+  v = strict_sistrtoll(val.c_str(), err);
   return err->empty();
 }
 
@@ -107,8 +107,7 @@ void osbench_worker(ObjectStore *os, const Config &cfg,
   assert(starting_offset < cfg.size);
   assert(starting_offset % cfg.block_size == 0);
 
-  ObjectStore::CollectionHandle ch = os->open_collection(cid);
-  assert(ch);
+  ObjectStore::Sequencer sequencer("osbench");
 
   for (int i = 0; i < cfg.repeats; ++i) {
     uint64_t offset = starting_offset;
@@ -136,13 +135,16 @@ void osbench_worker(ObjectStore *os, const Config &cfg,
     std::condition_variable cond;
     bool done = false;
 
-    tls.back().register_on_commit(new C_NotifyCond(&mutex, &cond, &done));
-    os->queue_transactions(ch, tls);
+    os->queue_transactions(&sequencer, tls, nullptr,
+                           new C_NotifyCond(&mutex, &cond, &done));
 
     std::unique_lock<std::mutex> lock(mutex);
     cond.wait(lock, [&done](){ return done; });
     lock.unlock();
+
+
   }
+  sequencer.flush();
 }
 
 int main(int argc, const char *argv[])
@@ -152,19 +154,10 @@ int main(int argc, const char *argv[])
   // command-line arguments
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
-
-  if (args.empty()) {
-    cerr << argv[0] << ": -h or --help for usage" << std::endl;
-    exit(1);
-  }
-  if (ceph_argparse_need_usage(args)) {
-    usage();
-    exit(0);
-  }
+  env_to_vec(args);
 
   auto cct = global_init(nullptr, args, CEPH_ENTITY_TYPE_OSD,
-			 CODE_ENVIRONMENT_UTILITY,
-			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
+			 CODE_ENVIRONMENT_UTILITY, 0);
 
   std::string val;
   vector<const char*>::iterator i = args.begin();
@@ -176,13 +169,13 @@ int main(int argc, const char *argv[])
       std::string err;
       if (!cfg.size.parse(val, &err)) {
         derr << "error parsing size: " << err << dendl;
-        exit(1);
+        usage();
       }
     } else if (ceph_argparse_witharg(args, i, &val, "--block-size", (char*)nullptr)) {
       std::string err;
       if (!cfg.block_size.parse(val, &err)) {
         derr << "error parsing block-size: " << err << dendl;
-        exit(1);
+        usage();
       }
     } else if (ceph_argparse_witharg(args, i, &val, "--repeats", (char*)nullptr)) {
       cfg.repeats = atoi(val.c_str());
@@ -192,7 +185,7 @@ int main(int argc, const char *argv[])
       cfg.multi_object = true;
     } else {
       derr << "Error: can't understand argument: " << *i << "\n" << dendl;
-      exit(1);
+      usage();
     }
   }
 
@@ -264,11 +257,11 @@ int main(int argc, const char *argv[])
   // create a collection
   spg_t pg;
   const coll_t cid(pg);
-  ObjectStore::CollectionHandle ch = os->create_new_collection(cid);
   {
+    ObjectStore::Sequencer osr(__func__);
     ObjectStore::Transaction t;
     t.create_collection(cid, 0);
-    os->queue_transaction(ch, std::move(t));
+    os->apply_transaction(&osr, std::move(t));
   }
 
   // create the objects
@@ -280,17 +273,19 @@ int main(int argc, const char *argv[])
       oss << "osbench-thread-" << i;
       oids.emplace_back(hobject_t(sobject_t(oss.str(), CEPH_NOSNAP)));
 
+      ObjectStore::Sequencer osr(__func__);
       ObjectStore::Transaction t;
       t.touch(cid, oids[i]);
-      int r = os->queue_transaction(ch, std::move(t));
+      int r = os->apply_transaction(&osr, std::move(t));
       assert(r == 0);
     }
   } else {
     oids.emplace_back(hobject_t(sobject_t("osbench", CEPH_NOSNAP)));
 
+    ObjectStore::Sequencer osr(__func__);
     ObjectStore::Transaction t;
     t.touch(cid, oids.back());
-    int r = os->queue_transaction(ch, std::move(t));
+    int r = os->apply_transaction(&osr, std::move(t));
     assert(r == 0);
   }
 
@@ -319,10 +314,11 @@ int main(int argc, const char *argv[])
       << iops << " iops" << dendl;
 
   // remove the objects
+  ObjectStore::Sequencer osr(__func__);
   ObjectStore::Transaction t;
   for (const auto &oid : oids)
     t.remove(cid, oid);
-  os->queue_transaction(ch, std::move(t));
+  os->apply_transaction(&osr,std::move(t));
 
   os->umount();
   return 0;

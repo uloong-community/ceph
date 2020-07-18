@@ -3,9 +3,7 @@
 #adds makes target/script into a test, test to check target, sets necessary environment variables
 function(add_ceph_test test_name test_path)
   add_test(NAME ${test_name} COMMAND ${test_path} ${ARGN})
-  if(TARGET ${test_name})
-    add_dependencies(tests ${test_name})
-  endif()
+  add_dependencies(tests ${test_name})
   set_property(TEST
     ${test_name}
     PROPERTY ENVIRONMENT 
@@ -24,8 +22,8 @@ function(add_ceph_test test_name test_path)
 endfunction()
 
 #sets uniform compiler flags and link libraries
-function(add_ceph_unittest unittest_name)
-  add_ceph_test(${unittest_name} ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${unittest_name})
+function(add_ceph_unittest unittest_name unittest_path)
+  add_ceph_test(${unittest_name} ${unittest_path})
   target_link_libraries(${unittest_name} ${UNITTEST_LIBS})
   set_target_properties(${unittest_name} PROPERTIES COMPILE_FLAGS ${UNITTEST_CXX_FLAGS})
 endfunction()

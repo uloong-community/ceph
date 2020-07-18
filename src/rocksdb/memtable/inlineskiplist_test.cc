@@ -1,7 +1,7 @@
 //  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+//  This source code is licensed under the BSD-style license found in the
+//  LICENSE file in the root directory of this source tree. An additional grant
+//  of patent rights can be found in the PATENTS file in the same directory.
 //
 // Copyright (c) 2011 The LevelDB Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -32,26 +32,10 @@ static Key Decode(const char* key) {
 }
 
 struct TestComparator {
-  typedef Key DecodedType;
-
-  static DecodedType decode_key(const char* b) {
-    return Decode(b);
-  }
-
   int operator()(const char* a, const char* b) const {
     if (Decode(a) < Decode(b)) {
       return -1;
     } else if (Decode(a) > Decode(b)) {
-      return +1;
-    } else {
-      return 0;
-    }
-  }
-
-  int operator()(const char* a, const DecodedType b) const {
-    if (Decode(a) < b) {
-      return -1;
-    } else if (Decode(a) > b) {
       return +1;
     } else {
       return 0;
@@ -70,12 +54,11 @@ class InlineSkipTest : public testing::Test {
     keys_.insert(key);
   }
 
-  bool InsertWithHint(TestInlineSkipList* list, Key key, void** hint) {
+  void InsertWithHint(TestInlineSkipList* list, Key key, void** hint) {
     char* buf = list->AllocateKey(sizeof(Key));
     memcpy(buf, &key, sizeof(Key));
-    bool res = list->InsertWithHint(buf, hint);
+    list->InsertWithHint(buf, hint);
     keys_.insert(key);
-    return res;
   }
 
   void Validate(TestInlineSkipList* list) {
@@ -588,7 +571,6 @@ static void RunConcurrentRead(int run) {
       fprintf(stderr, "Run %d of %d\n", i, N);
     }
     TestState state(seed + 1);
-    Env::Default()->SetBackgroundThreads(1);
     Env::Default()->Schedule(ConcurrentReader, &state);
     state.Wait(TestState::RUNNING);
     for (int k = 0; k < kSize; ++k) {

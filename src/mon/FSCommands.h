@@ -80,7 +80,7 @@ public:
     Monitor *mon,
     FSMap &fsmap,
     MonOpRequestRef op,
-    const cmdmap_t& cmdmap,
+    map<string, cmd_vartype> &cmdmap,
     std::stringstream &ss) = 0;
 };
 

@@ -15,7 +15,7 @@
 #ifndef CEPH_MDS_SERVER_H
 #define CEPH_MDS_SERVER_H
 
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "MDSRank.h"
 #include "Mutation.h"
@@ -38,34 +38,34 @@ enum {
   l_mdss_handle_client_request,
   l_mdss_handle_client_session,
   l_mdss_handle_slave_request,
-  l_mdss_req_create_latency,
-  l_mdss_req_getattr_latency,
-  l_mdss_req_getfilelock_latency,
-  l_mdss_req_link_latency,
-  l_mdss_req_lookup_latency,
-  l_mdss_req_lookuphash_latency,
-  l_mdss_req_lookupino_latency,
-  l_mdss_req_lookupname_latency,
-  l_mdss_req_lookupparent_latency,
-  l_mdss_req_lookupsnap_latency,
-  l_mdss_req_lssnap_latency,
-  l_mdss_req_mkdir_latency,
-  l_mdss_req_mknod_latency,
-  l_mdss_req_mksnap_latency,
-  l_mdss_req_open_latency,
-  l_mdss_req_readdir_latency,
-  l_mdss_req_rename_latency,
-  l_mdss_req_renamesnap_latency,
-  l_mdss_req_rmdir_latency,
-  l_mdss_req_rmsnap_latency,
-  l_mdss_req_rmxattr_latency,
-  l_mdss_req_setattr_latency,
-  l_mdss_req_setdirlayout_latency,
-  l_mdss_req_setfilelock_latency,
-  l_mdss_req_setlayout_latency,
-  l_mdss_req_setxattr_latency,
-  l_mdss_req_symlink_latency,
-  l_mdss_req_unlink_latency,
+  l_mdss_req_create,
+  l_mdss_req_getattr,
+  l_mdss_req_getfilelock,
+  l_mdss_req_link,
+  l_mdss_req_lookup,
+  l_mdss_req_lookuphash,
+  l_mdss_req_lookupino,
+  l_mdss_req_lookupname,
+  l_mdss_req_lookupparent,
+  l_mdss_req_lookupsnap,
+  l_mdss_req_lssnap,
+  l_mdss_req_mkdir,
+  l_mdss_req_mknod,
+  l_mdss_req_mksnap,
+  l_mdss_req_open,
+  l_mdss_req_readdir,
+  l_mdss_req_rename,
+  l_mdss_req_renamesnap,
+  l_mdss_req_rmdir,
+  l_mdss_req_rmsnap,
+  l_mdss_req_rmxattr,
+  l_mdss_req_setattr,
+  l_mdss_req_setdirlayout,
+  l_mdss_req_setfilelock,
+  l_mdss_req_setlayout,
+  l_mdss_req_setxattr,
+  l_mdss_req_symlink,
+  l_mdss_req_unlink,
   l_mdss_last,
 };
 
@@ -144,7 +144,6 @@ public:
   void submit_mdlog_entry(LogEvent *le, MDSLogContextBase *fin,
                           MDRequestRef& mdr, const char *evt);
   void dispatch_client_request(MDRequestRef& mdr);
-  void perf_gather_op_latency(const MClientRequest* req, utime_t lat);
   void early_reply(MDRequestRef& mdr, CInode *tracei, CDentry *tracedn);
   void respond_to_request(MDRequestRef& mdr, int r = 0);
   void set_trace_dist(Session *session, MClientReply *reply, CInode *in, CDentry *dn,
@@ -166,9 +165,9 @@ public:
   bool check_fragment_space(MDRequestRef& mdr, CDir *in);
   bool check_access(MDRequestRef& mdr, CInode *in, unsigned mask);
   bool _check_access(Session *session, CInode *in, unsigned mask, int caller_uid, int caller_gid, int setattr_uid, int setattr_gid);
-  CDir *validate_dentry_dir(MDRequestRef& mdr, CInode *diri, std::string_view dname);
+  CDir *validate_dentry_dir(MDRequestRef& mdr, CInode *diri, boost::string_view dname);
   CDir *traverse_to_auth_dir(MDRequestRef& mdr, vector<CDentry*> &trace, filepath refpath);
-  CDentry *prepare_null_dentry(MDRequestRef& mdr, CDir *dir, std::string_view dname, bool okexist=false);
+  CDentry *prepare_null_dentry(MDRequestRef& mdr, CDir *dir, boost::string_view dname, bool okexist=false);
   CDentry *prepare_stray_dentry(MDRequestRef& mdr, CInode *in);
   CInode* prepare_new_inode(MDRequestRef& mdr, CDir *dir, inodeno_t useino, unsigned mode,
 			    file_layout_t *layout=NULL);
@@ -193,7 +192,6 @@ public:
   void handle_client_getattr(MDRequestRef& mdr, bool is_lookup);
   void handle_client_lookup_ino(MDRequestRef& mdr,
 				bool want_parent, bool want_dentry);
-  void _lookup_snap_ino(MDRequestRef& mdr);
   void _lookup_ino_2(MDRequestRef& mdr, int r);
   void handle_client_readdir(MDRequestRef& mdr);
   void handle_client_file_setlock(MDRequestRef& mdr);
@@ -203,10 +201,9 @@ public:
   void handle_client_setlayout(MDRequestRef& mdr);
   void handle_client_setdirlayout(MDRequestRef& mdr);
 
-  int parse_quota_vxattr(string name, string value, quota_info_t *quota);
-  void create_quota_realm(CInode *in);
   int parse_layout_vxattr(string name, string value, const OSDMap& osdmap,
 			  file_layout_t *layout, bool validate=true);
+  int parse_quota_vxattr(string name, string value, quota_info_t *quota);
   int check_layout_vxattr(MDRequestRef& mdr,
                           string name,
                           string value,
@@ -239,21 +236,21 @@ public:
   // link
   void handle_client_link(MDRequestRef& mdr);
   void _link_local(MDRequestRef& mdr, CDentry *dn, CInode *targeti);
-  void _link_local_finish(MDRequestRef& mdr, CDentry *dn, CInode *targeti,
-			  version_t, version_t, bool);
+  void _link_local_finish(MDRequestRef& mdr,
+			  CDentry *dn, CInode *targeti,
+			  version_t, version_t);
 
   void _link_remote(MDRequestRef& mdr, bool inc, CDentry *dn, CInode *targeti);
   void _link_remote_finish(MDRequestRef& mdr, bool inc, CDentry *dn, CInode *targeti,
 			   version_t);
 
   void handle_slave_link_prep(MDRequestRef& mdr);
-  void _logged_slave_link(MDRequestRef& mdr, CInode *targeti, bool adjust_realm);
+  void _logged_slave_link(MDRequestRef& mdr, CInode *targeti);
   void _commit_slave_link(MDRequestRef& mdr, int r, CInode *targeti);
   void _committed_slave(MDRequestRef& mdr);  // use for rename, too
   void handle_slave_link_prep_ack(MDRequestRef& mdr, MMDSSlaveRequest *m);
   void do_link_rollback(bufferlist &rbl, mds_rank_t master, MDRequestRef& mdr);
-  void _link_rollback_finish(MutationRef& mut, MDRequestRef& mdr,
-			     map<client_t,MClientSnap*>& split);
+  void _link_rollback_finish(MutationRef& mut, MDRequestRef& mdr);
 
   // unlink
   void handle_client_unlink(MDRequestRef& mdr);
@@ -307,8 +304,7 @@ public:
   void _commit_slave_rename(MDRequestRef& mdr, int r, CDentry *srcdn, CDentry *destdn, CDentry *straydn);
   void do_rename_rollback(bufferlist &rbl, mds_rank_t master, MDRequestRef& mdr, bool finish_mdr=false);
   void _rename_rollback_finish(MutationRef& mut, MDRequestRef& mdr, CDentry *srcdn, version_t srcdnpv,
-			       CDentry *destdn, CDentry *staydn, map<client_t,MClientSnap*> splits[2],
-			       bool finish_mdr);
+			       CDentry *destdn, CDentry *staydn, bool finish_mdr);
 
 private:
   void reply_client_request(MDRequestRef& mdr, MClientReply *reply);

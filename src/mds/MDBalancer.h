@@ -123,8 +123,8 @@ private:
   string bal_code;
   string bal_version;
 
-  mono_time last_heartbeat = mono_clock::zero();
-  mono_time last_sample = mono_clock::zero();
+  utime_t last_heartbeat;
+  utime_t last_sample;
   utime_t rebalance_time; //ensure a consistent view of load for rebalance
 
   utime_t last_get_load;

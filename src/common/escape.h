@@ -15,8 +15,11 @@
 #ifndef CEPH_RGW_ESCAPE_H
 #define CEPH_RGW_ESCAPE_H
 
-#include <ostream>
-#include <boost/utility/string_view.hpp>
+#include <stdlib.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Returns the length of a buffer that would be needed to escape 'buf'
  * as an XML attrribute
@@ -44,21 +47,8 @@ void escape_json_attr(const char *buf, size_t src_len, char *out);
  * require this, Amazon does it in their XML responses.
  */
 
-// stream output operators that write escaped text without making a copy
-// usage:
-//   std::string xml_input = ...;
-//   std::cout << xml_stream_escaper(xml_input) << std::endl;
-
-struct xml_stream_escaper {
-  boost::string_view str;
-  xml_stream_escaper(std::string_view str) : str(str.data(), str.size()) {}
-};
-std::ostream& operator<<(std::ostream& out, const xml_stream_escaper& e);
-
-struct json_stream_escaper {
-  boost::string_view str;
-  json_stream_escaper(std::string_view str) : str(str.data(), str.size()) {}
-};
-std::ostream& operator<<(std::ostream& out, const json_stream_escaper& e);
+#ifdef __cplusplus
+}
+#endif
 
 #endif

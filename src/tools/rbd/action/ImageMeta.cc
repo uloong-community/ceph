@@ -97,8 +97,8 @@ static int do_metadata_list(librbd::Image& image, Formatter *f)
   return 0;
 }
 
-static int do_metadata_set(librbd::Image& image, std::string &key,
-                          std::string &value)
+static int do_metadata_set(librbd::Image& image, const char *key,
+                          const char *value)
 {
   int r = image.metadata_set(key, value);
   if (r < 0) {
@@ -108,7 +108,7 @@ static int do_metadata_set(librbd::Image& image, std::string &key,
   return r;
 }
 
-static int do_metadata_remove(librbd::Image& image, std::string &key)
+static int do_metadata_remove(librbd::Image& image, const char *key)
 {
   int r = image.metadata_remove(key);
   if (r == -ENOENT) {
@@ -121,7 +121,7 @@ static int do_metadata_remove(librbd::Image& image, std::string &key)
   return r;
 }
 
-static int do_metadata_get(librbd::Image& image, std::string &key)
+static int do_metadata_get(librbd::Image& image, const char *key)
 {
   std::string s;
   int r = image.metadata_get(key, &s);
@@ -140,8 +140,7 @@ void get_list_arguments(po::options_description *positional,
   at::add_format_options(options);
 }
 
-int execute_list(const po::variables_map &vm,
-                 const std::vector<std::string> &ceph_global_init_args) {
+int execute_list(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -183,8 +182,7 @@ void get_get_arguments(po::options_description *positional,
   add_key_option(positional);
 }
 
-int execute_get(const po::variables_map &vm,
-                const std::vector<std::string> &ceph_global_init_args) {
+int execute_get(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -211,7 +209,7 @@ int execute_get(const po::variables_map &vm,
     return r;
   }
 
-  r = do_metadata_get(image, key);
+  r = do_metadata_get(image, key.c_str());
   if (r < 0) {
     std::cerr << "rbd: getting metadata failed: " << cpp_strerror(r)
               << std::endl;
@@ -228,8 +226,7 @@ void get_set_arguments(po::options_description *positional,
     ("value", "image meta value");
 }
 
-int execute_set(const po::variables_map &vm,
-                const std::vector<std::string> &ceph_global_init_args) {
+int execute_set(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -262,7 +259,7 @@ int execute_set(const po::variables_map &vm,
     return r;
   }
 
-  r = do_metadata_set(image, key, value);
+  r = do_metadata_set(image, key.c_str(), value.c_str());
   if (r < 0) {
     std::cerr << "rbd: setting metadata failed: " << cpp_strerror(r)
               << std::endl;
@@ -277,8 +274,7 @@ void get_remove_arguments(po::options_description *positional,
   add_key_option(positional);
 }
 
-int execute_remove(const po::variables_map &vm,
-                   const std::vector<std::string> &ceph_global_init_args) {
+int execute_remove(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -305,7 +301,7 @@ int execute_remove(const po::variables_map &vm,
     return r;
   }
 
-  r = do_metadata_remove(image, key);
+  r = do_metadata_remove(image, key.c_str());
   if (r < 0) {
     std::cerr << "rbd: removing metadata failed: " << cpp_strerror(r)
               << std::endl;
@@ -315,7 +311,7 @@ int execute_remove(const po::variables_map &vm,
 }
 
 Shell::Action action_list(
-  {"image-meta", "list"}, {"image-meta", "ls"}, "Image metadata list keys with values.", "",
+  {"image-meta", "list"}, {}, "Image metadata list keys with values.", "",
   &get_list_arguments, &execute_list);
 Shell::Action action_get(
   {"image-meta", "get"}, {},
@@ -325,7 +321,7 @@ Shell::Action action_set(
   {"image-meta", "set"}, {}, "Image metadata set key with value.", "",
   &get_set_arguments, &execute_set);
 Shell::Action action_remove(
-  {"image-meta", "remove"}, {"image-meta", "rm"},
+  {"image-meta", "remove"}, {},
   "Image metadata remove the key and value associated.", "",
   &get_remove_arguments, &execute_remove);
 

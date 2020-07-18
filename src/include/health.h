@@ -15,15 +15,13 @@ enum health_status_t {
   HEALTH_OK = 2,
 };
 
-inline void encode(health_status_t hs, bufferlist& bl) {
-  using ceph::encode;
+static inline void encode(health_status_t hs, bufferlist& bl) {
   uint8_t v = hs;
-  encode(v, bl);
+  ::encode(v, bl);
 }
-inline void decode(health_status_t& hs, bufferlist::iterator& p) {
-  using ceph::decode;
+static inline void decode(health_status_t& hs, bufferlist::iterator& p) {
   uint8_t v;
-  decode(v, p);
+  ::decode(v, p);
   hs = health_status_t(v);
 }
 template<>

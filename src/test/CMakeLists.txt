@@ -7,6 +7,7 @@ add_library(unit-main OBJECT unit.cc)
 set_source_files_properties(unit.cc PROPERTIES
   COMPILE_FLAGS ${UNITTEST_CXX_FLAGS})
 
+add_subdirectory(bench)
 add_subdirectory(cls_hello)
 add_subdirectory(cls_lock)
 add_subdirectory(cls_log)
@@ -31,6 +32,9 @@ add_subdirectory(erasure-code)
 add_subdirectory(filestore)
 add_subdirectory(fs)
 add_subdirectory(journal)
+if(WITH_EMBEDDED)
+  add_subdirectory(libcephd)
+endif(WITH_EMBEDDED)
 add_subdirectory(libcephfs)
 add_subdirectory(librados)
 add_subdirectory(librados_test_stub)
@@ -56,7 +60,7 @@ if(WITH_RBD)
   add_subdirectory(rbd_mirror)
 endif(WITH_RBD)
 add_subdirectory(system)
-if(WITH_FIO OR WITH_SYSTEM_FIO)
+if(WITH_FIO)
   add_subdirectory(fio)
 endif()
 
@@ -198,6 +202,7 @@ if(${WITH_RADOSGW})
     cls_rgw_client
     cls_user_client
     cls_lock_client
+    Boost::regex
     ${BLKID_LIBRARIES}
     ${CURL_LIBRARIES}
     ${EXPAT_LIBRARIES}
@@ -227,6 +232,7 @@ if(${WITH_RADOSGW})
     cls_rgw_client
     cls_user_client
     cls_lock_client
+    Boost::regex
     ${BLKID_LIBRARIES}
     ${CURL_LIBRARIES}
     ${EXPAT_LIBRARIES}
@@ -273,7 +279,7 @@ add_executable(ceph_test_librgw_file
 set_target_properties(ceph_test_librgw_file PROPERTIES COMPILE_FLAGS
   ${UNITTEST_CXX_FLAGS})
 if(WITH_RADOSGW_FCGI_FRONTEND)
-target_include_directories(ceph_test_librgw_file SYSTEM PRIVATE ${FCGI_INCLUDE_DIR})
+target_include_directories(ceph_test_librgw_file PRIVATE ${FCGI_INCLUDE_DIR})
 endif(WITH_RADOSGW_FCGI_FRONTEND)
 target_link_libraries(ceph_test_librgw_file
   rgw
@@ -318,7 +324,7 @@ add_executable(ceph_test_librgw_file_nfsns
 set_target_properties(ceph_test_librgw_file_nfsns PROPERTIES COMPILE_FLAGS
   ${UNITTEST_CXX_FLAGS})
 if(WITH_RADOSGW_FCGI_FRONTEND)
-target_include_directories(ceph_test_librgw_file_nfsns SYSTEM PRIVATE ${FCGI_INCLUDE_DIR})
+target_include_directories(ceph_test_librgw_file_nfsns PRIVATE ${FCGI_INCLUDE_DIR})
 endif(WITH_RADOSGW_FCGI_FRONTEND)
 target_link_libraries(ceph_test_librgw_file_nfsns
   rgw
@@ -409,12 +415,29 @@ if(PERF_LOCAL_FLAGS)
 endif()
 target_link_libraries(ceph_perf_local os global ${UNITTEST_LIBS})
 
+# ceph_xattr_bench
+add_executable(ceph_xattr_bench
+  xattr_bench.cc
+  )
+set_target_properties(ceph_xattr_bench PROPERTIES COMPILE_FLAGS
+  ${UNITTEST_CXX_FLAGS})
+target_link_libraries(ceph_xattr_bench
+  os
+  ceph-common
+  ${UNITTEST_LIBS}
+  global
+  ${EXTRALIBS}
+  ${BLKID_LIBRARIES}
+  ${CMAKE_DL_LIBS}
+  )
+
 install(TARGETS
   ceph_bench_log
   ceph_multi_stress_watch
   ceph_objectstore_bench
   ceph_omapbench
   ceph_perf_local
+  ceph_xattr_bench
   DESTINATION bin)
 
 # ceph_test_filejournal
@@ -504,14 +527,9 @@ add_executable(ceph_test_admin_socket_output
   admin_socket_output_tests.cc
   )
 target_link_libraries(ceph_test_admin_socket_output
-  ceph-common)
-if(CXX_STDLIB STREQUAL "libstdc++")
-  target_link_libraries(ceph_test_admin_socket_output
-    -lstdc++fs)
-elseif(CXX_STDLIB STREQUAL "libc++")
-  target_link_libraries(ceph_test_admin_socket_output
-    -lc++experimental)
-endif()
+  ceph-common
+  ${Boost_FILESYSTEM_LIBRARY}
+  )
 install(TARGETS
   ceph_test_admin_socket_output
   DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -522,6 +540,7 @@ install(TARGETS
 add_dependencies(tests
   ceph-mon
   ceph-mgr
+  ceph
   ceph-authtool
   get_command_descriptions
   crushtool
@@ -532,7 +551,6 @@ add_dependencies(tests
   ceph-osd
   ceph-dencoder
   ceph-objectstore-tool
-  ceph-kvstore-tool
   ceph-monstore-tool
   osdmaptool
   ceph_example
@@ -542,7 +560,7 @@ add_dependencies(tests
   ceph_erasure_code_non_regression
   ceph_erasure_code
   ceph-disk
-  cython${PY_BINDING_INFIX}_modules)
+  cython_modules)
 if(WITH_RBD)
   add_dependencies(tests unittest_librbd rbd)
   if(FREEBSD)
@@ -565,7 +583,7 @@ endif(WITH_RBD)
 add_ceph_test(run-cli-tests ${CMAKE_CURRENT_SOURCE_DIR}/run-cli-tests)
 add_ceph_test(test_objectstore_memstore.sh ${CMAKE_CURRENT_SOURCE_DIR}/test_objectstore_memstore.sh)
 
-# flaky
+# buggy, see http://tracker.ceph.com/issues/20975
 #add_ceph_test(test_pidfile.sh ${CMAKE_CURRENT_SOURCE_DIR}/test_pidfile.sh)
 
 add_ceph_test(test_subman.sh ${CMAKE_CURRENT_SOURCE_DIR}/test_subman.sh)
@@ -578,8 +596,10 @@ add_test(NAME run-tox-ceph-detect-init COMMAND bash ${CMAKE_SOURCE_DIR}/src/ceph
 set(CEPH_DISK_VIRTUALENV ${CEPH_BUILD_VIRTUALENV}/ceph-disk-virtualenv)
 set(CEPH_DETECT_INIT_VIRTUALENV ${CEPH_BUILD_VIRTUALENV}/ceph-detect-init-virtualenv)
 
-set(tox_tests run-tox-ceph-disk run-tox-ceph-detect-init)
-set(env_vars_for_tox_tests
+set_property(TEST 
+  run-tox-ceph-disk
+  run-tox-ceph-detect-init
+  PROPERTY ENVIRONMENT
   CEPH_BUILD_DIR=${CMAKE_BINARY_DIR}
   CEPH_ROOT=${CMAKE_SOURCE_DIR}
   CEPH_BIN=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
@@ -590,98 +610,86 @@ set(env_vars_for_tox_tests
   LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/lib
   PATH=$ENV{PATH}:${CMAKE_RUNTIME_OUTPUT_DIRECTORY}:${CMAKE_SOURCE_DIR}/src
   PYTHONPATH=${CMAKE_SOURCE_DIR}/src/pybind
-  WITH_PYTHON2=${WITH_PYTHON2}
-  WITH_PYTHON3=${WITH_PYTHON3})
-
-if(WITH_MGR)
-  add_test(NAME run-tox-mgr-dashboard COMMAND bash ${CMAKE_SOURCE_DIR}/src/pybind/mgr/dashboard/run-tox.sh)
-  list(APPEND tox_tests run-tox-mgr-dashboard)
-  set(MGR_DASHBOARD_VIRTUALENV ${CEPH_BUILD_VIRTUALENV}/mgr-dashboard-virtualenv)
-  list(APPEND env_vars_for_tox_tests MGR_DASHBOARD_VIRTUALENV=${MGR_DASHBOARD_VIRTUALENV})
-endif()
-
-set_property(
-  TEST ${tox_tests}
-  PROPERTY ENVIRONMENT ${env_vars_for_tox_tests})
+  )
 
 # unittest_admin_socket
 add_executable(unittest_admin_socket
   admin_socket.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_admin_socket)
+add_ceph_unittest(unittest_admin_socket ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_admin_socket)
 target_link_libraries(unittest_admin_socket global) 
 
 # unittest_encoding
 add_executable(unittest_encoding
   encoding.cc
   )
-add_ceph_unittest(unittest_encoding)
-target_link_libraries(unittest_encoding ceph-common)
+add_ceph_unittest(unittest_encoding ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_encoding)
+target_link_libraries(unittest_encoding ceph-common librados ${XIO_LIBRARY} pthread rt m ${BLKID_LIBRARIES})
 
 # unittest_addrs
 add_executable(unittest_addrs
   test_addrs.cc
   )
-add_ceph_unittest(unittest_addrs)
-target_link_libraries(unittest_addrs ceph-common)
+add_ceph_unittest(unittest_addrs ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_addrs)
+target_link_libraries(unittest_addrs ceph-common librados ${XIO_LIBRARY} pthread rt m ${BLKID_LIBRARIES})
 
 # unittest_workqueue
 add_executable(unittest_workqueue
   test_workqueue.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_workqueue)
-target_link_libraries(unittest_workqueue global)
+add_ceph_unittest(unittest_workqueue ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_workqueue)
+target_link_libraries(unittest_workqueue global ${BLKID_LIBRARIES})
 
 # unittest_striper
 add_executable(unittest_striper
   test_striper.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_striper)
+add_ceph_unittest(unittest_striper ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_striper)
 target_link_libraries(unittest_striper global ${BLKID_LIBRARIES})
 
 # unittest_prebufferedstreambuf
 add_executable(unittest_prebufferedstreambuf
   test_prebufferedstreambuf.cc
   )
-add_ceph_unittest(unittest_prebufferedstreambuf)
-target_link_libraries(unittest_prebufferedstreambuf global)
+add_ceph_unittest(unittest_prebufferedstreambuf ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_prebufferedstreambuf)
+target_link_libraries(unittest_prebufferedstreambuf global ${BLKID_LIBRARIES})
 
 # unittest_str_list
 add_executable(unittest_str_list
   test_str_list.cc
   )
-add_ceph_unittest(unittest_str_list)
-target_link_libraries(unittest_str_list global)
+add_ceph_unittest(unittest_str_list ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_str_list)
+target_link_libraries(unittest_str_list global ${BLKID_LIBRARIES})
 
 # unittest_log
 add_executable(unittest_log
   ${CMAKE_SOURCE_DIR}/src/log/test.cc
   )
-add_ceph_unittest(unittest_log)
+add_ceph_unittest(unittest_log ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_log)
 target_link_libraries(unittest_log global)
 
 # unittest_base64
 add_executable(unittest_base64
   base64.cc
   )
-add_ceph_unittest(unittest_base64)
+add_ceph_unittest(unittest_base64 ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_base64)
 target_link_libraries(unittest_base64 global) 
 
 # unittest_ceph_argparse
 add_executable(unittest_ceph_argparse
   ceph_argparse.cc
   )
-add_ceph_unittest(unittest_ceph_argparse)
+add_ceph_unittest(unittest_ceph_argparse ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_ceph_argparse)
 target_link_libraries(unittest_ceph_argparse global)
 
 # unittest_ceph_compatset
 add_executable(unittest_ceph_compatset
   ceph_compatset.cc
   )
-add_ceph_unittest(unittest_ceph_compatset)
+add_ceph_unittest(unittest_ceph_compatset ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_ceph_compatset)
 target_link_libraries(unittest_ceph_compatset global)
 
 # unittest_gather
@@ -689,14 +697,14 @@ add_executable(unittest_gather
   gather.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_gather)
+add_ceph_unittest(unittest_gather ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_gather)
 target_link_libraries(unittest_gather global)
 
 # unittest_run_cmd
 add_executable(unittest_run_cmd
   run_cmd.cc
   )
-add_ceph_unittest(unittest_run_cmd)
+add_ceph_unittest(unittest_run_cmd ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_run_cmd)
 target_link_libraries(unittest_run_cmd global)
 
 # signals
@@ -704,57 +712,57 @@ add_executable(unittest_signals
   signals.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_signals)
+add_ceph_unittest(unittest_signals ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_signals)
 target_link_libraries(unittest_signals global)
 
 # unittest_simple_spin
 add_executable(unittest_simple_spin
   simple_spin.cc
   )
-add_ceph_unittest(unittest_simple_spin)
+add_ceph_unittest(unittest_simple_spin ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_simple_spin)
 target_link_libraries(unittest_simple_spin global)
 
 # unittest_bufferlist
 add_executable(unittest_bufferlist
   bufferlist.cc
   )
-add_ceph_unittest(unittest_bufferlist)
+add_ceph_unittest(unittest_bufferlist ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_bufferlist)
 target_link_libraries(unittest_bufferlist global)
 
 # unittest_xlist
 add_executable(unittest_xlist
   test_xlist.cc
   )
-add_ceph_unittest(unittest_xlist)
-target_link_libraries(unittest_xlist ceph-common)
+add_ceph_unittest(unittest_xlist ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_xlist)
+target_link_libraries(unittest_xlist ceph-common ${XIO_LIBRARY})
 
 # unittest_arch
 add_executable(unittest_arch
   test_arch.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_arch)
+add_ceph_unittest(unittest_arch ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_arch)
 target_link_libraries(unittest_arch global)
 
 # unittest_denc
 add_executable(unittest_denc
   test_denc.cc
   )
-add_ceph_unittest(unittest_denc)
+add_ceph_unittest(unittest_denc ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_denc)
 target_link_libraries(unittest_denc os global)
 
 # unittest_mempool
 add_executable(unittest_mempool
   test_mempool.cc
   )
-add_ceph_unittest(unittest_mempool)
+add_ceph_unittest(unittest_mempool ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_mempool)
 target_link_libraries(unittest_mempool global)
 
 # unittest_features
 add_executable(unittest_features
   test_features.cc
   )
-add_ceph_unittest(unittest_features)
+add_ceph_unittest(unittest_features ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_features)
 target_link_libraries(unittest_features global)
 
 # unittest_crypto
@@ -762,63 +770,63 @@ add_executable(unittest_crypto
   crypto.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_crypto)
+add_ceph_unittest(unittest_crypto ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_crypto)
 target_link_libraries(unittest_crypto global)
 
 # unittest_crypto_init
 add_executable(unittest_crypto_init
   crypto_init.cc
   )
-add_ceph_unittest(unittest_crypto_init)
+add_ceph_unittest(unittest_crypto_init ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_crypto_init)
 target_link_libraries(unittest_crypto_init global)
 
 # unittest_perf_counters
 add_executable(unittest_perf_counters
   perf_counters.cc
   )
-add_ceph_unittest(unittest_perf_counters)
+add_ceph_unittest(unittest_perf_counters ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_perf_counters)
 target_link_libraries(unittest_perf_counters global)
 
 # unittest_ceph_crypto
 add_executable(unittest_ceph_crypto
   ceph_crypto.cc
   )
-add_ceph_unittest(unittest_ceph_crypto)
+add_ceph_unittest(unittest_ceph_crypto ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_ceph_crypto)
 target_link_libraries(unittest_ceph_crypto global)
 
 # unittest_utf8
 add_executable(unittest_utf8
   utf8.cc
   )
-add_ceph_unittest(unittest_utf8)
+add_ceph_unittest(unittest_utf8 ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_utf8)
 target_link_libraries(unittest_utf8 global)
 
 # unittest_mime
 add_executable(unittest_mime
   mime.cc
   )
-add_ceph_unittest(unittest_mime)
+add_ceph_unittest(unittest_mime ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_mime)
 target_link_libraries(unittest_mime global)
 
 # unittest_escape
 add_executable(unittest_escape
   escape.cc
   )
-add_ceph_unittest(unittest_escape)
+add_ceph_unittest(unittest_escape ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_escape)
 target_link_libraries(unittest_escape global)
 
 # unittest_strtol
 add_executable(unittest_strtol
   strtol.cc
   )
-add_ceph_unittest(unittest_strtol)
+add_ceph_unittest(unittest_strtol ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_strtol)
 target_link_libraries(unittest_strtol global)
 
 # unittest_confutils
 add_executable(unittest_confutils
   confutils.cc
   )
-add_ceph_unittest(unittest_confutils)
+add_ceph_unittest(unittest_confutils ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_confutils)
 target_link_libraries(unittest_confutils global)
 
 # unittest_heartbeatmap
@@ -826,7 +834,7 @@ add_executable(unittest_heartbeatmap
   heartbeat_map.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_heartbeatmap)
+add_ceph_unittest(unittest_heartbeatmap ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_heartbeatmap)
 target_link_libraries(unittest_heartbeatmap global ceph-common)
 
 if(${WITH_RADOSGW})
@@ -835,7 +843,7 @@ if(${WITH_RADOSGW})
     formatter.cc
     $<TARGET_OBJECTS:unit-main>
     )
-  add_ceph_unittest(unittest_formatter)
+  add_ceph_unittest(unittest_formatter ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_formatter)
   target_link_libraries(unittest_formatter global)
 endif(${WITH_RADOSGW})
 
@@ -844,7 +852,7 @@ add_executable(unittest_daemon_config
   daemon_config.cc
   $<TARGET_OBJECTS:unit-main>
   )
-add_ceph_unittest(unittest_daemon_config)
+add_ceph_unittest(unittest_daemon_config ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_daemon_config)
 target_link_libraries(unittest_daemon_config
   ceph-common
   global
@@ -857,7 +865,7 @@ if(WITH_LIBCEPHFS)
 add_executable(unittest_libcephfs_config
   libcephfs_config.cc
   )
-add_ceph_unittest(unittest_libcephfs_config)
+add_ceph_unittest(unittest_libcephfs_config ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_libcephfs_config)
 target_link_libraries(unittest_libcephfs_config cephfs)
 endif(WITH_LIBCEPHFS)
 
@@ -865,7 +873,7 @@ if(WITH_RBD)
 # unittest_rbd_replay
 add_executable(unittest_rbd_replay
   test_rbd_replay.cc)
-add_ceph_unittest(unittest_rbd_replay)
+add_ceph_unittest(unittest_rbd_replay ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_rbd_replay)
 target_link_libraries(unittest_rbd_replay
   librbd
   librados
@@ -879,7 +887,7 @@ endif(WITH_RBD)
 # unittest_ipaddr
 add_executable(unittest_ipaddr
   test_ipaddr.cc)  
-add_ceph_unittest(unittest_ipaddr)
+add_ceph_unittest(unittest_ipaddr ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_ipaddr)
 target_link_libraries(unittest_ipaddr mon global)
 
 # unittest_texttable
@@ -887,31 +895,27 @@ add_executable(unittest_texttable
   test_texttable.cc
   $<TARGET_OBJECTS:common_texttable_obj>
   )
-add_ceph_unittest(unittest_texttable)
+add_ceph_unittest(unittest_texttable ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_texttable)
 target_link_libraries(unittest_texttable mon global)
 
 # unittest_on_exit
 add_executable(unittest_on_exit
   on_exit.cc
   )
-add_ceph_unittest(unittest_on_exit)
+add_ceph_unittest(unittest_on_exit ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_on_exit)
 target_link_libraries(unittest_on_exit global)
 
 # unittest_subprocess
 add_executable(unittest_subprocess
   test_subprocess.cc
   )
-add_ceph_unittest(unittest_subprocess)
+add_ceph_unittest(unittest_subprocess ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_subprocess)
 target_link_libraries(unittest_subprocess global)
 
 # unittest_pageset
 add_executable(unittest_pageset test_pageset.cc)
-add_ceph_unittest(unittest_pageset)
+add_ceph_unittest(unittest_pageset ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/unittest_pageset)
 target_link_libraries(unittest_pageset global)
 
-# unittest_any_
-add_executable(unittest_any test_any.cc)
-add_ceph_unittest(unittest_any)
-target_link_libraries(unittest_any)
-
 #make check ends here
+

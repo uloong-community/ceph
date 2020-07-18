@@ -20,31 +20,20 @@ if [ `git status --porcelain | wc -l` -ne 0 ]; then
 	exit 1
 fi
 
-spdk_pv=spdk-$(date +%Y_%m_%d)
-spdk_tarball=${spdk_pv}.tar
-dpdk_pv=dpdk-$(date +%Y_%m_%d)
-dpdk_tarball=${dpdk_pv}.tar
+pv=spdk-$(date +%Y_%m_%d)
 
-find . -iname "spdk-*.tar* dpdk-*.tar*" -delete
-git archive HEAD^{tree} --prefix=${spdk_pv}/ -o ${spdk_tarball}
+find . -iname "spdk-*.tar.gz" -delete
+git archive HEAD -9 --prefix=${pv}/ -o ${pv}.tar.gz
+
+tarball=$(ls -1 spdk-*.tar.gz)
 
 # Build from packaged source
 tmpdir=$(mktemp -d)
 echo "tmpdir=$tmpdir"
-tar -C "$tmpdir" -xf $spdk_tarball
-
-if [ -z "$WITH_DPDK_DIR" ]; then
-	cd dpdk
-	git archive HEAD^{tree} --prefix=dpdk/ -o ../${dpdk_tarball}
-	cd ..
-	tar -C "$tmpdir/${spdk_pv}" -xf $dpdk_tarball
-fi
-
+tar -C "$tmpdir" -xf $tarball
 (
 	cd "$tmpdir"/spdk-*
-	# use $config_params to get the right dependency options, but disable coverage and ubsan
-	#  explicitly since they are not needed for this build
-	./configure $config_params --disable-debug --enable-werror --disable-coverage --disable-ubsan
+	./configure $config_params --disable-debug --enable-werror
 	time $MAKE ${MAKEFLAGS}
 )
 rm -rf "$tmpdir"

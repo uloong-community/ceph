@@ -3,7 +3,7 @@
 #ifndef CEPH_RGW_REST_ROLE_H
 #define CEPH_RGW_REST_ROLE_H
 
-class RGWRestRole : public RGWRESTOp {
+class RGWRestRole : public RGWOp {
 protected:
   string role_name;
   string role_path;
@@ -13,20 +13,21 @@ protected:
   string path_prefix;
 
 public:
-  int verify_permission() override;
   void send_response() override;
 };
 
 class RGWRoleRead : public RGWRestRole {
 public:
   RGWRoleRead() = default;
-  int check_caps(RGWUserCaps& caps) override;
+  int verify_permission() override;
+  uint32_t op_mask() override { return RGW_OP_TYPE_READ; }
 };
 
 class RGWRoleWrite : public RGWRestRole {
 public:
   RGWRoleWrite() = default;
-  int check_caps(RGWUserCaps& caps) override;
+  int verify_permission() override;
+  uint32_t op_mask() override { return RGW_OP_TYPE_WRITE; }
 };
 
 class RGWCreateRole : public RGWRoleWrite {

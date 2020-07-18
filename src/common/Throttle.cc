@@ -4,9 +4,7 @@
 #include "include/scope_guard.h"
 
 #include "common/Throttle.h"
-#include "common/ceph_time.h"
 #include "common/perf_counters.h"
-
 
 // re-include our assert to clobber the system one; fix dout:
 #include "include/assert.h"
@@ -15,10 +13,6 @@
 
 #undef dout_prefix
 #define dout_prefix *_dout << "throttle(" << name << " " << (void*)this << ") "
-
-using ceph::mono_clock;
-using ceph::mono_time;
-using ceph::uniquely_lock;
 
 enum {
   l_throttle_first = 532430,
@@ -37,9 +31,11 @@ enum {
   l_throttle_last,
 };
 
-Throttle::Throttle(CephContext *cct, const std::string& n, int64_t m,
-		   bool _use_perf)
-  : cct(cct), name(n), max(m), use_perf(_use_perf)
+Throttle::Throttle(CephContext *cct, const std::string& n, int64_t m, bool _use_perf)
+  : cct(cct), name(n), logger(NULL),
+    max(m),
+    lock("Throttle::lock"),
+    use_perf(_use_perf)
 {
   assert(m >= 0);
 
@@ -61,55 +57,70 @@ Throttle::Throttle(CephContext *cct, const std::string& n, int64_t m,
     b.add_u64_counter(l_throttle_put_sum, "put_sum", "Put data");
     b.add_time_avg(l_throttle_wait, "wait", "Waiting latency");
 
-    logger = { b.create_perf_counters(), cct };
-    cct->get_perfcounters_collection()->add(logger.get());
+    logger = b.create_perf_counters();
+    cct->get_perfcounters_collection()->add(logger);
     logger->set(l_throttle_max, max);
   }
 }
 
 Throttle::~Throttle()
 {
-  auto l = uniquely_lock(lock);
-  assert(conds.empty());
+  {
+    Mutex::Locker l(lock);
+    assert(cond.empty());
+  }
+
+  if (!use_perf)
+    return;
+
+  if (logger) {
+    cct->get_perfcounters_collection()->remove(logger);
+    delete logger;
+  }
 }
 
 void Throttle::_reset_max(int64_t m)
 {
   // lock must be held.
+  assert(lock.is_locked());
   if (max == m)
     return;
-  if (!conds.empty())
-    conds.front().notify_one();
+  if (!cond.empty())
+    cond.front()->SignalOne();
   if (logger)
     logger->set(l_throttle_max, m);
   max = m;
 }
 
-bool Throttle::_wait(int64_t c, UNIQUE_LOCK_T(lock)& l)
+bool Throttle::_wait(int64_t c)
 {
-  mono_time start;
+  utime_t start;
   bool waited = false;
-  if (_should_wait(c) || !conds.empty()) { // always wait behind other waiters.
+  if (_should_wait(c) || !cond.empty()) { // always wait behind other waiters.
     {
-      auto cv = conds.emplace(conds.end());
+      auto cv = cond.insert(cond.end(), new Cond);
       auto w = make_scope_guard([this, cv]() {
-	  conds.erase(cv);
+	  delete *cv;
+	  cond.erase(cv);
 	});
       waited = true;
       ldout(cct, 2) << "_wait waiting..." << dendl;
       if (logger)
-	start = mono_clock::now();
+	start = ceph_clock_now();
 
-      cv->wait(l, [this, c, cv]() { return (!_should_wait(c) &&
-					    cv == conds.begin()); });
+      do {
+	(*cv)->Wait(lock);
+      } while ((_should_wait(c) || cv != cond.begin()));
+
       ldout(cct, 2) << "_wait finished waiting" << dendl;
       if (logger) {
-	logger->tinc(l_throttle_wait, mono_clock::now() - start);
+	utime_t dur = ceph_clock_now() - start;
+	logger->tinc(l_throttle_wait, dur);
       }
     }
     // wake up the next guy
-    if (!conds.empty())
-      conds.front().notify_one();
+    if (!cond.empty())
+      cond.front()->SignalOne();
   }
   return waited;
 }
@@ -120,13 +131,13 @@ bool Throttle::wait(int64_t m)
     return false;
   }
 
-  auto l = uniquely_lock(lock);
+  Mutex::Locker l(lock);
   if (m) {
     assert(m > 0);
     _reset_max(m);
   }
   ldout(cct, 10) << "wait" << dendl;
-  return _wait(0, l);
+  return _wait(0);
 }
 
 int64_t Throttle::take(int64_t c)
@@ -137,7 +148,7 @@ int64_t Throttle::take(int64_t c)
   assert(c >= 0);
   ldout(cct, 10) << "take " << c << dendl;
   {
-    auto l = uniquely_lock(lock);
+    Mutex::Locker l(lock);
     count += c;
   }
   if (logger) {
@@ -161,12 +172,12 @@ bool Throttle::get(int64_t c, int64_t m)
   }
   bool waited = false;
   {
-    auto l = uniquely_lock(lock);
+    Mutex::Locker l(lock);
     if (m) {
       assert(m > 0);
       _reset_max(m);
     }
-    waited = _wait(c, l);
+    waited = _wait(c);
     count += c;
   }
   if (logger) {
@@ -187,16 +198,15 @@ bool Throttle::get_or_fail(int64_t c)
   }
 
   assert (c >= 0);
-  auto l = uniquely_lock(lock);
-  if (_should_wait(c) || !conds.empty()) {
+  Mutex::Locker l(lock);
+  if (_should_wait(c) || !cond.empty()) {
     ldout(cct, 10) << "get_or_fail " << c << " failed" << dendl;
     if (logger) {
       logger->inc(l_throttle_get_or_fail_fail);
     }
     return false;
   } else {
-    ldout(cct, 10) << "get_or_fail " << c << " success (" << count.load()
-		   << " -> " << (count.load() + c) << ")" << dendl;
+    ldout(cct, 10) << "get_or_fail " << c << " success (" << count.load() << " -> " << (count.load() + c) << ")" << dendl;
     count += c;
     if (logger) {
       logger->inc(l_throttle_get_or_fail_success);
@@ -215,12 +225,11 @@ int64_t Throttle::put(int64_t c)
   }
 
   assert(c >= 0);
-  ldout(cct, 10) << "put " << c << " (" << count.load() << " -> "
-		 << (count.load()-c) << ")" << dendl;
-  auto l = uniquely_lock(lock);
+  ldout(cct, 10) << "put " << c << " (" << count.load() << " -> " << (count.load()-c) << ")" << dendl;
+  Mutex::Locker l(lock);
   if (c) {
-    if (!conds.empty())
-      conds.front().notify_one();
+    if (!cond.empty())
+      cond.front()->SignalOne();
     // if count goes negative, we failed somewhere!
     assert(count >= c);
     count -= c;
@@ -235,9 +244,9 @@ int64_t Throttle::put(int64_t c)
 
 void Throttle::reset()
 {
-  auto l = uniquely_lock(lock);
-  if (!conds.empty())
-    conds.front().notify_one();
+  Mutex::Locker l(lock);
+  if (!cond.empty())
+    cond.front()->SignalOne();
   count = 0;
   if (logger) {
     logger->set(l_throttle_val, 0);
@@ -258,9 +267,8 @@ enum {
   l_backoff_throttle_last,
 };
 
-BackoffThrottle::BackoffThrottle(CephContext *cct, const std::string& n,
-				 unsigned expected_concurrency, bool _use_perf)
-  : cct(cct), name(n),
+BackoffThrottle::BackoffThrottle(CephContext *cct, const std::string& n, unsigned expected_concurrency, bool _use_perf)
+  : cct(cct), name(n), logger(NULL),
     conds(expected_concurrency),///< [in] determines size of conds
     use_perf(_use_perf)
 {
@@ -268,8 +276,7 @@ BackoffThrottle::BackoffThrottle(CephContext *cct, const std::string& n,
     return;
 
   if (cct->_conf->throttler_perf_counter) {
-    PerfCountersBuilder b(cct, string("throttle-") + name,
-			  l_backoff_throttle_first, l_backoff_throttle_last);
+    PerfCountersBuilder b(cct, string("throttle-") + name, l_backoff_throttle_first, l_backoff_throttle_last);
     b.add_u64(l_backoff_throttle_val, "val", "Currently available throttle");
     b.add_u64(l_backoff_throttle_max, "max", "Max value for throttle");
     b.add_u64_counter(l_backoff_throttle_get, "get", "Gets");
@@ -280,16 +287,26 @@ BackoffThrottle::BackoffThrottle(CephContext *cct, const std::string& n,
     b.add_u64_counter(l_backoff_throttle_put_sum, "put_sum", "Put data");
     b.add_time_avg(l_backoff_throttle_wait, "wait", "Waiting latency");
 
-    logger = { b.create_perf_counters(), cct };
-    cct->get_perfcounters_collection()->add(logger.get());
+    logger = b.create_perf_counters();
+    cct->get_perfcounters_collection()->add(logger);
     logger->set(l_backoff_throttle_max, max);
   }
 }
 
 BackoffThrottle::~BackoffThrottle()
 {
-  auto l = uniquely_lock(lock);
-  assert(waiters.empty());
+  {
+    locker l(lock);
+    assert(waiters.empty());
+  }
+
+  if (!use_perf)
+    return;
+
+  if (logger) {
+    cct->get_perfcounters_collection()->remove(logger);
+    delete logger;
+  }
 }
 
 bool BackoffThrottle::set_params(
@@ -436,7 +453,7 @@ std::chrono::duration<double> BackoffThrottle::get(uint64_t c)
   }
 
   auto ticket = _push_waiter();
-  auto wait_from = mono_clock::now();
+  utime_t wait_from = ceph_clock_now();
   bool waited = false;
 
   while (waiters.begin() != ticket) {
@@ -467,7 +484,7 @@ std::chrono::duration<double> BackoffThrottle::get(uint64_t c)
   if (logger) {
     logger->set(l_backoff_throttle_val, current);
     if (waited) {
-      logger->tinc(l_backoff_throttle_wait, mono_clock::now() - wait_from);
+      logger->tinc(l_backoff_throttle_wait, ceph_clock_now() - wait_from);
     }
   }
 
@@ -517,45 +534,55 @@ uint64_t BackoffThrottle::get_max()
 }
 
 SimpleThrottle::SimpleThrottle(uint64_t max, bool ignore_enoent)
-  : m_max(max), m_ignore_enoent(ignore_enoent) {}
+  : m_lock("SimpleThrottle"),
+    m_max(max),
+    m_current(0),
+    m_ret(0),
+    m_ignore_enoent(ignore_enoent)
+{
+}
 
 SimpleThrottle::~SimpleThrottle()
 {
-  auto l = uniquely_lock(m_lock);
+  Mutex::Locker l(m_lock);
   assert(m_current == 0);
   assert(waiters == 0);
 }
 
 void SimpleThrottle::start_op()
 {
-  auto l = uniquely_lock(m_lock);
-  waiters++;
-  m_cond.wait(l, [this]() { return m_max != m_current; });
-  waiters--;
+  Mutex::Locker l(m_lock);
+  while (m_max == m_current) {
+    waiters++;
+    m_cond.Wait(m_lock);
+    waiters--;
+  }
   ++m_current;
 }
 
 void SimpleThrottle::end_op(int r)
 {
-  auto l = uniquely_lock(m_lock);
+  Mutex::Locker l(m_lock);
   --m_current;
   if (r < 0 && !m_ret && !(r == -ENOENT && m_ignore_enoent))
     m_ret = r;
-  m_cond.notify_all();
+  m_cond.Signal();
 }
 
 bool SimpleThrottle::pending_error() const
 {
-  auto l = uniquely_lock(m_lock);
+  Mutex::Locker l(m_lock);
   return (m_ret < 0);
 }
 
 int SimpleThrottle::wait_for_ret()
 {
-  auto l = uniquely_lock(m_lock);
-  waiters++;
-  m_cond.wait(l, [this]() { return m_current == 0; });
-  waiters--;
+  Mutex::Locker l(m_lock);
+  while (m_current > 0) {
+    waiters++;
+    m_cond.Wait(m_lock);
+    waiters--;
+  }
   return m_ret;
 }
 
@@ -564,76 +591,80 @@ void C_OrderedThrottle::finish(int r) {
 }
 
 OrderedThrottle::OrderedThrottle(uint64_t max, bool ignore_enoent)
-  : m_max(max), m_ignore_enoent(ignore_enoent) {}
+  : m_lock("OrderedThrottle::m_lock"), m_max(max), m_current(0), m_ret_val(0),
+    m_ignore_enoent(ignore_enoent), m_next_tid(0), m_complete_tid(0) {
+}
 
 OrderedThrottle::~OrderedThrottle() {
-  auto l  = uniquely_lock(m_lock);
+  Mutex::Locker locker(m_lock);
   assert(waiters == 0);
 }
 
 C_OrderedThrottle *OrderedThrottle::start_op(Context *on_finish) {
-  assert(on_finish);
+  assert(on_finish != NULL);
 
-  auto l = uniquely_lock(m_lock);
+  Mutex::Locker locker(m_lock);
   uint64_t tid = m_next_tid++;
   m_tid_result[tid] = Result(on_finish);
-  auto ctx = std::make_unique<C_OrderedThrottle>(this, tid);
+  C_OrderedThrottle *ctx = new C_OrderedThrottle(this, tid);
 
-  complete_pending_ops(l);
+  complete_pending_ops();
   while (m_max == m_current) {
     ++waiters;
-    m_cond.wait(l);
+    m_cond.Wait(m_lock);
     --waiters;
-    complete_pending_ops(l);
+    complete_pending_ops();
   }
   ++m_current;
 
-  return ctx.release();
+  return ctx;
 }
 
 void OrderedThrottle::end_op(int r) {
-  auto l = uniquely_lock(m_lock);
+  Mutex::Locker locker(m_lock);
   assert(m_current > 0);
 
   if (r < 0 && m_ret_val == 0 && (r != -ENOENT || !m_ignore_enoent)) {
     m_ret_val = r;
   }
   --m_current;
-  m_cond.notify_all();
+  m_cond.Signal();
 }
 
 void OrderedThrottle::finish_op(uint64_t tid, int r) {
-  auto l = uniquely_lock(m_lock);
+  Mutex::Locker locker(m_lock);
 
-  auto it = m_tid_result.find(tid);
+  TidResult::iterator it = m_tid_result.find(tid);
   assert(it != m_tid_result.end());
 
   it->second.finished = true;
   it->second.ret_val = r;
-  m_cond.notify_all();
+  m_cond.Signal();
 }
 
 bool OrderedThrottle::pending_error() const {
-  auto l = uniquely_lock(m_lock);
+  Mutex::Locker locker(m_lock);
   return (m_ret_val < 0);
 }
 
 int OrderedThrottle::wait_for_ret() {
-  auto l = uniquely_lock(m_lock);
-  complete_pending_ops(l);
+  Mutex::Locker locker(m_lock);
+  complete_pending_ops();
 
   while (m_current > 0) {
     ++waiters;
-    m_cond.wait(l);
+    m_cond.Wait(m_lock);
     --waiters;
-    complete_pending_ops(l);
+    complete_pending_ops();
   }
   return m_ret_val;
 }
 
-void OrderedThrottle::complete_pending_ops(UNIQUE_LOCK_T(m_lock)& l) {
+void OrderedThrottle::complete_pending_ops() {
+  assert(m_lock.is_locked());
+
   while (true) {
-    auto it = m_tid_result.begin();
+    TidResult::iterator it = m_tid_result.begin();
     if (it == m_tid_result.end() || it->first != m_complete_tid ||
         !it->second.finished) {
       break;
@@ -642,134 +673,10 @@ void OrderedThrottle::complete_pending_ops(UNIQUE_LOCK_T(m_lock)& l) {
     Result result = it->second;
     m_tid_result.erase(it);
 
-    l.unlock();
+    m_lock.Unlock();
     result.on_finish->complete(result.ret_val);
-    l.lock();
+    m_lock.Lock();
 
     ++m_complete_tid;
   }
-}
-
-uint64_t TokenBucketThrottle::Bucket::get(uint64_t c) {
-  if (0 == max) {
-    return 0;
-  }
-
-  uint64_t got = 0;
-  if (remain >= c) {
-    // There is enough token in bucket, take c.
-    got = c;
-    remain -= c;
-  } else {
-    // There is not enough, take all remain.
-    got = remain;
-    remain = 0;
-  }
-  return got;
-}
-
-uint64_t TokenBucketThrottle::Bucket::put(uint64_t c) {
-  if (0 == max) {
-    return 0;
-  }
-  if (c) {
-    // put c tokens into bucket
-    uint64_t current = remain;
-    if ((current + c) <= (uint64_t)max) {
-      remain += c;
-    } else {
-      remain = (uint64_t)max;
-    }
-  }
-  return remain;
-}
-
-void TokenBucketThrottle::Bucket::set_max(uint64_t m) {
-  if (remain > m)
-    remain = m;
-  max = m;
-}
-
-TokenBucketThrottle::TokenBucketThrottle(
-    CephContext *cct,
-    uint64_t capacity,
-    uint64_t avg,
-    SafeTimer *timer,
-    Mutex *timer_lock)
-  : m_cct(cct), m_throttle(m_cct, "token_bucket_throttle", capacity),
-    m_avg(avg), m_timer(timer), m_timer_lock(timer_lock),
-    m_lock("token_bucket_throttle_lock")
-{
-  Mutex::Locker timer_locker(*m_timer_lock);
-  schedule_timer();
-}
-
-TokenBucketThrottle::~TokenBucketThrottle()
-{
-  // cancel the timer events.
-  {
-    Mutex::Locker timer_locker(*m_timer_lock);
-    cancel_timer();
-  }
-
-  list<Blocker> tmp_blockers;
-  {
-    Mutex::Locker blockers_lock(m_lock);
-    tmp_blockers.splice(tmp_blockers.begin(), m_blockers, m_blockers.begin(), m_blockers.end());
-  }
-
-  for (auto b : tmp_blockers) {
-    b.ctx->complete(0);
-  }
-}
-
-void TokenBucketThrottle::set_max(uint64_t m) {
-  Mutex::Locker lock(m_lock);
-  m_throttle.set_max(m);
-}
-
-void TokenBucketThrottle::set_average(uint64_t avg) {
-  m_avg = avg;
-}
-
-void TokenBucketThrottle::add_tokens() {
-  list<Blocker> tmp_blockers;
-  {
-    // put m_avg tokens into bucket.
-    Mutex::Locker lock(m_lock);
-    m_throttle.put(m_avg);
-    // check the m_blockers from head to tail, if blocker can get
-    // enough tokens, let it go.
-    while (!m_blockers.empty()) {
-      Blocker blocker = m_blockers.front();
-      uint64_t got = m_throttle.get(blocker.tokens_requested);
-      if (got == blocker.tokens_requested) {
-	// got enough tokens for front.
-	tmp_blockers.splice(tmp_blockers.end(), m_blockers, m_blockers.begin());
-      } else {
-	// there is no more tokens.
-	blocker.tokens_requested -= got;
-	break;
-      }
-    }
-  }
-
-  for (auto b : tmp_blockers) {
-    b.ctx->complete(0);
-  }
-}
-
-void TokenBucketThrottle::schedule_timer() {
-  add_tokens();
-
-  m_token_ctx = new FunctionContext(
-      [this](int r) {
-        schedule_timer();
-      });
-
-  m_timer->add_event_after(1, m_token_ctx);
-}
-
-void TokenBucketThrottle::cancel_timer() {
-  m_timer->cancel_event(m_token_ctx);
 }

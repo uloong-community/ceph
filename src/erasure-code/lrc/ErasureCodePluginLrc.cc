@@ -39,6 +39,8 @@ int ErasureCodePluginLrc::factory(const std::string &directory,
     return 0;
 };
 
+#ifndef BUILDING_FOR_EMBEDDED
+
 const char *__erasure_code_version() { return CEPH_GIT_NICE_VER; }
 
 int __erasure_code_init(char *plugin_name, char *directory)
@@ -46,3 +48,5 @@ int __erasure_code_init(char *plugin_name, char *directory)
   ErasureCodePluginRegistry &instance = ErasureCodePluginRegistry::instance();
   return instance.add(plugin_name, new ErasureCodePluginLrc());
 }
+
+#endif

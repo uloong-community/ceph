@@ -26,7 +26,7 @@
 using namespace std;
 
 #define PLUGIN_PREFIX "libec_"
-#if defined(__APPLE__)
+#if defined(DARWIN)
 #define PLUGIN_SUFFIX ".dylib"
 #else
 #define PLUGIN_SUFFIX ".so"

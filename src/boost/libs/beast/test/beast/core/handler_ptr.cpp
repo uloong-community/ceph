@@ -12,7 +12,6 @@
 
 #include <boost/beast/unit_test/suite.hpp>
 #include <exception>
-#include <memory>
 #include <utility>
 
 namespace boost {
@@ -23,8 +22,11 @@ class handler_ptr_test : public beast::unit_test::suite
 public:
     struct handler
     {
-        std::unique_ptr<int> ptr;
-        void operator()(bool& b) const
+        handler() = default;
+        handler(handler const&) = default;
+
+        void
+        operator()(bool& b) const
         {
             b = true;
         }
@@ -32,7 +34,7 @@ public:
 
     struct T
     {
-        explicit T(handler const&)
+        T(handler&)
         {
         }
 
@@ -41,20 +43,23 @@ public:
         }
     };
 
-    void
-    testCtorExcept()
+    struct U
     {
-        struct U
+        U(handler&)
         {
-            explicit U(handler const&)
-            {
-                throw std::exception{};
-            }
-        };
-        handler_ptr<T, handler> p1{handler{}};
+            throw std::exception{};
+        }
+    };
+
+    void
+    run() override
+    {
+        handler h;
+        handler_ptr<T, handler> p1{h};
+        handler_ptr<T, handler> p2{p1};
         try
         {
-            handler_ptr<U, handler> p2{handler{}};
+            handler_ptr<U, handler> p3{h};
             fail();
         }
         catch(std::exception const&)
@@ -63,55 +68,12 @@ public:
         }
         catch(...)
         {
-            fail("", __FILE__, __LINE__);
+            fail();
         }
-    }
-
-    void
-    testMoveExcept()
-    {
-        struct throwing_handler
-        {
-            throwing_handler() = default;
-            throwing_handler(throwing_handler&&)
-            {
-                throw std::bad_alloc{};
-            }
-            void operator()() const
-            {
-            }
-        };
-        struct T
-        {
-            explicit T(throwing_handler const&) noexcept {}
-        };
-        try
-        {
-            throwing_handler h;
-            handler_ptr<T, throwing_handler> p{std::move(h)};
-            fail("", __FILE__, __LINE__);
-        }
-        catch (std::bad_alloc const&)
-        {
-            pass();
-        }
-    }
-
-    void
-    testInvoke()
-    {
-        handler_ptr<T, handler> p{handler{}};
+        handler_ptr<T, handler> p4{std::move(h)};
         bool b = false;
-        p.invoke(std::ref(b));
+        p4.invoke(std::ref(b));
         BEAST_EXPECT(b);
-    }
-
-    void
-    run() override
-    {
-        testCtorExcept();
-        testMoveExcept();
-        testInvoke();
     }
 };
 

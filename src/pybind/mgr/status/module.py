@@ -5,10 +5,9 @@ High level status display commands
 
 from collections import defaultdict
 from prettytable import PrettyTable
-import errno
-import fnmatch
 import prettytable
-import six
+import fnmatch
+import errno
 
 from mgr_module import MgrModule
 
@@ -188,7 +187,7 @@ class Module(MgrModule):
                     ])
 
             # Find the standby replays
-            for gid_str, daemon_info in six.iteritems(mdsmap['info']):
+            for gid_str, daemon_info in mdsmap['info'].iteritems():
                 if daemon_info['state'] != "up:standby-replay":
                     continue
 
@@ -243,14 +242,14 @@ class Module(MgrModule):
             output += "MDS version: {0}".format(mds_versions.keys()[0])
         else:
             version_table = PrettyTable(["version", "daemons"])
-            for version, daemons in six.iteritems(mds_versions):
+            for version, daemons in mds_versions.iteritems():
                 version_table.add_row([
                     version,
                     ", ".join(daemons)
                 ])
             output += version_table.get_string() + "\n"
 
-        return 0, output, ""
+        return 0, "", output
 
     def handle_osd_status(self, cmd):
         osd_table = PrettyTable(['id', 'host', 'used', 'avail', 'wr ops', 'wr data', 'rd ops', 'rd data', 'state'])
@@ -302,7 +301,7 @@ class Module(MgrModule):
                                ','.join(osd['state']),
                                ])
 
-        return 0, osd_table.get_string(), ""
+        return 0, "", osd_table.get_string()
 
     def handle_command(self, cmd):
         self.log.error("handle_command")

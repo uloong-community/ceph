@@ -49,24 +49,18 @@ int CephxSessionHandler::_calc_signature(Message *m, uint64_t *psig)
       mswab<uint32_t>(footer.middle_crc), mswab<uint32_t>(footer.data_crc)
     };
 
-    char exp_buf[CryptoKey::get_max_outbuf_size(sizeof(sigblock))];
+    bufferlist bl_plaintext;
+    bl_plaintext.append(buffer::create_static(sizeof(sigblock),
+					      (char*)&sigblock));
 
-    try {
-      const CryptoKey::in_slice_t in {
-	sizeof(sigblock),
-	reinterpret_cast<const unsigned char*>(&sigblock)
-      };
-      const CryptoKey::out_slice_t out {
-	sizeof(exp_buf),
-	reinterpret_cast<unsigned char*>(&exp_buf)
-      };
-      key.encrypt(cct, in, out);
-    } catch (std::exception& e) {
+    bufferlist bl_ciphertext;
+    if (key.encrypt(cct, bl_plaintext, bl_ciphertext, NULL) < 0) {
       lderr(cct) << __func__ << " failed to encrypt signature block" << dendl;
       return -1;
     }
 
-    *psig = *reinterpret_cast<__le64*>(exp_buf);
+    bufferlist::iterator ci = bl_ciphertext.begin();
+    ::decode(*psig, ci);
   } else {
     // newer mimic+ signatures
     struct {
@@ -89,26 +83,19 @@ int CephxSessionHandler::_calc_signature(Message *m, uint64_t *psig)
       mswab<uint32_t>(header.seq)
     };
 
-    char exp_buf[CryptoKey::get_max_outbuf_size(sizeof(sigblock))];
+    bufferlist bl_plaintext;
+    bl_plaintext.append(buffer::create_static(sizeof(sigblock),
+					      (char*)&sigblock));
 
-    try {
-      const CryptoKey::in_slice_t in {
-	sizeof(sigblock),
-	reinterpret_cast<const unsigned char*>(&sigblock)
-      };
-      const CryptoKey::out_slice_t out {
-	sizeof(exp_buf),
-	reinterpret_cast<unsigned char*>(&exp_buf)
-      };
-      key.encrypt(cct, in, out);
-    } catch (std::exception& e) {
+    bufferlist bl_ciphertext;
+    if (key.encrypt(cct, bl_plaintext, bl_ciphertext, NULL) < 0) {
       lderr(cct) << __func__ << " failed to encrypt signature block" << dendl;
       return -1;
     }
 
     struct enc {
       __le64 a, b, c, d;
-    } *penc = reinterpret_cast<enc*>(exp_buf);
+    } *penc = reinterpret_cast<enc*>(bl_ciphertext.c_str());
     *psig = penc->a ^ penc->b ^ penc->c ^ penc->d;
   }
 

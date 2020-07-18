@@ -229,7 +229,8 @@ bool is_time_skew_ok(time_t t)
   auto req_tp = ceph::coarse_real_clock::from_time_t(t);
   auto cur_tp = ceph::coarse_real_clock::now();
 
-  if (std::chrono::abs(cur_tp - req_tp) > RGW_AUTH_GRACE) {
+  if (req_tp < cur_tp - RGW_AUTH_GRACE ||
+      req_tp > cur_tp + RGW_AUTH_GRACE) {
     dout(10) << "NOTICE: request time skew too big." << dendl;
     using ceph::operator<<;
     dout(10) << "req_tp=" << req_tp << ", cur_tp=" << cur_tp << dendl;
@@ -417,10 +418,13 @@ int parse_credentials(const req_info& info,                     /* in */
                       boost::string_view& signedheaders,        /* out */
                       boost::string_view& signature,            /* out */
                       boost::string_view& date,                 /* out */
-                      const bool using_qs)                      /* in */
+                      bool& using_qs)                           /* out */
 {
-  boost::string_view credential;
+  const char* const http_auth = info.env->get("HTTP_AUTHORIZATION");
+  using_qs = http_auth == nullptr || http_auth[0] == '\0';
+
   int ret;
+  boost::string_view credential;
   if (using_qs) {
     ret = parse_v4_query_string(info, credential, signedheaders,
                                 signature, date);
@@ -433,7 +437,7 @@ int parse_credentials(const req_info& info,                     /* in */
     return ret;
   }
 
-  /* access_key/YYYYMMDD/region/service/aws4_request */
+  /* AKIAIVKTAZLOCF43WNQD/AAAAMMDD/region/host/aws4_request */
   dout(10) << "v4 credential format = " << credential << dendl;
 
   if (std::count(credential.begin(), credential.end(), '/') != 4) {

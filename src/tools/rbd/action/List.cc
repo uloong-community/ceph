@@ -91,7 +91,7 @@ int list_process_image(librados::Rados* rados, WorkerEntry* w, bool lflag, Forma
     f->close_section();
   } else {
     tbl << w->name
-        << stringify(byte_u_t(info.size))
+        << stringify(si_t(info.size))
         << parent
         << ((old_format) ? '1' : '2')
         << ""                         // protect doesn't apply to images
@@ -131,7 +131,7 @@ int list_process_image(librados::Rados* rados, WorkerEntry* w, bool lflag, Forma
         f->close_section();
       } else {
         tbl << w->name + "@" + s->name
-            << stringify(byte_u_t(s->size))
+            << stringify(si_t(s->size))
             << parent
             << ((old_format) ? '1' : '2')
             << (is_protected ? "yes" : "")
@@ -141,7 +141,7 @@ int list_process_image(librados::Rados* rados, WorkerEntry* w, bool lflag, Forma
     }
   }
 
-  return 0;
+  return r < 0 ? r : 0;
 }
 
 int do_list(std::string &pool_name, bool lflag, int threads, Formatter *f) {
@@ -280,8 +280,7 @@ void get_arguments(po::options_description *positional,
   at::add_format_options(options);
 }
 
-int execute(const po::variables_map &vm,
-            const std::vector<std::string> &ceph_global_init_args) {
+int execute(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name = utils::get_pool_name(vm, &arg_index);
 

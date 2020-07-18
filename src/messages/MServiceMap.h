@@ -25,11 +25,10 @@ public:
 	<< service_map.services.size() << " svc)";
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(service_map, payload, features);
+    ::encode(service_map, payload, features);
   }
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(service_map, p);
+    ::decode(service_map, p);
   }
 };

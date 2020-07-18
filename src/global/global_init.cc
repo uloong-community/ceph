@@ -26,7 +26,7 @@
 #include "global/signal_handler.h"
 #include "include/compat.h"
 #include "include/str_list.h"
-#include "mon/MonClient.h"
+#include "common/admin_socket.h"
 
 #include <pwd.h>
 #include <grp.h>
@@ -81,89 +81,57 @@ static int chown_path(const std::string &pathname, const uid_t owner, const gid_
   return r;
 }
 
-void global_pre_init(
-  const std::map<std::string,std::string> *defaults,
-  std::vector < const char* >& args,
-  uint32_t module_type, code_environment_t code_env,
-  int flags)
+void global_pre_init(std::vector < const char * > *alt_def_args,
+		     std::vector < const char* >& args,
+		     uint32_t module_type, code_environment_t code_env,
+		     int flags)
 {
   std::string conf_file_list;
   std::string cluster = "";
-
-  CephInitParameters iparams = ceph_argparse_early_args(
-    args, module_type,
-    &cluster, &conf_file_list);
-
+  CephInitParameters iparams = ceph_argparse_early_args(args, module_type,
+							&cluster, &conf_file_list);
   CephContext *cct = common_preinit(iparams, code_env, flags);
   cct->_conf->cluster = cluster;
   global_init_set_globals(cct);
   md_config_t *conf = cct->_conf;
 
-  if (flags & (CINIT_FLAG_NO_DEFAULT_CONFIG_FILE|
-	       CINIT_FLAG_NO_MON_CONFIG)) {
-    conf->no_mon_config = true;
-  }
-
-  // alternate defaults
-  if (defaults) {
-    for (auto& i : *defaults) {
-      conf->set_val_default(i.first, i.second);
-    }
-  }
+  if (alt_def_args)
+    conf->parse_argv(*alt_def_args);  // alternative default args
 
   int ret = conf->parse_config_files(c_str_or_null(conf_file_list),
 				     &cerr, flags);
   if (ret == -EDOM) {
-    cct->_log->flush();
-    cerr << "global_init: error parsing config file." << std::endl;
+    dout_emergency("global_init: error parsing config file.\n");
     _exit(1);
   }
   else if (ret == -ENOENT) {
     if (!(flags & CINIT_FLAG_NO_DEFAULT_CONFIG_FILE)) {
       if (conf_file_list.length()) {
-	cct->_log->flush();
-	cerr << "global_init: unable to open config file from search list "
-	     << conf_file_list << std::endl;
+	ostringstream oss;
+	oss << "global_init: unable to open config file from search list "
+	    << conf_file_list << "\n";
+        dout_emergency(oss.str());
         _exit(1);
       } else {
-	cerr << "did not load config file, using default settings." << std::endl;
+        derr << "did not load config file, using default settings." << dendl;
       }
     }
   }
   else if (ret) {
-    cct->_log->flush();
-    cerr << "global_init: error reading config file." << std::endl;
+    dout_emergency("global_init: error reading config file.\n");
     _exit(1);
   }
 
-  // environment variables override (CEPH_ARGS, CEPH_KEYRING)
-  conf->parse_env();
+  conf->parse_env(); // environment variables override
 
-  // command line (as passed by caller)
-  conf->parse_argv(args);
-
-  if (!conf->no_mon_config) {
-    // make sure our mini-session gets legacy values
-    conf->apply_changes(nullptr);
-
-    MonClient mc_bootstrap(g_ceph_context);
-    if (mc_bootstrap.get_monmap_and_config() < 0) {
-      cct->_log->flush();
-      cerr << "failed to fetch mon config (--no-mon-config to skip)"
-	   << std::endl;
-      _exit(1);
-    }
-  }
-
-  // do the --show-config[-val], if present in argv
-  conf->do_argv_commands();
+  conf->parse_argv(args); // argv override
 
   // Now we're ready to complain about config file parse errors
   g_conf->complain_about_parse_errors(g_ceph_context);
 }
 
 boost::intrusive_ptr<CephContext>
-global_init(const std::map<std::string,std::string> *defaults,
+global_init(std::vector < const char * > *alt_def_args,
 	    std::vector < const char* >& args,
 	    uint32_t module_type, code_environment_t code_env,
 	    int flags,
@@ -174,7 +142,7 @@ global_init(const std::map<std::string,std::string> *defaults,
   if (run_pre_init) {
     // We will run pre_init from here (default).
     assert(!g_ceph_context && first_run);
-    global_pre_init(defaults, args, module_type, code_env, flags);
+    global_pre_init(alt_def_args, args, module_type, code_env, flags);
   } else {
     // Caller should have invoked pre_init manually.
     assert(g_ceph_context && first_run);
@@ -425,29 +393,6 @@ void global_init_daemonize(CephContext *cct)
 #endif
 }
 
-int reopen_as_null(CephContext *cct, int fd)
-{
-  int newfd = open("/dev/null", O_RDONLY);
-  if (newfd < 0) {
-    int err = errno;
-    lderr(cct) << __func__ << " failed to open /dev/null: " << cpp_strerror(err)
-	       << dendl;
-    return -1;
-  }
-  // atomically dup newfd to target fd.  target fd is implicitly closed if
-  // open and atomically replaced; see man dup2
-  int r = dup2(newfd, fd);
-  if (r < 0) {
-    int err = errno;
-    lderr(cct) << __func__ << " failed to dup2 " << fd << ": "
-	       << cpp_strerror(err) << dendl;
-    return -1;
-  }
-  // close newfd (we cloned it to target fd)
-  VOID_TEMP_FAILURE_RETRY(close(newfd));
-  return 0;
-}
-
 void global_init_postfork_start(CephContext *cct)
 {
   // restart log thread
@@ -462,7 +407,13 @@ void global_init_postfork_start(CephContext *cct)
    * guarantee that nobody ever writes to stdout, even though they're not
    * supposed to.
    */
-  reopen_as_null(cct, STDIN_FILENO);
+  VOID_TEMP_FAILURE_RETRY(close(STDIN_FILENO));
+  if (open("/dev/null", O_RDONLY) < 0) {
+    int err = errno;
+    derr << "global_init_daemonize: open(/dev/null) failed: error "
+	 << err << dendl;
+    exit(1);
+  }
 
   const md_config_t *conf = cct->_conf;
   if (pidfile_write(conf) < 0)
@@ -490,7 +441,13 @@ void global_init_postfork_finish(CephContext *cct)
     }
   }
 
-  reopen_as_null(cct, STDOUT_FILENO);
+  VOID_TEMP_FAILURE_RETRY(close(STDOUT_FILENO));
+  if (open("/dev/null", O_RDONLY) < 0) {
+    int err = errno;
+    derr << "global_init_daemonize: open(/dev/null) failed: error "
+	 << err << dendl;
+    exit(1);
+  }
 
   ldout(cct, 1) << "finished global_init_daemonize" << dendl;
 }
@@ -514,7 +471,13 @@ void global_init_chdir(const CephContext *cct)
  */
 int global_init_shutdown_stderr(CephContext *cct)
 {
-  reopen_as_null(cct, STDERR_FILENO);
+  VOID_TEMP_FAILURE_RETRY(close(STDERR_FILENO));
+  if (open("/dev/null", O_RDONLY) < 0) {
+    int err = errno;
+    derr << "global_init_shutdown_stderr: open(/dev/null) failed: error "
+	 << err << dendl;
+    return 1;
+  }
   cct->_log->set_stderr_level(-1, -1);
   return 0;
 }

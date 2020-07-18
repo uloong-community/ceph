@@ -31,9 +31,9 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
-
 #include "spdk_cunit.h"
+
+#include <stdio.h>
 
 static int
 spdk_cunit_get_test_result(CU_pTest test)

@@ -19,6 +19,7 @@ Synopsis
 | **ceph-bluestore-tool** show-label --dev *device* ...
 | **ceph-bluestore-tool** prime-osd-dir --dev *device* --path *osd path*
 | **ceph-bluestore-tool** bluefs-export --path *osd path* --out-dir *dir*
+| **ceph-bluestore-tool** bluefs-export --path *osd path* --out-dir *dir*
 
 
 Description
@@ -30,31 +31,31 @@ operations on a BlueStore instance.
 Commands
 ========
 
-:command:`help`
+.. option:: help
 
    show help
 
-:command:`fsck` [ --deep ]
+.. option:: fsck
 
    run consistency check on BlueStore metadata.  If *--deep* is specified, also read all object data and verify checksums.
 
-:command:`repair`
+.. option:: repair
 
    Run a consistency check *and* repair any errors we can.
 
-:command:`bluefs-export`
+.. option:: bluefs-export
 
    Export the contents of BlueFS (i.e., rocksdb files) to an output directory.
 
-:command:`bluefs-bdev-sizes` --path *osd path*
+.. option:: bluefs-bdev-sizes --path *osd path*
 
    Print the device sizes, as understood by BlueFS, to stdout.
 
-:command:`bluefs-bdev-expand` --path *osd path*
+.. option:: bluefs-bdev-expand --path *osd path*
 
    Instruct BlueFS to check the size of its block devices and, if they have expanded, make use of the additional space.
 
-:command:`show-label` --dev *device* [...]
+.. option:: show-label --dev *device* [...]
 
    Show device label(s).	   
 
@@ -96,7 +97,7 @@ device.  You can dump the contents of the label with::
 
 The main device will have a lot of metadata, including information
 that used to be stored in small files in the OSD data directory.  The
-auxiliary devices (db and wal) will only have the minimum required
+auxilliary devices (db and wal) will only have the minimum required
 fields (OSD UUID, size, device type, birth time).
 
 OSD directory priming

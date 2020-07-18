@@ -70,15 +70,12 @@ class Zap(object):
         dmcrypt = False
         dmcrypt_uuid = None
         if lv:
-            if lv.tags.get('ceph.cluster_name') and lv.tags.get('ceph.osd_id'):
-                lv_path = "/var/lib/ceph/osd/{}-{}".format(lv.tags['ceph.cluster_name'], lv.tags['ceph.osd_id'])
-            else:
-                lv_path = lv.path
+            osd_path = "/var/lib/ceph/osd/{}-{}".format(lv.tags['ceph.cluster_name'], lv.tags['ceph.osd_id'])
             dmcrypt_uuid = lv.lv_uuid
             dmcrypt = lv.encrypted
-            if system.path_is_mounted(lv_path):
-                mlogger.info("Unmounting %s", lv_path)
-                system.unmount(lv_path)
+            if system.path_is_mounted(osd_path):
+                mlogger.info("Unmounting %s", osd_path)
+                system.unmount(osd_path)
         else:
             # we're most likely dealing with a partition here, check to
             # see if it was encrypted

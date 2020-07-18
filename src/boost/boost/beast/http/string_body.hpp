@@ -81,8 +81,9 @@ public:
     public:
         template<bool isRequest, class Fields>
         explicit
-        reader(header<isRequest, Fields>&, value_type& b)
-            : body_(b)
+        reader(message<isRequest,
+                basic_string_body, Fields>& m)
+            : body_(m.body())
         {
         }
 
@@ -165,8 +166,9 @@ public:
 
         template<bool isRequest, class Fields>
         explicit
-        writer(header<isRequest, Fields> const&, value_type const& b)
-            : body_(b)
+        writer(message<isRequest,
+                basic_string_body, Fields> const& msg)
+            : body_(msg.body())
         {
         }
 

@@ -22,7 +22,6 @@
 class MExportCapsAck : public Message {
  public:  
   inodeno_t ino;
-  bufferlist cap_bl;
 
   MExportCapsAck() :
     Message(MSG_MDS_EXPORTCAPSACK) {}
@@ -38,15 +37,13 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(ino, payload);
-    encode(cap_bl, payload);
+    ::encode(ino, payload);
   }
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(ino, p);
-    decode(cap_bl, p);
+    ::decode(ino, p);
   }
+
 };
 
 #endif

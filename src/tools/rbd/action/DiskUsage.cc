@@ -78,8 +78,8 @@ static int compute_image_disk_usage(const std::string& name,
       full_name += "@" + snap_name;
     }
     tbl << full_name
-        << stringify(byte_u_t(size))
-        << stringify(byte_u_t(*used_size))
+        << stringify(si_t(size))
+        << stringify(si_t(*used_size))
         << TextTable::endrow;
   }
   return 0;
@@ -155,11 +155,6 @@ static int do_disk_usage(librbd::RBD &rbd, librados::IoCtx &io_ctx,
       continue;
     }
 
-    snap_list.erase(remove_if(snap_list.begin(),
-                              snap_list.end(),
-                              boost::bind(utils::is_not_user_snap_namespace, &image, _1)),
-                    snap_list.end());
-
     bool found_from_snap = (from_snapname == nullptr);
     std::string last_snap_name;
     std::sort(snap_list.begin(), snap_list.end(),
@@ -230,8 +225,8 @@ out:
   } else {
     if (count > 1) {
       tbl << "<TOTAL>"
-          << stringify(byte_u_t(total_prov))
-          << stringify(byte_u_t(total_used))
+          << stringify(si_t(total_prov))
+          << stringify(si_t(total_used))
           << TextTable::endrow;
     }
     std::cout << tbl;
@@ -250,8 +245,7 @@ void get_arguments(po::options_description *positional,
      "snapshot starting point");
 }
 
-int execute(const po::variables_map &vm,
-            const std::vector<std::string> &ceph_global_init_args) {
+int execute(const po::variables_map &vm) {
   size_t arg_index = 0;
   std::string pool_name;
   std::string image_name;
@@ -284,7 +278,7 @@ int execute(const po::variables_map &vm,
 
   librbd::RBD rbd;
   r = do_disk_usage(rbd, io_ctx,
-                    image_name.empty() ? nullptr: image_name.c_str(),
+                    image_name.empty() ? nullptr: image_name.c_str() ,
                     snap_name.empty() ? nullptr : snap_name.c_str(),
                     from_snap_name.empty() ? nullptr : from_snap_name.c_str(),
                     formatter.get());
@@ -296,7 +290,7 @@ int execute(const po::variables_map &vm,
 }
 
 Shell::Action action(
-  {"disk-usage"}, {"du"}, "Show disk usage stats for pool, image or snapshot.",
+  {"disk-usage"}, {"du"}, "Show disk usage stats for pool, image or snapshot",
   "", &get_arguments, &execute);
 
 } // namespace disk_usage

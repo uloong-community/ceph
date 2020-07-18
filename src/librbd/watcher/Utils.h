@@ -43,8 +43,7 @@ public:
 
   template <typename P>
   inline void operator()(const P &payload) const {
-    using ceph::encode;
-    encode(static_cast<uint32_t>(P::NOTIFY_OP), m_bl);
+    ::encode(static_cast<uint32_t>(P::NOTIFY_OP), m_bl);
     payload.encode(m_bl);
   }
 

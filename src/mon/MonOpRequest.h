@@ -95,6 +95,11 @@ private:
     forwarded_to_leader(false),
     op_type(OP_TYPE_NONE)
   {
+    mark_event("header_read", request->get_recv_stamp());
+    mark_event("throttled", request->get_throttle_stamp());
+    mark_event("all_read", request->get_recv_complete_stamp());
+    mark_event("dispatched", request->get_dispatch_stamp());
+
     if (req) {
       con = req->get_connection();
       if (con) {

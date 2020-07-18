@@ -29,8 +29,7 @@
 
 find_path(LIBM_INCLUDE_DIRS
   NAMES math.h
-  PATHS /usr/include /usr/local/include /usr/local/bic/include
-  NO_DEFAULT_PATH
+  PATHS ${LIBM_ROOT}/include/
 )
 find_library(LIBM_LIBRARIES m)
 include(FindPackageHandleStandardArgs)

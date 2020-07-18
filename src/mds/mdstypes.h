@@ -9,7 +9,7 @@
 #include <ostream>
 #include <set>
 #include <map>
-#include <string_view>
+#include <boost/utility/string_view.hpp>
 
 #include "common/config.h"
 #include "common/Clock.h"
@@ -46,8 +46,6 @@
 // so that we don't try to fragment it.
 #define MDS_INO_CEPH              2
 
-#define MDS_INO_GLOBAL_SNAPREALM  3
-
 #define MDS_INO_MDSDIR_OFFSET     (1*MAX_MDS)
 #define MDS_INO_STRAY_OFFSET      (6*MAX_MDS)
 
@@ -65,7 +63,7 @@
 #define MDS_INO_IS_STRAY(i)  ((i) >= MDS_INO_STRAY_OFFSET  && (i) < (MDS_INO_STRAY_OFFSET+(MAX_MDS*NUM_STRAY)))
 #define MDS_INO_IS_MDSDIR(i) ((i) >= MDS_INO_MDSDIR_OFFSET && (i) < (MDS_INO_MDSDIR_OFFSET+MAX_MDS))
 #define MDS_INO_MDSDIR_OWNER(i) (signed ((unsigned (i)) - MDS_INO_MDSDIR_OFFSET))
-#define MDS_INO_IS_BASE(i)   ((i) == MDS_INO_ROOT || (i) == MDS_INO_GLOBAL_SNAPREALM || MDS_INO_IS_MDSDIR(i))
+#define MDS_INO_IS_BASE(i)   (MDS_INO_ROOT == (i) || MDS_INO_IS_MDSDIR(i))
 #define MDS_INO_STRAY_OWNER(i) (signed (((unsigned (i)) - MDS_INO_STRAY_OFFSET) / NUM_STRAY))
 #define MDS_INO_STRAY_INDEX(i) (((unsigned (i)) - MDS_INO_STRAY_OFFSET) % NUM_STRAY)
 
@@ -230,7 +228,7 @@ struct nest_info_t : public scatter_info_t {
   int64_t rsubdirs = 0;
   int64_t rsize() const { return rfiles + rsubdirs; }
 
-  int64_t rsnaps = 0;
+  int64_t rsnaprealms = 0;
 
   nest_info_t() {}
 
@@ -247,7 +245,7 @@ struct nest_info_t : public scatter_info_t {
     rbytes += fac*other.rbytes;
     rfiles += fac*other.rfiles;
     rsubdirs += fac*other.rsubdirs;
-    rsnaps += fac*other.rsnaps;
+    rsnaprealms += fac*other.rsnaprealms;
   }
 
   // *this += cur - acc;
@@ -257,7 +255,7 @@ struct nest_info_t : public scatter_info_t {
     rbytes += cur.rbytes - acc.rbytes;
     rfiles += cur.rfiles - acc.rfiles;
     rsubdirs += cur.rsubdirs - acc.rsubdirs;
-    rsnaps += cur.rsnaps - acc.rsnaps;
+    rsnaprealms += cur.rsnaprealms - acc.rsnaprealms;
   }
 
   bool same_sums(const nest_info_t &o) const {
@@ -265,7 +263,7 @@ struct nest_info_t : public scatter_info_t {
         rbytes == o.rbytes &&
         rfiles == o.rfiles &&
         rsubdirs == o.rsubdirs &&
-        rsnaps == o.rsnaps;
+        rsnaprealms == o.rsnaprealms;
   }
 
   void encode(bufferlist &bl) const;
@@ -292,14 +290,12 @@ struct vinodeno_t {
   vinodeno_t(inodeno_t i, snapid_t s) : ino(i), snapid(s) {}
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(ino, bl);
-    encode(snapid, bl);
+    ::encode(ino, bl);
+    ::encode(snapid, bl);
   }
   void decode(bufferlist::iterator& p) {
-    using ceph::decode;
-    decode(ino, p);
-    decode(snapid, p);
+    ::decode(ino, p);
+    ::decode(snapid, p);
   }
 };
 WRITE_CLASS_ENCODER(vinodeno_t)
@@ -325,14 +321,14 @@ struct quota_info_t
 
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
-    encode(max_bytes, bl);
-    encode(max_files, bl);
+    ::encode(max_bytes, bl);
+    ::encode(max_files, bl);
     ENCODE_FINISH(bl);
   }
   void decode(bufferlist::iterator& p) {
     DECODE_START_LEGACY_COMPAT_LEN(1, 1, 1, p);
-    decode(max_bytes, p);
-    decode(max_files, p);
+    ::decode(max_bytes, p);
+    ::decode(max_files, p);
     DECODE_FINISH(p);
   }
 
@@ -398,8 +394,8 @@ struct client_writeable_range_t {
 };
 
 inline void decode(client_writeable_range_t::byte_range_t& range, bufferlist::iterator& bl) {
-  decode(range.first, bl);
-  decode(range.last, bl);
+  ::decode(range.first, bl);
+  ::decode(range.last, bl);
 }
 
 WRITE_CLASS_ENCODER(client_writeable_range_t)
@@ -534,6 +530,7 @@ struct inode_t {
   {
     clear_layout();
     memset(&dir_layout, 0, sizeof(dir_layout));
+    memset(&quota, 0, sizeof(quota));
   }
 
   // file type
@@ -637,55 +634,55 @@ void inode_t<Allocator>::encode(bufferlist &bl, uint64_t features) const
 {
   ENCODE_START(15, 6, bl);
 
-  encode(ino, bl);
-  encode(rdev, bl);
-  encode(ctime, bl);
+  ::encode(ino, bl);
+  ::encode(rdev, bl);
+  ::encode(ctime, bl);
 
-  encode(mode, bl);
-  encode(uid, bl);
-  encode(gid, bl);
+  ::encode(mode, bl);
+  ::encode(uid, bl);
+  ::encode(gid, bl);
 
-  encode(nlink, bl);
+  ::encode(nlink, bl);
   {
     // removed field
     bool anchored = 0;
-    encode(anchored, bl);
+    ::encode(anchored, bl);
   }
 
-  encode(dir_layout, bl);
-  encode(layout, bl, features);
-  encode(size, bl);
-  encode(truncate_seq, bl);
-  encode(truncate_size, bl);
-  encode(truncate_from, bl);
-  encode(truncate_pending, bl);
-  encode(mtime, bl);
-  encode(atime, bl);
-  encode(time_warp_seq, bl);
-  encode(client_ranges, bl);
+  ::encode(dir_layout, bl);
+  ::encode(layout, bl, features);
+  ::encode(size, bl);
+  ::encode(truncate_seq, bl);
+  ::encode(truncate_size, bl);
+  ::encode(truncate_from, bl);
+  ::encode(truncate_pending, bl);
+  ::encode(mtime, bl);
+  ::encode(atime, bl);
+  ::encode(time_warp_seq, bl);
+  ::encode(client_ranges, bl);
 
-  encode(dirstat, bl);
-  encode(rstat, bl);
-  encode(accounted_rstat, bl);
+  ::encode(dirstat, bl);
+  ::encode(rstat, bl);
+  ::encode(accounted_rstat, bl);
 
-  encode(version, bl);
-  encode(file_data_version, bl);
-  encode(xattr_version, bl);
-  encode(backtrace_version, bl);
-  encode(old_pools, bl);
-  encode(max_size_ever, bl);
-  encode(inline_data, bl);
-  encode(quota, bl);
+  ::encode(version, bl);
+  ::encode(file_data_version, bl);
+  ::encode(xattr_version, bl);
+  ::encode(backtrace_version, bl);
+  ::encode(old_pools, bl);
+  ::encode(max_size_ever, bl);
+  ::encode(inline_data, bl);
+  ::encode(quota, bl);
 
-  encode(stray_prior_path, bl);
+  ::encode(stray_prior_path, bl);
 
-  encode(last_scrub_version, bl);
-  encode(last_scrub_stamp, bl);
+  ::encode(last_scrub_version, bl);
+  ::encode(last_scrub_stamp, bl);
 
-  encode(btime, bl);
-  encode(change_attr, bl);
+  ::encode(btime, bl);
+  ::encode(change_attr, bl);
 
-  encode(export_pin, bl);
+  ::encode(export_pin, bl);
 
   ENCODE_FINISH(bl);
 }
@@ -695,89 +692,89 @@ void inode_t<Allocator>::decode(bufferlist::iterator &p)
 {
   DECODE_START_LEGACY_COMPAT_LEN(15, 6, 6, p);
 
-  decode(ino, p);
-  decode(rdev, p);
-  decode(ctime, p);
+  ::decode(ino, p);
+  ::decode(rdev, p);
+  ::decode(ctime, p);
 
-  decode(mode, p);
-  decode(uid, p);
-  decode(gid, p);
+  ::decode(mode, p);
+  ::decode(uid, p);
+  ::decode(gid, p);
 
-  decode(nlink, p);
+  ::decode(nlink, p);
   {
     bool anchored;
-    decode(anchored, p);
+    ::decode(anchored, p);
   }
 
   if (struct_v >= 4)
-    decode(dir_layout, p);
+    ::decode(dir_layout, p);
   else
     memset(&dir_layout, 0, sizeof(dir_layout));
-  decode(layout, p);
-  decode(size, p);
-  decode(truncate_seq, p);
-  decode(truncate_size, p);
-  decode(truncate_from, p);
+  ::decode(layout, p);
+  ::decode(size, p);
+  ::decode(truncate_seq, p);
+  ::decode(truncate_size, p);
+  ::decode(truncate_from, p);
   if (struct_v >= 5)
-    decode(truncate_pending, p);
+    ::decode(truncate_pending, p);
   else
     truncate_pending = 0;
-  decode(mtime, p);
-  decode(atime, p);
-  decode(time_warp_seq, p);
+  ::decode(mtime, p);
+  ::decode(atime, p);
+  ::decode(time_warp_seq, p);
   if (struct_v >= 3) {
-    decode(client_ranges, p);
+    ::decode(client_ranges, p);
   } else {
     map<client_t, client_writeable_range_t::byte_range_t> m;
-    decode(m, p);
+    ::decode(m, p);
     for (map<client_t, client_writeable_range_t::byte_range_t>::iterator
 	q = m.begin(); q != m.end(); ++q)
       client_ranges[q->first].range = q->second;
   }
 
-  decode(dirstat, p);
-  decode(rstat, p);
-  decode(accounted_rstat, p);
+  ::decode(dirstat, p);
+  ::decode(rstat, p);
+  ::decode(accounted_rstat, p);
 
-  decode(version, p);
-  decode(file_data_version, p);
-  decode(xattr_version, p);
+  ::decode(version, p);
+  ::decode(file_data_version, p);
+  ::decode(xattr_version, p);
   if (struct_v >= 2)
-    decode(backtrace_version, p);
+    ::decode(backtrace_version, p);
   if (struct_v >= 7)
-    decode(old_pools, p);
+    ::decode(old_pools, p);
   if (struct_v >= 8)
-    decode(max_size_ever, p);
+    ::decode(max_size_ever, p);
   if (struct_v >= 9) {
-    decode(inline_data, p);
+    ::decode(inline_data, p);
   } else {
     inline_data.version = CEPH_INLINE_NONE;
   }
   if (struct_v < 10)
     backtrace_version = 0; // force update backtrace
   if (struct_v >= 11)
-    decode(quota, p);
+    ::decode(quota, p);
 
   if (struct_v >= 12) {
     std::string tmp;
-    decode(tmp, p);
-    stray_prior_path = std::string_view(tmp);
+    ::decode(tmp, p);
+    stray_prior_path = std::basic_string<char,std::char_traits<char>,Allocator<char>>(boost::string_view(tmp));
   }
 
   if (struct_v >= 13) {
-    decode(last_scrub_version, p);
-    decode(last_scrub_stamp, p);
+    ::decode(last_scrub_version, p);
+    ::decode(last_scrub_stamp, p);
   }
   if (struct_v >= 14) {
-    decode(btime, p);
-    decode(change_attr, p);
+    ::decode(btime, p);
+    ::decode(change_attr, p);
   } else {
     btime = utime_t();
     change_attr = 0;
   }
 
   if (struct_v >= 15) {
-    decode(export_pin, p);
+    ::decode(export_pin, p);
   } else {
     export_pin = MDS_RANK_NONE;
   }
@@ -962,9 +959,9 @@ template<template<typename> class Allocator>
 void old_inode_t<Allocator>::encode(bufferlist& bl, uint64_t features) const
 {
   ENCODE_START(2, 2, bl);
-  encode(first, bl);
-  encode(inode, bl, features);
-  encode(xattrs, bl);
+  ::encode(first, bl);
+  ::encode(inode, bl, features);
+  ::encode(xattrs, bl);
   ENCODE_FINISH(bl);
 }
 
@@ -972,9 +969,9 @@ template<template<typename> class Allocator>
 void old_inode_t<Allocator>::decode(bufferlist::iterator& bl)
 {
   DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
-  decode(first, bl);
-  decode(inode, bl);
-  decode(xattrs, bl);
+  ::decode(first, bl);
+  ::decode(inode, bl);
+  ::decode(xattrs, bl);
   DECODE_FINISH(bl);
 }
 
@@ -1096,10 +1093,10 @@ WRITE_CLASS_ENCODER_FEATURES(session_info_t)
 
 struct dentry_key_t {
   snapid_t snapid = 0;
-  std::string_view name;
+  boost::string_view name;
   __u32 hash = 0;
   dentry_key_t() {}
-  dentry_key_t(snapid_t s, std::string_view n, __u32 h=0) :
+  dentry_key_t(snapid_t s, boost::string_view n, __u32 h=0) :
     snapid(s), name(n), hash(h) {}
 
   bool is_valid() { return name.length() || snapid; }
@@ -1109,8 +1106,7 @@ struct dentry_key_t {
   void encode(bufferlist& bl) const {
     string key;
     encode(key);
-    using ceph::encode;
-    encode(key, bl);
+    ::encode(key, bl);
   }
   void encode(string& key) const {
     char b[20];
@@ -1126,13 +1122,13 @@ struct dentry_key_t {
   }
   static void decode_helper(bufferlist::iterator& bl, string& nm, snapid_t& sn) {
     string key;
-    decode(key, bl);
+    ::decode(key, bl);
     decode_helper(key, nm, sn);
   }
-  static void decode_helper(std::string_view key, string& nm, snapid_t& sn) {
+  static void decode_helper(boost::string_view key, string& nm, snapid_t& sn) {
     size_t i = key.find_last_of('_');
     assert(i != string::npos);
-    if (key.compare(i+1, std::string_view::npos, "head") == 0) {
+    if (key.compare(i+1, boost::string_view::npos, "head") == 0) {
       // name_head
       sn = CEPH_NOSNAP;
     } else {
@@ -1142,7 +1138,7 @@ struct dentry_key_t {
       sscanf(x_str.c_str(), "%llx", &x);
       sn = x;
     }  
-    nm = key.substr(0, i);
+    nm = std::string(key.substr(0, i));
   }
 };
 
@@ -1173,7 +1169,7 @@ struct string_snap_t {
   string name;
   snapid_t snapid;
   string_snap_t() {}
-  string_snap_t(std::string_view n, snapid_t s) : name(n), snapid(s) {}
+  string_snap_t(boost::string_view n, snapid_t s) : name(n), snapid(s) {}
   string_snap_t(const char *n, snapid_t s) : name(n), snapid(s) {}
 
   void encode(bufferlist& bl) const;
@@ -1221,14 +1217,12 @@ struct metareqid_t {
   metareqid_t() {}
   metareqid_t(entity_name_t n, ceph_tid_t t) : name(n), tid(t) {}
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(name, bl);
-    encode(tid, bl);
+    ::encode(name, bl);
+    ::encode(tid, bl);
   }
   void decode(bufferlist::iterator &p) {
-    using ceph::decode;
-    decode(name, p);
-    decode(tid, p);
+    ::decode(name, p);
+    ::decode(tid, p);
   }
 };
 WRITE_CLASS_ENCODER(metareqid_t)
@@ -1275,7 +1269,7 @@ struct cap_reconnect_t {
     memset(&capinfo, 0, sizeof(capinfo));
     snap_follows = 0;
   }
-  cap_reconnect_t(uint64_t cap_id, inodeno_t pino, std::string_view p, int w, int i,
+  cap_reconnect_t(uint64_t cap_id, inodeno_t pino, boost::string_view p, int w, int i,
 		  inodeno_t sr, snapid_t sf, bufferlist& lb) :
     path(p) {
     capinfo.cap_id = cap_id;
@@ -1335,14 +1329,12 @@ struct old_cap_reconnect_t {
   }
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(path, bl);
-    encode(capinfo, bl);
+    ::encode(path, bl);
+    ::encode(capinfo, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(path, bl);
-    decode(capinfo, bl);
+    ::decode(path, bl);
+    ::decode(capinfo, bl);
   }
 };
 WRITE_CLASS_ENCODER(old_cap_reconnect_t)
@@ -1359,14 +1351,12 @@ struct dirfrag_t {
   dirfrag_t(inodeno_t i, frag_t f) : ino(i), frag(f) { }
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(ino, bl);
-    encode(frag, bl);
+    ::encode(ino, bl);
+    ::encode(frag, bl);
   }
   void decode(bufferlist::iterator& bl) {
-    using ceph::decode;
-    decode(ino, bl);
-    decode(frag, bl);
+    ::decode(ino, bl);
+    ::decode(frag, bl);
   }
 };
 WRITE_CLASS_ENCODER(dirfrag_t)
@@ -1459,14 +1449,14 @@ public:
   void encode(bufferlist &bl) const {
     ENCODE_START(2, 2, bl);
     for (const auto &i : vec) {
-      encode(i, bl);
+      ::encode(i, bl);
     }
     ENCODE_FINISH(bl);
   }
   void decode(const utime_t &t, bufferlist::iterator &p) {
     DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, p);
     for (auto &i : vec) {
-      decode(i, t, p);
+      ::decode(i, t, p);
     }
     DECODE_FINISH(p);
   }

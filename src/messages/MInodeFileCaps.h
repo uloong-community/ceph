@@ -18,7 +18,7 @@
 
 class MInodeFileCaps : public Message {
   inodeno_t ino;
-  __u32     caps = 0;
+  __u32     caps;
 
  public:
   inodeno_t get_ino() { return ino; }
@@ -40,15 +40,13 @@ public:
   }
   
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(ino, payload);
-    encode(caps, payload);
+    ::encode(ino, payload);
+    ::encode(caps, payload);
   }
   void decode_payload() override {
-    using ceph::decode;
     bufferlist::iterator p = payload.begin();
-    decode(ino, p);
-    decode(caps, p);
+    ::decode(ino, p);
+    ::decode(caps, p);
   }
 };
 

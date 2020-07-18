@@ -31,40 +31,35 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <errno.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
+#include "spdk/event.h"
 #include "spdk/log.h"
 #include "spdk/net.h"
 
 #define MAX_TMPBUF 1024
 #define PORTNUMLEN 32
 
-static int get_addr_str(struct sockaddr *sa, char *host, size_t hlen)
+static int get_addr_str(struct sockaddr_in *paddr, char *host, size_t hlen)
 {
-	const char *result = NULL;
-
-	if (sa == NULL || host == NULL) {
+	if (paddr == NULL || host == NULL)
 		return -1;
-	}
 
-	switch (sa->sa_family) {
-	case AF_INET:
-		result = inet_ntop(AF_INET, &(((struct sockaddr_in *)sa)->sin_addr),
-				   host, hlen);
-		break;
-	case AF_INET6:
-		result = inet_ntop(AF_INET6, &(((struct sockaddr_in6 *)sa)->sin6_addr),
-				   host, hlen);
-		break;
-	default:
-		break;
-	}
+	uint8_t *pa = (uint8_t *)&paddr->sin_addr.s_addr;
+	snprintf(host, hlen, "%u.%u.%u.%u", pa[0], pa[1], pa[2], pa[3]);
 
-	if (result != NULL) {
-		return 0;
-	} else {
-		return -1;
-	}
+	return 0;
 }
 
 int
@@ -95,7 +90,7 @@ spdk_sock_getaddr(int sock, char *saddr, int slen, char *caddr, int clen)
 		return -1;
 	}
 
-	rc = get_addr_str((struct sockaddr *)&sa, saddr, slen);
+	rc = get_addr_str((struct sockaddr_in *)&sa, saddr, slen);
 	if (rc != 0) {
 		SPDK_ERRLOG("getnameinfo() failed (errno=%d)\n", errno);
 		return -1;
@@ -109,7 +104,7 @@ spdk_sock_getaddr(int sock, char *saddr, int slen, char *caddr, int clen)
 		return -1;
 	}
 
-	rc = get_addr_str((struct sockaddr *)&sa, caddr, clen);
+	rc = get_addr_str((struct sockaddr_in *)&sa, caddr, clen);
 	if (rc != 0) {
 		SPDK_ERRLOG("getnameinfo() failed (errno=%d)\n", errno);
 		return -1;
@@ -130,19 +125,24 @@ spdk_sock_create(const char *ip, int port, enum spdk_sock_create_type type)
 	char portnum[PORTNUMLEN];
 	char *p;
 	struct addrinfo hints, *res, *res0;
-	int sock, flag;
+	int sock, nonblock;
 	int val = 1;
 	int rc;
 
-	if (ip == NULL) {
+	if (ip == NULL)
 		return -1;
-	}
 	if (ip[0] == '[') {
 		snprintf(buf, sizeof(buf), "%s", ip + 1);
 		p = strchr(buf, ']');
-		if (p != NULL) {
+		if (p != NULL)
 			*p = '\0';
+		ip = (const char *) &buf[0];
+		if (strcasecmp(ip, "*") == 0) {
+			snprintf(buf, sizeof(buf), "::");
+			ip = (const char *) &buf[0];
 		}
+	} else if (strcasecmp(ip, "*") == 0) {
+		snprintf(buf, sizeof(buf), "0.0.0.0");
 		ip = (const char *) &buf[0];
 	}
 
@@ -195,7 +195,7 @@ retry:
 						    "Verify IP address in config file "
 						    "and make sure setup script is "
 						    "run before starting spdk app.\n", ip);
-				/* FALLTHROUGH */
+				/* fallthrough */
 				default:
 					/* try next family */
 					close(sock);
@@ -222,9 +222,10 @@ retry:
 			}
 		}
 
-		flag = fcntl(sock, F_GETFL);
-		if (fcntl(sock, F_SETFL, flag | O_NONBLOCK) < 0) {
-			SPDK_ERRLOG("fcntl can't set nonblocking mode for socket, fd: %d (%d)\n", sock, errno);
+		nonblock = 1;
+		rc = ioctl(sock, FIONBIO, &nonblock);
+		if (rc != 0) {
+			SPDK_ERRLOG("ioctl(FIONBIO) failed\n");
 			close(sock);
 			sock = -1;
 			break;
@@ -288,9 +289,8 @@ spdk_sock_set_recvlowat(int s, int nbytes)
 
 	val = nbytes;
 	rc = setsockopt(s, SOL_SOCKET, SO_RCVLOWAT, &val, sizeof val);
-	if (rc != 0) {
+	if (rc != 0)
 		return -1;
-	}
 	return 0;
 }
 

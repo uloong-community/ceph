@@ -34,40 +34,27 @@
 #ifndef SPDK_ENV_INTERNAL_H
 #define SPDK_ENV_INTERNAL_H
 
-#include "spdk/stdinc.h"
-
 #define spdk_pci_device rte_pci_device
 
 #include "spdk/env.h"
 
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <pthread.h>
+#include <stdbool.h>
+
 #include <rte_config.h>
-#include <rte_version.h>
 #include <rte_eal.h>
-#if RTE_VERSION >= RTE_VERSION_NUM(17, 05, 0, 0)
-#include <rte_bus.h>
-extern struct rte_pci_bus rte_pci_bus;
-#endif
 #include <rte_pci.h>
-#if RTE_VERSION >= RTE_VERSION_NUM(17, 11, 0, 1)
-#include <rte_bus_pci.h>
-#endif
+#include <rte_version.h>
 #include <rte_dev.h>
-
-/* x86-64 and ARM userspace virtual addresses use only the low 48 bits [0..47],
- * which is enough to cover 256 TB.
- */
-#define SHIFT_256TB	48 /* (1 << 48) == 256 TB */
-#define MASK_256TB	((1ULL << SHIFT_256TB) - 1)
-
-#define SHIFT_1GB	30 /* (1 << 30) == 1 GB */
-#define MASK_1GB	((1ULL << SHIFT_1GB) - 1)
-
-#define SHIFT_2MB	21 /* (1 << 21) == 2MB */
-#define MASK_2MB	((1ULL << SHIFT_2MB) - 1)
-#define VALUE_2MB	(1 << SHIFT_2MB)
-
-#define SHIFT_4KB	12 /* (1 << 12) == 4KB */
-#define MASK_4KB	((1ULL << SHIFT_4KB) - 1)
 
 struct spdk_pci_enum_ctx {
 	struct rte_pci_driver	driver;
@@ -84,19 +71,6 @@ int spdk_pci_enumerate(struct spdk_pci_enum_ctx *ctx, spdk_pci_enum_cb enum_cb, 
 int spdk_pci_device_attach(struct spdk_pci_enum_ctx *ctx, spdk_pci_enum_cb enum_cb, void *enum_ctx,
 			   struct spdk_pci_addr *pci_address);
 
-int spdk_mem_map_init(void);
-int spdk_vtophys_init(void);
-
-/**
- * Increase the refcount of active DMA-capable devices managed by SPDK.
- * This must be called after a `rte_pci_device` is created.
- */
-void spdk_vtophys_get_ref(void);
-
-/**
- * Decrease the refcount of active DMA-capable devices managed by SPDK.
- * This must be called before a `rte_pci_device` is destroyed.
- */
-void spdk_vtophys_put_ref(void);
+void spdk_vtophys_register_dpdk_mem(void);
 
 #endif

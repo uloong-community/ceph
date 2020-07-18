@@ -3,13 +3,6 @@
 
 /*
  * Copyright (C) 2017 Red Hat Inc.
- *
- * Author: J. Eric Ivancich <ivancich@redhat.com>
- *
- * This is free software; you can redistribute it and/or modify it
- * under the terms of the GNU Lesser General Public License version
- * 2.1, as published by the Free Software Foundation.  See file
- * COPYING.
  */
 
 
@@ -73,15 +66,15 @@ namespace crimson {
     constexpr uint tag_modulo = 1000000;
 
     struct ClientInfo {
-      double reservation;  // minimum
-      double weight;       // proportional
-      double limit;        // maximum
+      const double reservation;  // minimum
+      const double weight;       // proportional
+      const double limit;        // maximum
 
       // multiplicative inverses of above, which we use in calculations
       // and don't want to recalculate repeatedly
-      double reservation_inv;
-      double weight_inv;
-      double limit_inv;
+      const double reservation_inv;
+      const double weight_inv;
+      const double limit_inv;
 
       // order parameters -- min, "normal", max
       ClientInfo(double _reservation, double _weight, double _limit) :
@@ -116,38 +109,36 @@ namespace crimson {
       double proportion;
       double limit;
       bool   ready; // true when within limit
+#ifndef DO_NOT_DELAY_TAG_CALC
       Time   arrival;
+#endif
 
       RequestTag(const RequestTag& prev_tag,
 		 const ClientInfo& client,
 		 const uint32_t delta,
 		 const uint32_t rho,
 		 const Time time,
-		 const double cost = 0.0,
-		 const double anticipation_timeout = 0.0) :
-	ready(false),
-	arrival(time)
+		 const double cost = 0.0) :
+	reservation(cost + tag_calc(time,
+				    prev_tag.reservation,
+				    client.reservation_inv,
+				    rho,
+				    true)),
+	proportion(tag_calc(time,
+			    prev_tag.proportion,
+			    client.weight_inv,
+			    delta,
+			    true)),
+	limit(tag_calc(time,
+		       prev_tag.limit,
+		       client.limit_inv,
+		       delta,
+		       false)),
+	ready(false)
+#ifndef DO_NOT_DELAY_TAG_CALC
+	, arrival(time)
+#endif
       {
-	Time max_time = time;
-	if (time - anticipation_timeout < prev_tag.arrival)
-	  max_time -= anticipation_timeout;
-	
-	reservation = cost + tag_calc(max_time,
-				      prev_tag.reservation,
-				      client.reservation_inv,
-				      rho,
-				      true);
-	proportion = tag_calc(max_time,
-			      prev_tag.proportion,
-			      client.weight_inv,
-			      delta,
-			      true);
-	limit = tag_calc(max_time,
-			 prev_tag.limit,
-			 client.limit_inv,
-			 delta,
-			 false);
-
 	assert(reservation < max_tag || proportion < max_tag);
       }
 
@@ -155,18 +146,18 @@ namespace crimson {
 		 const ClientInfo& client,
 		 const ReqParams req_params,
 		 const Time time,
-		 const double cost = 0.0,
-		 const double anticipation_timeout = 0.0) :
-	RequestTag(prev_tag, client, req_params.delta, req_params.rho, time,
-		   cost, anticipation_timeout)
+		 const double cost = 0.0) :
+	RequestTag(prev_tag, client, req_params.delta, req_params.rho, time, cost)
       { /* empty */ }
 
       RequestTag(double _res, double _prop, double _lim, const Time _arrival) :
 	reservation(_res),
 	proportion(_prop),
 	limit(_lim),
-	ready(false),
-	arrival(_arrival)
+	ready(false)
+#ifndef DO_NOT_DELAY_TAG_CALC
+	, arrival(_arrival)
+#endif
       {
 	assert(reservation < max_tag || proportion < max_tag);
       }
@@ -175,8 +166,10 @@ namespace crimson {
 	reservation(other.reservation),
 	proportion(other.proportion),
 	limit(other.limit),
-	ready(other.ready),
-	arrival(other.arrival)
+	ready(other.ready)
+#ifndef DO_NOT_DELAY_TAG_CALC
+	, arrival(other.arrival)
+#endif
       {
 	// empty
       }
@@ -236,10 +229,9 @@ namespace crimson {
     }; // class RequestTag
 
 
-    // C is client identifier type, R is request type,
-    // U1 determines whether to use client information function dynamically,
-    // B is heap branching factor
-    template<typename C, typename R, bool U1, uint B>
+    // C is client identifier type, R is request type, B is heap
+    // branching factor
+    template<typename C, typename R, uint B>
     class PriorityQueueBase {
       // we don't want to include gtest.h just for FRIEND_TEST
       friend class dmclock_server_client_idle_erase_Test;
@@ -293,7 +285,7 @@ namespace crimson {
       // ClientRec could be "protected" with no issue. [See comments
       // associated with function submit_top_request.]
       class ClientRec {
-	friend PriorityQueueBase<C,R,U1,B>;
+	friend PriorityQueueBase<C,R,B>;
 
 	C                     client;
 	RequestTag            prev_tag;
@@ -303,23 +295,23 @@ namespace crimson {
 	// an idle client becoming unidle
 	double                prop_delta = 0.0;
 
-	c::IndIntruHeapData   reserv_heap_data {};
-	c::IndIntruHeapData   lim_heap_data {};
-	c::IndIntruHeapData   ready_heap_data {};
+	c::IndIntruHeapData   reserv_heap_data;
+	c::IndIntruHeapData   lim_heap_data;
+	c::IndIntruHeapData   ready_heap_data;
 #if USE_PROP_HEAP
-	c::IndIntruHeapData   prop_heap_data {};
+	c::IndIntruHeapData   prop_heap_data;
 #endif
 
       public:
 
-	const ClientInfo*     info;
+	ClientInfo            info;
 	bool                  idle;
 	Counter               last_tick;
 	uint32_t              cur_rho;
 	uint32_t              cur_delta;
 
 	ClientRec(C _client,
-		  const ClientInfo* _info,
+		  const ClientInfo& _info,
 		  Counter current_tick) :
 	  client(_client),
 	  prev_tag(0.0, 0.0, 0.0, TimeZero),
@@ -347,7 +339,6 @@ namespace crimson {
 	  assign_unpinned_tag(prev_tag.reservation, _prev.reservation);
 	  assign_unpinned_tag(prev_tag.limit, _prev.limit);
 	  assign_unpinned_tag(prev_tag.proportion, _prev.proportion);
-	  prev_tag.arrival = _prev.arrival;
 	  last_tick = _tick;
 	}
 
@@ -379,12 +370,12 @@ namespace crimson {
 
 	// NB: because a deque is the underlying structure, this
 	// operation might be expensive
-	bool remove_by_req_filter_fw(std::function<bool(RequestRef&&)> filter_accum) {
+	bool remove_by_req_filter_fw(std::function<bool(R&&)> filter_accum) {
 	  bool any_removed = false;
 	  for (auto i = requests.begin();
 	       i != requests.end();
 	       /* no inc */) {
-	    if (filter_accum(std::move(i->request))) {
+	    if (filter_accum(std::move(*i->request))) {
 	      any_removed = true;
 	      i = requests.erase(i);
 	    } else {
@@ -396,12 +387,12 @@ namespace crimson {
 
 	// NB: because a deque is the underlying structure, this
 	// operation might be expensive
-	bool remove_by_req_filter_bw(std::function<bool(RequestRef&&)> filter_accum) {
+	bool remove_by_req_filter_bw(std::function<bool(R&&)> filter_accum) {
 	  bool any_removed = false;
 	  for (auto i = requests.rbegin();
 	       i != requests.rend();
 	       /* no inc */) {
-	    if (filter_accum(std::move(i->request))) {
+	    if (filter_accum(std::move(*i->request))) {
 	      any_removed = true;
 	      i = decltype(i){ requests.erase(std::next(i).base()) };
 	    } else {
@@ -412,7 +403,7 @@ namespace crimson {
 	}
 
 	inline bool
-	remove_by_req_filter(std::function<bool(RequestRef&&)> filter_accum,
+	remove_by_req_filter(std::function<bool(R&&)> filter_accum,
 			     bool visit_backwards) {
 	  if (visit_backwards) {
 	    return remove_by_req_filter_bw(filter_accum);
@@ -423,7 +414,7 @@ namespace crimson {
 
 	friend std::ostream&
 	operator<<(std::ostream& out,
-		   const typename PriorityQueueBase<C,R,U1,B>::ClientRec& e) {
+		   const typename PriorityQueueBase<C,R,B>::ClientRec& e) {
 	  out << "{ ClientRec::" <<
 	    " client:" << e.client <<
 	    " prev_tag:" << e.prev_tag <<
@@ -457,31 +448,11 @@ namespace crimson {
 	  HeapId    heap_id;
 	  Time      when_ready;
 	};
-
-	inline explicit NextReq() :
-	  type(NextReqType::none)
-	{ }
-
-	inline NextReq(HeapId _heap_id) :
-	  type(NextReqType::returning),
-	  heap_id(_heap_id)
-	{ }
-
-	inline NextReq(Time _when_ready) :
-	  type(NextReqType::future),
-	  when_ready(_when_ready)
-	{ }
-
-	// calls to this are clearer than calls to the default
-	// constructor
-	static inline NextReq none() {
-	  return NextReq();
-	}
       };
 
 
       // a function that can be called to look up client information
-      using ClientInfoFunc = std::function<const ClientInfo*(const C&)>;
+      using ClientInfoFunc = std::function<ClientInfo(const C&)>;
 
 
       bool empty() const {
@@ -506,7 +477,7 @@ namespace crimson {
       }
 
 
-      bool remove_by_req_filter(std::function<bool(RequestRef&&)> filter_accum,
+      bool remove_by_req_filter(std::function<bool(R&&)> filter_accum,
 				bool visit_backwards = false) {
 	bool any_removed = false;
 	DataGuard g(data_mtx);
@@ -528,14 +499,14 @@ namespace crimson {
 
 
       // use as a default value when no accumulator is provide
-      static void request_sink(RequestRef&& req) {
+      static void request_sink(R&& req) {
 	// do nothing
       }
 
 
       void remove_by_client(const C& client,
 			    bool reverse = false,
-			    std::function<void (RequestRef&&)> accum = request_sink) {
+			    std::function<void (R&&)> accum = request_sink) {
 	DataGuard g(data_mtx);
 
 	auto i = client_map.find(client);
@@ -546,13 +517,13 @@ namespace crimson {
 	  for (auto j = i->second->requests.rbegin();
 	       j != i->second->requests.rend();
 	       ++j) {
-	    accum(std::move(j->request));
+	    accum(std::move(*j->request));
 	  }
 	} else {
 	  for (auto j = i->second->requests.begin();
 	       j != i->second->requests.end();
 	       ++j) {
-	    accum(std::move(j->request));
+	    accum(std::move(*j->request));
 	  }
 	}
 
@@ -569,24 +540,6 @@ namespace crimson {
 
       uint get_heap_branching_factor() const {
 	return B;
-      }
-
-
-      void update_client_info(const C& client_id) {
-	DataGuard g(data_mtx);
-	auto client_it = client_map.find(client_id);
-	if (client_map.end() != client_it) {
-	  ClientRec& client = (*client_it->second);
-	  client.info = client_info_f(client_id);
-	}
-      }
-
-
-      void update_client_infos() {
-	DataGuard g(data_mtx);
-	for (auto i : client_map) {
-	  i.second->info = client_info_f(i.second->client);
-	}
       }
 
 
@@ -698,8 +651,7 @@ namespace crimson {
 	}
       };
 
-      ClientInfoFunc        client_info_f;
-      static constexpr bool is_dynamic_cli_info_f = U1;
+      ClientInfoFunc       client_info_f;
 
       mutable std::mutex data_mtx;
       using DataGuard = std::lock_guard<decltype(data_mtx)>;
@@ -742,7 +694,6 @@ namespace crimson {
       // limit, this will allow the request next in terms of
       // proportion to still get issued
       bool             allow_limit_break;
-      double           anticipation_timeout;
 
       std::atomic_bool finishing;
 
@@ -771,11 +722,9 @@ namespace crimson {
 			std::chrono::duration<Rep,Per> _idle_age,
 			std::chrono::duration<Rep,Per> _erase_age,
 			std::chrono::duration<Rep,Per> _check_time,
-			bool _allow_limit_break,
-			double _anticipation_timeout) :
+			bool _allow_limit_break) :
 	client_info_f(_client_info_f),
 	allow_limit_break(_allow_limit_break),
-	anticipation_timeout(_anticipation_timeout),
 	finishing(false),
 	idle_age(std::chrono::duration_cast<Duration>(_idle_age)),
 	erase_age(std::chrono::duration_cast<Duration>(_erase_age)),
@@ -795,14 +744,6 @@ namespace crimson {
       }
 
 
-      inline const ClientInfo* get_cli_info(ClientRec& client) const {
-	if (is_dynamic_cli_info_f) {
-	  client.info = client_info_f(client.client);
-	}
-	return client.info;
-      }
-
-
       // data_mtx must be held by caller
       void do_add_request(RequestRef&& request,
 			  const C& client_id,
@@ -819,7 +760,7 @@ namespace crimson {
 	if (client_map.end() != client_it) {
 	  temp_client = &(*client_it->second); // address of obj of shared_ptr
 	} else {
-	  const ClientInfo* info = client_info_f(client_id);
+	  ClientInfo info = client_info_f(client_id);
 	  ClientRecRef client_rec =
 	    std::make_shared<ClientRec>(client_id, info, tick);
 	  resv_heap.push(client_rec);
@@ -889,28 +830,17 @@ namespace crimson {
 	RequestTag tag(0, 0, 0, time);
 
 	if (!client.has_request()) {
-	  const ClientInfo* client_info = get_cli_info(client);
-	  assert(client_info);
 	  tag = RequestTag(client.get_req_tag(),
-			   *client_info,
+			   client.info,
 			   req_params,
 			   time,
-			   cost,
-                           anticipation_timeout);
+			   cost);
 
 	  // copy tag to previous tag for client
 	  client.update_req_tag(tag, tick);
 	}
 #else
-	const ClientInfo* client_info = get_cli_info(client);
-	assert(client_info);
-	RequestTag tag(client.get_req_tag(),
-		       *client_info,
-		       req_params,
-		       time,
-		       cost,
-		       anticipation_timeout);
-
+	RequestTag tag(client.get_req_tag(), client.info, req_params, time, cost);
 	// copy tag to previous tag for client
 	client.update_req_tag(tag, tick);
 #endif
@@ -960,12 +890,9 @@ namespace crimson {
 #ifndef DO_NOT_DELAY_TAG_CALC
 	if (top.has_request()) {
 	  ClientReq& next_first = top.next_request();
-	  const ClientInfo* client_info = get_cli_info(top);
-	  assert(client_info);
-	  next_first.tag = RequestTag(tag, *client_info,
+	  next_first.tag = RequestTag(tag, top.info,
 				      top.cur_delta, top.cur_rho,
-				      next_first.tag.arrival,
-                                      0.0, anticipation_timeout);
+				      next_first.tag.arrival);
 
   	  // copy tag to previous tag for client
 	  top.update_req_tag(next_first.tag, tick);
@@ -987,7 +914,7 @@ namespace crimson {
       // data_mtx should be held when called
       void reduce_reservation_tags(ClientRec& client) {
 	for (auto& r : client.requests) {
-	  r.tag.reservation -= client.info->reservation_inv;
+	  r.tag.reservation -= client.info.reservation_inv;
 
 #ifndef DO_NOT_DELAY_TAG_CALC
 	  // reduce only for front tag. because next tags' value are invalid
@@ -995,7 +922,7 @@ namespace crimson {
 #endif
 	}
 	// don't forget to update previous tag
-	client.prev_tag.reservation -= client.info->reservation_inv;
+	client.prev_tag.reservation -= client.info.reservation_inv;
 	resv_heap.promote(client);
       }
 
@@ -1013,10 +940,12 @@ namespace crimson {
 
       // data_mtx should be held when called
       NextReq do_next_request(Time now) {
-	// if reservation queue is empty, all are empty (i.e., no
-	// active clients)
+	NextReq result;
+
+	// if reservation queue is empty, all are empty (i.e., no active clients)
 	if(resv_heap.empty()) {
-	  return NextReq::none();
+	  result.type = NextReqType::none;
+	  return result;
 	}
 
 	// try constraint (reservation) based scheduling
@@ -1024,7 +953,9 @@ namespace crimson {
 	auto& reserv = resv_heap.top();
 	if (reserv.has_request() &&
 	    reserv.next_request().tag.reservation <= now) {
-	  return NextReq(HeapId::reservation);
+	  result.type = NextReqType::returning;
+	  result.heap_id = HeapId::reservation;
+	  return result;
 	}
 
 	// no existing reservations before now, so try weight-based
@@ -1047,7 +978,9 @@ namespace crimson {
 	if (readys.has_request() &&
 	    readys.next_request().tag.ready &&
 	    readys.next_request().tag.proportion < max_tag) {
-	  return NextReq(HeapId::ready);
+	  result.type = NextReqType::returning;
+	  result.heap_id = HeapId::ready;
+	  return result;
 	}
 
 	// if nothing is schedulable by reservation or
@@ -1057,10 +990,14 @@ namespace crimson {
 	if (allow_limit_break) {
 	  if (readys.has_request() &&
 	      readys.next_request().tag.proportion < max_tag) {
-	    return NextReq(HeapId::ready);
+	    result.type = NextReqType::returning;
+	    result.heap_id = HeapId::ready;
+	    return result;
 	  } else if (reserv.has_request() &&
 		     reserv.next_request().tag.reservation < max_tag) {
-	    return NextReq(HeapId::reservation);
+	    result.type = NextReqType::returning;
+	    result.heap_id = HeapId::reservation;
+	    return result;
 	  }
 	}
 
@@ -1079,9 +1016,12 @@ namespace crimson {
 	  next_call = min_not_0_time(next_call, next.tag.limit);
 	}
 	if (next_call < TimeMax) {
-	  return NextReq(next_call);
+	  result.type = NextReqType::future;
+	  result.when_ready = next_call;
+	  return result;
 	} else {
-	  return NextReq::none();
+	  result.type = NextReqType::none;
+	  return result;
 	}
       } // do_next_request
 
@@ -1162,9 +1102,9 @@ namespace crimson {
     }; // class PriorityQueueBase
 
 
-    template<typename C, typename R, bool U1=false, uint B=2>
-    class PullPriorityQueue : public PriorityQueueBase<C,R,U1,B> {
-      using super = PriorityQueueBase<C,R,U1,B>;
+    template<typename C, typename R, uint B=2>
+    class PullPriorityQueue : public PriorityQueueBase<C,R,B> {
+      using super = PriorityQueueBase<C,R,B>;
 
     public:
 
@@ -1201,11 +1141,10 @@ namespace crimson {
 			std::chrono::duration<Rep,Per> _idle_age,
 			std::chrono::duration<Rep,Per> _erase_age,
 			std::chrono::duration<Rep,Per> _check_time,
-			bool _allow_limit_break = false,
-			double _anticipation_timeout = 0.0) :
+			bool _allow_limit_break = false) :
 	super(_client_info_f,
 	      _idle_age, _erase_age, _check_time,
-	      _allow_limit_break, _anticipation_timeout)
+	      _allow_limit_break)
       {
 	// empty
       }
@@ -1213,14 +1152,12 @@ namespace crimson {
 
       // pull convenience constructor
       PullPriorityQueue(typename super::ClientInfoFunc _client_info_f,
-			bool _allow_limit_break = false,
-			double _anticipation_timeout = 0.0) :
+			bool _allow_limit_break = false) :
 	PullPriorityQueue(_client_info_f,
 			  std::chrono::minutes(10),
 			  std::chrono::minutes(15),
 			  std::chrono::minutes(6),
-			  _allow_limit_break,
-			  _anticipation_timeout)
+			  _allow_limit_break)
       {
 	// empty
       }
@@ -1381,12 +1318,12 @@ namespace crimson {
 
 
     // PUSH version
-    template<typename C, typename R, bool U1=false, uint B=2>
-    class PushPriorityQueue : public PriorityQueueBase<C,R,U1,B> {
+    template<typename C, typename R, uint B=2>
+    class PushPriorityQueue : public PriorityQueueBase<C,R,B> {
 
     protected:
 
-      using super = PriorityQueueBase<C,R,U1,B>;
+      using super = PriorityQueueBase<C,R,B>;
 
     public:
 
@@ -1428,11 +1365,10 @@ namespace crimson {
 			std::chrono::duration<Rep,Per> _idle_age,
 			std::chrono::duration<Rep,Per> _erase_age,
 			std::chrono::duration<Rep,Per> _check_time,
-			bool _allow_limit_break = false,
-			double anticipation_timeout = 0.0) :
+			bool _allow_limit_break = false) :
 	super(_client_info_f,
 	      _idle_age, _erase_age, _check_time,
-	      _allow_limit_break, anticipation_timeout)
+	      _allow_limit_break)
       {
 	can_handle_f = _can_handle_f;
 	handle_f = _handle_f;
@@ -1444,16 +1380,14 @@ namespace crimson {
       PushPriorityQueue(typename super::ClientInfoFunc _client_info_f,
 			CanHandleRequestFunc _can_handle_f,
 			HandleRequestFunc _handle_f,
-			bool _allow_limit_break = false,
-			double _anticipation_timeout = 0.0) :
+			bool _allow_limit_break = false) :
 	PushPriorityQueue(_client_info_f,
 			  _can_handle_f,
 			  _handle_f,
 			  std::chrono::minutes(10),
 			  std::chrono::minutes(15),
 			  std::chrono::minutes(6),
-			  _allow_limit_break,
-			  _anticipation_timeout)
+			  _allow_limit_break)
       {
 	// empty
       }

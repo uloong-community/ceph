@@ -16,10 +16,9 @@ Description
 ===========
 
 **ceph-fuse** is a FUSE (File system in USErspace) client for Ceph
-distributed file system. It will mount a ceph file system specified
-via the -m option or described by ceph.conf (see below) at the
-specific mount point. See `Mount Ceph FS using FUSE`_ for detailed
-information.
+distributed file system. It will mount a ceph file system (specified
+via the -m option for described by ceph.conf (see below) at the
+specific mount point.
 
 The file system can be unmounted with::
 
@@ -35,11 +34,11 @@ Any options not recognized by ceph-fuse will be passed on to libfuse.
 
 .. option:: -o opt,[opt...]
 
-   Mount options.
+   mount options.
 
 .. option:: -d
 
-   Run in foreground, send all log otuput to stderr and enable FUSE debugging (-o debug).
+   Run in foreground, send all log output to stderr and enable FUSE debugging (-o debug).
 
 .. option:: -c ceph.conf, --conf=ceph.conf
 
@@ -74,5 +73,3 @@ See also
 
 fusermount(8),
 :doc:`ceph <ceph>`\(8)
-
-.. _Mount Ceph FS using FUSE: ../../../cephfs/fuse/

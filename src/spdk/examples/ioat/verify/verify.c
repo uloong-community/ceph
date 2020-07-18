@@ -31,7 +31,14 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+
+#include <rte_config.h>
+#include <rte_lcore.h>
 
 #include "spdk/ioat.h"
 #include "spdk/env.h"
@@ -70,7 +77,6 @@ struct thread_entry {
 	uint64_t current_queue_depth;
 	unsigned lcore_id;
 	bool is_draining;
-	bool init_failed;
 	struct spdk_mempool *data_pool;
 	struct spdk_mempool *task_pool;
 };
@@ -137,9 +143,8 @@ static void prepare_ioat_task(struct thread_entry *thread_entry, struct ioat_tas
 		/* ensure that the length of memset block is 8 Bytes aligned */
 		num_ddwords = (rand_r(&seed) % SRC_BUFFER_SIZE) / 8;
 		len = num_ddwords * 8;
-		if (len < 8) {
+		if (len < 8)
 			len = 8;
-		}
 		dst_offset = rand_r(&seed) % (SRC_BUFFER_SIZE - len);
 		ioat_task->fill_pattern = fill_pattern;
 	} else {
@@ -173,9 +178,8 @@ ioat_done(void *cb_arg)
 			}
 			value += 8;
 		}
-		if (!failed) {
+		if (!failed)
 			thread_entry->fill_completed++;
-		}
 	} else {
 		if (memcmp(ioat_task->src, ioat_task->dst, ioat_task->len)) {
 			thread_entry->xfer_failed++;
@@ -275,7 +279,7 @@ parse_args(int argc, char **argv)
 		usage(argv[0]);
 		return 1;
 	}
-
+	optind = 1;
 	return 0;
 }
 
@@ -309,9 +313,8 @@ submit_xfers(struct thread_entry *thread_entry, uint64_t queue_depth)
 
 		ioat_task->type = IOAT_COPY_TYPE;
 		if (spdk_ioat_get_dma_capabilities(thread_entry->chan) & SPDK_IOAT_ENGINE_FILL_SUPPORTED) {
-			if (queue_depth % 2) {
+			if (queue_depth % 2)
 				ioat_task->type = IOAT_FILL_TYPE;
-			}
 		}
 		prepare_ioat_task(thread_entry, ioat_task);
 		submit_single_xfer(ioat_task);
@@ -329,20 +332,16 @@ work_fn(void *arg)
 		return 0;
 	}
 
-	t->lcore_id = spdk_env_get_current_core();
+	t->lcore_id = rte_lcore_id();
 
-	snprintf(buf_pool_name, sizeof(buf_pool_name), "buf_pool_%u", t->lcore_id);
-	snprintf(task_pool_name, sizeof(task_pool_name), "task_pool_%u", t->lcore_id);
-	t->data_pool = spdk_mempool_create(buf_pool_name, g_user_config.queue_depth, SRC_BUFFER_SIZE,
-					   SPDK_MEMPOOL_DEFAULT_CACHE_SIZE,
+	snprintf(buf_pool_name, sizeof(buf_pool_name), "buf_pool_%d", rte_lcore_id());
+	snprintf(task_pool_name, sizeof(task_pool_name), "task_pool_%d", rte_lcore_id());
+	t->data_pool = spdk_mempool_create(buf_pool_name, g_user_config.queue_depth, SRC_BUFFER_SIZE, -1,
 					   SPDK_ENV_SOCKET_ID_ANY);
 	t->task_pool = spdk_mempool_create(task_pool_name, g_user_config.queue_depth,
-					   sizeof(struct ioat_task),
-					   SPDK_MEMPOOL_DEFAULT_CACHE_SIZE,
-					   SPDK_ENV_SOCKET_ID_ANY);
+					   sizeof(struct ioat_task), -1, SPDK_ENV_SOCKET_ID_ANY);
 	if (!t->data_pool || !t->task_pool) {
 		fprintf(stderr, "Could not allocate buffer pool.\n");
-		t->init_failed = true;
 		return 1;
 	}
 
@@ -364,7 +363,7 @@ init_src_buffer(void)
 {
 	int i;
 
-	g_src = spdk_dma_zmalloc(SRC_BUFFER_SIZE, 512, NULL);
+	g_src = spdk_zmalloc(SRC_BUFFER_SIZE, 512, NULL);
 	if (g_src == NULL) {
 		fprintf(stderr, "Allocate src buffer failed\n");
 		return -1;
@@ -385,10 +384,7 @@ init(void)
 	spdk_env_opts_init(&opts);
 	opts.name = "verify";
 	opts.core_mask = g_user_config.core_mask;
-	if (spdk_env_init(&opts) < 0) {
-		fprintf(stderr, "Unable to initialize SPDK env\n");
-		return 1;
-	}
+	spdk_env_init(&opts);
 
 	if (init_src_buffer() != 0) {
 		fprintf(stderr, "Could not init src buffer\n");
@@ -403,24 +399,14 @@ init(void)
 }
 
 static int
-dump_result(struct thread_entry *threads, uint32_t num_threads)
+dump_result(struct thread_entry *threads, int len)
 {
-	uint32_t i;
+	int i;
 	uint64_t total_completed = 0;
 	uint64_t total_failed = 0;
 
-	for (i = 0; i < num_threads; i++) {
+	for (i = 0; i < len; i++) {
 		struct thread_entry *t = &threads[i];
-
-		if (!t->chan) {
-			continue;
-		}
-
-		if (t->init_failed) {
-			total_failed++;
-			continue;
-		}
-
 		total_completed += t->xfer_completed;
 		total_completed += t->fill_completed;
 		total_failed += t->xfer_failed;
@@ -449,27 +435,11 @@ get_next_chan(void)
 	return chan;
 }
 
-static uint32_t
-get_max_core(void)
-{
-	uint32_t i;
-	uint32_t max_core = 0;
-
-	SPDK_ENV_FOREACH_CORE(i) {
-		if (i > max_core) {
-			max_core = i;
-		}
-	}
-
-	return max_core;
-}
-
 int
 main(int argc, char **argv)
 {
 	uint32_t i, current_core;
-	struct thread_entry *threads;
-	uint32_t num_threads;
+	struct thread_entry threads[RTE_MAX_LCORE] = {};
 	int rc;
 
 	if (parse_args(argc, argv) != 0) {
@@ -484,32 +454,34 @@ main(int argc, char **argv)
 
 	g_next_device = TAILQ_FIRST(&g_devices);
 
-	num_threads = get_max_core() + 1;
-	threads = calloc(num_threads, sizeof(*threads));
-	if (!threads) {
-		fprintf(stderr, "Thread memory allocation failed\n");
-		rc = 1;
-		goto cleanup;
-	}
-
 	current_core = spdk_env_get_current_core();
 	SPDK_ENV_FOREACH_CORE(i) {
 		if (i != current_core) {
 			threads[i].chan = get_next_chan();
-			spdk_env_thread_launch_pinned(i, work_fn, &threads[i]);
+			rte_eal_remote_launch(work_fn, &threads[i], i);
 		}
 	}
 
 	threads[current_core].chan = get_next_chan();
-	work_fn(&threads[current_core]);
+	if (work_fn(&threads[current_core]) != 0) {
+		rc = 1;
+		goto cleanup;
+	}
 
-	spdk_env_thread_wait_all();
-	rc = dump_result(threads, num_threads);
+	SPDK_ENV_FOREACH_CORE(i) {
+		if (i != current_core) {
+			if (rte_eal_wait_lcore(i) != 0) {
+				rc = 1;
+				goto cleanup;
+			}
+		}
+	}
+
+	rc = dump_result(threads, RTE_MAX_LCORE);
 
 cleanup:
-	spdk_dma_free(g_src);
+	spdk_free(g_src);
 	ioat_exit();
-	free(threads);
 
 	return rc;
 }

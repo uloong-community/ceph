@@ -17,7 +17,6 @@
 #include <unistd.h>
 
 #include "include/Context.h"
-#include "include/random.h"
 #include "common/errno.h"
 #include "AsyncMessenger.h"
 #include "AsyncConnection.h"
@@ -45,7 +44,7 @@ ostream& AsyncConnection::_conn_prefix(std::ostream *_dout) {
 // Notes:
 // 1. Don't dispatch any event when closed! It may cause AsyncConnection alive even if AsyncMessenger dead
 
-const uint32_t AsyncConnection::TCP_PREFETCH_MIN_SIZE = 512;
+const int AsyncConnection::TCP_PREFETCH_MIN_SIZE = 512;
 const int ASYNC_COALESCE_THRESHOLD = 256;
 
 class C_time_wakeup : public EventCallback {
@@ -53,7 +52,7 @@ class C_time_wakeup : public EventCallback {
 
  public:
   explicit C_time_wakeup(AsyncConnectionRef c): conn(c) {}
-  void do_request(uint64_t fd_or_id) override {
+  void do_request(int fd_or_id) override {
     conn->wakeup_from(fd_or_id);
   }
 };
@@ -63,7 +62,7 @@ class C_handle_read : public EventCallback {
 
  public:
   explicit C_handle_read(AsyncConnectionRef c): conn(c) {}
-  void do_request(uint64_t fd_or_id) override {
+  void do_request(int fd_or_id) override {
     conn->process();
   }
 };
@@ -73,7 +72,7 @@ class C_handle_write : public EventCallback {
 
  public:
   explicit C_handle_write(AsyncConnectionRef c): conn(c) {}
-  void do_request(uint64_t fd) override {
+  void do_request(int fd) override {
     conn->handle_write();
   }
 };
@@ -82,7 +81,7 @@ class C_clean_handler : public EventCallback {
   AsyncConnectionRef conn;
  public:
   explicit C_clean_handler(AsyncConnectionRef c): conn(c) {}
-  void do_request(uint64_t id) override {
+  void do_request(int id) override {
     conn->cleanup();
     delete this;
   }
@@ -93,7 +92,7 @@ class C_tick_wakeup : public EventCallback {
 
  public:
   explicit C_tick_wakeup(AsyncConnectionRef c): conn(c) {}
-  void do_request(uint64_t fd_or_id) override {
+  void do_request(int fd_or_id) override {
     conn->tick(fd_or_id);
   }
 };
@@ -101,20 +100,22 @@ class C_tick_wakeup : public EventCallback {
 static void alloc_aligned_buffer(bufferlist& data, unsigned len, unsigned off)
 {
   // create a buffer to read into that matches the data alignment
-  unsigned alloc_len = 0;
   unsigned left = len;
-  unsigned head = 0;
   if (off & ~CEPH_PAGE_MASK) {
     // head
-    alloc_len += CEPH_PAGE_SIZE;
-    head = std::min<uint64_t>(CEPH_PAGE_SIZE - (off & ~CEPH_PAGE_MASK), left);
+    unsigned head = 0;
+    head = MIN(CEPH_PAGE_SIZE - (off & ~CEPH_PAGE_MASK), left);
+    data.push_back(buffer::create(head));
     left -= head;
   }
-  alloc_len += left;
-  bufferptr ptr(buffer::create_page_aligned(alloc_len));
-  if (head)
-    ptr.set_offset(CEPH_PAGE_SIZE - head);
-  data.push_back(std::move(ptr));
+  unsigned middle = left & CEPH_PAGE_MASK;
+  if (middle > 0) {
+    data.push_back(buffer::create_page_aligned(middle));
+    left -= middle;
+  }
+  if (left) {
+    data.push_back(buffer::create(left));
+  }
 }
 
 AsyncConnection::AsyncConnection(CephContext *cct, AsyncMessenger *m, DispatchQueue *q,
@@ -124,12 +125,11 @@ AsyncConnection::AsyncConnection(CephContext *cct, AsyncMessenger *m, DispatchQu
     state(STATE_NONE), state_after_send(STATE_NONE), port(-1),
     dispatch_queue(q), can_write(WriteStatus::NOWRITE),
     keepalive(false), recv_buf(NULL),
-    recv_max_prefetch(std::max<int64_t>(msgr->cct->_conf->ms_tcp_prefetch_max_size, TCP_PREFETCH_MIN_SIZE)),
+    recv_max_prefetch(MAX(msgr->cct->_conf->ms_tcp_prefetch_max_size, TCP_PREFETCH_MIN_SIZE)),
     recv_start(0), recv_end(0),
     last_active(ceph::coarse_mono_clock::now()),
     inactive_timeout_us(cct->_conf->ms_tcp_read_timeout*1000*1000),
-    msg_left(0), cur_msg_size(0), got_bad_auth(false),
-    authorizer(NULL), replacing(false),
+    got_bad_auth(false), authorizer(NULL), replacing(false),
     is_reset_from_peer(false), once_ready(false), state_buffer(NULL), state_offset(0),
     worker(w), center(&w->center)
 {
@@ -137,6 +137,7 @@ AsyncConnection::AsyncConnection(CephContext *cct, AsyncMessenger *m, DispatchQu
   write_handler = new C_handle_write(this);
   wakeup_handler = new C_time_wakeup(this);
   tick_handler = new C_tick_wakeup(this);
+  memset(msgvec, 0, sizeof(msgvec));
   // double recv_max_prefetch see "read_until"
   recv_buf = new char[2*recv_max_prefetch];
   state_buffer = new char[4096];
@@ -158,16 +159,11 @@ AsyncConnection::~AsyncConnection()
 void AsyncConnection::maybe_start_delay_thread()
 {
   if (!delay_state) {
-    async_msgr->cct->_conf->with_val<std::string>(
-      "ms_inject_delay_type",
-      [this](const string& s) {
-	if (s.find(ceph_entity_type_name(peer_type)) != string::npos) {
-	  ldout(msgr->cct, 1) << __func__ << " setting up a delay queue"
-			      << dendl;
-	  delay_state = new DelayedDelivery(async_msgr, center, dispatch_queue,
-					    conn_id);
-	}
-      });
+    auto pos = async_msgr->cct->_conf->get_val<std::string>("ms_inject_delay_type").find(ceph_entity_type_name(peer_type));
+    if (pos != string::npos) {
+      ldout(msgr->cct, 1) << __func__ << " setting up a delay queue" << dendl;
+      delay_state = new DelayedDelivery(async_msgr, center, dispatch_queue, conn_id);
+    }
   }
 }
 
@@ -256,7 +252,7 @@ ssize_t AsyncConnection::read_until(unsigned len, char *p)
   ssize_t r = 0;
   uint64_t left = len - state_offset;
   if (recv_end > recv_start) {
-    uint64_t to_read = std::min<uint64_t>(recv_end - recv_start, left);
+    uint64_t to_read = MIN(recv_end - recv_start, left);
     memcpy(p, recv_buf+recv_start, to_read);
     recv_start += to_read;
     left -= to_read;
@@ -438,9 +434,15 @@ void AsyncConnection::process()
           recv_stamp = ceph_clock_now();
           ldout(async_msgr->cct, 20) << __func__ << " begin MSG" << dendl;
           ceph_msg_header header;
+          ceph_msg_header_old oldheader;
           __u32 header_crc = 0;
+          unsigned len;
+          if (has_feature(CEPH_FEATURE_NOSRCADDR))
+            len = sizeof(header);
+          else
+            len = sizeof(oldheader);
 
-          r = read_until(sizeof(header), state_buffer);
+          r = read_until(len, state_buffer);
           if (r < 0) {
             ldout(async_msgr->cct, 1) << __func__ << " read message header failed" << dendl;
             goto fail;
@@ -450,24 +452,35 @@ void AsyncConnection::process()
 
           ldout(async_msgr->cct, 20) << __func__ << " got MSG header" << dendl;
 
-          header = *((ceph_msg_header*)state_buffer);
+          if (has_feature(CEPH_FEATURE_NOSRCADDR)) {
+            header = *((ceph_msg_header*)state_buffer);
+            if (msgr->crcflags & MSG_CRC_HEADER)
+              header_crc = ceph_crc32c(0, (unsigned char *)&header,
+                                       sizeof(header) - sizeof(header.crc));
+          } else {
+            oldheader = *((ceph_msg_header_old*)state_buffer);
+            // this is fugly
+            memcpy(&header, &oldheader, sizeof(header));
+            header.src = oldheader.src.name;
+            header.reserved = oldheader.reserved;
+            if (msgr->crcflags & MSG_CRC_HEADER) {
+              header.crc = oldheader.crc;
+              header_crc = ceph_crc32c(0, (unsigned char *)&oldheader, sizeof(oldheader) - sizeof(oldheader.crc));
+            }
+          }
 
-	  ldout(async_msgr->cct, 20) << __func__ << " got envelope type=" << header.type
+          ldout(async_msgr->cct, 20) << __func__ << " got envelope type=" << header.type
                               << " src " << entity_name_t(header.src)
                               << " front=" << header.front_len
                               << " data=" << header.data_len
                               << " off " << header.data_off << dendl;
 
-	  if (msgr->crcflags & MSG_CRC_HEADER) {
-	    header_crc = ceph_crc32c(0, (unsigned char *)&header,
-		sizeof(header) - sizeof(header.crc));
-	    // verify header crc
-	    if (header_crc != header.crc) {
-	      ldout(async_msgr->cct,0) << __func__ << " got bad header crc "
-		<< header_crc << " != " << header.crc << dendl;
-	      goto fail;
-	    }
-	  }
+          // verify header crc
+          if (msgr->crcflags & MSG_CRC_HEADER && header_crc != header.crc) {
+            ldout(async_msgr->cct,0) << __func__ << " got bad header crc "
+                                     << header_crc << " != " << header.crc << dendl;
+            goto fail;
+          }
 
           // Reset state
           data_buf.clear();
@@ -620,7 +633,7 @@ void AsyncConnection::process()
         {
           while (msg_left > 0) {
             bufferptr bp = data_blp.get_current_ptr();
-            unsigned read = std::min(bp.length(), msg_left);
+            unsigned read = MIN(bp.length(), msg_left);
             r = read_until(read, bp.c_str());
             if (r < 0) {
               ldout(async_msgr->cct, 1) << __func__ << " read data error " << dendl;
@@ -765,13 +778,15 @@ void AsyncConnection::process()
           auto fast_dispatch_time = ceph::mono_clock::now();
           logger->tinc(l_msgr_running_recv_time, fast_dispatch_time - recv_start_time);
           if (delay_state) {
+            utime_t release = message->get_recv_stamp();
             double delay_period = 0;
             if (rand() % 10000 < async_msgr->cct->_conf->ms_inject_delay_probability * 10000.0) {
               delay_period = async_msgr->cct->_conf->ms_inject_delay_max * (double)(rand() % 10000) / 10000.0;
-              ldout(async_msgr->cct, 1) << "queue_received will delay after " << (ceph_clock_now() + delay_period)
-					<< " on " << message << " " << *message << dendl;
+              release += delay_period;
+              ldout(async_msgr->cct, 1) << "queue_received will delay until " << release << " on "
+                                        << message << " " << *message << dendl;
             }
-            delay_state->queue(delay_period, message);
+            delay_state->queue(delay_period, release, message);
           } else if (async_msgr->ms_can_fast_dispatch(message)) {
             lock.unlock();
             dispatch_queue->fast_dispatch(message);
@@ -947,8 +962,8 @@ ssize_t AsyncConnection::_process_connection()
         bl.append(state_buffer+banner_len, sizeof(ceph_entity_addr)*2);
         bufferlist::iterator p = bl.begin();
         try {
-          decode(paddr, p);
-          decode(peer_addr_for_me, p);
+          ::decode(paddr, p);
+          ::decode(peer_addr_for_me, p);
         } catch (const buffer::error& e) {
           lderr(async_msgr->cct) << __func__ <<  " decode peer addr failed " << dendl;
           goto fail;
@@ -989,7 +1004,7 @@ ssize_t AsyncConnection::_process_connection()
           return 0;
         }
 
-        encode(async_msgr->get_myaddr(), myaddrbl, 0); // legacy
+        ::encode(async_msgr->get_myaddr(), myaddrbl, 0); // legacy
         r = try_send(myaddrbl);
         if (r == 0) {
           state = STATE_CONNECTING_SEND_CONNECT_MSG;
@@ -1213,9 +1228,9 @@ ssize_t AsyncConnection::_process_connection()
 
         bl.append(CEPH_BANNER, strlen(CEPH_BANNER));
 
-        encode(async_msgr->get_myaddr(), bl, 0); // legacy
+        ::encode(async_msgr->get_myaddr(), bl, 0); // legacy
         port = async_msgr->get_myaddr().get_port();
-        encode(socket_addr, bl, 0); // legacy
+        ::encode(socket_addr, bl, 0); // legacy
         ldout(async_msgr->cct, 1) << __func__ << " sd=" << cs.fd() << " " << socket_addr << dendl;
 
         r = try_send(bl);
@@ -1254,13 +1269,10 @@ ssize_t AsyncConnection::_process_connection()
         }
 
         addr_bl.append(state_buffer+strlen(CEPH_BANNER), sizeof(ceph_entity_addr));
-        try {
+        {
           bufferlist::iterator ti = addr_bl.begin();
-          decode(peer_addr, ti);
-        } catch (const buffer::error& e) {
-	  lderr(async_msgr->cct) << __func__ <<  " decode peer_addr failed " << dendl;
-          goto fail;
-	}
+          ::decode(peer_addr, ti);
+        }
 
         ldout(async_msgr->cct, 10) << __func__ << " accept peer addr is " << peer_addr << dendl;
         if (peer_addr.is_blank_ip()) {
@@ -1598,7 +1610,7 @@ ssize_t AsyncConnection::handle_connect_msg(ceph_msg_connect &connect, bufferlis
       goto replace;
     }
 
-    ldout(async_msgr->cct, 1) << __func__ << " accept connect_seq " << connect.connect_seq
+    ldout(async_msgr->cct, 0) << __func__ << " accept connect_seq " << connect.connect_seq
                               << " vs existing csq=" << existing->connect_seq << " existing_state="
                               << get_state_name(existing->state) << dendl;
 
@@ -1631,11 +1643,6 @@ ssize_t AsyncConnection::handle_connect_msg(ceph_msg_connect &connect, bufferlis
         ldout(async_msgr->cct, 10) << __func__ << " accept connection race, existing " << existing
                              << ".cseq " << existing->connect_seq << " == "
                              << connect.connect_seq << ", OPEN|STANDBY, RETRY_SESSION" << dendl;
-        // if connect_seq both zero, dont stuck into dead lock. it's ok to replace
-        if (policy.resetcheck && existing->connect_seq == 0) {
-          goto replace;
-        }
-
         reply.connect_seq = existing->connect_seq + 1;
         existing->lock.unlock();
         return _reply_accept(CEPH_MSGR_TAG_RETRY_SESSION, connect, reply, authorizer_reply);
@@ -1918,7 +1925,7 @@ void AsyncConnection::accept(ConnectedSocket socket, entity_addr_t &addr)
 
 int AsyncConnection::send_message(Message *m)
 {
-  FUNCTRACE(async_msgr->cct);
+  FUNCTRACE();
   lgeneric_subdout(async_msgr->cct, ms,
 		   1) << "-- " << async_msgr->get_myaddr() << " --> "
 		      << get_peer_addr() << " -- "
@@ -1994,13 +2001,13 @@ void AsyncConnection::requeue_sent()
     return;
 
   list<pair<bufferlist, Message*> >& rq = out_q[CEPH_MSG_PRIO_HIGHEST];
-  out_seq -= sent.size();
   while (!sent.empty()) {
     Message* m = sent.back();
     sent.pop_back();
     ldout(async_msgr->cct, 10) << __func__ << " " << *m << " for resend "
                                << " (" << m->get_seq() << ")" << dendl;
     rq.push_front(make_pair(bufferlist(), m));
+    out_seq--;
   }
 }
 
@@ -2008,10 +2015,8 @@ void AsyncConnection::discard_requeued_up_to(uint64_t seq)
 {
   ldout(async_msgr->cct, 10) << __func__ << " " << seq << dendl;
   std::lock_guard<std::mutex> l(write_lock);
-  if (out_q.count(CEPH_MSG_PRIO_HIGHEST) == 0) {
-    out_seq = seq;
+  if (out_q.count(CEPH_MSG_PRIO_HIGHEST) == 0)
     return;
-  }
   list<pair<bufferlist, Message*> >& rq = out_q[CEPH_MSG_PRIO_HIGHEST];
   while (!rq.empty()) {
     pair<bufferlist, Message*> p = rq.front();
@@ -2048,16 +2053,21 @@ void AsyncConnection::discard_out_queue()
   out_q.clear();
 }
 
-void AsyncConnection::randomize_out_seq()
+int AsyncConnection::randomize_out_seq()
 {
   if (get_features() & CEPH_FEATURE_MSG_AUTH) {
-    // Set out_seq to a random value, so CRC won't be predictable.
-    auto rand_seq = ceph::util::generate_random_number<uint64_t>(0, SEQ_MASK);
+    // Set out_seq to a random value, so CRC won't be predictable.   Don't bother checking seq_error
+    // here.  We'll check it on the call.  PLR
+    uint64_t rand_seq;
+    int seq_error = get_random_bytes((char *)&rand_seq, sizeof(rand_seq));
+    rand_seq &= SEQ_MASK;
     lsubdout(async_msgr->cct, ms, 10) << __func__ << " randomize_out_seq " << rand_seq << dendl;
     out_seq = rand_seq;
+    return seq_error;
   } else {
     // previously, seq #'s always started at 0.
     out_seq = 0;
+    return 0;
   }
 }
 
@@ -2087,11 +2097,11 @@ void AsyncConnection::fault()
   requeue_sent();
   recv_start = recv_end = 0;
   state_offset = 0;
+  replacing = false;
   is_reset_from_peer = false;
   outcoming_bl.clear();
   if (!once_ready && !is_queued() &&
-      state >=STATE_ACCEPTING && state <= STATE_ACCEPTING_WAIT_CONNECT_MSG_AUTH &&
-      !replacing) {
+      state >=STATE_ACCEPTING && state <= STATE_ACCEPTING_WAIT_CONNECT_MSG_AUTH) {
     ldout(async_msgr->cct, 10) << __func__ << " with nothing to send and in the half "
                               << " accept state just closed" << dendl;
     write_lock.unlock();
@@ -2099,7 +2109,6 @@ void AsyncConnection::fault()
     dispatch_queue->queue_reset(this);
     return ;
   }
-  replacing = false;
   reset_recv_state();
   if (policy.standby && !is_queued() && state != STATE_WAIT) {
     ldout(async_msgr->cct, 10) << __func__ << " with nothing to send, going to standby" << dendl;
@@ -2155,7 +2164,9 @@ void AsyncConnection::was_session_reset()
 
   dispatch_queue->queue_remote_reset(this);
 
-  randomize_out_seq();
+  if (randomize_out_seq()) {
+    ldout(async_msgr->cct, 15) << __func__ << " could not get random bytes to set seq number for session reset; set seq number to " << out_seq << dendl;
+  }
 
   in_seq = 0;
   connect_seq = 0;
@@ -2212,7 +2223,7 @@ void AsyncConnection::prepare_send_message(uint64_t features, Message *m, buffer
 
 ssize_t AsyncConnection::write_message(Message *m, bufferlist& bl, bool more)
 {
-  FUNCTRACE(async_msgr->cct);
+  FUNCTRACE();
   assert(center->in_thread());
   m->set_seq(++out_seq);
 
@@ -2240,8 +2251,23 @@ ssize_t AsyncConnection::write_message(Message *m, bufferlist& bl, bool more)
     }
   }
   
+  unsigned original_bl_len = outcoming_bl.length();
+
   outcoming_bl.append(CEPH_MSGR_TAG_MSG);
-  outcoming_bl.append((char*)&header, sizeof(header));
+
+  if (has_feature(CEPH_FEATURE_NOSRCADDR)) {
+    outcoming_bl.append((char*)&header, sizeof(header));
+  } else {
+    ceph_msg_header_old oldheader;
+    memcpy(&oldheader, &header, sizeof(header));
+    oldheader.src.name = header.src;
+    oldheader.src.addr = get_peer_addr();
+    oldheader.orig_src = oldheader.src;
+    oldheader.reserved = header.reserved;
+    oldheader.crc = ceph_crc32c(0, (unsigned char*)&oldheader,
+                                sizeof(oldheader) - sizeof(oldheader.crc));
+    outcoming_bl.append((char*)&oldheader, sizeof(oldheader));
+  }
 
   ldout(async_msgr->cct, 20) << __func__ << " sending message type=" << header.type
                              << " src " << entity_name_t(header.src)
@@ -2282,9 +2308,12 @@ ssize_t AsyncConnection::write_message(Message *m, bufferlist& bl, bool more)
   if (rc < 0) {
     ldout(async_msgr->cct, 1) << __func__ << " error sending " << m << ", "
                               << cpp_strerror(rc) << dendl;
+  } else if (rc == 0) {
+    logger->inc(l_msgr_send_bytes, total_send_size - original_bl_len);
+    ldout(async_msgr->cct, 10) << __func__ << " sending " << m << " done." << dendl;
   } else {
     logger->inc(l_msgr_send_bytes, total_send_size - outcoming_bl.length());
-    ldout(async_msgr->cct, 10) << __func__ << " sending " << m << (rc ? " continuely." :" done.") << dendl;
+    ldout(async_msgr->cct, 10) << __func__ << " sending " << m << " continuely." << dendl;
   }
   if (m->get_type() == CEPH_MSG_OSD_OP)
     OID_EVENT_TRACE_WITH_MSG(m, "SEND_MSG_OSD_OP_END", false);
@@ -2349,7 +2378,7 @@ void AsyncConnection::handle_ack(uint64_t seq)
   }
 }
 
-void AsyncConnection::DelayedDelivery::do_request(uint64_t id)
+void AsyncConnection::DelayedDelivery::do_request(int id)
 {
   Message *m = nullptr;
   {
@@ -2359,7 +2388,15 @@ void AsyncConnection::DelayedDelivery::do_request(uint64_t id)
       return ;
     if (delay_queue.empty())
       return ;
-    m = delay_queue.front();
+    utime_t release = delay_queue.front().first;
+    m = delay_queue.front().second;
+    string delay_msg_type = msgr->cct->_conf->ms_inject_delay_msg_type;
+    utime_t now = ceph_clock_now();
+    if ((release > now &&
+        (delay_msg_type.empty() || m->get_type_name() == delay_msg_type))) {
+      utime_t t = release - now;
+      t.sleep();
+    }
     delay_queue.pop_front();
   }
   if (msgr->ms_can_fast_dispatch(m)) {
@@ -2375,7 +2412,7 @@ void AsyncConnection::DelayedDelivery::flush() {
       center->get_id(), [this] () mutable {
     std::lock_guard<std::mutex> l(delay_lock);
     while (!delay_queue.empty()) {
-      Message *m = delay_queue.front();
+      Message *m = delay_queue.front().second;
       if (msgr->ms_can_fast_dispatch(m)) {
         dispatch_queue->fast_dispatch(m);
       } else {
@@ -2460,33 +2497,28 @@ void AsyncConnection::handle_write()
         prepare_send_message(get_features(), m, data);
 
       r = write_message(m, data, more);
-
+      if (r < 0) {
+        ldout(async_msgr->cct, 1) << __func__ << " send msg failed" << dendl;
+        goto fail;
+      }
       write_lock.lock();
-      if (r == 0) {
-	;
-      } else if (r < 0) {
-	ldout(async_msgr->cct, 1) << __func__ << " send msg failed" << dendl;
-	break;
-      } else if (r > 0)
-	break;
+      if (r > 0)
+        break;
     } while (can_write == WriteStatus::CANWRITE);
     write_lock.unlock();
 
-    // if r > 0 mean data still lefted, so no need _try_send.
-    if (r == 0) {
-      uint64_t left = ack_left;
-      if (left) {
-	ceph_le64 s;
-	s = in_seq;
-	outcoming_bl.append(CEPH_MSGR_TAG_ACK);
-	outcoming_bl.append((char*)&s, sizeof(s));
-	ldout(async_msgr->cct, 10) << __func__ << " try send msg ack, acked " << left << " messages" << dendl;
-	ack_left -= left;
-	left = ack_left;
-	r = _try_send(left);
-      } else if (is_queued()) {
-	r = _try_send();
-      }
+    uint64_t left = ack_left;
+    if (left) {
+      ceph_le64 s;
+      s = in_seq;
+      outcoming_bl.append(CEPH_MSGR_TAG_ACK);
+      outcoming_bl.append((char*)&s, sizeof(s));
+      ldout(async_msgr->cct, 10) << __func__ << " try send msg ack, acked " << left << " messages" << dendl;
+      ack_left -= left;
+      left = ack_left;
+      r = _try_send(left);
+    } else if (is_queued()) {
+      r = _try_send();
     }
 
     logger->tinc(l_msgr_running_send_time, ceph::mono_clock::now() - start);

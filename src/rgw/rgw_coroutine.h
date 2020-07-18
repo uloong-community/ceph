@@ -1,6 +1,3 @@
-// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
-
 #ifndef CEPH_RGW_COROUTINE_H
 #define CEPH_RGW_COROUTINE_H
 
@@ -9,7 +6,6 @@
 #pragma push_macro("_ASSERT_H")
 #endif
 
-#include <boost/asio.hpp>
 #include <boost/intrusive_ptr.hpp>
 
 #ifdef NEED_ASSERT_H
@@ -34,16 +30,8 @@ class RGWCoroutinesManager;
 class RGWAioCompletionNotifier;
 
 class RGWCompletionManager : public RefCountedObject {
-  friend class RGWCoroutinesManager;
-
   CephContext *cct;
-
-  struct io_completion {
-    rgw_io_id io_id;
-    void *user_info;
-  };
-  list<io_completion> complete_reqs;
-  set<rgw_io_id> complete_reqs_set;
+  list<void *> complete_reqs;
   using NotifierRef = boost::intrusive_ptr<RGWAioCompletionNotifier>;
   set<NotifierRef> cns;
 
@@ -60,14 +48,14 @@ class RGWCompletionManager : public RefCountedObject {
 
 protected:
   void _wakeup(void *opaque);
-  void _complete(RGWAioCompletionNotifier *cn, const rgw_io_id& io_id, void *user_info);
+  void _complete(RGWAioCompletionNotifier *cn, void *user_info);
 public:
   RGWCompletionManager(CephContext *_cct);
   ~RGWCompletionManager() override;
 
-  void complete(RGWAioCompletionNotifier *cn, const rgw_io_id& io_id, void *user_info);
-  int get_next(io_completion *io);
-  bool try_get_next(io_completion *io);
+  void complete(RGWAioCompletionNotifier *cn, void *user_info);
+  int get_next(void **user_info);
+  bool try_get_next(void **user_info);
 
   void go_down();
 
@@ -85,13 +73,12 @@ public:
 class RGWAioCompletionNotifier : public RefCountedObject {
   librados::AioCompletion *c;
   RGWCompletionManager *completion_mgr;
-  rgw_io_id io_id;
   void *user_data;
   Mutex lock;
   bool registered;
 
 public:
-  RGWAioCompletionNotifier(RGWCompletionManager *_mgr, const rgw_io_id& _io_id, void *_user_data);
+  RGWAioCompletionNotifier(RGWCompletionManager *_mgr, void *_user_data);
   ~RGWAioCompletionNotifier() override {
     c->release();
     lock.Lock();
@@ -129,7 +116,7 @@ public:
     completion_mgr->get();
     registered = false;
     lock.Unlock();
-    completion_mgr->complete(this, io_id, user_data);
+    completion_mgr->complete(this, user_data);
     completion_mgr->put();
     put();
   }
@@ -228,6 +215,7 @@ protected:
     return 0;
   }
   void set_io_blocked(bool flag);
+  int io_block(int ret = 0);
 
   void reset_description() {
     description.str(string());
@@ -290,21 +278,7 @@ public:
     return stack;
   }
 
-  RGWCoroutinesEnv *get_env() const;
-
   void dump(Formatter *f) const;
-
-  void init_new_io(RGWIOProvider *io_provider); /* only links the default io id */
-
-  int io_block(int ret = 0) {
-    return io_block(ret, -1);
-  }
-  int io_block(int ret, int64_t io_id);
-  int io_block(int ret, const rgw_io_id& io_id);
-  void io_complete() {
-    io_complete(rgw_io_id{});
-  }
-  void io_complete(const rgw_io_id& io_id);
 };
 
 ostream& operator<<(ostream& out, const RGWCoroutine& cr);
@@ -375,9 +349,6 @@ class RGWCoroutinesStack : public RefCountedObject {
   set<RGWCoroutinesStack *> blocked_by_stack;
   set<RGWCoroutinesStack *> blocking_stacks;
 
-  map<int64_t, rgw_io_id> io_finish_ids;
-  rgw_io_id io_blocked_id;
-
   bool done_flag;
   bool error_flag;
   bool blocked_flag;
@@ -417,18 +388,9 @@ public:
   void set_io_blocked(bool flag) {
     blocked_flag = flag;
   }
-  void set_io_blocked_id(const rgw_io_id& io_id) {
-    io_blocked_id = io_id;
-  }
   bool is_io_blocked() {
-    return blocked_flag && !done_flag;
+    return blocked_flag;
   }
-  bool can_io_unblock(const rgw_io_id& io_id) {
-    return ((io_blocked_id.id < 0) ||
-            io_blocked_id.intersects(io_id));
-  }
-  bool try_io_unblock(const rgw_io_id& io_id);
-  bool consume_io_finish(const rgw_io_id& io_id);
   void set_interval_wait(bool flag) {
     interval_wait_flag = flag;
   }
@@ -454,8 +416,15 @@ public:
           is_io_blocked() || waiting_for_child() ;
   }
 
-  void schedule();
-  void _schedule();
+  void schedule(list<RGWCoroutinesStack *> *stacks = NULL) {
+    if (!stacks) {
+      stacks = env->scheduled_stacks;
+    }
+    if (!is_scheduled) {
+      stacks->push_back(this);
+      is_scheduled = true;
+    }
+  }
 
   int get_ret_status() {
     return retcode;
@@ -469,14 +438,8 @@ public:
 
   int wait(const utime_t& interval);
   void wakeup();
-  void io_complete() {
-    io_complete(rgw_io_id{});
-  }
-  void io_complete(const rgw_io_id& io_id);
 
   bool collect(int *ret, RGWCoroutinesStack *skip_stack); /* returns true if needs to be called again */
-
-  void cancel();
 
   RGWAioCompletionNotifier *create_completion_notifier();
   RGWCompletionManager *get_completion_mgr();
@@ -496,11 +459,9 @@ public:
 
   bool unblock_stack(RGWCoroutinesStack **s);
 
-  RGWCoroutinesEnv *get_env() const { return env; }
+  RGWCoroutinesEnv *get_env() { return env; }
 
   void dump(Formatter *f) const;
-
-  void init_new_io(RGWIOProvider *io_provider);
 };
 
 template <class T>
@@ -538,9 +499,9 @@ public:
   void remove(RGWCoroutinesManager *mgr);
 
   int hook_to_admin_command(const string& command);
-  bool call(std::string_view command, const cmdmap_t& cmdmap,
-            std::string_view format, bufferlist& out) override;
-
+  bool call(std::string command, cmdmap_t& cmdmap, std::string format,
+	    bufferlist& out) override;
+    
   void dump(Formatter *f) const;
 };
 
@@ -551,14 +512,9 @@ class RGWCoroutinesManager {
   std::atomic<int64_t> run_context_count = { 0 };
   map<uint64_t, set<RGWCoroutinesStack *> > run_contexts;
 
-  std::atomic<int64_t> max_io_id = { 0 };
-
   RWLock lock;
 
-  RGWIOIDProvider io_id_provider;
-
-  void handle_unblocked_stack(set<RGWCoroutinesStack *>& context_stacks, list<RGWCoroutinesStack *>& scheduled_stacks,
-                              RGWCompletionManager::io_completion& io, int *waiting_count);
+  void handle_unblocked_stack(set<RGWCoroutinesStack *>& context_stacks, list<RGWCoroutinesStack *>& scheduled_stacks, RGWCoroutinesStack *stack, int *waiting_count);
 protected:
   RGWCompletionManager *completion_mgr;
   RGWCoroutinesManagerRegistry *cr_registry;
@@ -599,20 +555,10 @@ public:
   RGWCompletionManager *get_completion_mgr() { return completion_mgr; }
 
   void schedule(RGWCoroutinesEnv *env, RGWCoroutinesStack *stack);
-  void _schedule(RGWCoroutinesEnv *env, RGWCoroutinesStack *stack);
   RGWCoroutinesStack *allocate_stack();
-
-  int64_t get_next_io_id();
-
-  void set_sleeping(RGWCoroutine *cr, bool flag);
-  void io_complete(RGWCoroutine *cr, const rgw_io_id& io_id);
 
   virtual string get_id();
   void dump(Formatter *f) const;
-
-  RGWIOIDProvider& get_io_id_provider() {
-    return io_id_provider;
-  }
 };
 
 class RGWSimpleCoroutine : public RGWCoroutine {

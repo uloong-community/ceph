@@ -34,7 +34,7 @@ project boost/fiber/test
     ;
 
 
-rule numa-impl ( properties * )
+rule topology-impl ( properties * )
 {
     local result  ;
     if ( <target-os>darwin in $(properties) )
@@ -47,7 +47,7 @@ rule numa-impl ( properties * )
 rule native-impl ( properties * )
 {
     local result  ;
-    if ( <target-os>darwin in $(properties) || <target-os>android in $(properties) )
+    if ( <target-os>darwin in $(properties) )
     {
         result = <build>no ;
     }
@@ -64,9 +64,9 @@ rule native-impl ( properties * )
 
 # NUMA tests
 test-suite numa :
-[ run test_numa.cpp :
+[ run test_topology.cpp :
     : :
-    <conditional>@numa-impl
+    <conditional>@topology-impl
     [ requires cxx11_auto_declarations
                cxx11_constexpr
                cxx11_defaulted_functions

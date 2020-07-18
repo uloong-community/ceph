@@ -31,11 +31,13 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "spdk/stdinc.h"
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include "spdk/env.h"
 #include "spdk/event.h"
-#include "spdk/io_channel.h"
 
 static int g_time_in_sec;
 static int g_queue_depth;
@@ -69,8 +71,9 @@ test_start(void *arg1, void *arg2)
 	printf("test_start\n");
 
 	/* Register a poller that will stop the test after the time has elapsed. */
-	test_end_poller = spdk_poller_register(__test_end, NULL,
-					       g_time_in_sec * 1000000ULL);
+	spdk_poller_register(&test_end_poller, __test_end, NULL,
+			     spdk_env_get_current_core(),
+			     g_time_in_sec * 1000000ULL);
 
 	for (i = 0; i < g_queue_depth; i++) {
 		__submit_next(NULL, NULL);
@@ -82,7 +85,7 @@ test_cleanup(void)
 {
 	printf("test_abort\n");
 
-	spdk_poller_unregister(&test_end_poller);
+	spdk_poller_unregister(&test_end_poller, NULL);
 	spdk_app_stop(0);
 }
 
@@ -130,9 +133,13 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	optind = 1;
+
 	opts.shutdown_cb = test_cleanup;
 
-	spdk_app_start(&opts, test_start, NULL, NULL);
+	spdk_app_init(&opts);
+
+	spdk_app_start(test_start, NULL, NULL);
 
 	spdk_app_fini();
 

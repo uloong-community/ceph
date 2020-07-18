@@ -153,8 +153,6 @@ cdef extern from "rados/librados.h" nogil:
     int rados_blacklist_add(rados_t cluster, char *client_address, uint32_t expire_seconds)
     int rados_application_enable(rados_ioctx_t io, const char *app_name,
                                  int force)
-    void rados_set_osdmap_full_try(rados_ioctx_t io)
-    void rados_unset_osdmap_full_try(rados_ioctx_t io)
     int rados_application_list(rados_ioctx_t io, char *values,
                              size_t *values_len)
     int rados_application_metadata_get(rados_ioctx_t io, const char *app_name,
@@ -194,11 +192,7 @@ cdef extern from "rados/librados.h" nogil:
 
     int rados_wait_for_latest_osdmap(rados_t cluster)
 
-    int rados_service_register(rados_t cluster, const char *service, const char *daemon, const char *metadata_dict)
-    int rados_service_update_status(rados_t cluster, const char *status_dict)
-
     int rados_ioctx_create(rados_t cluster, const char *pool_name, rados_ioctx_t *ioctx)
-    int rados_ioctx_create2(rados_t cluster, int64_t pool_id, rados_ioctx_t *ioctx)
     void rados_ioctx_destroy(rados_ioctx_t io)
     int rados_ioctx_pool_set_auid(rados_ioctx_t io, uint64_t auid)
     void rados_ioctx_locator_set_key(rados_ioctx_t io, const char *key)
@@ -222,9 +216,6 @@ cdef extern from "rados/librados.h" nogil:
     int rados_nobjects_list_open(rados_ioctx_t io, rados_list_ctx_t *ctx)
     int rados_nobjects_list_next(rados_list_ctx_t ctx, const char **entry, const char **key, const char **nspace)
     void rados_nobjects_list_close(rados_list_ctx_t ctx)
-
-    int rados_ioctx_pool_requires_alignment2(rados_ioctx_t io, int * requires)
-    int rados_ioctx_pool_required_alignment2(rados_ioctx_t io, uint64_t * alignment)
 
     int rados_ioctx_snap_rollback(rados_ioctx_t io, const char * oid, const char * snapname)
     int rados_ioctx_snap_create(rados_ioctx_t io, const char * snapname)
@@ -684,7 +675,7 @@ cdef class Rados(object):
         """
         Checks if the Rados object is in a special state
 
-        :raises: :class:`RadosStateError`
+        :raises: RadosStateError
         """
         if self.state in args:
             return
@@ -1215,32 +1206,6 @@ Rados object in state %s." % self.state)
         io.io = ioctx
         return io
 
-    @requires(('pool_id', int))
-    def open_ioctx2(self, pool_id):
-        """
-        Create an io context
-
-        The io context allows you to perform operations within a particular
-        pool.
-
-        :param pool_id: ID of the pool
-        :type pool_id: int
-
-        :raises: :class:`TypeError`, :class:`Error`
-        :returns: Ioctx - Rados Ioctx object
-        """
-        self.require_state("connected")
-        cdef:
-            rados_ioctx_t ioctx
-            int64_t _pool_id = pool_id
-        with nogil:
-            ret = rados_ioctx_create2(self.cluster, _pool_id, &ioctx)
-        if ret < 0:
-            raise make_ex(ret, "error opening pool id '%s'" % pool_id)
-        io = Ioctx(str(pool_id))
-        io.io = ioctx
-        return io
-
     def mon_command(self, cmd, inbuf, timeout=0, target=None):
         """
         mon_command[_target](cmd, inbuf, outbuf, outbuflen, outs, outslen)
@@ -1509,40 +1474,6 @@ Rados object in state %s." % self.state)
         # NOTE(sileht): Prevents the callback method from being garbage collected
         self.monitor_callback = None
         self.monitor_callback2 = cb
-
-    @requires(('service', str_type), ('daemon', str_type), ('metadata', dict))
-    def service_daemon_register(self, service, daemon, metadata):
-        """
-        :param str service: service name (e.g. "rgw")
-        :param str daemon: daemon name (e.g. "gwfoo")
-        :param dict metadata: static metadata about the register daemon
-               (e.g., the version of Ceph, the kernel version.)
-        """
-        service = cstr(service, 'service')
-        daemon = cstr(daemon, 'daemon')
-        metadata_dict = '\0'.join(chain.from_iterable(metadata.items()))
-        metadata_dict += '\0'
-        cdef:
-            char *_service = service
-            char *_daemon = daemon
-            char *_metadata = metadata_dict
-
-        with nogil:
-            ret = rados_service_register(self.cluster, _service, _daemon, _metadata)
-        if ret != 0:
-            raise make_ex(ret, "error calling service_register()")
-
-    @requires(('metadata', dict))
-    def service_daemon_update(self, status):
-        status_dict = '\0'.join(chain.from_iterable(status.items()))
-        status_dict += '\0'
-        cdef:
-            char *_status = status_dict
-
-        with nogil:
-            ret = rados_service_update_status(self.cluster, _status)
-        if ret != 0:
-            raise make_ex(ret, "error calling service_daemon_update()")
 
 
 cdef class OmapIterator(object):
@@ -3369,7 +3300,7 @@ returned %d, but should return zero on success." % (self.name, ret))
     @requires(('write_op', WriteOp), ('oid', str_type), ('mtime', opt(int)), ('flags', opt(int)))
     def operate_write_op(self, write_op, oid, mtime=0, flags=LIBRADOS_OPERATION_NOFLAG):
         """
-        execute the real write operation
+        excute the real write operation
         :para write_op: write operation object
         :type write_op: WriteOp
         :para oid: object name
@@ -3395,7 +3326,7 @@ returned %d, but should return zero on success." % (self.name, ret))
     @requires(('write_op', WriteOp), ('oid', str_type), ('oncomplete', opt(Callable)), ('onsafe', opt(Callable)), ('mtime', opt(int)), ('flags', opt(int)))
     def operate_aio_write_op(self, write_op, oid, oncomplete=None, onsafe=None, mtime=0, flags=LIBRADOS_OPERATION_NOFLAG):
         """
-        execute the real write operation asynchronously
+        excute the real write operation asynchronously
         :para write_op: write operation object
         :type write_op: WriteOp
         :para oid: object name
@@ -3437,7 +3368,7 @@ returned %d, but should return zero on success." % (self.name, ret))
     @requires(('read_op', ReadOp), ('oid', str_type), ('flag', opt(int)))
     def operate_read_op(self, read_op, oid, flag=LIBRADOS_OPERATION_NOFLAG):
         """
-        execute the real read operation
+        excute the real read operation
         :para read_op: read operation object
         :type read_op: ReadOp
         :para oid: object name
@@ -3459,7 +3390,7 @@ returned %d, but should return zero on success." % (self.name, ret))
     @requires(('read_op', ReadOp), ('oid', str_type), ('oncomplete', opt(Callable)), ('onsafe', opt(Callable)), ('flag', opt(int)))
     def operate_aio_read_op(self, read_op, oid, oncomplete=None, onsafe=None, flag=LIBRADOS_OPERATION_NOFLAG):
         """
-        execute the real read operation
+        excute the real read operation
         :para read_op: read operation object
         :type read_op: ReadOp
         :para oid: object name
@@ -3751,20 +3682,6 @@ returned %d, but should return zero on success." % (self.name, ret))
         if ret < 0:
             raise make_ex(ret, "Ioctx.rados_lock_exclusive(%s): failed to set lock %s on %s" % (self.name, name, key))
 
-    def set_osdmap_full_try(self):
-        """
-        Set global osdmap_full_try label to true
-        """
-        with nogil:
-            rados_set_osdmap_full_try(self.io)
-
-    def unset_osdmap_full_try(self):
-        """
-        Unset
-        """
-        with nogil:
-            rados_unset_osdmap_full_try(self.io)
-
     def application_enable(self, app_name, force=False):
         """
         Enable an application on an OSD pool
@@ -3899,32 +3816,6 @@ returned %d, but should return zero on success." % (self.name, ret))
         finally:
             free(c_keys)
             free(c_vals)
-
-    def alignment(self):
-        """
-        Returns pool alignment
-
-        :returns:
-            Number of alignment bytes required by the current pool, or None if
-            alignment is not required.
-        """
-        cdef:
-            int requires = 0
-            uint64_t _alignment
-
-        with nogil:
-            ret = rados_ioctx_pool_requires_alignment2(self.io, &requires)
-        if ret != 0:
-            raise make_ex(ret, "error checking alignment")
-
-        alignment = None
-        if requires:
-            with nogil:
-                ret = rados_ioctx_pool_required_alignment2(self.io, &_alignment)
-            if ret != 0:
-                raise make_ex(ret, "error querying alignment")
-            alignment = _alignment
-        return alignment
 
 
 def set_object_locator(func):

@@ -35,11 +35,12 @@
 #ifndef SPDK_ISCSI_CONN_H
 #define SPDK_ISCSI_CONN_H
 
-#include "spdk/stdinc.h"
+#include <stdbool.h>
+#include <stdint.h>
 
 #include "iscsi/iscsi.h"
 #include "spdk/queue.h"
-#include "spdk/cpuset.h"
+#include "spdk/event.h"
 
 /*
  * MAX_CONNECTION_PARAMS: The numbers of the params in conn_param_table
@@ -66,25 +67,20 @@
 #define TRACE_ISCSI_CONN_ACTIVE		SPDK_TPOINT_ID(TRACE_GROUP_ISCSI, 0x6)
 #define TRACE_ISCSI_CONN_IDLE		SPDK_TPOINT_ID(TRACE_GROUP_ISCSI, 0x7)
 
-struct spdk_poller;
-
 struct spdk_iscsi_conn {
 	int				id;
 	int				is_valid;
+	int				is_idle;
 	/*
 	 * All fields below this point are reinitialized each time the
 	 *  connection object is allocated.  Make sure to update the
 	 *  SPDK_ISCSI_CONNECTION_MEMSET() macro if changing which fields
 	 *  are initialized when allocated.
 	 */
-	struct spdk_iscsi_portal	*portal;
-	int				pg_tag;
-	char				*portal_host;
-	char				*portal_port;
-	struct spdk_cpuset		*portal_cpumask;
+	struct spdk_iscsi_portal		*portal;
 	uint32_t			lcore;
 	int				sock;
-	struct spdk_iscsi_sess		*sess;
+	struct spdk_iscsi_sess	*sess;
 
 	enum iscsi_connection_state	state;
 	int				login_phase;
@@ -136,6 +132,7 @@ struct spdk_iscsi_conn {
 	int authenticated;
 	int req_auth;
 	int req_mutual;
+	uint64_t last_activity_tsc;
 	uint32_t pending_task_cnt;
 	uint32_t data_out_cnt;
 	uint32_t data_in_cnt;
@@ -155,7 +152,7 @@ struct spdk_iscsi_conn {
 
 	uint32_t StatSN;
 	uint32_t exp_statsn;
-	uint32_t ttt; /* target transfer tag */
+	uint32_t ttt; /* target transfer tag*/
 	char *partial_text_parameter;
 
 	STAILQ_ENTRY(spdk_iscsi_conn) link;
@@ -176,11 +173,10 @@ void spdk_iscsi_conn_logout(struct spdk_iscsi_conn *conn);
 int spdk_iscsi_drop_conns(struct spdk_iscsi_conn *conn,
 			  const char *conn_match, int drop_all);
 void spdk_iscsi_conn_set_min_per_core(int count);
-int spdk_iscsi_conn_get_min_per_core(void);
+void spdk_iscsi_set_min_conn_idle_interval(int interval_in_us);
 
 int spdk_iscsi_conn_read_data(struct spdk_iscsi_conn *conn, int len,
 			      void *buf);
-void spdk_iscsi_conn_write_pdu(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu);
 
 void spdk_iscsi_conn_free_pdu(struct spdk_iscsi_conn *conn, struct spdk_iscsi_pdu *pdu);
 

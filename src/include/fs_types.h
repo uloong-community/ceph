@@ -19,12 +19,10 @@ struct inodeno_t {
   operator _inodeno_t() const { return val; }
 
   void encode(bufferlist& bl) const {
-    using ceph::encode;
-    encode(val, bl);
+    ::encode(val, bl);
   }
   void decode(bufferlist::iterator& p) {
-    using ceph::decode;
-    decode(val, p);
+    ::decode(val, p);
   }
 } __attribute__ ((__may_alias__));
 WRITE_CLASS_ENCODER(inodeno_t)
@@ -64,7 +62,7 @@ namespace std {
 
 // file modes
 
-inline bool file_mode_is_readonly(int mode) {
+static inline bool file_mode_is_readonly(int mode) {
   return (mode & CEPH_FILE_MODE_WR) == 0;
 }
 

@@ -22,5 +22,7 @@ rule test_all
    return $(all_rules) ;
 }
 
-test-suite move_test : [ test_all r ] ;
+test-suite move_test : [ test_all r ] 
+: <link>static
+;
  

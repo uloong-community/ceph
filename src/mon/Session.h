@@ -44,14 +44,13 @@ struct MonSession : public RefCountedObject {
   uint64_t con_features = 0;  // zero if AnonConnection
   entity_inst_t inst;
   utime_t session_timeout;
+  utime_t time_established;
   bool closed;
   xlist<MonSession*>::item item;
   set<uint64_t> routed_request_tids;
   MonCap caps;
   uint64_t auid;
   uint64_t global_id;
-
-  bool authenticated = false;  ///< true if auth handshake is complete
 
   map<string, Subscription*> sub_map;
   epoch_t osd_epoch;		// the osdmap epoch sent to the mon client
@@ -61,10 +60,6 @@ struct MonSession : public RefCountedObject {
 
   ConnectionRef proxy_con;
   uint64_t proxy_tid;
-
-  string remote_host;                ///< remote host name
-  map<string,string> last_config;    ///< most recently shared config
-  bool any_config = false;
 
   MonSession(const entity_inst_t& i, Connection *c) :
     RefCountedObject(g_ceph_context),
@@ -77,6 +72,7 @@ struct MonSession : public RefCountedObject {
     osd_epoch(0),
     auth_handler(NULL),
     proxy_con(NULL), proxy_tid(0) {
+    time_established = ceph_clock_now();
     if (c->get_messenger()) {
       // only fill in features if this is a non-anonymous connection
       con_features = c->get_features();
@@ -229,10 +225,9 @@ struct MonSessionMap {
 
 inline ostream& operator<<(ostream& out, const MonSession& s)
 {
-  out << "MonSession(" << s.inst << " is " << (s.closed ? "closed" : "open")
-      << " " << s.caps << ", features 0x" << std::hex << s.con_features << std::dec
-      <<  " (" << ceph_release_name(ceph_release_from_features(s.con_features))
-      << "))";
+  out << "MonSession(" << s.inst << " is "
+      << (s.closed ? "closed" : "open");
+  out << " " << s.caps << ")";
   return out;
 }
 

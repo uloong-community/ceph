@@ -174,8 +174,8 @@ void ObjectCacher::Object::merge_left(BufferHead *left, BufferHead *right)
 
   // version
   // note: this is sorta busted, but should only be used for dirty buffers
-  left->last_write_tid =  std::max( left->last_write_tid, right->last_write_tid );
-  left->last_write = std::max( left->last_write, right->last_write );
+  left->last_write_tid =  MAX( left->last_write_tid, right->last_write_tid );
+  left->last_write = MAX( left->last_write, right->last_write );
 
   left->set_dontneed(right->get_dontneed() ? left->get_dontneed() : false);
   left->set_nocache(right->get_nocache() ? left->get_nocache() : false);
@@ -245,7 +245,7 @@ bool ObjectCacher::Object::is_cached(loff_t cur, loff_t left) const
 
     if (p->first <= cur) {
       // have part of it
-      loff_t lenfromcur = std::min(p->second->end() - cur, left);
+      loff_t lenfromcur = MIN(p->second->end() - cur, left);
       cur += lenfromcur;
       left -= lenfromcur;
       ++p;
@@ -335,7 +335,7 @@ int ObjectCacher::Object::map_read(ObjectExtent &ex,
         ceph_abort();
       }
 
-      loff_t lenfromcur = std::min(e->end() - cur, left);
+      loff_t lenfromcur = MIN(e->end() - cur, left);
       cur += lenfromcur;
       left -= lenfromcur;
       ++p;
@@ -345,7 +345,7 @@ int ObjectCacher::Object::map_read(ObjectExtent &ex,
       // gap.. miss
       loff_t next = p->first;
       BufferHead *n = new BufferHead(this);
-      loff_t len = std::min(next - cur, left);
+      loff_t len = MIN(next - cur, left);
       n->set_start(cur);
       n->set_length(len);
       oc->bh_add(this,n);
@@ -357,8 +357,8 @@ int ObjectCacher::Object::map_read(ObjectExtent &ex,
         missing[cur] = n;
         ldout(oc->cct, 20) << "map_read gap " << *n << dendl;
       }
-      cur += std::min(left, n->length());
-      left -= std::min(left, n->length());
+      cur += MIN(left, n->length());
+      left -= MIN(left, n->length());
       continue;    // more?
     } else {
       ceph_abort();
@@ -495,7 +495,7 @@ ObjectCacher::BufferHead *ObjectCacher::Object::map_write(ObjectExtent &ex,
     } else {
       // gap!
       loff_t next = p->first;
-      loff_t glen = std::min(next - cur, max);
+      loff_t glen = MIN(next - cur, max);
       ldout(oc->cct, 10) << "map_write gap " << cur << "~" << glen << dendl;
       if (final) {
         oc->bh_stat_sub(final);
@@ -680,9 +680,9 @@ void ObjectCacher::perf_start()
   plb.add_u64_counter(l_objectcacher_cache_ops_miss,
 		      "cache_ops_miss", "Miss operations");
   plb.add_u64_counter(l_objectcacher_cache_bytes_hit,
-		      "cache_bytes_hit", "Hit data", NULL, 0, unit_t(BYTES));
+		      "cache_bytes_hit", "Hit data");
   plb.add_u64_counter(l_objectcacher_cache_bytes_miss,
-		      "cache_bytes_miss", "Miss data", NULL, 0, unit_t(BYTES));
+		      "cache_bytes_miss", "Miss data");
   plb.add_u64_counter(l_objectcacher_data_read,
 		      "data_read", "Read data");
   plb.add_u64_counter(l_objectcacher_data_written,
@@ -696,7 +696,7 @@ void ObjectCacher::perf_start()
 		      "Write operations, delayed due to dirty limits");
   plb.add_u64_counter(l_objectcacher_write_bytes_blocked,
 		      "write_bytes_blocked",
-		      "Write data blocked on dirty limit", NULL, 0, unit_t(BYTES));
+		      "Write data blocked on dirty limit");
   plb.add_time(l_objectcacher_write_time_blocked, "write_time_blocked",
 	       "Time spent blocking a write due to dirty limits");
 
@@ -1480,7 +1480,7 @@ int ObjectCacher::_readx(OSDRead *rd, ObjectSet *oset, Context *onfinish,
 	  if (success) {
 	    ldout(cct, 10) << "readx missed, waiting on cache to complete "
 			   << waitfor_read.size() << " blocked reads, "
-			   << (std::max(rx_bytes, max_size) - max_size)
+			   << (MAX(rx_bytes, max_size) - max_size)
 			   << " read bytes" << dendl;
 	    waitfor_read.push_back(new C_RetryRead(this, rd, oset, onfinish,
 						   *trace));
@@ -1570,7 +1570,7 @@ int ObjectCacher::_readx(OSDRead *rd, ObjectSet *oset, Context *onfinish,
 	  BufferHead *bh = bh_it->second;
 	  assert(opos == (loff_t)(bh->start() + bhoff));
 
-	  uint64_t len = std::min(f_it->second - foff, bh->length() - bhoff);
+	  uint64_t len = MIN(f_it->second - foff, bh->length() - bhoff);
 	  ldout(cct, 10) << "readx rmap opos " << opos << ": " << *bh << " +"
 			 << bhoff << " frag " << f_it->first << "~"
 			 << f_it->second << " +" << foff << "~" << len
@@ -1729,7 +1729,7 @@ int ObjectCacher::writex(OSDWrite *wr, ObjectSet *oset, Context *onfreespace,
       ldout(cct, 10) << "writex writing " << f_it->first << "~"
 		     << f_it->second << " into " << *bh << " at " << opos
 		     << dendl;
-      uint64_t bhoff = opos - bh->start();
+      uint64_t bhoff = bh->start() - opos;
       assert(f_it->second <= bh->length() - bhoff);
 
       // get the frag we're mapping in

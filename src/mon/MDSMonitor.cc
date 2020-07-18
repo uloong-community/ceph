@@ -12,15 +12,16 @@
  * 
  */
 
-#include <regex>
 #include <sstream>
 #include <boost/utility.hpp>
+#include <boost/regex.hpp>
 
 #include "MDSMonitor.h"
 #include "FSCommands.h"
 #include "Monitor.h"
 #include "MonitorDBStore.h"
 #include "OSDMonitor.h"
+#include "PGMonitor.h"
 
 #include "common/strtol.h"
 #include "common/perf_counters.h"
@@ -76,10 +77,9 @@ template<> bool cmd_getval(CephContext *cct, const cmdmap_t& cmdmap,
 
 // my methods
 
-template <int dblV>
-void MDSMonitor::print_map(const FSMap& m)
+void MDSMonitor::print_map(const FSMap &m, int dbl)
 {
-  dout(dblV) << "print_map\n";
+  dout(dbl) << "print_map\n";
   m.print(*_dout);
   *_dout << dendl;
 }
@@ -90,7 +90,7 @@ void MDSMonitor::create_initial()
   dout(10) << "create_initial" << dendl;
 }
 
-void MDSMonitor::get_store_prefixes(std::set<string>& s) const
+void MDSMonitor::get_store_prefixes(std::set<string>& s)
 {
   s.insert(service_name);
   s.insert(MDS_METADATA_PREFIX);
@@ -121,12 +121,13 @@ void MDSMonitor::update_from_paxos(bool *need_bootstrap)
 
   // new map
   dout(4) << "new map" << dendl;
-  print_map<0>(get_fsmap());
+  print_map(get_fsmap(), 0);
   if (!g_conf->mon_mds_skip_sanity) {
     get_fsmap().sanity();
   }
 
   check_subs();
+  update_logger();
 }
 
 void MDSMonitor::init()
@@ -154,7 +155,7 @@ void MDSMonitor::encode_pending(MonitorDBStore::TransactionRef t)
   dout(10) << "encode_pending e" << epoch << dendl;
 
   // print map iff 'debug mon = 30' or higher
-  print_map<30>(pending);
+  print_map(get_pending_fsmap(), 30);
   if (!g_conf->mon_mds_skip_sanity) {
     pending.sanity();
   }
@@ -188,7 +189,7 @@ void MDSMonitor::encode_pending(MonitorDBStore::TransactionRef t)
     t->erase(MDS_HEALTH_PREFIX, stringify(*i));
   }
   pending_daemon_health_rm.clear();
-  remove_from_metadata(pending, t);
+  remove_from_metadata(t);
 
   // health
   health_check_map_t new_checks;
@@ -236,27 +237,27 @@ void MDSMonitor::encode_pending(MonitorDBStore::TransactionRef t)
   }
   pending.get_health_checks(&new_checks);
   for (auto& p : new_checks.checks) {
-    p.second.summary = std::regex_replace(
+    p.second.summary = boost::regex_replace(
       p.second.summary,
-      std::regex("%num%"),
+      boost::regex("%num%"),
       stringify(p.second.detail.size()));
-    p.second.summary = std::regex_replace(
+    p.second.summary = boost::regex_replace(
       p.second.summary,
-      std::regex("%plurals%"),
+      boost::regex("%plurals%"),
       p.second.detail.size() > 1 ? "s" : "");
-    p.second.summary = std::regex_replace(
+    p.second.summary = boost::regex_replace(
       p.second.summary,
-      std::regex("%isorare%"),
+      boost::regex("%isorare%"),
       p.second.detail.size() > 1 ? "are" : "is");
-    p.second.summary = std::regex_replace(
+    p.second.summary = boost::regex_replace(
       p.second.summary,
-      std::regex("%hasorhave%"),
+      boost::regex("%hasorhave%"),
       p.second.detail.size() > 1 ? "have" : "has");
   }
   encode_health(new_checks, t);
 }
 
-version_t MDSMonitor::get_trim_to() const
+version_t MDSMonitor::get_trim_to()
 {
   version_t floor = 0;
   if (g_conf->mon_mds_force_trim_to > 0 &&
@@ -272,6 +273,28 @@ version_t MDSMonitor::get_trim_to() const
   if (last - get_first_committed() > max && floor < last - max)
     return last - max;
   return floor;
+}
+
+void MDSMonitor::update_logger()
+{
+  dout(10) << "update_logger" << dendl;
+
+  const auto &fsmap = get_fsmap();
+
+  uint64_t up = 0;
+  uint64_t in = 0;
+  uint64_t failed = 0;
+  for (const auto &i : fsmap.filesystems) {
+    const MDSMap &mds_map = i.second->mds_map;
+
+    up += mds_map.get_num_up_mds();
+    in += mds_map.get_num_in_mds();
+    failed += mds_map.get_num_failed_mds();
+  }
+  mon->cluster_logger->set(l_cluster_num_mds_up, up);
+  mon->cluster_logger->set(l_cluster_num_mds_in, in);
+  mon->cluster_logger->set(l_cluster_num_mds_failed, failed);
+  mon->cluster_logger->set(l_cluster_mds_epoch, fsmap.get_epoch());
 }
 
 bool MDSMonitor::preprocess_query(MonOpRequestRef op)
@@ -303,9 +326,8 @@ void MDSMonitor::_note_beacon(MMDSBeacon *m)
   version_t seq = m->get_seq();
 
   dout(15) << "_note_beacon " << *m << " noting time" << dendl;
-  auto &beacon = last_beacon[gid];
-  beacon.stamp = mono_clock::now();
-  beacon.seq = seq;
+  last_beacon[gid].stamp = ceph_clock_now();
+  last_beacon[gid].seq = seq;
 }
 
 bool MDSMonitor::preprocess_beacon(MonOpRequestRef op)
@@ -318,12 +340,11 @@ bool MDSMonitor::preprocess_beacon(MonOpRequestRef op)
   MDSMap::mds_info_t info;
   epoch_t effective_epoch = 0;
 
-  const auto &fsmap = get_fsmap();
+  const auto &fsmap = get_working_fsmap();
 
   // check privileges, ignore if fails
   MonSession *session = m->get_session();
-  if (!session)
-    goto ignore;
+  assert(session);
   if (!session->is_capable("mds", MON_CAP_X)) {
     dout(0) << "preprocess_beacon got MMDSBeacon from entity with insufficient privileges "
 	    << session->caps << dendl;
@@ -362,10 +383,6 @@ bool MDSMonitor::preprocess_beacon(MonOpRequestRef op)
       dout(7) << "mds_beacon " << *m << " is not in fsmap (state "
               << ceph_mds_state_name(state) << ")" << dendl;
 
-      /* We can't send an MDSMap this MDS was a part of because we no longer
-       * know which FS it was part of. Nor does this matter. Sending an empty
-       * MDSMap is sufficient for getting the MDS to respawn.
-       */
       MDSMap null_map;
       null_map.epoch = fsmap.epoch;
       null_map.compat = fsmap.compat;
@@ -461,26 +478,25 @@ bool MDSMonitor::preprocess_offload_targets(MonOpRequestRef op)
   MMDSLoadTargets *m = static_cast<MMDSLoadTargets*>(op->get_req());
   dout(10) << "preprocess_offload_targets " << *m << " from " << m->get_orig_source() << dendl;
 
-  const auto &fsmap = get_fsmap();
+  auto &fsmap = get_working_fsmap();
   
   // check privileges, ignore message if fails
   MonSession *session = m->get_session();
   if (!session)
-    goto ignore;
+    goto done;
   if (!session->is_capable("mds", MON_CAP_X)) {
     dout(0) << "preprocess_offload_targets got MMDSLoadTargets from entity with insufficient caps "
 	    << session->caps << dendl;
-    goto ignore;
+    goto done;
   }
 
   if (fsmap.gid_exists(m->global_id) &&
       m->targets == fsmap.get_info_gid(m->global_id).export_targets)
-    goto ignore;
+    goto done;
 
   return false;
 
- ignore:
-  mon->no_reply(op);
+ done:
   return true;
 }
 
@@ -571,7 +587,7 @@ bool MDSMonitor::prepare_beacon(MonOpRequestRef op)
         const MDSMap::mds_info_t &existing_info =
           pending.get_info_gid(existing);
         mon->clog->info() << existing_info.human_name() << " restarted";
-	fail_mds_gid(pending, existing);
+	fail_mds_gid(existing);
         failed_mds = true;
       }
       if (failed_mds) {
@@ -603,6 +619,7 @@ bool MDSMonitor::prepare_beacon(MonOpRequestRef op)
           info.standby_for_name);
       if (leaderinfo && (leaderinfo->rank >= 0)) {
         const auto &fscid = pending.mds_roles.at(leaderinfo->global_id);
+        const auto &fs = pending.get_filesystem(fscid);
 
         pending.modify_daemon(gid, [fscid, leaderinfo](
               MDSMap::mds_info_t *info) {
@@ -613,9 +630,8 @@ bool MDSMonitor::prepare_beacon(MonOpRequestRef op)
     }
 
     // initialize the beacon timer
-    auto &beacon = last_beacon[gid];
-    beacon.stamp = mono_clock::now();
-    beacon.seq = seq;
+    last_beacon[gid].stamp = ceph_clock_now();
+    last_beacon[gid].seq = seq;
 
     // new incompat?
     if (!pending.compat.writeable(m->get_compat())) {
@@ -717,7 +733,7 @@ bool MDSMonitor::prepare_beacon(MonOpRequestRef op)
         return false;
       }
 
-      fail_mds_gid(pending, gid);
+      fail_mds_gid(gid);
       assert(mon->osdmon()->is_writeable());
       request_proposal(mon->osdmon());
 
@@ -788,7 +804,6 @@ bool MDSMonitor::prepare_offload_targets(MonOpRequestRef op)
   } else {
     dout(10) << "prepare_offload_targets " << gid << " not in map" << dendl;
   }
-  mon->no_reply(op);
   return true;
 }
 
@@ -827,9 +842,64 @@ void MDSMonitor::_updated(MonOpRequestRef op)
 void MDSMonitor::on_active()
 {
   tick();
+  update_logger();
 
   if (is_leader()) {
     mon->clog->debug() << "fsmap " << get_fsmap();
+  }
+}
+
+void MDSMonitor::get_health(list<pair<health_status_t, string> >& summary,
+			    list<pair<health_status_t, string> > *detail,
+			    CephContext* cct) const
+{
+  const auto &fsmap = get_fsmap();
+
+  fsmap.get_health(summary, detail);
+
+  // For each MDS GID...
+  const auto &info_map = fsmap.get_mds_info();
+  for (const auto &i : info_map) {
+    const auto &gid = i.first;
+    const auto &info = i.second;
+
+    // Decode MDSHealth
+    bufferlist bl;
+    mon->store->get(MDS_HEALTH_PREFIX, stringify(gid), bl);
+    if (!bl.length()) {
+      derr << "Missing health data for MDS " << gid << dendl;
+      continue;
+    }
+    MDSHealth health;
+    bufferlist::iterator bl_i = bl.begin();
+    health.decode(bl_i);
+
+    for (const auto &metric : health.metrics) {
+      const int rank = info.rank;
+      std::ostringstream message;
+      message << "mds" << rank << ": " << metric.message;
+      summary.push_back(std::make_pair(metric.sev, message.str()));
+
+      if (detail) {
+        // There is no way for us to clealy associate detail entries with summary entries (#7192), so
+        // we duplicate the summary message in the detail string and tag the metadata on.
+        std::ostringstream detail_message;
+        detail_message << message.str();
+        if (metric.metadata.size()) {
+          detail_message << "(";
+          auto k = metric.metadata.begin();
+          while (k != metric.metadata.end()) {
+            detail_message << k->first << ": " << k->second;
+            if (boost::next(k) != metric.metadata.end()) {
+              detail_message << ", ";
+            }
+            ++k;
+          }
+          detail_message << ")";
+        }
+        detail->push_back(std::make_pair(metric.sev, detail_message.str()));
+      }
+    }
   }
 }
 
@@ -851,9 +921,9 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
   bufferlist rdata;
   stringstream ss, ds;
 
-  const auto &fsmap = get_fsmap();
+  map<string, cmd_vartype> cmdmap;
+  const auto &fsmap = get_working_fsmap();
 
-  cmdmap_t cmdmap;
   if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
     // ss has reason for failure
     string rs = ss.str();
@@ -865,7 +935,7 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
   cmd_getval(g_ceph_context, cmdmap, "prefix", prefix);
   string format;
   cmd_getval(g_ceph_context, cmdmap, "format", format, string("plain"));
-  std::unique_ptr<Formatter> f(Formatter::create(format));
+  boost::scoped_ptr<Formatter> f(Formatter::create(format));
 
   MonSession *session = m->get_session();
   if (!session) {
@@ -883,11 +953,54 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
       ds << fsmap;
     }
     r = 0;
+  } else if (prefix == "mds dump") {
+    int64_t epocharg;
+    epoch_t epoch;
+
+    const FSMap *fsmapp = &get_fsmap();
+    FSMap dummy;
+    if (cmd_getval(g_ceph_context, cmdmap, "epoch", epocharg)) {
+      epoch = epocharg;
+      bufferlist b;
+      int err = get_version(epoch, b);
+      if (err == -ENOENT) {
+	r = -ENOENT;
+        goto out;
+      } else {
+	assert(err == 0);
+	assert(b.length());
+        dummy.decode(b);
+        fsmapp = &dummy;
+      }
+    }
+
+    stringstream ds;
+    const MDSMap *mdsmapp = nullptr;
+    MDSMap blank;
+    blank.epoch = fsmapp->epoch;
+    if (fsmapp->legacy_client_fscid != FS_CLUSTER_ID_NONE) {
+      mdsmapp = &fsmapp->filesystems.at(fsmapp->legacy_client_fscid)->mds_map;
+    } else {
+      mdsmapp = &blank;
+    }
+    if (f != NULL) {
+      f->open_object_section("mdsmap");
+      mdsmapp->dump(f.get());
+      f->close_section();
+      f->flush(ds);
+      r = 0;
+    } else {
+      mdsmapp->print(ds);
+      r = 0;
+    }
+
+    rdata.append(ds);
+    ss << "dumped fsmap epoch " << fsmapp->get_epoch();
   } else if (prefix == "fs dump") {
     int64_t epocharg;
     epoch_t epoch;
 
-    const FSMap *fsmapp = &fsmap;
+    const FSMap *fsmapp = &get_fsmap();
     FSMap dummy;
     if (cmd_getval(g_ceph_context, cmdmap, "epoch", epocharg)) {
       epoch = epocharg;
@@ -937,7 +1050,7 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
         f->open_object_section("mds");
         f->dump_string("name", info.name);
         std::ostringstream get_err;
-        r = dump_metadata(fsmap, info.name, f.get(), get_err);
+        r = dump_metadata(info.name, f.get(), get_err);
         if (r == -EINVAL || r == -ENOENT) {
           // Drop error, list what metadata we do have
           dout(1) << get_err.str() << dendl;
@@ -955,7 +1068,7 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
     } else {
       // Dump a single daemon's metadata
       f->open_object_section("mds_metadata");
-      r = dump_metadata(fsmap, who, f.get(), ss);
+      r = dump_metadata(who, f.get(), ss);
       f->close_section();
     }
     f->flush(ds);
@@ -973,6 +1086,29 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
     count_metadata(field, f.get());
     f->flush(ds);
     r = 0;
+  } else if (prefix == "mds getmap") {
+    epoch_t e;
+    int64_t epocharg;
+    bufferlist b;
+    if (cmd_getval(g_ceph_context, cmdmap, "epoch", epocharg)) {
+      e = epocharg;
+      int err = get_version(e, b);
+      if (err == -ENOENT) {
+	r = -ENOENT;
+      } else {
+	assert(err == 0);
+	assert(b.length());
+	FSMap mm;
+	mm.decode(b);
+	mm.encode(rdata, m->get_connection()->get_features());
+	ss << "got fsmap epoch " << mm.get_epoch();
+	r = 0;
+      }
+    } else {
+      fsmap.encode(rdata, m->get_connection()->get_features());
+      ss << "got fsmap epoch " << fsmap.get_epoch();
+      r = 0;
+    }
   } else if (prefix == "mds compat show") {
       if (f) {
 	f->open_object_section("mds_compat");
@@ -1005,31 +1141,41 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
   } else if (prefix == "fs ls") {
     if (f) {
       f->open_array_section("filesystems");
-      for (const auto &p : fsmap.filesystems) {
-        const auto &fs = p.second;
-        f->open_object_section("filesystem");
-        {
-          const MDSMap &mds_map = fs->mds_map;
-          f->dump_string("name", mds_map.fs_name);
-          /* Output both the names and IDs of pools, for use by
-           * humans and machines respectively */
-          f->dump_string("metadata_pool", mon->osdmon()->osdmap.get_pool_name(
-                mds_map.metadata_pool));
-          f->dump_int("metadata_pool_id", mds_map.metadata_pool);
-          f->open_array_section("data_pool_ids");
-          for (const auto &id : mds_map.data_pools) {
-            f->dump_int("data_pool_id", id);
-          }
-          f->close_section();
+      {
+        for (const auto &p : fsmap.filesystems) {
+          const auto &fs = p.second;
+          f->open_object_section("filesystem");
+          {
+            const MDSMap &mds_map = fs->mds_map;
+            f->dump_string("name", mds_map.fs_name);
+            /* Output both the names and IDs of pools, for use by
+             * humans and machines respectively */
+            f->dump_string("metadata_pool", mon->osdmon()->osdmap.get_pool_name(
+                  mds_map.metadata_pool));
+            f->dump_int("metadata_pool_id", mds_map.metadata_pool);
+            f->open_array_section("data_pool_ids");
+            {
+              for (auto dpi = mds_map.data_pools.begin();
+                   dpi != mds_map.data_pools.end(); ++dpi) {
+                f->dump_int("data_pool_id", *dpi);
+              }
+            }
+            f->close_section();
 
-          f->open_array_section("data_pools");
-          for (const auto &id : mds_map.data_pools) {
-            const auto &name = mon->osdmon()->osdmap.get_pool_name(id);
-            f->dump_string("data_pool", name);
+            f->open_array_section("data_pools");
+            {
+                for (auto dpi = mds_map.data_pools.begin();
+                   dpi != mds_map.data_pools.end(); ++dpi) {
+                  const auto &name = mon->osdmon()->osdmap.get_pool_name(
+                      *dpi);
+                  f->dump_string("data_pool", name);
+                }
+            }
+
+            f->close_section();
           }
           f->close_section();
         }
-        f->close_section();
       }
       f->close_section();
       f->flush(ds);
@@ -1042,8 +1188,8 @@ bool MDSMonitor::preprocess_command(MonOpRequestRef op)
         
         ds << "name: " << mds_map.fs_name << ", metadata pool: "
            << md_pool_name << ", data pools: [";
-        for (const auto &id : mds_map.data_pools) {
-          const string &pool_name = mon->osdmon()->osdmap.get_pool_name(id);
+        for (auto dpi : mds_map.data_pools) {
+          const string &pool_name = mon->osdmon()->osdmap.get_pool_name(dpi);
           ds << pool_name << " ";
         }
         ds << "]" << std::endl;
@@ -1067,9 +1213,11 @@ out:
     return false;
 }
 
-bool MDSMonitor::fail_mds_gid(FSMap &fsmap, mds_gid_t gid)
+bool MDSMonitor::fail_mds_gid(mds_gid_t gid)
 {
-  const MDSMap::mds_info_t &info = fsmap.get_info_gid(gid);
+  auto &pending = get_pending_fsmap_writeable();
+
+  const MDSMap::mds_info_t &info = pending.get_info_gid(gid);
   dout(10) << "fail_mds_gid " << gid << " mds." << info.name << " role " << info.rank << dendl;
 
   epoch_t blacklist_epoch = 0;
@@ -1079,7 +1227,7 @@ bool MDSMonitor::fail_mds_gid(FSMap &fsmap, mds_gid_t gid)
     blacklist_epoch = mon->osdmon()->blacklist(info.addr, until);
   }
 
-  fsmap.erase(gid, blacklist_epoch);
+  pending.erase(gid, blacklist_epoch);
   last_beacon.erase(gid);
   if (pending_daemon_health.count(gid)) {
     pending_daemon_health.erase(gid);
@@ -1089,12 +1237,14 @@ bool MDSMonitor::fail_mds_gid(FSMap &fsmap, mds_gid_t gid)
   return blacklist_epoch != 0;
 }
 
-mds_gid_t MDSMonitor::gid_from_arg(const FSMap &fsmap, const std::string &arg, std::ostream &ss)
+mds_gid_t MDSMonitor::gid_from_arg(const std::string& arg, std::ostream &ss)
 {
+  const auto &fsmap = get_working_fsmap();
+
   // Try parsing as a role
   mds_role_t role;
   std::ostringstream ignore_err;  // Don't spam 'ss' with parse_role errors
-  int r = fsmap.parse_role(arg, &role, ignore_err);
+  int r = parse_role(arg, &role, ignore_err);
   if (r == 0) {
     // See if a GID is assigned to this role
     const auto &fs = fsmap.get_filesystem(role.fscid);
@@ -1135,12 +1285,12 @@ mds_gid_t MDSMonitor::gid_from_arg(const FSMap &fsmap, const std::string &arg, s
   return MDS_GID_NONE;
 }
 
-int MDSMonitor::fail_mds(FSMap &fsmap, std::ostream &ss,
-    const std::string &arg, MDSMap::mds_info_t *failed_info)
+int MDSMonitor::fail_mds(std::ostream &ss, const std::string &arg,
+    MDSMap::mds_info_t *failed_info)
 {
   assert(failed_info != nullptr);
 
-  mds_gid_t gid = gid_from_arg(fsmap, arg, ss);
+  mds_gid_t gid = gid_from_arg(arg, ss);
   if (gid == MDS_GID_NONE) {
     return 0;
   }
@@ -1150,9 +1300,9 @@ int MDSMonitor::fail_mds(FSMap &fsmap, std::ostream &ss,
 
   // Take a copy of the info before removing the MDS from the map,
   // so that the caller knows which mds (if any) they ended up removing.
-  *failed_info = fsmap.get_info_gid(gid);
+  *failed_info = get_pending_fsmap().get_info_gid(gid);
 
-  fail_mds_gid(fsmap, gid);
+  fail_mds_gid(gid);
   ss << "failed mds gid " << gid;
   assert(mon->osdmon()->is_writeable());
   request_proposal(mon->osdmon());
@@ -1167,7 +1317,7 @@ bool MDSMonitor::prepare_command(MonOpRequestRef op)
   stringstream ss;
   bufferlist rdata;
 
-  cmdmap_t cmdmap;
+  map<string, cmd_vartype> cmdmap;
   if (!cmdmap_from_json(m->cmd, &cmdmap, ss)) {
     string rs = ss.str();
     mon->reply_command(op, -EINVAL, rs, rdata, get_last_committed());
@@ -1213,7 +1363,7 @@ bool MDSMonitor::prepare_command(MonOpRequestRef op)
     }
   }
 
-  r = filesystem_command(pending, op, prefix, cmdmap, ss);
+  r = filesystem_command(op, prefix, cmdmap, ss);
   if (r >= 0) {
     goto out;
   } else if (r == -EAGAIN) {
@@ -1223,6 +1373,19 @@ bool MDSMonitor::prepare_command(MonOpRequestRef op)
   } else if (r != -ENOSYS) {
     goto out;
   }
+
+  // Only handle legacy commands if there is a filesystem configured
+  if (pending.legacy_client_fscid == FS_CLUSTER_ID_NONE) {
+    if (pending.filesystems.size() == 0) {
+      ss << "No filesystem configured: use `ceph fs new` to create a filesystem";
+    } else {
+      ss << "No filesystem set for use with legacy commands";
+    }
+    r = -EINVAL;
+    goto out;
+  }
+
+  r = legacy_filesystem_command(op, prefix, cmdmap, ss);
 
   if (r == -ENOSYS && ss.str().empty()) {
     ss << "unrecognized command";
@@ -1249,38 +1412,88 @@ out:
   }
 }
 
+
+/**
+ * Given one of the following forms:
+ *   <fs name>:<rank>
+ *   <fs id>:<rank>
+ *   <rank>
+ *
+ * Parse into a mds_role_t.  The rank-only form is only valid
+ * if legacy_client_ns is set.
+ */
+int MDSMonitor::parse_role(
+    const std::string &role_str,
+    mds_role_t *role,
+    std::ostream &ss)
+{
+  return get_working_fsmap().parse_role(role_str, role, ss);
+}
+
 int MDSMonitor::filesystem_command(
-    FSMap &fsmap,
     MonOpRequestRef op,
     std::string const &prefix,
-    const cmdmap_t& cmdmap,
+    map<string, cmd_vartype> &cmdmap,
     std::stringstream &ss)
 {
   dout(4) << __func__ << " prefix='" << prefix << "'" << dendl;
   op->mark_mdsmon_event(__func__);
   int r = 0;
   string whostr;
-  cmd_getval(g_ceph_context, cmdmap, "role", whostr);
+  cmd_getval(g_ceph_context, cmdmap, "who", whostr);
 
-  if (prefix == "mds deactivate") {
-    ss << "This command is deprecated because it is obsolete;"
-       << " to deactivate one or more MDS, decrease max_mds appropriately"
-       << " (ceph fs set <fsname> max_mds)";
+  auto &pending = get_pending_fsmap_writeable();
+  if (prefix == "mds stop" ||
+      prefix == "mds deactivate") {
+    mds_role_t role;
+    r = parse_role(whostr, &role, ss);
+    if (r < 0 ) {
+      return r;
+    }
+    const auto &fs = pending.get_filesystem(role.fscid);
+
+    if (!fs->mds_map.is_active(role.rank)) {
+      r = -EEXIST;
+      ss << "mds." << role << " not active (" 
+	 << ceph_mds_state_name(fs->mds_map.get_state(role.rank)) << ")";
+    } else if (fs->mds_map.get_root() == role.rank ||
+		fs->mds_map.get_tableserver() == role.rank) {
+      r = -EINVAL;
+      ss << "can't tell the root (" << fs->mds_map.get_root()
+	 << ") or tableserver (" << fs->mds_map.get_tableserver()
+	 << ") to deactivate";
+    } else if (role.rank != fs->mds_map.get_last_in_mds()) {
+      r = -EINVAL;
+      ss << "mds." << role << " doesn't have the max rank ("
+	 << fs->mds_map.get_last_in_mds() << ")";
+    } else if (fs->mds_map.get_num_in_mds() <= size_t(fs->mds_map.get_max_mds())) {
+      r = -EBUSY;
+      ss << "must decrease max_mds or else MDS will immediately reactivate";
+    } else {
+      r = 0;
+      mds_gid_t gid = fs->mds_map.up.at(role.rank);
+      ss << "telling mds." << role << " "
+         << pending.get_info_gid(gid).addr << " to deactivate";
+
+      pending.modify_daemon(gid, [](MDSMap::mds_info_t *info) {
+        info->state = MDSMap::STATE_STOPPING;
+      });
+    }
   } else if (prefix == "mds set_state") {
     mds_gid_t gid;
     if (!cmd_getval(g_ceph_context, cmdmap, "gid", gid)) {
       ss << "error parsing 'gid' value '"
-         << cmd_vartype_stringify(cmdmap.at("gid")) << "'";
+         << cmd_vartype_stringify(cmdmap["gid"]) << "'";
       return -EINVAL;
     }
     MDSMap::DaemonState state;
     if (!cmd_getval(g_ceph_context, cmdmap, "state", state)) {
       ss << "error parsing 'state' string value '"
-         << cmd_vartype_stringify(cmdmap.at("state")) << "'";
+         << cmd_vartype_stringify(cmdmap["state"]) << "'";
       return -EINVAL;
     }
-    if (fsmap.gid_exists(gid)) {
-      fsmap.modify_daemon(gid, [state](MDSMap::mds_info_t *info) {
+    if (pending.gid_exists(gid)) {
+      pending.modify_daemon(gid, [state](MDSMap::mds_info_t *info) {
         info->state = state;
       });
       ss << "set mds gid " << gid << " to state " << state << " "
@@ -1289,10 +1502,10 @@ int MDSMonitor::filesystem_command(
     }
   } else if (prefix == "mds fail") {
     string who;
-    cmd_getval(g_ceph_context, cmdmap, "role_or_gid", who);
+    cmd_getval(g_ceph_context, cmdmap, "who", who);
 
     MDSMap::mds_info_t failed_info;
-    r = fail_mds(fsmap, ss, who, &failed_info);
+    r = fail_mds(ss, who, &failed_info);
     if (r < 0 && r == -EAGAIN) {
       mon->osdmon()->wait_for_writeable(op, new C_RetryMessage(this, op));
       return -EAGAIN; // don't propose yet; wait for message to be retried
@@ -1307,21 +1520,21 @@ int MDSMonitor::filesystem_command(
     mds_gid_t gid;
     if (!cmd_getval(g_ceph_context, cmdmap, "gid", gid)) {
       ss << "error parsing 'gid' value '"
-         << cmd_vartype_stringify(cmdmap.at("gid")) << "'";
+         << cmd_vartype_stringify(cmdmap["gid"]) << "'";
       return -EINVAL;
     }
-    if (!fsmap.gid_exists(gid)) {
+    if (!pending.gid_exists(gid)) {
       ss << "mds gid " << gid << " dne";
       r = 0;
     } else {
-      const auto &info = fsmap.get_info_gid(gid);
+      const auto &info = pending.get_info_gid(gid);
       MDSMap::DaemonState state = info.state;
       if (state > 0) {
         ss << "cannot remove active mds." << info.name
            << " rank " << info.rank;
         return -EBUSY;
       } else {
-        fsmap.erase(gid, {});
+        pending.erase(gid, {});
         ss << "removed mds gid " << gid;
         return 0;
       }
@@ -1336,15 +1549,15 @@ int MDSMonitor::filesystem_command(
     }
     
     std::string role_str;
-    cmd_getval(g_ceph_context, cmdmap, "role", role_str);
+    cmd_getval(g_ceph_context, cmdmap, "who", role_str);
     mds_role_t role;
-    int r = fsmap.parse_role(role_str, &role, ss);
+    int r = parse_role(role_str, &role, ss);
     if (r < 0) {
       ss << "invalid role '" << role_str << "'";
       return -EINVAL;
     }
 
-    fsmap.modify_filesystem(
+    pending.modify_filesystem(
         role.fscid,
         [role](std::shared_ptr<Filesystem> fs)
     {
@@ -1357,44 +1570,44 @@ int MDSMonitor::filesystem_command(
     int64_t f;
     if (!cmd_getval(g_ceph_context, cmdmap, "feature", f)) {
       ss << "error parsing feature value '"
-         << cmd_vartype_stringify(cmdmap.at("feature")) << "'";
+         << cmd_vartype_stringify(cmdmap["feature"]) << "'";
       return -EINVAL;
     }
-    if (fsmap.compat.compat.contains(f)) {
+    if (pending.compat.compat.contains(f)) {
       ss << "removing compat feature " << f;
-      CompatSet modified = fsmap.compat;
+      CompatSet modified = pending.compat;
       modified.compat.remove(f);
-      fsmap.update_compat(modified);
+      pending.update_compat(modified);
     } else {
-      ss << "compat feature " << f << " not present in " << fsmap.compat;
+      ss << "compat feature " << f << " not present in " << pending.compat;
     }
     r = 0;
   } else if (prefix == "mds compat rm_incompat") {
     int64_t f;
     if (!cmd_getval(g_ceph_context, cmdmap, "feature", f)) {
       ss << "error parsing feature value '"
-         << cmd_vartype_stringify(cmdmap.at("feature")) << "'";
+         << cmd_vartype_stringify(cmdmap["feature"]) << "'";
       return -EINVAL;
     }
-    if (fsmap.compat.incompat.contains(f)) {
+    if (pending.compat.incompat.contains(f)) {
       ss << "removing incompat feature " << f;
-      CompatSet modified = fsmap.compat;
+      CompatSet modified = pending.compat;
       modified.incompat.remove(f);
-      fsmap.update_compat(modified);
+      pending.update_compat(modified);
     } else {
-      ss << "incompat feature " << f << " not present in " << fsmap.compat;
+      ss << "incompat feature " << f << " not present in " << pending.compat;
     }
     r = 0;
   } else if (prefix == "mds repaired") {
     std::string role_str;
-    cmd_getval(g_ceph_context, cmdmap, "role", role_str);
+    cmd_getval(g_ceph_context, cmdmap, "rank", role_str);
     mds_role_t role;
-    r = fsmap.parse_role(role_str, &role, ss);
+    r = parse_role(role_str, &role, ss);
     if (r < 0) {
       return r;
     }
 
-    bool modified = fsmap.undamaged(role.fscid, role.rank);
+    bool modified = pending.undamaged(role.fscid, role.rank);
     if (modified) {
       dout(4) << "repaired: restoring rank " << role << dendl;
     } else {
@@ -1408,6 +1621,102 @@ int MDSMonitor::filesystem_command(
 
   return r;
 }
+
+/**
+ * Helper to legacy_filesystem_command
+ */
+void MDSMonitor::modify_legacy_filesystem(
+    std::function<void(std::shared_ptr<Filesystem> )> fn)
+{
+  auto &pending_fsmap = get_pending_fsmap_writeable();
+  pending_fsmap.modify_filesystem(
+    pending_fsmap.legacy_client_fscid,
+    fn
+  );
+}
+
+
+
+/**
+ * Handle a command that affects the filesystem (i.e. a filesystem
+ * must exist for the command to act upon).
+ *
+ * @retval 0        Command was successfully handled and has side effects
+ * @retval -EAGAIN  Messages has been requeued for retry
+ * @retval -ENOSYS  Unknown command
+ * @retval < 0      An error has occurred; **ss** may have been set.
+ */
+int MDSMonitor::legacy_filesystem_command(
+    MonOpRequestRef op,
+    std::string const &prefix,
+    map<string, cmd_vartype> &cmdmap,
+    std::stringstream &ss)
+{
+  dout(4) << __func__ << " prefix='" << prefix << "'" << dendl;
+  op->mark_mdsmon_event(__func__);
+  int r = 0;
+  string whostr;
+  cmd_getval(g_ceph_context, cmdmap, "who", whostr);
+
+  auto &pending_fsmap = get_pending_fsmap_writeable();
+
+  assert (pending_fsmap.legacy_client_fscid != FS_CLUSTER_ID_NONE);
+
+  if (prefix == "mds set_max_mds") {
+    // NOTE: deprecated by "fs set max_mds"
+    int64_t maxmds;
+    if (!cmd_getval(g_ceph_context, cmdmap, "maxmds", maxmds) || maxmds <= 0) {
+      return -EINVAL;
+    }
+
+    const MDSMap& mdsmap =
+      pending_fsmap.filesystems.at(pending_fsmap.legacy_client_fscid)->mds_map;
+      
+    if (!mdsmap.allows_multimds() &&
+	maxmds > mdsmap.get_max_mds() &&
+	maxmds > 1) {
+      ss << "multi-MDS clusters are not enabled; set 'allow_multimds' to enable";
+      return -EINVAL;
+    }
+
+    if (maxmds > MAX_MDS) {
+      ss << "may not have more than " << MAX_MDS << " MDS ranks";
+      return -EINVAL;
+    }
+
+    modify_legacy_filesystem(
+        [maxmds](std::shared_ptr<Filesystem> fs)
+    {
+      fs->mds_map.set_max_mds(maxmds);
+    });
+
+    r = 0;
+    ss << "max_mds = " << maxmds;
+  } else if (prefix == "mds cluster_down") {
+    // NOTE: deprecated by "fs set cluster_down"
+    modify_legacy_filesystem(
+        [](std::shared_ptr<Filesystem> fs)
+    {
+      fs->mds_map.set_flag(CEPH_MDSMAP_DOWN);
+    });
+    ss << "marked fsmap DOWN";
+    r = 0;
+  } else if (prefix == "mds cluster_up") {
+    // NOTE: deprecated by "fs set cluster_up"
+    modify_legacy_filesystem(
+        [](std::shared_ptr<Filesystem> fs)
+    {
+      fs->mds_map.clear_flag(CEPH_MDSMAP_DOWN);
+    });
+    ss << "unmarked fsmap DOWN";
+    r = 0;
+  } else {
+    return -ENOSYS;
+  }
+
+  return r;
+}
+
 
 void MDSMonitor::check_subs()
 {
@@ -1483,16 +1792,16 @@ void MDSMonitor::check_sub(Subscription *sub)
     if (is_mds) {
       // What (if any) namespace are you assigned to?
       auto mds_info = fsmap.get_mds_info();
-      for (const auto &p : mds_info) {
-        if (p.second.addr == sub->session->inst.addr) {
-          mds_gid = p.first;
+      for (const auto &i : mds_info) {
+        if (i.second.addr == sub->session->inst.addr) {
+          mds_gid = i.first;
           fscid = fsmap.mds_roles.at(mds_gid);
         }
       }
     } else {
       // You're a client.  Did you request a particular
       // namespace?
-      if (sub->type.compare(0, 7, "mdsmap.") == 0) {
+      if (sub->type.find("mdsmap.") == 0) {
         auto namespace_id_str = sub->type.substr(std::string("mdsmap.").size());
         dout(10) << __func__ << ": namespace_id " << namespace_id_str << dendl;
         std::string err;
@@ -1578,26 +1887,27 @@ void MDSMonitor::update_metadata(mds_gid_t gid,
 
   MonitorDBStore::TransactionRef t = paxos->get_pending_transaction();
   bufferlist bl;
-  encode(pending_metadata, bl);
+  ::encode(pending_metadata, bl);
   t->put(MDS_METADATA_PREFIX, "last_metadata", bl);
   paxos->trigger_propose();
 }
 
-void MDSMonitor::remove_from_metadata(const FSMap &fsmap, MonitorDBStore::TransactionRef t)
+void MDSMonitor::remove_from_metadata(MonitorDBStore::TransactionRef t)
 {
   bool update = false;
-  for (auto it = pending_metadata.begin(); it != pending_metadata.end(); ) {
-    if (!fsmap.gid_exists(it->first)) {
-      it = pending_metadata.erase(it);
+  for (map<mds_gid_t, Metadata>::iterator i = pending_metadata.begin();
+       i != pending_metadata.end(); ) {
+    if (!get_pending_fsmap().gid_exists(i->first)) {
+      pending_metadata.erase(i++);
       update = true;
     } else {
-      ++it;
+      ++i;
     }
   }
   if (!update)
     return;
   bufferlist bl;
-  encode(pending_metadata, bl);
+  ::encode(pending_metadata, bl);
   t->put(MDS_METADATA_PREFIX, "last_metadata", bl);
 }
 
@@ -1611,11 +1921,11 @@ int MDSMonitor::load_metadata(map<mds_gid_t, Metadata>& m)
   }
 
   bufferlist::iterator it = bl.begin();
-  ceph::decode(m, it);
+  ::decode(m, it);
   return 0;
 }
 
-void MDSMonitor::count_metadata(const std::string &field, map<string,int> *out)
+void MDSMonitor::count_metadata(const string& field, map<string,int> *out)
 {
   map<mds_gid_t,Metadata> meta;
   load_metadata(meta);
@@ -1629,7 +1939,7 @@ void MDSMonitor::count_metadata(const std::string &field, map<string,int> *out)
   }
 }
 
-void MDSMonitor::count_metadata(const std::string &field, Formatter *f)
+void MDSMonitor::count_metadata(const string& field, Formatter *f)
 {
   map<string,int> by_val;
   count_metadata(field, &by_val);
@@ -1640,12 +1950,11 @@ void MDSMonitor::count_metadata(const std::string &field, Formatter *f)
   f->close_section();
 }
 
-int MDSMonitor::dump_metadata(const FSMap& fsmap, const std::string &who,
-    Formatter *f, ostream& err)
+int MDSMonitor::dump_metadata(const std::string &who, Formatter *f, ostream& err)
 {
   assert(f);
 
-  mds_gid_t gid = gid_from_arg(fsmap, who, err);
+  mds_gid_t gid = gid_from_arg(who, err);
   if (gid == MDS_GID_NONE) {
     return -EINVAL;
   }
@@ -1670,28 +1979,28 @@ int MDSMonitor::print_nodes(Formatter *f)
 {
   assert(f);
 
-  const auto &fsmap = get_fsmap();
-
   map<mds_gid_t, Metadata> metadata;
   if (int r = load_metadata(metadata)) {
     return r;
   }
 
-  map<string, list<string> > mdses; // hostname => mds
-  for (const auto &p : metadata) {
-    const mds_gid_t& gid = p.first;
-    const Metadata& m = p.second;
+  map<string, list<int> > mdses; // hostname => rank
+  for (map<mds_gid_t, Metadata>::iterator it = metadata.begin();
+       it != metadata.end(); ++it) {
+    const Metadata& m = it->second;
     Metadata::const_iterator hostname = m.find("hostname");
     if (hostname == m.end()) {
       // not likely though
       continue;
     }
-    if (!fsmap.gid_exists(gid)) {
+    const mds_gid_t gid = it->first;
+    if (!get_fsmap().gid_exists(gid)) {
       dout(5) << __func__ << ": GID " << gid << " not existent" << dendl;
       continue;
     }
-    const MDSMap::mds_info_t& mds_info = fsmap.get_info_gid(gid);
-    mdses[hostname->second].push_back(mds_info.name);
+    const MDSMap::mds_info_t& mds_info = get_fsmap().get_info_gid(gid);
+    // FIXME: include filesystem name with rank here
+    mdses[hostname->second].push_back(mds_info.rank);
   }
 
   dump_services(f, mdses, "mds");
@@ -1700,70 +2009,43 @@ int MDSMonitor::print_nodes(Formatter *f)
 
 /**
  * If a cluster is undersized (with respect to max_mds), then
- * attempt to find daemons to grow it. If the cluster is oversized
- * (with respect to max_mds) then shrink it by stopping its highest rank.
+ * attempt to find daemons to grow it.
  */
-bool MDSMonitor::maybe_resize_cluster(FSMap &fsmap, fs_cluster_id_t fscid)
+bool MDSMonitor::maybe_expand_cluster(std::shared_ptr<Filesystem> &fs)
 {
-  auto &current_mds_map = get_fsmap().get_filesystem(fscid)->mds_map;
-  auto fs = fsmap.get_filesystem(fscid);
-  auto &mds_map = fs->mds_map;
+  bool do_propose = false;
+  auto &pending = get_pending_fsmap_writeable();
 
-  int in = mds_map.get_num_in_mds();
-  int max = mds_map.get_max_mds();
-
-  dout(20) << __func__ << " in " << in << " max " << max << dendl;
-
-  /* Check that both the current epoch mds_map is resizeable as well as the
-   * current batch of changes in pending. This is important if an MDS is
-   * becoming active in the next epoch.
-   */
-  if (!current_mds_map.is_resizeable() ||
-      !mds_map.is_resizeable()) {
-    dout(5) << __func__ << " mds_map is not currently resizeable" << dendl;
-    return false;
+  if (fs->mds_map.test_flag(CEPH_MDSMAP_DOWN)) {
+    return do_propose;
   }
 
-  if (in < max && !mds_map.test_flag(CEPH_MDSMAP_NOT_JOINABLE)) {
+  while (fs->mds_map.get_num_in_mds() < size_t(fs->mds_map.get_max_mds()) &&
+	 !fs->mds_map.is_degraded()) {
     mds_rank_t mds = mds_rank_t(0);
     string name;
-    while (mds_map.is_in(mds)) {
+    while (fs->mds_map.is_in(mds)) {
       mds++;
     }
-    mds_gid_t newgid = fsmap.find_replacement_for({fscid, mds},
+    mds_gid_t newgid = pending.find_replacement_for({fs->fscid, mds},
                          name, g_conf->mon_force_standby_active);
     if (newgid == MDS_GID_NONE) {
-      return false;
+      break;
     }
 
-    const auto &new_info = fsmap.get_info_gid(newgid);
+    const auto &new_info = pending.get_info_gid(newgid);
     dout(1) << "assigned standby " << new_info.addr
             << " as mds." << mds << dendl;
 
     mon->clog->info() << new_info.human_name() << " assigned to "
-                         "filesystem " << mds_map.fs_name << " as rank "
-                      << mds << " (now has " << mds_map.get_num_in_mds() + 1
+                         "filesystem " << fs->mds_map.fs_name << " as rank "
+                      << mds << " (now has " << fs->mds_map.get_num_in_mds() + 1
                       << " ranks)";
-    fsmap.promote(newgid, fs, mds);
-    return true;
-  } else if (in > max) {
-    mds_rank_t target = in - 1;
-    const auto &info = mds_map.get_info(target);
-    if (mds_map.is_active(target)) {
-      dout(1) << "deactivating " << target << dendl;
-      mon->clog->info() << "deactivating " << info.human_name();
-      fsmap.modify_daemon(info.global_id,
-                            [] (MDSMap::mds_info_t *info) {
-                                info->state = MDSMap::STATE_STOPPING;
-                            });
-      return true;
-    } else {
-      dout(20) << "skipping deactivate on " << target << dendl;
-      return false;
-    }
+    pending.promote(newgid, fs, mds);
+    do_propose = true;
   }
 
-  return false;
+  return do_propose;
 }
 
 
@@ -1772,25 +2054,25 @@ bool MDSMonitor::maybe_resize_cluster(FSMap &fsmap, fs_cluster_id_t fscid)
  * is available, fail this daemon (remove from map) and pass its
  * role to another daemon.
  */
-void MDSMonitor::maybe_replace_gid(FSMap &fsmap, mds_gid_t gid,
-    const MDSMap::mds_info_t& info, bool *mds_propose, bool *osd_propose)
+void MDSMonitor::maybe_replace_gid(mds_gid_t gid, const MDSMap::mds_info_t& info,
+    bool *mds_propose, bool *osd_propose)
 {
   assert(mds_propose != nullptr);
   assert(osd_propose != nullptr);
 
-  const auto fscid = fsmap.mds_roles.at(gid);
+  auto &pending = get_pending_fsmap_writeable();
+  const auto fscid = pending.mds_roles.at(gid);
 
   // We will only take decisive action (replacing/removing a daemon)
   // if we have some indicating that some other daemon(s) are successfully
   // getting beacons through recently.
-  mono_time latest_beacon = mono_clock::zero();
-  for (const auto &p : last_beacon) {
-    latest_beacon = std::max(p.second.stamp, latest_beacon);
+  utime_t latest_beacon;
+  for (const auto & i : last_beacon) {
+    latest_beacon = MAX(i.second.stamp, latest_beacon);
   }
-  mono_time now = mono_clock::now();
-  chrono::duration<double> since = now-latest_beacon;
-  const bool may_replace = since.count() <
-      std::max(g_conf->mds_beacon_interval, g_conf->mds_beacon_grace * 0.5);
+  const bool may_replace = latest_beacon >
+    (ceph_clock_now() -
+     MAX(g_conf->mds_beacon_interval, g_conf->mds_beacon_grace * 0.5));
 
   // are we in?
   // and is there a non-laggy standby that can take over for us?
@@ -1799,12 +2081,12 @@ void MDSMonitor::maybe_replace_gid(FSMap &fsmap, mds_gid_t gid,
       info.state != MDSMap::STATE_STANDBY &&
       info.state != MDSMap::STATE_STANDBY_REPLAY &&
       may_replace &&
-      !fsmap.get_filesystem(fscid)->mds_map.test_flag(CEPH_MDSMAP_NOT_JOINABLE) &&
-      (sgid = fsmap.find_replacement_for({fscid, info.rank}, info.name,
+      !pending.get_filesystem(fscid)->mds_map.test_flag(CEPH_MDSMAP_DOWN) &&
+      (sgid = pending.find_replacement_for({fscid, info.rank}, info.name,
                 g_conf->mon_force_standby_active)) != MDS_GID_NONE)
   {
     
-    MDSMap::mds_info_t si = fsmap.get_info_gid(sgid);
+    MDSMap::mds_info_t si = pending.get_info_gid(sgid);
     dout(10) << " replacing " << gid << " " << info.addr << " mds."
       << info.rank << "." << info.inc
       << " " << ceph_mds_state_name(info.state)
@@ -1816,14 +2098,14 @@ void MDSMonitor::maybe_replace_gid(FSMap &fsmap, mds_gid_t gid,
                       << " with standby " << si.human_name();
 
     // Remember what NS the old one was in
-    const fs_cluster_id_t fscid = fsmap.mds_roles.at(gid);
+    const fs_cluster_id_t fscid = pending.mds_roles.at(gid);
 
     // Remove the old one
-    *osd_propose |= fail_mds_gid(fsmap, gid);
+    *osd_propose |= fail_mds_gid(gid);
 
     // Promote the replacement
-    auto fs = fsmap.filesystems.at(fscid);
-    fsmap.promote(sgid, fs, info.rank);
+    auto fs = pending.filesystems.at(fscid);
+    pending.promote(sgid, fs, info.rank);
 
     *mds_propose = true;
   } else if ((info.state == MDSMap::STATE_STANDBY_REPLAY ||
@@ -1833,24 +2115,24 @@ void MDSMonitor::maybe_replace_gid(FSMap &fsmap, mds_gid_t gid,
       << dendl;
     mon->clog->info() << "Standby " << info.human_name() << " is not "
                          "responding, dropping it";
-    fail_mds_gid(fsmap, gid);
+    fail_mds_gid(gid);
     *mds_propose = true;
   } else if (!info.laggy()) {
       dout(10) << " marking " << gid << " " << info.addr << " mds." << info.rank << "." << info.inc
         << " " << ceph_mds_state_name(info.state)
         << " laggy" << dendl;
-      fsmap.modify_daemon(info.global_id, [](MDSMap::mds_info_t *info) {
+      pending.modify_daemon(info.global_id, [](MDSMap::mds_info_t *info) {
           info->laggy_since = ceph_clock_now();
       });
       *mds_propose = true;
   }
 }
 
-bool MDSMonitor::maybe_promote_standby(FSMap &fsmap, std::shared_ptr<Filesystem> &fs)
+bool MDSMonitor::maybe_promote_standby(std::shared_ptr<Filesystem> &fs)
 {
-  if (fs->mds_map.test_flag(CEPH_MDSMAP_NOT_JOINABLE)) {
-    return false;
-  }
+  assert(!fs->mds_map.test_flag(CEPH_MDSMAP_DOWN));
+
+  auto &pending = get_pending_fsmap_writeable();
 
   bool do_propose = false;
 
@@ -1861,17 +2143,17 @@ bool MDSMonitor::maybe_promote_standby(FSMap &fsmap, std::shared_ptr<Filesystem>
     set<mds_rank_t>::iterator p = failed.begin();
     while (p != failed.end()) {
       mds_rank_t f = *p++;
-      mds_gid_t sgid = fsmap.find_replacement_for({fs->fscid, f}, {},
+      mds_gid_t sgid = pending.find_replacement_for({fs->fscid, f}, {},
           g_conf->mon_force_standby_active);
       if (sgid) {
-        const MDSMap::mds_info_t si = fsmap.get_info_gid(sgid);
+        const MDSMap::mds_info_t si = pending.get_info_gid(sgid);
         dout(0) << " taking over failed mds." << f << " with " << sgid
                 << "/" << si.name << " " << si.addr << dendl;
         mon->clog->info() << "Standby " << si.human_name()
                           << " assigned to filesystem " << fs->mds_map.fs_name
                           << " as rank " << f;
 
-        fsmap.promote(sgid, fs, f);
+        pending.promote(sgid, fs, f);
 	do_propose = true;
       }
     }
@@ -1883,12 +2165,12 @@ bool MDSMonitor::maybe_promote_standby(FSMap &fsmap, std::shared_ptr<Filesystem>
     // them while perhaps-modifying standby_daemons during the loop
     // (if we promote anyone they are removed from standby_daemons)
     std::vector<mds_gid_t> standby_gids;
-    for (const auto &j : fsmap.standby_daemons) {
+    for (const auto &j : pending.standby_daemons) {
       standby_gids.push_back(j.first);
     }
 
     for (const auto &gid : standby_gids) {
-      const auto &info = fsmap.standby_daemons.at(gid);
+      const auto &info = pending.standby_daemons.at(gid);
       assert(info.state == MDSMap::STATE_STANDBY);
 
       if (!info.standby_replay) {
@@ -1907,14 +2189,14 @@ bool MDSMonitor::maybe_promote_standby(FSMap &fsmap, std::shared_ptr<Filesystem>
         // the standby_for_rank refers to: lookup via legacy_client_fscid
         mds_role_t target_role = {
           info.standby_for_fscid == FS_CLUSTER_ID_NONE ?
-            fsmap.legacy_client_fscid : info.standby_for_fscid,
+            pending.legacy_client_fscid : info.standby_for_fscid,
           info.standby_for_rank};
 
         // It is possible that the map contains a standby_for_fscid
         // that doesn't correspond to an existing filesystem, especially
         // if we loaded from a version with a bug (#17466)
         if (info.standby_for_fscid != FS_CLUSTER_ID_NONE
-            && !fsmap.filesystem_exists(info.standby_for_fscid)) {
+            && !pending.filesystem_exists(info.standby_for_fscid)) {
           derr << "gid " << gid << " has invalid standby_for_fscid "
                << info.standby_for_fscid << dendl;
           continue;
@@ -1922,9 +2204,11 @@ bool MDSMonitor::maybe_promote_standby(FSMap &fsmap, std::shared_ptr<Filesystem>
 
         // If we managed to resolve a full target role
         if (target_role.fscid != FS_CLUSTER_ID_NONE) {
-          const auto &fs = fsmap.get_filesystem(target_role.fscid);
+          const auto &fs = pending.get_filesystem(target_role.fscid);
           if (fs->mds_map.is_followable(target_role.rank)) {
-            do_propose |= try_standby_replay(fsmap, info, *fs,
+            do_propose |= try_standby_replay(
+                info,
+                *fs,
                 fs->mds_map.get_info(target_role.rank));
           }
         }
@@ -1933,7 +2217,7 @@ bool MDSMonitor::maybe_promote_standby(FSMap &fsmap, std::shared_ptr<Filesystem>
       }
 
       // check everyone
-      for (const auto &p : fsmap.filesystems) {
+      for (const auto &p : pending.filesystems) {
 	if (info.standby_for_fscid != FS_CLUSTER_ID_NONE &&
 	    info.standby_for_fscid != p.first)
 	  continue;
@@ -1949,7 +2233,7 @@ bool MDSMonitor::maybe_promote_standby(FSMap &fsmap, std::shared_ptr<Filesystem>
               continue;   // we're supposed to follow someone else
             }
 
-            if (try_standby_replay(fsmap, info, *fs, cand_info)) {
+            if (try_standby_replay(info, *fs, cand_info)) {
 	      assigned = true;
               break;
             }
@@ -1971,7 +2255,11 @@ void MDSMonitor::tick()
   // make sure mds's are still alive
   // ...if i am an active leader
 
-  if (!is_active() || !is_leader()) return;
+  if (!is_active()) return;
+
+  dout(10) << get_working_fsmap() << dendl;
+
+  if (!is_leader()) return;
 
   auto &pending = get_pending_fsmap_writeable();
 
@@ -1979,76 +2267,78 @@ void MDSMonitor::tick()
 
   do_propose |= pending.check_health();
 
-  // resize mds cluster (adjust @in)?
+  // expand mds cluster (add new nodes to @in)?
   for (auto &p : pending.filesystems) {
-    do_propose |= maybe_resize_cluster(pending, p.second->fscid);
+    do_propose |= maybe_expand_cluster(p.second);
   }
 
-  mono_time now = mono_clock::now();
-  if (mono_clock::is_zero(last_tick)) {
+  const auto now = ceph_clock_now();
+  if (last_tick.is_zero()) {
     last_tick = now;
   }
-  chrono::duration<double> since_last = now-last_tick;
 
-  if (since_last.count() >
-      (g_conf->mds_beacon_grace - g_conf->mds_beacon_interval)) {
+  if (now - last_tick > (g_conf->mds_beacon_grace - g_conf->mds_beacon_interval)) {
     // This case handles either local slowness (calls being delayed
     // for whatever reason) or cluster election slowness (a long gap
     // between calls while an election happened)
     dout(4) << __func__ << ": resetting beacon timeouts due to mon delay "
             "(slow election?) of " << now - last_tick << " seconds" << dendl;
-    for (auto &p : last_beacon) {
-      p.second.stamp = now;
+    for (auto &i : last_beacon) {
+      i.second.stamp = now;
     }
   }
 
   last_tick = now;
 
+  // check beacon timestamps
+  utime_t cutoff = now;
+  cutoff -= g_conf->mds_beacon_grace;
+
   // make sure last_beacon is fully populated
   for (auto &p : pending.mds_roles) {
     auto &gid = p.first;
-    last_beacon.emplace(std::piecewise_construct,
-        std::forward_as_tuple(gid),
-        std::forward_as_tuple(mono_clock::now(), 0));
+    if (last_beacon.count(gid) == 0) {
+      last_beacon[gid].stamp = now;
+      last_beacon[gid].seq = 0;
+    }
   }
 
-
-  // check beacon timestamps
   bool propose_osdmap = false;
   bool osdmap_writeable = mon->osdmon()->is_writeable();
-  for (auto it = last_beacon.begin(); it != last_beacon.end(); ) {
-    mds_gid_t gid = it->first;
-    auto beacon_info = it->second;
-    chrono::duration<double> since_last = now-beacon_info.stamp;
+  auto p = last_beacon.begin();
+  while (p != last_beacon.end()) {
+    mds_gid_t gid = p->first;
+    auto beacon_info = p->second;
+    ++p;
 
     if (!pending.gid_exists(gid)) {
       // clean it out
-      it = last_beacon.erase(it);
+      last_beacon.erase(gid);
       continue;
     }
 
-
-    if (since_last.count() >= g_conf->mds_beacon_grace) {
+    if (beacon_info.stamp < cutoff) {
       auto &info = pending.get_info_gid(gid);
       dout(1) << "no beacon from mds." << info.rank << "." << info.inc
               << " (gid: " << gid << " addr: " << info.addr
               << " state: " << ceph_mds_state_name(info.state) << ")"
-              << " since " << since_last.count() << "s" << dendl;
+              << " since " << beacon_info.stamp << dendl;
       // If the OSDMap is writeable, we can blacklist things, so we can
       // try failing any laggy MDS daemons.  Consider each one for failure.
       if (osdmap_writeable) {
-        maybe_replace_gid(pending, gid, info, &do_propose, &propose_osdmap);
+        maybe_replace_gid(gid, info, &do_propose, &propose_osdmap);
       }
     }
-
-    ++it;
   }
   if (propose_osdmap) {
     request_proposal(mon->osdmon());
   }
 
   for (auto &p : pending.filesystems) {
-    do_propose |= maybe_promote_standby(pending, p.second);
+    auto &fs = p.second;
+    if (!fs->mds_map.test_flag(CEPH_MDSMAP_DOWN)) {
+      do_propose |= maybe_promote_standby(fs);
+    }
   }
 
   if (do_propose) {
@@ -2062,7 +2352,6 @@ void MDSMonitor::tick()
  * ainfo: the would-be leader
  */
 bool MDSMonitor::try_standby_replay(
-    FSMap &fsmap,
     const MDSMap::mds_info_t& finfo,
     const Filesystem &leader_fs,
     const MDSMap::mds_info_t& ainfo)
@@ -2074,7 +2363,7 @@ bool MDSMonitor::try_standby_replay(
   } else {
     // Assign the new role to the standby
     dout(10) << "  setting to follow mds rank " << ainfo.rank << dendl;
-    fsmap.assign_standby_replay(finfo.global_id, leader_fs.fscid, ainfo.rank);
+    get_pending_fsmap_writeable().assign_standby_replay(finfo.global_id, leader_fs.fscid, ainfo.rank);
     return true;
   }
 }
@@ -2088,7 +2377,7 @@ MDSMonitor::MDSMonitor(Monitor *mn, Paxos *p, string service_name)
 void MDSMonitor::on_restart()
 {
   // Clear out the leader-specific state.
-  last_tick = mono_clock::now();
+  last_tick = utime_t();
   last_beacon.clear();
 }
 

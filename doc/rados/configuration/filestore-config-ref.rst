@@ -8,7 +8,7 @@
 :Description: Debugging check on synchronization. Expensive. For debugging only.
 :Type: Boolean
 :Required: No
-:Default: ``false``
+:Default: ``0``
 
 
 .. index:: filestore; extended attributes
@@ -297,7 +297,7 @@ Misc
               NOTE: A negative value means to disable subdir merging
 :Type: Integer
 :Required: No
-:Default: ``-10``
+:Default: ``10``
 
 
 ``filestore split multiple``

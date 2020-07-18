@@ -156,9 +156,6 @@ void Migrator::dispatch(Message *m)
   case MSG_MDS_EXPORTCAPS:
     handle_export_caps(static_cast<MExportCaps*>(m));
     break;
-  case MSG_MDS_EXPORTCAPSACK:
-    handle_export_caps_ack(static_cast<MExportCapsAck*>(m));
-    break;
   case MSG_MDS_GATHERCAPS:
     handle_gather_caps(static_cast<MGatherCaps*>(m));
     break;
@@ -373,7 +370,7 @@ void Migrator::export_try_cancel(CDir *dir, bool notify_peer)
 
     if (it->second.state == EXPORT_CANCELLED) {
       export_state.erase(it);
-      dir->clear_exporting();
+      dir->state_clear(CDir::STATE_EXPORTING);
       // send pending import_maps?
       cache->maybe_send_pending_resolves();
     }
@@ -398,7 +395,7 @@ void Migrator::export_try_cancel(CDir *dir, bool notify_peer)
 void Migrator::export_cancel_finish(CDir *dir)
 {
   assert(dir->state_test(CDir::STATE_EXPORTING));
-  dir->clear_exporting();
+  dir->state_clear(CDir::STATE_EXPORTING);
 
   // pinned by Migrator::export_notify_abort()
   dir->auth_unpin(this);
@@ -631,7 +628,7 @@ void Migrator::show_exporting()
 
 void Migrator::audit()
 {
-  if (!g_conf->subsys.should_gather<ceph_subsys_mds, 5>())
+  if (!g_conf->subsys.should_gather(ceph_subsys_mds, 5))
     return;  // hrm.
 
   // import_state
@@ -863,7 +860,7 @@ void Migrator::export_dir(CDir *dir, mds_rank_t dest)
   mds->hit_export_target(ceph_clock_now(), dest, -1);
 
   dir->auth_pin(this);
-  dir->mark_exporting();
+  dir->state_set(CDir::STATE_EXPORTING);
 
   MDRequestRef mdr = mds->mdcache->request_start_internal(CEPH_MDS_OP_EXPORTDIR);
   mdr->more()->export_dir = dir;
@@ -1077,7 +1074,7 @@ void Migrator::export_frozen(CDir *dir, uint64_t tid)
     mds->send_message_mds(new MExportDirCancel(dir->dirfrag(), it->second.tid), it->second.peer);
     export_state.erase(it);
 
-    dir->clear_exporting();
+    dir->state_clear(CDir::STATE_EXPORTING);
     cache->maybe_send_pending_resolves();
     return;
   }
@@ -1187,8 +1184,8 @@ void Migrator::export_frozen(CDir *dir, uint64_t tid)
     }
     bufferlist final_bl;
     dirfrag_t df = cur->dirfrag();
-    encode(df, final_bl);
-    encode(start, final_bl);
+    ::encode(df, final_bl);
+    ::encode(start, final_bl);
     final_bl.claim_append(tracebl);
     prep->add_trace(final_bl);
   }
@@ -1424,7 +1421,7 @@ void Migrator::export_go_synced(CDir *dir, uint64_t tid)
 					      dir,   // recur start point
 					      exported_client_map,
 					      now);
-  encode(exported_client_map, req->client_map,
+  ::encode(exported_client_map, req->client_map,
            mds->mdsmap->get_up_features());
 
   // add bounds to message
@@ -1469,8 +1466,8 @@ void Migrator::encode_export_inode(CInode *in, bufferlist& enc_state,
     dout(20) << " did replicate_relax_locks, now " << *in << dendl;
   }
 
-  encode(in->inode.ino, enc_state);
-  encode(in->last, enc_state);
+  ::encode(in->inode.ino, enc_state);
+  ::encode(in->last, enc_state);
   in->encode_export(enc_state);
 
   // caps 
@@ -1485,9 +1482,9 @@ void Migrator::encode_export_inode_caps(CInode *in, bool auth_cap, bufferlist& b
   // encode caps
   map<client_t,Capability::Export> cap_map;
   in->export_client_caps(cap_map);
-  encode(cap_map, bl);
+  ::encode(cap_map, bl);
   if (auth_cap) {
-    encode(in->get_mds_caps_wanted(), bl);
+    ::encode(in->get_mds_caps_wanted(), bl);
 
     in->state_set(CInode::STATE_EXPORTINGCAPS);
     in->get(CInode::PIN_EXPORTINGCAPS);
@@ -1563,6 +1560,8 @@ void Migrator::finish_export_inode(CInode *in, utime_t now, mds_rank_t peer,
   if (!in->has_subtree_root_dirfrag(mds->get_nodeid()))
     in->clear_scatter_dirty();
 
+  in->item_open_file.remove_myself();
+
   in->clear_dirty_parent();
 
   in->clear_file_locks();
@@ -1593,11 +1592,11 @@ uint64_t Migrator::encode_export_dir(bufferlist& exportbl,
 
   // dir 
   dirfrag_t df = dir->dirfrag();
-  encode(df, exportbl);
+  ::encode(df, exportbl);
   dir->encode_export(exportbl);
   
   __u32 nden = dir->items.size();
-  encode(nden, exportbl);
+  ::encode(nden, exportbl);
   
   // dentries
   list<CDir*> subdirs;
@@ -1614,8 +1613,8 @@ uint64_t Migrator::encode_export_dir(bufferlist& exportbl,
     dout(7) << "encode_export_dir exporting " << *dn << dendl;
     
     // dn name
-    encode(dn->get_name(), exportbl);
-    encode(dn->last, exportbl);
+    ::encode(dn->get_name(), exportbl);
+    ::encode(dn->last, exportbl);
     
     // state
     dn->encode_export(exportbl);
@@ -1634,8 +1633,8 @@ uint64_t Migrator::encode_export_dir(bufferlist& exportbl,
       
       inodeno_t ino = dn->get_linkage()->get_remote_ino();
       unsigned char d_type = dn->get_linkage()->get_remote_d_type();
-      encode(ino, exportbl);
-      encode(d_type, exportbl);
+      ::encode(ino, exportbl);
+      ::encode(d_type, exportbl);
       continue;
     }
 
@@ -1749,7 +1748,7 @@ void Migrator::handle_export_ack(MExportDirAck *m)
   assert(it->second.tid == m->get_tid());
 
   bufferlist::iterator bp = m->imported_caps.begin();
-  decode(it->second.peer_imported, bp);
+  ::decode(it->second.peer_imported, bp);
 
   it->second.state = EXPORT_LOGGINGFINISH;
   assert (g_conf->mds_kill_export_at != 9);
@@ -2074,7 +2073,7 @@ void Migrator::export_finish(CDir *dir)
   MutationRef mut = it->second.mut;
   // remove from exporting list, clean up state
   export_state.erase(it);
-  dir->clear_exporting();
+  dir->state_clear(CDir::STATE_EXPORTING);
 
   cache->show_subtrees();
   audit();
@@ -2313,9 +2312,9 @@ void Migrator::handle_export_prep(MExportDirPrep *m)
 	 ++p) {
       bufferlist::iterator q = p->begin();
       dirfrag_t df;
-      decode(df, q);
+      ::decode(df, q);
       char start;
-      decode(start, q);
+      ::decode(start, q);
       dout(10) << " trace from " << df << " start " << start << " len " << p->length() << dendl;
 
       CDir *cur = 0;
@@ -2610,8 +2609,6 @@ void Migrator::import_reverse(CDir *dir)
   import_state_t& stat = import_state[dir->dirfrag()];
   stat.state = IMPORT_ABORTING;
 
-  utime_t now = ceph_clock_now();
-
   set<CDir*> bounds;
   cache->get_subtree_bounds(dir, bounds);
 
@@ -2642,7 +2639,13 @@ void Migrator::import_reverse(CDir *dir)
     q.pop_front();
     
     // dir
-    cur->abort_import(now);
+    assert(cur->is_auth());
+    cur->state_clear(CDir::STATE_AUTH);
+    cur->remove_bloom();
+    cur->clear_replica_map();
+    cur->set_replica_nonce(CDir::EXPORT_NONCE);
+    if (cur->is_dirty())
+      cur->mark_clean();
 
     for (auto &p : *cur) {
       CDentry *dn = p.second;
@@ -2850,7 +2853,7 @@ void Migrator::import_logged_start(dirfrag_t df, CDir *dir, mds_rank_t from,
   //assert(dir->replica_map.size() < 2 || mds->get_nodeid() != 0);
 
   MExportDirAck *ack = new MExportDirAck(dir->dirfrag(), it->second.tid);
-  encode(imported_caps, ack->imported_caps);
+  ::encode(imported_caps, ack->imported_caps);
 
   mds->send_message_mds(ack, from);
   assert (g_conf->mds_kill_import_at != 8);
@@ -2993,8 +2996,8 @@ void Migrator::decode_import_inode(CDentry *dn, bufferlist::iterator& blp,
 
   inodeno_t ino;
   snapid_t last;
-  decode(ino, blp);
-  decode(last, blp);
+  ::decode(ino, blp);
+  ::decode(last, blp);
 
   bool added = false;
   CInode *in = cache->get_inode(ino, last);
@@ -3046,10 +3049,6 @@ void Migrator::decode_import_inode(CDentry *dn, bufferlist::iterator& blp,
   in->add_replica(oldauth, CInode::EXPORT_NONCE);
   if (in->is_replica(mds->get_nodeid()))
     in->remove_replica(mds->get_nodeid());
-
-  if (in->snaplock.is_stable() &&
-      in->snaplock.get_state() != LOCK_SYNC)
-      mds->locker->try_eval(&in->snaplock, NULL);
 }
 
 void Migrator::decode_import_inode_caps(CInode *in, bool auth_cap,
@@ -3057,13 +3056,9 @@ void Migrator::decode_import_inode_caps(CInode *in, bool auth_cap,
 					map<CInode*, map<client_t,Capability::Export> >& peer_exports)
 {
   map<client_t,Capability::Export> cap_map;
-  decode(cap_map, blp);
-  if (auth_cap) {
-    mempool::mds_co::compact_map<int32_t,int32_t> mds_wanted;
-    decode(mds_wanted, blp);
-    mds_wanted.erase(mds->get_nodeid());
-    in->set_mds_caps_wanted(mds_wanted);
-  }
+  ::decode(cap_map, blp);
+  if (auth_cap)
+    ::decode(in->get_mds_caps_wanted(), blp);
   if (!cap_map.empty() ||
       (auth_cap && (in->get_caps_wanted() & ~CEPH_CAP_PIN))) {
     peer_exports[in].swap(cap_map);
@@ -3095,16 +3090,10 @@ void Migrator::finish_import_inode_caps(CInode *in, mds_rank_t peer, bool auth_c
 	cap->mark_importing();
     }
 
-    // Always ask exporter mds to send cap export messages for auth caps.
-    // For non-auth caps, ask exporter mds to send cap export messages to
-    // clients who haven't opened sessions. The cap export messages will
-    // make clients open sessions.
-    if (auth_cap || session->connection == nullptr) {
-      Capability::Import& im = import_map[it.first];
-      im.cap_id = cap->get_cap_id();
-      im.mseq = auth_cap ? it.second.mseq : cap->get_mseq();
-      im.issue_seq = cap->get_last_seq() + 1;
-    }
+    Capability::Import& im = import_map[it.first];
+    im.cap_id = cap->get_cap_id();
+    im.mseq = auth_cap ? it.second.mseq : cap->get_mseq();
+    im.issue_seq = cap->get_last_seq() + 1;
 
     if (peer >= 0) {
       cap->merge(it.second, auth_cap);
@@ -3130,7 +3119,7 @@ int Migrator::decode_import_dir(bufferlist::iterator& blp,
 {
   // set up dir
   dirfrag_t df;
-  decode(df, blp);
+  ::decode(df, blp);
 
   CInode *diri = cache->get_inode(df.ino);
   assert(diri);
@@ -3169,7 +3158,7 @@ int Migrator::decode_import_dir(bufferlist::iterator& blp,
   
   // contents
   __u32 nden;
-  decode(nden, blp);
+  ::decode(nden, blp);
   
   for (; nden>0; nden--) {
     num_imported++;
@@ -3177,8 +3166,8 @@ int Migrator::decode_import_dir(bufferlist::iterator& blp,
     // dentry
     string dname;
     snapid_t last;
-    decode(dname, blp);
-    decode(last, blp);
+    ::decode(dname, blp);
+    ::decode(last, blp);
     
     CDentry *dn = dir->lookup_exact_snap(dname, last);
     if (!dn)
@@ -3198,7 +3187,7 @@ int Migrator::decode_import_dir(bufferlist::iterator& blp,
     
     // points to...
     char icode;
-    decode(icode, blp);
+    ::decode(icode, blp);
     
     if (icode == 'N') {
       // null dentry
@@ -3210,8 +3199,8 @@ int Migrator::decode_import_dir(bufferlist::iterator& blp,
       // remote link
       inodeno_t ino;
       unsigned char d_type;
-      decode(ino, blp);
-      decode(d_type, blp);
+      ::decode(ino, blp);
+      ::decode(d_type, blp);
       if (dn->get_linkage()->is_remote()) {
 	assert(dn->get_linkage()->get_remote_ino() == ino);
       } else {
@@ -3310,55 +3299,16 @@ void Migrator::export_caps(CInode *in)
   mds->send_message_mds(ex, dest);
 }
 
-/* This function DOES put the passed message before returning*/
-void Migrator::handle_export_caps_ack(MExportCapsAck *ack)
-{
-  mds_rank_t from = ack->get_source().num();
-  CInode *in = cache->get_inode(ack->ino);
-  if (in) {
-    assert(!in->is_auth());
-
-    dout(10) << "handle_export_caps_ack " << *ack << " from "
-	     << ack->get_source() << " on " << *in << dendl;
-
-    map<client_t,Capability::Import> imported_caps;
-    map<client_t,uint64_t> caps_ids;
-    auto blp = ack->cap_bl.begin();
-    decode(imported_caps, blp);
-    decode(caps_ids, blp);
-
-    for (auto& it : imported_caps) {
-      Capability *cap = in->get_client_cap(it.first);
-      if (!cap || cap->get_cap_id() != caps_ids.at(it.first))
-	continue;
-
-      dout(7) << __func__ << " telling client." << it.first
-	      << " exported caps on " << *in << dendl;
-      MClientCaps *m = new MClientCaps(CEPH_CAP_OP_EXPORT, in->ino(), 0,
-				       cap->get_cap_id(), cap->get_mseq(),
-				       mds->get_osd_epoch_barrier());
-      m->set_cap_peer(it.second.cap_id, it.second.issue_seq, it.second.mseq, from, 0);
-      mds->send_message_client_counted(m, it.first);
-
-      in->remove_client_cap(it.first);
-    }
-
-    mds->locker->request_inode_file_caps(in);
-    mds->locker->try_eval(in, CEPH_CAP_LOCKS);
-  }
-
-  ack->put();
-}
-
 void Migrator::handle_gather_caps(MGatherCaps *m)
 {
   CInode *in = cache->get_inode(m->ino);
+
   if (!in)
     goto out;
 
   dout(10) << "handle_gather_caps " << *m << " from " << m->get_source()
-           << " on " << *in << dendl;
-
+           << " on " << *in
+	   << dendl;
   if (in->is_any_caps() &&
       !in->is_auth() &&
       !in->is_ambiguous_auth() &&
@@ -3434,25 +3384,14 @@ void Migrator::logged_import_caps(CInode *in,
   // force open client sessions and finish cap import
   mds->server->finish_force_open_sessions(imported_session_map);
 
+  map<client_t,Capability::Import> imported_caps;
+
   auto it = peer_exports.find(in);
   assert(it != peer_exports.end());
 
   // clients will release caps from the exporter when they receive the cap import message.
-  map<client_t,Capability::Import> imported_caps;
   finish_import_inode_caps(in, from, false, imported_session_map, it->second, imported_caps);
   mds->locker->eval(in, CEPH_CAP_LOCKS, true);
-
-  if (!imported_caps.empty()) {
-    MExportCapsAck *ack = new MExportCapsAck(in->ino());
-    map<client_t,uint64_t> peer_caps_ids;
-    for (auto &p : imported_caps )
-      peer_caps_ids[p.first] = it->second.at(p.first).cap_id;
-
-    encode(imported_caps, ack->cap_bl);
-    encode(peer_caps_ids, ack->cap_bl);
-    mds->send_message_mds(ack, from);
-  }
-
   in->auth_unpin(this);
 }
 

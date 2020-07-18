@@ -17,7 +17,6 @@
 #include "include/on_exit.h"
 
 #include "Entry.h"
-#include "LogClock.h"
 #include "SubsystemMap.h"
 
 #define DEFAULT_MAX_NEW    100
@@ -95,12 +94,6 @@ Log::~Log()
 
 
 ///
-void Log::set_coarse_timestamps(bool coarse) {
-  if (coarse)
-    clock.coarsen();
-  else
-    clock.refine();
-}
 
 void Log::set_flush_on_exit()
 {
@@ -217,8 +210,6 @@ void Log::stop_graylog()
 
 void Log::submit_entry(Entry *e)
 {
-  e->finish();
-
   pthread_mutex_lock(&m_queue_mutex);
   m_queue_mutex_holder = pthread_self();
 
@@ -236,16 +227,16 @@ void Log::submit_entry(Entry *e)
 }
 
 
-Entry *Log::create_entry(int level, int subsys, const char* msg)
+Entry *Log::create_entry(int level, int subsys)
 {
   if (true) {
-    return new Entry(clock.now(),
+    return new Entry(ceph_clock_now(),
 		     pthread_self(),
-		     level, subsys, msg);
+		     level, subsys);
   } else {
     // kludge for perf testing
     Entry *e = m_recent.dequeue();
-    e->m_stamp = clock.now();
+    e->m_stamp = ceph_clock_now();
     e->m_thread = pthread_self();
     e->m_prio = level;
     e->m_subsys = subsys;
@@ -260,13 +251,13 @@ Entry *Log::create_entry(int level, int subsys, size_t* expected_size)
                                "Log hint");
     size_t size = __atomic_load_n(expected_size, __ATOMIC_RELAXED);
     void *ptr = ::operator new(sizeof(Entry) + size);
-    return new(ptr) Entry(clock.now(),
+    return new(ptr) Entry(ceph_clock_now(),
        pthread_self(), level, subsys,
        reinterpret_cast<char*>(ptr) + sizeof(Entry), size, expected_size);
   } else {
     // kludge for perf testing
     Entry *e = m_recent.dequeue();
-    e->m_stamp = clock.now();
+    e->m_stamp = ceph_clock_now();
     e->m_thread = pthread_self();
     e->m_prio = level;
     e->m_subsys = subsys;
@@ -325,7 +316,7 @@ void Log::_flush(EntryQueue *t, EntryQueue *requeue, bool crash)
 
       if (crash)
 	buflen += snprintf(buf, buf_size, "%6d> ", -t->m_len);
-      buflen += append_time(e->m_stamp, buf + buflen, buf_size - buflen);
+      buflen += e->m_stamp.sprintf(buf + buflen, buf_size-buflen);
       buflen += snprintf(buf + buflen, buf_size-buflen, " %lx %2d ",
 			(unsigned long)e->m_thread, e->m_prio);
 
@@ -407,8 +398,10 @@ void Log::dump_recent()
 
   char buf[4096];
   _log_message("--- logging levels ---", true);
-  for (const auto& p : m_subs->m_subsys) {
-    snprintf(buf, sizeof(buf), "  %2d/%2d %s", p.log_level, p.gather_level, p.name);
+  for (vector<Subsystem>::iterator p = m_subs->m_subsys.begin();
+       p != m_subs->m_subsys.end();
+       ++p) {
+    snprintf(buf, sizeof(buf), "  %2d/%2d %s", p->log_level, p->gather_level, p->name.c_str());
     _log_message(buf, true);
   }
 

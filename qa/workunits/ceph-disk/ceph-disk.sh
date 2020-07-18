@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 if [ -f $(dirname $0)/../ceph-helpers-root.sh ]; then
     source $(dirname $0)/../ceph-helpers-root.sh
 else

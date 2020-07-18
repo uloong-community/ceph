@@ -4,13 +4,13 @@
 //  Boost Software License, Version 1.0. (See accompanying file 
 //  LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include "test.hpp"
+#include "check_integral_constant.hpp"
 #ifdef TEST_STD
 #  include <type_traits>
 #else
 #  include <boost/type_traits/has_nothrow_destructor.hpp>
 #endif
-#include "test.hpp"
-#include "check_integral_constant.hpp"
 
 #ifdef BOOST_MSVC
 #pragma warning(disable:4290) // exception spec ignored
@@ -30,19 +30,12 @@ struct noexcept_destruct
    ~noexcept_destruct()noexcept;
 };
 
-struct throwing_base
-{
-   ~throwing_base() noexcept(false);
-};
-
-#else
+#endif
 
 struct throwing_base
 {
    ~throwing_base() throw(int);
 };
-
-#endif
 
 struct throwing_derived : public throwing_base {};
 

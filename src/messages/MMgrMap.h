@@ -44,11 +44,10 @@ public:
 
   void decode_payload() override {
     bufferlist::iterator p = payload.begin();
-    decode(map, p);
+    ::decode(map, p);
   }
   void encode_payload(uint64_t features) override {
-    using ceph::encode;
-    encode(map, payload, features);
+    ::encode(map, payload, features);
   }
 };
 

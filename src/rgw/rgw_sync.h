@@ -1,18 +1,14 @@
 #ifndef CEPH_RGW_SYNC_H
 #define CEPH_RGW_SYNC_H
 
-#include <atomic>
+#include "rgw_coroutine.h"
+#include "rgw_http_client.h"
+#include "rgw_meta_sync_status.h"
 
 #include "include/stringify.h"
 #include "common/RWLock.h"
 
-#include "rgw_coroutine.h"
-#include "rgw_http_client.h"
-#include "rgw_metadata.h"
-#include "rgw_meta_sync_status.h"
-#include "rgw_rados.h"
-#include "rgw_sync_trace.h"
-
+#include <atomic>
 
 #define ERROR_LOGGER_SHARDS 32
 #define RGW_SYNC_ERROR_LOG_SHARD_PREFIX "sync.error-log"
@@ -44,7 +40,7 @@ struct rgw_mdlog_entry {
     timestamp = le.timestamp.to_real_time();
     try {
       bufferlist::iterator iter = le.data.begin();
-      decode(log_data, iter);
+      ::decode(log_data, iter);
     } catch (buffer::error& err) {
       return false;
     }
@@ -64,7 +60,6 @@ class RGWAsyncRadosProcessor;
 class RGWMetaSyncStatusManager;
 class RGWMetaSyncCR;
 class RGWRESTConn;
-class RGWSyncTraceManager;
 
 class RGWSyncErrorLogger {
   RGWRados *store;
@@ -90,17 +85,17 @@ struct rgw_sync_error_info {
 
   void encode(bufferlist& bl) const {
     ENCODE_START(1, 1, bl);
-    encode(source_zone, bl);
-    encode(error_code, bl);
-    encode(message, bl);
+    ::encode(source_zone, bl);
+    ::encode(error_code, bl);
+    ::encode(message, bl);
     ENCODE_FINISH(bl);
   }
 
   void decode(bufferlist::iterator& bl) {
     DECODE_START(1, bl);
-    decode(source_zone, bl);
-    decode(error_code, bl);
-    decode(message, bl);
+    ::decode(source_zone, bl);
+    ::decode(error_code, bl);
+    ::decode(message, bl);
     DECODE_FINISH(bl);
   }
 
@@ -167,19 +162,18 @@ public:
 };
 
 struct RGWMetaSyncEnv {
-  CephContext *cct{nullptr};
-  RGWRados *store{nullptr};
-  RGWRESTConn *conn{nullptr};
-  RGWAsyncRadosProcessor *async_rados{nullptr};
-  RGWHTTPManager *http_manager{nullptr};
-  RGWSyncErrorLogger *error_logger{nullptr};
-  RGWSyncTraceManager *sync_tracer{nullptr};
+  CephContext *cct;
+  RGWRados *store;
+  RGWRESTConn *conn;
+  RGWAsyncRadosProcessor *async_rados;
+  RGWHTTPManager *http_manager;
+  RGWSyncErrorLogger *error_logger;
 
-  RGWMetaSyncEnv() {}
+  RGWMetaSyncEnv() : cct(NULL), store(NULL), conn(NULL), async_rados(NULL), http_manager(NULL), error_logger(NULL) {}
 
   void init(CephContext *_cct, RGWRados *_store, RGWRESTConn *_conn,
             RGWAsyncRadosProcessor *_async_rados, RGWHTTPManager *_http_manager,
-            RGWSyncErrorLogger *_error_logger, RGWSyncTraceManager *_sync_tracer);
+            RGWSyncErrorLogger *_error_logger);
 
   string shard_obj_name(int shard_id);
   string status_oid();
@@ -192,10 +186,9 @@ class RGWRemoteMetaLog : public RGWCoroutinesManager {
 
   RGWHTTPManager http_manager;
   RGWMetaSyncStatusManager *status_manager;
-  RGWSyncErrorLogger *error_logger{nullptr};
-  RGWSyncTraceManager *sync_tracer{nullptr};
+  RGWSyncErrorLogger *error_logger;
 
-  RGWMetaSyncCR *meta_sync_cr{nullptr};
+  RGWMetaSyncCR *meta_sync_cr;
 
   RGWSyncBackoff backoff;
 
@@ -206,15 +199,13 @@ class RGWRemoteMetaLog : public RGWCoroutinesManager {
 
   std::atomic<bool> going_down = { false };
 
-  RGWSyncTraceNodeRef tn;
-
 public:
   RGWRemoteMetaLog(RGWRados *_store, RGWAsyncRadosProcessor *async_rados,
                    RGWMetaSyncStatusManager *_sm)
     : RGWCoroutinesManager(_store->ctx(), _store->get_cr_registry()),
       store(_store), conn(NULL), async_rados(async_rados),
       http_manager(store->ctx(), completion_mgr),
-      status_manager(_sm) {}
+      status_manager(_sm), error_logger(NULL), meta_sync_cr(NULL) {}
 
   ~RGWRemoteMetaLog() override;
 
@@ -289,36 +280,6 @@ public:
   }
 };
 
-class RGWOrderCallCR : public RGWCoroutine
-{
-public:
-  RGWOrderCallCR(CephContext *cct) : RGWCoroutine(cct) {}
-
-  virtual void call_cr(RGWCoroutine *_cr) = 0;
-};
-
-class RGWLastCallerWinsCR : public RGWOrderCallCR
-{
-  RGWCoroutine *cr{nullptr};
-
-public:
-  RGWLastCallerWinsCR(CephContext *cct) : RGWOrderCallCR(cct) {}
-  ~RGWLastCallerWinsCR() {
-    if (cr) {
-      cr->put();
-    }
-  }
-
-  int operate() override;
-
-  void call_cr(RGWCoroutine *_cr) {
-    if (cr) {
-      cr->put();
-    }
-    cr = _cr;
-  }
-};
-
 template <class T, class K>
 class RGWSyncShardMarkerTrack {
   struct marker_entry {
@@ -335,22 +296,16 @@ class RGWSyncShardMarkerTrack {
   int window_size;
   int updates_since_flush;
 
-  RGWOrderCallCR *order_cr{nullptr};
 
 protected:
   typename std::set<K> need_retry_set;
 
   virtual RGWCoroutine *store_marker(const T& new_marker, uint64_t index_pos, const real_time& timestamp) = 0;
-  virtual RGWOrderCallCR *allocate_order_control_cr() = 0;
   virtual void handle_finish(const T& marker) { }
 
 public:
   RGWSyncShardMarkerTrack(int _window_size) : window_size(_window_size), updates_since_flush(0) {}
-  virtual ~RGWSyncShardMarkerTrack() {
-    if (order_cr) {
-      order_cr->put();
-    }
-  }
+  virtual ~RGWSyncShardMarkerTrack() {}
 
   bool start(const T& pos, int index_pos, const real_time& timestamp) {
     if (pending.find(pos) != pending.end()) {
@@ -417,7 +372,7 @@ public:
     --i;
     const T& high_marker = i->first;
     marker_entry& high_entry = i->second;
-    RGWCoroutine *cr = order(store_marker(high_marker, high_entry.pos, high_entry.timestamp));
+    RGWCoroutine *cr = store_marker(high_marker, high_entry.pos, high_entry.timestamp);
     finish_markers.erase(finish_markers.begin(), last);
     return cr;
   }
@@ -439,24 +394,6 @@ public:
 
   void reset_need_retry(const K& key) {
     need_retry_set.erase(key);
-  }
-
-  RGWCoroutine *order(RGWCoroutine *cr) {
-    /* either returns a new RGWLastWriteWinsCR, or update existing one, in which case it returns
-     * nothing and the existing one will call the cr
-     */
-    if (order_cr && order_cr->is_done()) {
-      order_cr->put();
-      order_cr = nullptr;
-    }
-    if (!order_cr) {
-      order_cr = allocate_order_control_cr();
-      order_cr->get();
-      order_cr->call_cr(cr);
-      return order_cr;
-    }
-    order_cr->call_cr(cr);
-    return nullptr; /* don't call it a second time */
   }
 };
 
@@ -483,13 +420,18 @@ class RGWMetaSyncSingleEntryCR : public RGWCoroutine {
 
   bool error_injection;
 
-  RGWSyncTraceNodeRef tn;
-
 public:
   RGWMetaSyncSingleEntryCR(RGWMetaSyncEnv *_sync_env,
-                           const string& _raw_key, const string& _entry_marker,
+		           const string& _raw_key, const string& _entry_marker,
                            const RGWMDLogStatus& _op_status,
-                           RGWMetaSyncShardMarkerTrack *_marker_tracker, const RGWSyncTraceNodeRef& _tn_parent);
+                           RGWMetaSyncShardMarkerTrack *_marker_tracker) : RGWCoroutine(_sync_env->cct),
+                                                      sync_env(_sync_env),
+						      raw_key(_raw_key), entry_marker(_entry_marker),
+                                                      op_status(_op_status),
+                                                      pos(0), sync_status(0),
+                                                      marker_tracker(_marker_tracker), tries(0) {
+    error_injection = (sync_env->cct->_conf->rgw_sync_meta_inject_err_probability > 0);
+  }
 
   int operate() override;
 };

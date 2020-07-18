@@ -17,9 +17,11 @@
 #error "Unsupported test"
 #endif
 
+#include "boost/test/minimal.hpp"
+
 std::string makeatemp() { return "abc"; }
 
-int main()
+int test_main(int, char **)
 {
   boost::basic_string_ref<char> sv(makeatemp());
   return 0;

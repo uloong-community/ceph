@@ -1,2 +1,2 @@
-from .module import Module, StandbyModule
+from module import *  # NOQA
 

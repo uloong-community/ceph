@@ -1,15 +1,9 @@
 //  Copyright (c) 2011-present, Facebook, Inc.  All rights reserved.
-//  This source code is licensed under both the GPLv2 (found in the
-//  COPYING file in the root directory) and Apache 2.0 License
-//  (found in the LICENSE.Apache file in the root directory).
+//  This source code is licensed under the BSD-style license found in the
+//  LICENSE file in the root directory of this source tree. An additional grant
+//  of patent rights can be found in the PATENTS file in the same directory.
 
 #ifndef ROCKSDB_LITE
-
-#ifndef __STDC_FORMAT_MACROS
-#define __STDC_FORMAT_MACROS
-#endif
-
-#include "utilities/transactions/transaction_test.h"
 
 #include <algorithm>
 #include <functional>
@@ -19,11 +13,11 @@
 #include "db/db_impl.h"
 #include "rocksdb/db.h"
 #include "rocksdb/options.h"
-#include "rocksdb/perf_context.h"
 #include "rocksdb/utilities/transaction.h"
 #include "rocksdb/utilities/transaction_db.h"
 #include "table/mock_table.h"
 #include "util/fault_injection_test_env.h"
+#include "util/logging.h"
 #include "util/random.h"
 #include "util/string_util.h"
 #include "util/sync_point.h"
@@ -32,7 +26,6 @@
 #include "util/transaction_test_util.h"
 #include "utilities/merge_operators.h"
 #include "utilities/merge_operators/string_append/stringappend.h"
-#include "utilities/transactions/pessimistic_transaction_db.h"
 
 #include "port/port.h"
 
@@ -40,26 +33,96 @@ using std::string;
 
 namespace rocksdb {
 
-INSTANTIATE_TEST_CASE_P(
-    DBAsBaseDB, TransactionTest,
-    ::testing::Values(std::make_tuple(false, false, WRITE_COMMITTED),
-                      std::make_tuple(false, true, WRITE_COMMITTED),
-                      std::make_tuple(false, false, WRITE_PREPARED),
-                      std::make_tuple(false, true, WRITE_PREPARED)));
-INSTANTIATE_TEST_CASE_P(
-    StackableDBAsBaseDB, TransactionTest,
-    ::testing::Values(std::make_tuple(true, true, WRITE_COMMITTED),
-                      std::make_tuple(true, true, WRITE_PREPARED)));
-INSTANTIATE_TEST_CASE_P(
-    MySQLStyleTransactionTest, MySQLStyleTransactionTest,
-    ::testing::Values(std::make_tuple(false, false, WRITE_COMMITTED),
-                      std::make_tuple(false, true, WRITE_COMMITTED),
-                      std::make_tuple(true, false, WRITE_COMMITTED),
-                      std::make_tuple(true, true, WRITE_COMMITTED),
-                      std::make_tuple(false, false, WRITE_PREPARED),
-                      std::make_tuple(false, true, WRITE_PREPARED),
-                      std::make_tuple(true, false, WRITE_PREPARED),
-                      std::make_tuple(true, true, WRITE_PREPARED)));
+class TransactionTest : public ::testing::TestWithParam<bool> {
+ public:
+  TransactionDB* db;
+  FaultInjectionTestEnv* env;
+  string dbname;
+  Options options;
+
+  TransactionDBOptions txn_db_options;
+
+  TransactionTest() {
+    options.create_if_missing = true;
+    options.max_write_buffer_number = 2;
+    options.write_buffer_size = 4 * 1024;
+    options.level0_file_num_compaction_trigger = 2;
+    options.merge_operator = MergeOperators::CreateFromStringId("stringappend");
+    env = new FaultInjectionTestEnv(Env::Default());
+    options.env = env;
+    dbname = test::TmpDir() + "/transaction_testdb";
+
+    DestroyDB(dbname, options);
+    txn_db_options.transaction_lock_timeout = 0;
+    txn_db_options.default_lock_timeout = 0;
+    Status s;
+    if (GetParam() == false) {
+      s = TransactionDB::Open(options, txn_db_options, dbname, &db);
+    } else {
+      s = OpenWithStackableDB();
+    }
+    assert(s.ok());
+  }
+
+  ~TransactionTest() {
+    delete db;
+    DestroyDB(dbname, options);
+    delete env;
+  }
+
+  Status ReOpenNoDelete() {
+    delete db;
+    db = nullptr;
+    env->AssertNoOpenFile();
+    env->DropUnsyncedFileData();
+    env->ResetState();
+    Status s;
+    if (GetParam() == false) {
+      s = TransactionDB::Open(options, txn_db_options, dbname, &db);
+    } else {
+      s = OpenWithStackableDB();
+    }
+    return s;
+  }
+
+  Status ReOpen() {
+    delete db;
+    DestroyDB(dbname, options);
+    Status s;
+    if (GetParam() == false) {
+      s = TransactionDB::Open(options, txn_db_options, dbname, &db);
+    } else {
+      s = OpenWithStackableDB();
+    }
+    return s;
+  }
+
+  Status OpenWithStackableDB() {
+    std::vector<size_t> compaction_enabled_cf_indices;
+    std::vector<ColumnFamilyDescriptor> column_families{ColumnFamilyDescriptor(
+        kDefaultColumnFamilyName, ColumnFamilyOptions(options))};
+
+    TransactionDB::PrepareWrap(&options, &column_families,
+                               &compaction_enabled_cf_indices);
+    std::vector<ColumnFamilyHandle*> handles;
+    DB* root_db;
+    Options options_copy(options);
+    Status s =
+        DB::Open(options_copy, dbname, column_families, &handles, &root_db);
+    if (s.ok()) {
+      assert(handles.size() == 1);
+      s = TransactionDB::WrapStackableDB(
+          new StackableDB(root_db), txn_db_options,
+          compaction_enabled_cf_indices, handles, &db);
+      delete handles[0];
+    }
+    return s;
+  }
+};
+
+INSTANTIATE_TEST_CASE_P(DBAsBaseDB, TransactionTest, ::testing::Values(false));
+INSTANTIATE_TEST_CASE_P(StackableDBAsBaseDB, TransactionTest,
+                        ::testing::Values(true));
 
 TEST_P(TransactionTest, DoubleEmptyWrite) {
   WriteOptions write_options;
@@ -70,26 +133,6 @@ TEST_P(TransactionTest, DoubleEmptyWrite) {
 
   ASSERT_OK(db->Write(write_options, &batch));
   ASSERT_OK(db->Write(write_options, &batch));
-
-  // Also test committing empty transactions in 2PC
-  TransactionOptions txn_options;
-  Transaction* txn0 = db->BeginTransaction(write_options, txn_options);
-  ASSERT_OK(txn0->SetName("xid"));
-  ASSERT_OK(txn0->Prepare());
-  ASSERT_OK(txn0->Commit());
-  delete txn0;
-
-  // Also test that it works during recovery
-  txn0 = db->BeginTransaction(write_options, txn_options);
-  ASSERT_OK(txn0->SetName("xid2"));
-  txn0->Put(Slice("foo0"), Slice("bar0a"));
-  ASSERT_OK(txn0->Prepare());
-  delete txn0;
-  reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
-  ASSERT_OK(ReOpenNoDelete());
-  txn0 = db->GetTransactionByName("xid2");
-  ASSERT_OK(txn0->Commit());
-  delete txn0;
 }
 
 TEST_P(TransactionTest, SuccessTest) {
@@ -132,46 +175,6 @@ TEST_P(TransactionTest, SuccessTest) {
   delete txn;
 }
 
-// This test clarifies the contract of ValidateSnapshot
-TEST_P(TransactionTest, ValidateSnapshotTest) {
-  for (bool with_2pc : {true, false}) {
-    ReOpen();
-    WriteOptions write_options;
-    ReadOptions read_options;
-    string value;
-    Status s;
-
-    Transaction* txn1 =
-        db->BeginTransaction(write_options, TransactionOptions());
-    ASSERT_TRUE(txn1);
-    s = txn1->Put(Slice("foo"), Slice("bar1"));
-    ASSERT_OK(s);
-    if (with_2pc) {
-      s = txn1->SetName("xid1");
-      ASSERT_OK(s);
-      s = txn1->Prepare();
-      ASSERT_OK(s);
-    }
-
-    Transaction* txn2 =
-        db->BeginTransaction(write_options, TransactionOptions());
-    ASSERT_TRUE(txn2);
-    txn2->SetSnapshot();
-
-    s = txn1->Commit();
-    ASSERT_OK(s);
-    delete txn1;
-
-    auto pes_txn2 = dynamic_cast<PessimisticTransaction*>(txn2);
-    // Test the simple case where the key is not tracked yet
-    auto trakced_seq = kMaxSequenceNumber;
-    s = pes_txn2->ValidateSnapshot(db->DefaultColumnFamily(), "foo",
-                                   &trakced_seq);
-    ASSERT_TRUE(s.IsBusy());
-    delete txn2;
-  }
-}
-
 TEST_P(TransactionTest, WaitingTxn) {
   WriteOptions write_options;
   ReadOptions read_options;
@@ -208,18 +211,15 @@ TEST_P(TransactionTest, WaitingTxn) {
         ASSERT_EQ(cf_id, 0);
       });
 
-  get_perf_context()->Reset();
   // lock key in default cf
   s = txn1->GetForUpdate(read_options, "foo", &value);
   ASSERT_OK(s);
   ASSERT_EQ(value, "bar");
-  ASSERT_EQ(get_perf_context()->key_lock_wait_count, 0);
 
   // lock key in cfa
   s = txn1->GetForUpdate(read_options, cfa, "foo", &value);
   ASSERT_OK(s);
   ASSERT_EQ(value, "bar");
-  ASSERT_EQ(get_perf_context()->key_lock_wait_count, 0);
 
   auto lock_data = db->GetLockStatusData();
   // Locked keys exist in both column family.
@@ -232,7 +232,7 @@ TEST_P(TransactionTest, WaitingTxn) {
 
   // Column family is 1 or 0 (cfa).
   if (cf_iterator->first != 1 && cf_iterator->first != 0) {
-    FAIL();
+    ASSERT_FALSE(true);
   }
   // The locked key is "foo" and is locked by txn1
   ASSERT_EQ(cf_iterator->second.key, "foo");
@@ -243,7 +243,7 @@ TEST_P(TransactionTest, WaitingTxn) {
 
   // Column family is 0 (default) or 1.
   if (cf_iterator->first != 1 && cf_iterator->first != 0) {
-    FAIL();
+    ASSERT_FALSE(true);
   }
   // The locked key is "foo" and is locked by txn1
   ASSERT_EQ(cf_iterator->second.key, "foo");
@@ -255,8 +255,6 @@ TEST_P(TransactionTest, WaitingTxn) {
   s = txn2->GetForUpdate(read_options, "foo", &value);
   ASSERT_TRUE(s.IsTimedOut());
   ASSERT_EQ(s.ToString(), "Operation timed out: Timeout waiting to lock key");
-  ASSERT_EQ(get_perf_context()->key_lock_wait_count, 1);
-  ASSERT_GE(get_perf_context()->key_lock_wait_time, 0);
 
   rocksdb::SyncPoint::GetInstance()->DisableProcessing();
   rocksdb::SyncPoint::GetInstance()->ClearAllCallBacks();
@@ -454,37 +452,6 @@ TEST_P(TransactionTest, DeadlockCycleShared) {
     auto s =
         txns[i]->GetForUpdate(read_options, "0", nullptr, true /* exclusive */);
     ASSERT_TRUE(s.IsDeadlock());
-
-    // Calculate next buffer len, plateau at 5 when 5 records are inserted.
-    const uint32_t curr_dlock_buffer_len_ =
-        (i - 14 > kInitialMaxDeadlocks) ? kInitialMaxDeadlocks : (i - 14);
-
-    auto dlock_buffer = db->GetDeadlockInfoBuffer();
-    ASSERT_EQ(dlock_buffer.size(), curr_dlock_buffer_len_);
-    auto dlock_entry = dlock_buffer[0].path;
-    ASSERT_EQ(dlock_entry.size(), kInitialMaxDeadlocks);
-
-    int64_t curr_waiting_key = 0;
-
-    // Offset of each txn id from the root of the shared dlock tree's txn id.
-    int64_t offset_root = dlock_entry[0].m_txn_id - 1;
-    // Offset of the final entry in the dlock path from the root's txn id.
-    TransactionID leaf_id =
-        dlock_entry[dlock_entry.size() - 1].m_txn_id - offset_root;
-
-    for (auto it = dlock_entry.rbegin(); it != dlock_entry.rend(); it++) {
-      auto dl_node = *it;
-      ASSERT_EQ(dl_node.m_txn_id, offset_root + leaf_id);
-      ASSERT_EQ(dl_node.m_cf_id, 0);
-      ASSERT_EQ(dl_node.m_waiting_key, ToString(curr_waiting_key));
-      ASSERT_EQ(dl_node.m_exclusive, true);
-
-      if (curr_waiting_key == 0) {
-        curr_waiting_key = leaf_id;
-      }
-      curr_waiting_key /= 2;
-      leaf_id /= 2;
-    }
   }
 
   // Rollback the leaf transaction.
@@ -496,102 +463,6 @@ TEST_P(TransactionTest, DeadlockCycleShared) {
   for (auto& t : threads) {
     t.join();
   }
-
-  // Downsize the buffer and verify the 3 latest deadlocks are preserved.
-  auto dlock_buffer_before_resize = db->GetDeadlockInfoBuffer();
-  db->SetDeadlockInfoBufferSize(3);
-  auto dlock_buffer_after_resize = db->GetDeadlockInfoBuffer();
-  ASSERT_EQ(dlock_buffer_after_resize.size(), 3);
-
-  for (uint32_t i = 0; i < dlock_buffer_after_resize.size(); i++) {
-    for (uint32_t j = 0; j < dlock_buffer_after_resize[i].path.size(); j++) {
-      ASSERT_EQ(dlock_buffer_after_resize[i].path[j].m_txn_id,
-                dlock_buffer_before_resize[i].path[j].m_txn_id);
-    }
-  }
-
-  // Upsize the buffer and verify the 3 latest dealocks are preserved.
-  dlock_buffer_before_resize = db->GetDeadlockInfoBuffer();
-  db->SetDeadlockInfoBufferSize(5);
-  dlock_buffer_after_resize = db->GetDeadlockInfoBuffer();
-  ASSERT_EQ(dlock_buffer_after_resize.size(), 3);
-
-  for (uint32_t i = 0; i < dlock_buffer_before_resize.size(); i++) {
-    for (uint32_t j = 0; j < dlock_buffer_before_resize[i].path.size(); j++) {
-      ASSERT_EQ(dlock_buffer_after_resize[i].path[j].m_txn_id,
-                dlock_buffer_before_resize[i].path[j].m_txn_id);
-    }
-  }
-
-  // Downsize to 0 and verify the size is consistent.
-  dlock_buffer_before_resize = db->GetDeadlockInfoBuffer();
-  db->SetDeadlockInfoBufferSize(0);
-  dlock_buffer_after_resize = db->GetDeadlockInfoBuffer();
-  ASSERT_EQ(dlock_buffer_after_resize.size(), 0);
-
-  // Upsize from 0 to verify the size is persistent.
-  dlock_buffer_before_resize = db->GetDeadlockInfoBuffer();
-  db->SetDeadlockInfoBufferSize(3);
-  dlock_buffer_after_resize = db->GetDeadlockInfoBuffer();
-  ASSERT_EQ(dlock_buffer_after_resize.size(), 0);
-
-  // Contrived case of shared lock of cycle size 2 to verify that a shared
-  // lock causing a deadlock is correctly reported as "shared" in the buffer.
-  std::vector<Transaction*> txns_shared(2);
-
-  // Create a cycle of size 2.
-  for (uint32_t i = 0; i < 2; i++) {
-    txns_shared[i] = db->BeginTransaction(write_options, txn_options);
-    ASSERT_TRUE(txns_shared[i]);
-    auto s = txns_shared[i]->GetForUpdate(read_options, ToString(i), nullptr);
-    ASSERT_OK(s);
-  }
-
-  std::atomic<uint32_t> checkpoints_shared(0);
-  rocksdb::SyncPoint::GetInstance()->SetCallBack(
-      "TransactionLockMgr::AcquireWithTimeout:WaitingTxn",
-      [&](void* arg) { checkpoints_shared.fetch_add(1); });
-  rocksdb::SyncPoint::GetInstance()->EnableProcessing();
-
-  std::vector<port::Thread> threads_shared;
-  for (uint32_t i = 0; i < 1; i++) {
-    std::function<void()> blocking_thread = [&, i] {
-      auto s =
-          txns_shared[i]->GetForUpdate(read_options, ToString(i + 1), nullptr);
-      ASSERT_OK(s);
-      txns_shared[i]->Rollback();
-      delete txns_shared[i];
-    };
-    threads_shared.emplace_back(blocking_thread);
-  }
-
-  // Wait until all threads are waiting on each other.
-  while (checkpoints_shared.load() != 1) {
-    /* sleep override */
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  }
-  rocksdb::SyncPoint::GetInstance()->DisableProcessing();
-  rocksdb::SyncPoint::GetInstance()->ClearAllCallBacks();
-
-  // Complete the cycle T2 -> T1 with a shared lock.
-  auto s = txns_shared[1]->GetForUpdate(read_options, "0", nullptr, false);
-  ASSERT_TRUE(s.IsDeadlock());
-
-  auto dlock_buffer = db->GetDeadlockInfoBuffer();
-
-  // Verify the size of the buffer and the single path.
-  ASSERT_EQ(dlock_buffer.size(), 1);
-  ASSERT_EQ(dlock_buffer[0].path.size(), 2);
-
-  // Verify the exclusivity field of the transactions in the deadlock path.
-  ASSERT_TRUE(dlock_buffer[0].path[0].m_exclusive);
-  ASSERT_FALSE(dlock_buffer[0].path[1].m_exclusive);
-  txns_shared[1]->Rollback();
-  delete txns_shared[1];
-
-  for (auto& t : threads_shared) {
-    t.join();
-  }
 }
 
 TEST_P(TransactionTest, DeadlockCycle) {
@@ -599,8 +470,7 @@ TEST_P(TransactionTest, DeadlockCycle) {
   ReadOptions read_options;
   TransactionOptions txn_options;
 
-  // offset by 2 from the max depth to test edge case
-  const uint32_t kMaxCycleLength = 52;
+  const uint32_t kMaxCycleLength = 50;
 
   txn_options.lock_timeout = 1000000;
   txn_options.deadlock_detect = true;
@@ -609,7 +479,6 @@ TEST_P(TransactionTest, DeadlockCycle) {
     // Set up a long wait for chain like this:
     //
     // T1 -> T2 -> T3 -> ... -> Tlen
-
     std::vector<Transaction*> txns(len);
 
     for (uint32_t i = 0; i < len; i++) {
@@ -630,7 +499,8 @@ TEST_P(TransactionTest, DeadlockCycle) {
     std::vector<port::Thread> threads;
     for (uint32_t i = 0; i < len - 1; i++) {
       std::function<void()> blocking_thread = [&, i] {
-        auto s = txns[i]->GetForUpdate(read_options, ToString(i + 1), nullptr);
+        auto s =
+            txns[i]->GetForUpdate(read_options, ToString(i + 1), nullptr);
         ASSERT_OK(s);
         txns[i]->Rollback();
         delete txns[i];
@@ -650,39 +520,6 @@ TEST_P(TransactionTest, DeadlockCycle) {
     auto s = txns[len - 1]->GetForUpdate(read_options, "0", nullptr);
     ASSERT_TRUE(s.IsDeadlock());
 
-    const uint32_t dlock_buffer_size_ = (len - 1 > 5) ? 5 : (len - 1);
-    uint32_t curr_waiting_key = 0;
-    TransactionID curr_txn_id = txns[0]->GetID();
-
-    auto dlock_buffer = db->GetDeadlockInfoBuffer();
-    ASSERT_EQ(dlock_buffer.size(), dlock_buffer_size_);
-    uint32_t check_len = len;
-    bool check_limit_flag = false;
-
-    // Special case for a deadlock path that exceeds the maximum depth.
-    if (len > 50) {
-      check_len = 0;
-      check_limit_flag = true;
-    }
-    auto dlock_entry = dlock_buffer[0].path;
-    ASSERT_EQ(dlock_entry.size(), check_len);
-    ASSERT_EQ(dlock_buffer[0].limit_exceeded, check_limit_flag);
-
-    // Iterates backwards over path verifying decreasing txn_ids.
-    for (auto it = dlock_entry.rbegin(); it != dlock_entry.rend(); it++) {
-      auto dl_node = *it;
-      ASSERT_EQ(dl_node.m_txn_id, len + curr_txn_id - 1);
-      ASSERT_EQ(dl_node.m_cf_id, 0);
-      ASSERT_EQ(dl_node.m_waiting_key, ToString(curr_waiting_key));
-      ASSERT_EQ(dl_node.m_exclusive, true);
-
-      curr_txn_id--;
-      if (curr_waiting_key == 0) {
-        curr_waiting_key = len;
-      }
-      curr_waiting_key--;
-    }
-
     // Rollback the last transaction.
     txns[len - 1]->Rollback();
     delete txns[len - 1];
@@ -696,7 +533,7 @@ TEST_P(TransactionTest, DeadlockCycle) {
 TEST_P(TransactionTest, DeadlockStress) {
   const uint32_t NUM_TXN_THREADS = 10;
   const uint32_t NUM_KEYS = 100;
-  const uint32_t NUM_ITERS = 10000;
+  const uint32_t NUM_ITERS = 100000;
 
   WriteOptions write_options;
   ReadOptions read_options;
@@ -770,178 +607,102 @@ TEST_P(TransactionTest, CommitTimeBatchFailTest) {
   delete txn1;
 }
 
-TEST_P(TransactionTest, LogMarkLeakTest) {
-  TransactionOptions txn_options;
-  WriteOptions write_options;
-  options.write_buffer_size = 1024;
-  ReOpenNoDelete();
-  Random rnd(47);
-  std::vector<Transaction*> txns;
-  DBImpl* db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-  // At the beginning there should be no log containing prepare data
-  ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
-  for (size_t i = 0; i < 100; i++) {
-    Transaction* txn = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn->SetName("xid" + ToString(i)));
-    ASSERT_OK(txn->Put(Slice("foo" + ToString(i)), Slice("bar")));
-    ASSERT_OK(txn->Prepare());
-    ASSERT_GT(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
-    if (rnd.OneIn(5)) {
-      txns.push_back(txn);
-    } else {
-      ASSERT_OK(txn->Commit());
-      delete txn;
-    }
-    db_impl->TEST_FlushMemTable(true);
-  }
-  for (auto txn : txns) {
-    ASSERT_OK(txn->Commit());
-    delete txn;
-  }
-  // At the end there should be no log left containing prepare data
-  ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
-  // Make sure that the underlying data structures are properly truncated and
-  // cause not leak
-  ASSERT_EQ(db_impl->TEST_PreparedSectionCompletedSize(), 0);
-  ASSERT_EQ(db_impl->TEST_LogsWithPrepSize(), 0);
-}
-
 TEST_P(TransactionTest, SimpleTwoPhaseTransactionTest) {
-  for (bool cwb4recovery : {true, false}) {
-    ReOpen();
-    WriteOptions write_options;
-    ReadOptions read_options;
+  WriteOptions write_options;
+  ReadOptions read_options;
 
-    TransactionOptions txn_options;
-    txn_options.use_only_the_last_commit_time_batch_for_recovery = cwb4recovery;
+  TransactionOptions txn_options;
 
-    string value;
-    Status s;
+  string value;
+  Status s;
 
-    DBImpl* db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
+  DBImpl* db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
 
-    Transaction* txn = db->BeginTransaction(write_options, txn_options);
-    s = txn->SetName("xid");
-    ASSERT_OK(s);
+  Transaction* txn = db->BeginTransaction(write_options, txn_options);
+  s = txn->SetName("xid");
+  ASSERT_OK(s);
 
-    ASSERT_EQ(db->GetTransactionByName("xid"), txn);
+  ASSERT_EQ(db->GetTransactionByName("xid"), txn);
 
-    // transaction put
-    s = txn->Put(Slice("foo"), Slice("bar"));
-    ASSERT_OK(s);
-    ASSERT_EQ(1, txn->GetNumPuts());
+  // transaction put
+  s = txn->Put(Slice("foo"), Slice("bar"));
+  ASSERT_OK(s);
+  ASSERT_EQ(1, txn->GetNumPuts());
 
-    // regular db put
-    s = db->Put(write_options, Slice("foo2"), Slice("bar2"));
-    ASSERT_OK(s);
-    ASSERT_EQ(1, txn->GetNumPuts());
+  // regular db put
+  s = db->Put(write_options, Slice("foo2"), Slice("bar2"));
+  ASSERT_OK(s);
+  ASSERT_EQ(1, txn->GetNumPuts());
 
-    // regular db read
-    db->Get(read_options, "foo2", &value);
-    ASSERT_EQ(value, "bar2");
+  // regular db read
+  db->Get(read_options, "foo2", &value);
+  ASSERT_EQ(value, "bar2");
 
-    // commit time put
-    txn->GetCommitTimeWriteBatch()->Put(Slice("gtid"), Slice("dogs"));
-    txn->GetCommitTimeWriteBatch()->Put(Slice("gtid2"), Slice("cats"));
+  // commit time put
+  txn->GetCommitTimeWriteBatch()->Put(Slice("gtid"), Slice("dogs"));
+  txn->GetCommitTimeWriteBatch()->Put(Slice("gtid2"), Slice("cats"));
 
-    // nothing has been prepped yet
-    ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
+  // nothing has been prepped yet
+  ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
 
-    s = txn->Prepare();
-    ASSERT_OK(s);
+  s = txn->Prepare();
+  ASSERT_OK(s);
 
-    // data not im mem yet
-    s = db->Get(read_options, Slice("foo"), &value);
-    ASSERT_TRUE(s.IsNotFound());
-    s = db->Get(read_options, Slice("gtid"), &value);
-    ASSERT_TRUE(s.IsNotFound());
+  // data not im mem yet
+  s = db->Get(read_options, Slice("foo"), &value);
+  ASSERT_TRUE(s.IsNotFound());
+  s = db->Get(read_options, Slice("gtid"), &value);
+  ASSERT_TRUE(s.IsNotFound());
 
-    // find trans in list of prepared transactions
-    std::vector<Transaction*> prepared_trans;
-    db->GetAllPreparedTransactions(&prepared_trans);
-    ASSERT_EQ(prepared_trans.size(), 1);
-    ASSERT_EQ(prepared_trans.front()->GetName(), "xid");
+  // find trans in list of prepared transactions
+  std::vector<Transaction*> prepared_trans;
+  db->GetAllPreparedTransactions(&prepared_trans);
+  ASSERT_EQ(prepared_trans.size(), 1);
+  ASSERT_EQ(prepared_trans.front()->GetName(), "xid");
 
-    auto log_containing_prep =
-        db_impl->TEST_FindMinLogContainingOutstandingPrep();
-    ASSERT_GT(log_containing_prep, 0);
+  auto log_containing_prep =
+      db_impl->TEST_FindMinLogContainingOutstandingPrep();
+  ASSERT_GT(log_containing_prep, 0);
 
-    // make commit
-    s = txn->Commit();
-    ASSERT_OK(s);
+  // make commit
+  s = txn->Commit();
+  ASSERT_OK(s);
 
-    // value is now available
-    s = db->Get(read_options, "foo", &value);
-    ASSERT_OK(s);
-    ASSERT_EQ(value, "bar");
+  // value is now available
+  s = db->Get(read_options, "foo", &value);
+  ASSERT_OK(s);
+  ASSERT_EQ(value, "bar");
 
-    if (!cwb4recovery) {
-      s = db->Get(read_options, "gtid", &value);
-      ASSERT_OK(s);
-      ASSERT_EQ(value, "dogs");
+  s = db->Get(read_options, "gtid", &value);
+  ASSERT_OK(s);
+  ASSERT_EQ(value, "dogs");
 
-      s = db->Get(read_options, "gtid2", &value);
-      ASSERT_OK(s);
-      ASSERT_EQ(value, "cats");
-    }
+  s = db->Get(read_options, "gtid2", &value);
+  ASSERT_OK(s);
+  ASSERT_EQ(value, "cats");
 
-    // we already committed
-    s = txn->Commit();
-    ASSERT_EQ(s, Status::InvalidArgument());
+  // we already committed
+  s = txn->Commit();
+  ASSERT_EQ(s, Status::InvalidArgument());
 
-    // no longer is prepared results
-    db->GetAllPreparedTransactions(&prepared_trans);
-    ASSERT_EQ(prepared_trans.size(), 0);
-    ASSERT_EQ(db->GetTransactionByName("xid"), nullptr);
+  // no longer is prpared results
+  db->GetAllPreparedTransactions(&prepared_trans);
+  ASSERT_EQ(prepared_trans.size(), 0);
+  ASSERT_EQ(db->GetTransactionByName("xid"), nullptr);
 
-    // heap should not care about prepared section anymore
-    ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
+  // heap should not care about prepared section anymore
+  ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
 
-    switch (txn_db_options.write_policy) {
-      case WRITE_COMMITTED:
-        // but now our memtable should be referencing the prep section
-        ASSERT_EQ(log_containing_prep,
-                  db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-        break;
-      case WRITE_PREPARED:
-      case WRITE_UNPREPARED:
-        // In these modes memtable do not ref the prep sections
-        ASSERT_EQ(0, db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-        break;
-      default:
-        assert(false);
-    }
+  // but now our memtable should be referencing the prep section
+  ASSERT_EQ(log_containing_prep,
+            db_impl->TEST_FindMinPrepLogReferencedByMemTable());
 
-    db_impl->TEST_FlushMemTable(true);
-    // After flush the recoverable state must be visible
-    if (cwb4recovery) {
-      s = db->Get(read_options, "gtid", &value);
-      ASSERT_OK(s);
-      ASSERT_EQ(value, "dogs");
+  db_impl->TEST_FlushMemTable(true);
 
-      s = db->Get(read_options, "gtid2", &value);
-      ASSERT_OK(s);
-      ASSERT_EQ(value, "cats");
-    }
+  // after memtable flush we can now relese the log
+  ASSERT_EQ(0, db_impl->TEST_FindMinPrepLogReferencedByMemTable());
 
-    // after memtable flush we can now relese the log
-    ASSERT_EQ(0, db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-
-    delete txn;
-
-    if (cwb4recovery) {
-      // kill and reopen to trigger recovery
-      s = ReOpenNoDelete();
-      ASSERT_OK(s);
-      s = db->Get(read_options, "gtid", &value);
-      ASSERT_OK(s);
-      ASSERT_EQ(value, "dogs");
-
-      s = db->Get(read_options, "gtid2", &value);
-      ASSERT_OK(s);
-      ASSERT_EQ(value, "cats");
-    }
-  }
+  delete txn;
 }
 
 TEST_P(TransactionTest, TwoPhaseNameTest) {
@@ -997,78 +758,49 @@ TEST_P(TransactionTest, TwoPhaseNameTest) {
   s = txn1->SetName("name4");
   ASSERT_EQ(s, Status::InvalidArgument());
 
-  txn1->Rollback();
-  txn2->Rollback();
   delete txn1;
   delete txn2;
 }
 
 TEST_P(TransactionTest, TwoPhaseEmptyWriteTest) {
-  for (bool cwb4recovery : {true, false}) {
-    for (bool test_with_empty_wal : {true, false}) {
-      if (!cwb4recovery && test_with_empty_wal) {
-        continue;
-      }
-      ReOpen();
-      Status s;
-      std::string value;
+  Status s;
+  std::string value;
 
-      WriteOptions write_options;
-      ReadOptions read_options;
-      TransactionOptions txn_options;
-      txn_options.use_only_the_last_commit_time_batch_for_recovery =
-          cwb4recovery;
-      Transaction* txn1 = db->BeginTransaction(write_options, txn_options);
-      ASSERT_TRUE(txn1);
-      Transaction* txn2 = db->BeginTransaction(write_options, txn_options);
-      ASSERT_TRUE(txn2);
+  WriteOptions write_options;
+  ReadOptions read_options;
+  TransactionOptions txn_options;
+  Transaction* txn1 = db->BeginTransaction(write_options, txn_options);
+  ASSERT_TRUE(txn1);
+  Transaction* txn2 = db->BeginTransaction(write_options, txn_options);
+  ASSERT_TRUE(txn2);
 
-      s = txn1->SetName("joe");
-      ASSERT_OK(s);
+  s = txn1->SetName("joe");
+  ASSERT_OK(s);
 
-      s = txn2->SetName("bob");
-      ASSERT_OK(s);
+  s = txn2->SetName("bob");
+  ASSERT_OK(s);
 
-      s = txn1->Prepare();
-      ASSERT_OK(s);
+  s = txn1->Prepare();
+  ASSERT_OK(s);
 
-      s = txn1->Commit();
-      ASSERT_OK(s);
+  s = txn1->Commit();
+  ASSERT_OK(s);
 
-      delete txn1;
+  delete txn1;
 
-      txn2->GetCommitTimeWriteBatch()->Put(Slice("foo"), Slice("bar"));
+  txn2->GetCommitTimeWriteBatch()->Put(Slice("foo"), Slice("bar"));
 
-      s = txn2->Prepare();
-      ASSERT_OK(s);
+  s = txn2->Prepare();
+  ASSERT_OK(s);
 
-      s = txn2->Commit();
-      ASSERT_OK(s);
+  s = txn2->Commit();
+  ASSERT_OK(s);
 
-      delete txn2;
-      if (!cwb4recovery) {
-        s = db->Get(read_options, "foo", &value);
-        ASSERT_OK(s);
-        ASSERT_EQ(value, "bar");
-      } else {
-        if (test_with_empty_wal) {
-          DBImpl* db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-          db_impl->TEST_FlushMemTable(true);
-          // After flush the state must be visible
-          s = db->Get(read_options, "foo", &value);
-          ASSERT_OK(s);
-          ASSERT_EQ(value, "bar");
-        }
-        db->FlushWAL(true);
-        // kill and reopen to trigger recovery
-        s = ReOpenNoDelete();
-        ASSERT_OK(s);
-        s = db->Get(read_options, "foo", &value);
-        ASSERT_OK(s);
-        ASSERT_EQ(value, "bar");
-      }
-    }
-  }
+  s = db->Get(read_options, "foo", &value);
+  ASSERT_OK(s);
+  ASSERT_EQ(value, "bar");
+
+  delete txn2;
 }
 
 TEST_P(TransactionTest, TwoPhaseExpirationTest) {
@@ -1223,10 +955,8 @@ TEST_P(TransactionTest, PersistentTwoPhaseTransactionTest) {
   s = db->Get(read_options, Slice("foo"), &value);
   ASSERT_TRUE(s.IsNotFound());
 
-  db->FlushWAL(false);
   delete txn;
   // kill and reopen
-  reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
   s = ReOpenNoDelete();
   ASSERT_OK(s);
   db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
@@ -1263,7 +993,7 @@ TEST_P(TransactionTest, PersistentTwoPhaseTransactionTest) {
   s = txn->Commit();
   ASSERT_EQ(s, Status::InvalidArgument());
 
-  // no longer is prepared results
+  // no longer is prpared results
   prepared_trans.clear();
   db->GetAllPreparedTransactions(&prepared_trans);
   ASSERT_EQ(prepared_trans.size(), 0);
@@ -1274,20 +1004,9 @@ TEST_P(TransactionTest, PersistentTwoPhaseTransactionTest) {
   // heap should not care about prepared section anymore
   ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
 
-  switch (txn_db_options.write_policy) {
-    case WRITE_COMMITTED:
-      // but now our memtable should be referencing the prep section
-      ASSERT_EQ(log_containing_prep,
-                db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    case WRITE_PREPARED:
-    case WRITE_UNPREPARED:
-      // In these modes memtable do not ref the prep sections
-      ASSERT_EQ(0, db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    default:
-      assert(false);
-  }
+  // but now our memtable should be referencing the prep section
+  ASSERT_EQ(log_containing_prep,
+            db_impl->TEST_FindMinPrepLogReferencedByMemTable());
 
   db_impl->TEST_FlushMemTable(true);
 
@@ -1300,8 +1019,7 @@ TEST_P(TransactionTest, PersistentTwoPhaseTransactionTest) {
   ASSERT_EQ(db->GetTransactionByName("xid"), nullptr);
 }
 
-// TODO this test needs to be updated with serial commits
-TEST_P(TransactionTest, DISABLED_TwoPhaseMultiThreadTest) {
+TEST_P(TransactionTest, TwoPhaseMultiThreadTest) {
   // mix transaction writes and regular writes
   const uint32_t NUM_TXN_THREADS = 50;
   std::atomic<uint32_t> txn_thread_num(0);
@@ -1317,11 +1035,11 @@ TEST_P(TransactionTest, DISABLED_TwoPhaseMultiThreadTest) {
     if (id % 2 == 0) {
       txn_options.expiration = 1000000;
     }
-    TransactionName name("xid_" + std::string(1, 'A' + static_cast<char>(id)));
+    TransactionName name("xid_" + std::string(1, 'A' + id));
     Transaction* txn = db->BeginTransaction(write_options, txn_options);
     ASSERT_OK(txn->SetName(name));
     for (int i = 0; i < 10; i++) {
-      std::string key(name + "_" + std::string(1, static_cast<char>('A' + i)));
+      std::string key(name + "_" + std::string(1, 'A' + i));
       ASSERT_OK(txn->Put(key, "val"));
     }
     ASSERT_OK(txn->Prepare());
@@ -1350,7 +1068,7 @@ TEST_P(TransactionTest, DISABLED_TwoPhaseMultiThreadTest) {
             env->SleepForMicroseconds(10);
           }
         } else {
-          FAIL();
+          ASSERT_TRUE(false);
         }
       });
 
@@ -1372,9 +1090,9 @@ TEST_P(TransactionTest, DISABLED_TwoPhaseMultiThreadTest) {
   std::string value;
   Status s;
   for (uint32_t t = 0; t < NUM_TXN_THREADS; t++) {
-    TransactionName name("xid_" + std::string(1, 'A' + static_cast<char>(t)));
+    TransactionName name("xid_" + std::string(1, 'A' + t));
     for (int i = 0; i < 10; i++) {
-      std::string key(name + "_" + std::string(1, static_cast<char>('A' + i)));
+      std::string key(name + "_" + std::string(1, 'A' + i));
       s = db->Get(read_options, key, &value);
       ASSERT_OK(s);
       ASSERT_EQ(value, "val");
@@ -1415,7 +1133,6 @@ TEST_P(TransactionTest, TwoPhaseLongPrepareTest) {
     if (i % 29 == 0) {
       // crash
       env->SetFilesystemActive(false);
-      reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
       ReOpenNoDelete();
     } else if (i % 37 == 0) {
       // close
@@ -1518,7 +1235,6 @@ TEST_P(TransactionTest, TwoPhaseDoubleRecoveryTest) {
 
   // kill and reopen
   env->SetFilesystemActive(false);
-  reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
   ReOpenNoDelete();
 
   // commit old txn
@@ -1634,20 +1350,9 @@ TEST_P(TransactionTest, TwoPhaseLogRollingTest) {
   ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(),
             txn2->GetLogNumber());
 
-  switch (txn_db_options.write_policy) {
-    case WRITE_COMMITTED:
-      // we should see txn1s log refernced by the memtables
-      ASSERT_EQ(txn1->GetLogNumber(),
-                db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    case WRITE_PREPARED:
-    case WRITE_UNPREPARED:
-      // In these modes memtable do not ref the prep sections
-      ASSERT_EQ(0, db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    default:
-      assert(false);
-  }
+  // we should see txn1s log refernced by the memtables
+  ASSERT_EQ(db_impl->TEST_FindMinPrepLogReferencedByMemTable(),
+            txn1->GetLogNumber());
 
   // flush default cf to crate new log
   s = db->Put(wopts, "foo", "bar2");
@@ -1665,39 +1370,17 @@ TEST_P(TransactionTest, TwoPhaseLogRollingTest) {
   // heap should not show any logs
   ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(), 0);
 
-  switch (txn_db_options.write_policy) {
-    case WRITE_COMMITTED:
-      // should show the first txn log
-      ASSERT_EQ(txn1->GetLogNumber(),
-                db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    case WRITE_PREPARED:
-    case WRITE_UNPREPARED:
-      // In these modes memtable do not ref the prep sections
-      ASSERT_EQ(0, db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    default:
-      assert(false);
-  }
+  // should show the first txn log
+  ASSERT_EQ(db_impl->TEST_FindMinPrepLogReferencedByMemTable(),
+            txn1->GetLogNumber());
 
   // flush only cfa memtable
   s = db_impl->TEST_FlushMemTable(true, cfa);
   ASSERT_OK(s);
 
-  switch (txn_db_options.write_policy) {
-    case WRITE_COMMITTED:
-      // should show the first txn log
-      ASSERT_EQ(txn2->GetLogNumber(),
-                db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    case WRITE_PREPARED:
-    case WRITE_UNPREPARED:
-      // In these modes memtable do not ref the prep sections
-      ASSERT_EQ(0, db_impl->TEST_FindMinPrepLogReferencedByMemTable());
-      break;
-    default:
-      assert(false);
-  }
+  // should show the first txn log
+  ASSERT_EQ(db_impl->TEST_FindMinPrepLogReferencedByMemTable(),
+            txn2->GetLogNumber());
 
   // flush only cfb memtable
   s = db_impl->TEST_FlushMemTable(true, cfb);
@@ -1769,20 +1452,8 @@ TEST_P(TransactionTest, TwoPhaseLogRollingTest2) {
   ASSERT_OK(s);
 
   ASSERT_GT(db_impl->TEST_LogfileNumber(), prepare_log_no);
-  switch (txn_db_options.write_policy) {
-    case WRITE_COMMITTED:
-      // This cf is empty and should ref the latest log
-      ASSERT_GT(cfh_a->cfd()->GetLogNumber(), prepare_log_no);
-      ASSERT_EQ(cfh_a->cfd()->GetLogNumber(), db_impl->TEST_LogfileNumber());
-      break;
-    case WRITE_PREPARED:
-      // This cf is not flushed yet and should ref the log that has its data
-      ASSERT_EQ(cfh_a->cfd()->GetLogNumber(), prepare_log_no);
-      break;
-    case WRITE_UNPREPARED:
-    default:
-      assert(false);
-  }
+  ASSERT_GT(cfh_a->cfd()->GetLogNumber(), prepare_log_no);
+  ASSERT_EQ(cfh_a->cfd()->GetLogNumber(), db_impl->TEST_LogfileNumber());
   ASSERT_EQ(db_impl->TEST_FindMinLogContainingOutstandingPrep(),
             prepare_log_no);
   ASSERT_EQ(db_impl->TEST_FindMinPrepLogReferencedByMemTable(), 0);
@@ -1791,25 +1462,13 @@ TEST_P(TransactionTest, TwoPhaseLogRollingTest2) {
   s = txn1->Commit();
   ASSERT_OK(s);
 
-  switch (txn_db_options.write_policy) {
-    case WRITE_COMMITTED:
-      ASSERT_EQ(db_impl->TEST_FindMinPrepLogReferencedByMemTable(),
-                prepare_log_no);
-      break;
-    case WRITE_PREPARED:
-    case WRITE_UNPREPARED:
-      // In these modes memtable do not ref the prep sections
-      ASSERT_EQ(db_impl->TEST_FindMinPrepLogReferencedByMemTable(), 0);
-      break;
-    default:
-      assert(false);
-  }
+  ASSERT_EQ(db_impl->TEST_FindMinPrepLogReferencedByMemTable(), prepare_log_no);
 
   ASSERT_TRUE(!db_impl->TEST_UnableToFlushOldestLog());
 
   // request a flush for all column families such that the earliest
   // alive log file can be killed
-  db_impl->TEST_SwitchWAL();
+  db_impl->TEST_HandleWALFull();
   // log cannot be flushed because txn2 has not been commited
   ASSERT_TRUE(!db_impl->TEST_IsLogGettingFlushed());
   ASSERT_TRUE(db_impl->TEST_UnableToFlushOldestLog());
@@ -1817,25 +1476,14 @@ TEST_P(TransactionTest, TwoPhaseLogRollingTest2) {
   // assert that cfa has a flush requested
   ASSERT_TRUE(cfh_a->cfd()->imm()->HasFlushRequested());
 
-  switch (txn_db_options.write_policy) {
-    case WRITE_COMMITTED:
-      // cfb should not be flushed becuse it has no data from LOG A
-      ASSERT_TRUE(!cfh_b->cfd()->imm()->HasFlushRequested());
-      break;
-    case WRITE_PREPARED:
-    case WRITE_UNPREPARED:
-      // cfb should be flushed becuse it has prepared data from LOG A
-      ASSERT_TRUE(cfh_b->cfd()->imm()->HasFlushRequested());
-      break;
-    default:
-      assert(false);
-  }
+  // cfb should not be flushed becuse it has no data from LOG A
+  ASSERT_TRUE(!cfh_b->cfd()->imm()->HasFlushRequested());
 
   // cfb now has data from LOG A
   s = txn2->Commit();
   ASSERT_OK(s);
 
-  db_impl->TEST_SwitchWAL();
+  db_impl->TEST_HandleWALFull();
   ASSERT_TRUE(!db_impl->TEST_UnableToFlushOldestLog());
 
   // we should see that cfb now has a flush requested
@@ -1896,11 +1544,8 @@ TEST_P(TransactionTest, TwoPhaseOutOfOrderDelete) {
   s = db->Put(wal_on, "cats", "dogs4");
   ASSERT_OK(s);
 
-  db->FlushWAL(false);
-
   // kill and reopen
   env->SetFilesystemActive(false);
-  reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
   ReOpenNoDelete();
 
   s = db->Get(read_options, "first", &value);
@@ -2466,7 +2111,6 @@ TEST_P(TransactionTest, ColumnFamiliesTest) {
   delete cfa;
   delete cfb;
   delete db;
-  db = nullptr;
 
   // open DB with three column families
   std::vector<ColumnFamilyDescriptor> column_families;
@@ -2483,7 +2127,6 @@ TEST_P(TransactionTest, ColumnFamiliesTest) {
 
   s = TransactionDB::Open(options, txn_db_options, dbname, column_families,
                           &handles, &db);
-  assert(db != nullptr);
   ASSERT_OK(s);
 
   Transaction* txn = db->BeginTransaction(write_options);
@@ -3165,12 +2808,10 @@ TEST_P(TransactionTest, LockLimitTest) {
   Status s;
 
   delete db;
-  db = nullptr;
 
   // Open DB with a lock limit of 3
   txn_db_options.max_num_locks = 3;
   s = TransactionDB::Open(options, txn_db_options, dbname, &db);
-  assert(db != nullptr);
   ASSERT_OK(s);
 
   // Create a txn and verify we can only lock up to 3 keys
@@ -4093,7 +3734,6 @@ TEST_P(TransactionTest, TimeoutTest) {
   Status s;
 
   delete db;
-  db = nullptr;
 
   // transaction writes have an infinite timeout,
   // but we will override this when we start a txn
@@ -4102,7 +3742,6 @@ TEST_P(TransactionTest, TimeoutTest) {
   txn_db_options.default_lock_timeout = -1;
 
   s = TransactionDB::Open(options, txn_db_options, dbname, &db);
-  assert(db != nullptr);
   ASSERT_OK(s);
 
   s = db->Put(write_options, "aaa", "aaa");
@@ -4840,55 +4479,34 @@ Status TransactionStressTestInserter(TransactionDB* db,
 }
 }  // namespace
 
-// Worker threads add a number to a key from each set of keys. The checker
-// threads verify that the sum of all keys in each set are equal.
-TEST_P(MySQLStyleTransactionTest, TransactionStressTest) {
-  // Small write buffer to trigger more compactions
-  options.write_buffer_size = 1024;
-  ReOpenNoDelete();
-  const size_t num_workers = 4;   // worker threads count
-  const size_t num_checkers = 2;  // checker threads count
+TEST_P(TransactionTest, TransactionStressTest) {
+  const size_t num_threads = 4;
   const size_t num_transactions_per_thread = 10000;
-  const uint16_t num_sets = 3;
+  const size_t num_sets = 3;
   const size_t num_keys_per_set = 100;
   // Setting the key-space to be 100 keys should cause enough write-conflicts
   // to make this test interesting.
 
   std::vector<port::Thread> threads;
-  std::atomic<uint32_t> finished = {0};
-  bool TAKE_SNAPSHOT = true;
 
   std::function<void()> call_inserter = [&] {
     ASSERT_OK(TransactionStressTestInserter(db, num_transactions_per_thread,
                                             num_sets, num_keys_per_set));
-    finished++;
-  };
-  std::function<void()> call_checker = [&] {
-    size_t seed = std::hash<std::thread::id>()(std::this_thread::get_id());
-    Random64 rand(seed);
-    // Verify that data is consistent
-    while (finished < num_workers) {
-      Status s = RandomTransactionInserter::Verify(
-          db, num_sets, num_keys_per_set, TAKE_SNAPSHOT, &rand);
-      ASSERT_OK(s);
-    }
   };
 
-  for (uint32_t i = 0; i < num_workers; i++) {
+  // Create N threads that use RandomTransactionInserter to write
+  // many transactions.
+  for (uint32_t i = 0; i < num_threads; i++) {
     threads.emplace_back(call_inserter);
   }
-  for (uint32_t i = 0; i < num_checkers; i++) {
-    threads.emplace_back(call_checker);
-  }
 
-  // Wait for all threads to finish
+  // Wait for all threads to run
   for (auto& t : threads) {
     t.join();
   }
 
   // Verify that data is consistent
-  Status s = RandomTransactionInserter::Verify(db, num_sets, num_keys_per_set,
-                                               !TAKE_SNAPSHOT);
+  Status s = RandomTransactionInserter::Verify(db, num_sets);
   ASSERT_OK(s);
 }
 
@@ -4919,631 +4537,6 @@ TEST_P(TransactionTest, MemoryLimitTest) {
 
   txn->Rollback();
   delete txn;
-}
-
-// This test clarifies the existing expectation from the sequence number
-// algorithm. It could detect mistakes in updating the code but it is not
-// necessarily the one acceptable way. If the algorithm is legitimately changed,
-// this unit test should be updated as well.
-TEST_P(TransactionTest, SeqAdvanceTest) {
-  // TODO(myabandeh): must be test with false before new releases
-  const bool short_test = true;
-  WriteOptions wopts;
-  FlushOptions fopt;
-
-  options.disable_auto_compactions = true;
-  ReOpen();
-
-  // Do the test with NUM_BRANCHES branches in it. Each run of a test takes some
-  // of the branches. This is the same as counting a binary number where i-th
-  // bit represents whether we take branch i in the represented by the number.
-  const size_t NUM_BRANCHES = short_test ? 6 : 10;
-  // Helper function that shows if the branch is to be taken in the run
-  // represented by the number n.
-  auto branch_do = [&](size_t n, size_t* branch) {
-    assert(*branch < NUM_BRANCHES);
-    const size_t filter = static_cast<size_t>(1) << *branch;
-    return n & filter;
-  };
-  const size_t max_n = static_cast<size_t>(1) << NUM_BRANCHES;
-  for (size_t n = 0; n < max_n; n++, ReOpen()) {
-    DBImpl* db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-    size_t branch = 0;
-    auto seq = db_impl->GetLatestSequenceNumber();
-    exp_seq = seq;
-    txn_t0(0);
-    seq = db_impl->TEST_GetLastVisibleSequence();
-    ASSERT_EQ(exp_seq, seq);
-
-    if (branch_do(n, &branch)) {
-      db_impl->Flush(fopt);
-      seq = db_impl->TEST_GetLastVisibleSequence();
-      ASSERT_EQ(exp_seq, seq);
-    }
-    if (!short_test && branch_do(n, &branch)) {
-      db_impl->FlushWAL(true);
-      ReOpenNoDelete();
-      db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-      seq = db_impl->GetLatestSequenceNumber();
-      ASSERT_EQ(exp_seq, seq);
-    }
-
-    // Doing it twice might detect some bugs
-    txn_t0(1);
-    seq = db_impl->TEST_GetLastVisibleSequence();
-    ASSERT_EQ(exp_seq, seq);
-
-    txn_t1(0);
-    seq = db_impl->TEST_GetLastVisibleSequence();
-    ASSERT_EQ(exp_seq, seq);
-
-    if (branch_do(n, &branch)) {
-      db_impl->Flush(fopt);
-      seq = db_impl->TEST_GetLastVisibleSequence();
-      ASSERT_EQ(exp_seq, seq);
-    }
-    if (!short_test && branch_do(n, &branch)) {
-      db_impl->FlushWAL(true);
-      ReOpenNoDelete();
-      db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-      seq = db_impl->GetLatestSequenceNumber();
-      ASSERT_EQ(exp_seq, seq);
-    }
-
-    txn_t3(0);
-    seq = db_impl->TEST_GetLastVisibleSequence();
-    ASSERT_EQ(exp_seq, seq);
-
-    if (branch_do(n, &branch)) {
-      db_impl->Flush(fopt);
-      seq = db_impl->TEST_GetLastVisibleSequence();
-      ASSERT_EQ(exp_seq, seq);
-    }
-    if (!short_test && branch_do(n, &branch)) {
-      db_impl->FlushWAL(true);
-      ReOpenNoDelete();
-      db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-      seq = db_impl->GetLatestSequenceNumber();
-      ASSERT_EQ(exp_seq, seq);
-    }
-
-    txn_t4(0);
-    seq = db_impl->TEST_GetLastVisibleSequence();
-
-    ASSERT_EQ(exp_seq, seq);
-
-    if (branch_do(n, &branch)) {
-      db_impl->Flush(fopt);
-      seq = db_impl->TEST_GetLastVisibleSequence();
-      ASSERT_EQ(exp_seq, seq);
-    }
-    if (!short_test && branch_do(n, &branch)) {
-      db_impl->FlushWAL(true);
-      ReOpenNoDelete();
-      db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-      seq = db_impl->GetLatestSequenceNumber();
-      ASSERT_EQ(exp_seq, seq);
-    }
-
-    txn_t2(0);
-    seq = db_impl->TEST_GetLastVisibleSequence();
-    ASSERT_EQ(exp_seq, seq);
-
-    if (branch_do(n, &branch)) {
-      db_impl->Flush(fopt);
-      seq = db_impl->TEST_GetLastVisibleSequence();
-      ASSERT_EQ(exp_seq, seq);
-    }
-    if (!short_test && branch_do(n, &branch)) {
-      db_impl->FlushWAL(true);
-      ReOpenNoDelete();
-      db_impl = reinterpret_cast<DBImpl*>(db->GetRootDB());
-      seq = db_impl->GetLatestSequenceNumber();
-      ASSERT_EQ(exp_seq, seq);
-    }
-  }
-}
-
-// Verify that the optimization would not compromize the correctness
-TEST_P(TransactionTest, Optimizations) {
-  size_t comb_cnt = size_t(1) << 2;  // 2 is number of optimization vars
-  for (size_t new_comb = 0; new_comb < comb_cnt; new_comb++) {
-    TransactionDBWriteOptimizations optimizations;
-    optimizations.skip_concurrency_control = IsInCombination(0, new_comb);
-    optimizations.skip_duplicate_key_check = IsInCombination(1, new_comb);
-
-    ReOpen();
-    WriteOptions write_options;
-    WriteBatch batch;
-    batch.Put(Slice("k"), Slice("v1"));
-    ASSERT_OK(db->Write(write_options, &batch));
-
-    ReadOptions ropt;
-    PinnableSlice pinnable_val;
-    ASSERT_OK(db->Get(ropt, db->DefaultColumnFamily(), "k", &pinnable_val));
-    ASSERT_TRUE(pinnable_val == ("v1"));
-  }
-}
-
-// A comparator that uses only the first three bytes
-class ThreeBytewiseComparator : public Comparator {
- public:
-  ThreeBytewiseComparator() {}
-  virtual const char* Name() const override {
-    return "test.ThreeBytewiseComparator";
-  }
-  virtual int Compare(const Slice& a, const Slice& b) const override {
-    Slice na = Slice(a.data(), a.size() < 3 ? a.size() : 3);
-    Slice nb = Slice(b.data(), b.size() < 3 ? b.size() : 3);
-    return na.compare(nb);
-  }
-  virtual bool Equal(const Slice& a, const Slice& b) const override {
-    Slice na = Slice(a.data(), a.size() < 3 ? a.size() : 3);
-    Slice nb = Slice(b.data(), b.size() < 3 ? b.size() : 3);
-    return na == nb;
-  }
-  // This methods below dont seem relevant to this test. Implement them if
-  // proven othersize.
-  void FindShortestSeparator(std::string* start,
-                             const Slice& limit) const override {
-    const Comparator* bytewise_comp = BytewiseComparator();
-    bytewise_comp->FindShortestSeparator(start, limit);
-  }
-  void FindShortSuccessor(std::string* key) const override {
-    const Comparator* bytewise_comp = BytewiseComparator();
-    bytewise_comp->FindShortSuccessor(key);
-  }
-};
-
-// Test that the transactional db can handle duplicate keys in the write batch
-TEST_P(TransactionTest, DuplicateKeys) {
-  ColumnFamilyOptions cf_options;
-  std::string cf_name = "two";
-  ColumnFamilyHandle* cf_handle = nullptr;
-  {
-    db->CreateColumnFamily(cf_options, cf_name, &cf_handle);
-    WriteOptions write_options;
-    WriteBatch batch;
-    batch.Put(Slice("key"), Slice("value"));
-    batch.Put(Slice("key2"), Slice("value2"));
-    // duplicate the keys
-    batch.Put(Slice("key"), Slice("value3"));
-    // duplicate the 2nd key. It should not be counted duplicate since a
-    // sub-patch is cut after the last duplicate.
-    batch.Put(Slice("key2"), Slice("value4"));
-    // duplicate the keys but in a different cf. It should not be counted as
-    // duplicate keys
-    batch.Put(cf_handle, Slice("key"), Slice("value5"));
-
-    ASSERT_OK(db->Write(write_options, &batch));
-
-    ReadOptions ropt;
-    PinnableSlice pinnable_val;
-    auto s = db->Get(ropt, db->DefaultColumnFamily(), "key", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("value3"));
-    s = db->Get(ropt, db->DefaultColumnFamily(), "key2", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("value4"));
-    s = db->Get(ropt, cf_handle, "key", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("value5"));
-
-    delete cf_handle;
-  }
-
-  // Test with non-bytewise comparator
-  {
-    ReOpen();
-    std::unique_ptr<const Comparator> comp_gc(new ThreeBytewiseComparator());
-    cf_options.comparator = comp_gc.get();
-    ASSERT_OK(db->CreateColumnFamily(cf_options, cf_name, &cf_handle));
-    WriteOptions write_options;
-    WriteBatch batch;
-    batch.Put(cf_handle, Slice("key"), Slice("value"));
-    // The first three bytes are the same, do it must be counted as duplicate
-    batch.Put(cf_handle, Slice("key2"), Slice("value2"));
-    // check for 2nd duplicate key in cf with non-default comparator
-    batch.Put(cf_handle, Slice("key2b"), Slice("value2b"));
-    ASSERT_OK(db->Write(write_options, &batch));
-
-    // The value must be the most recent value for all the keys equal to "key",
-    // including "key2"
-    ReadOptions ropt;
-    PinnableSlice pinnable_val;
-    ASSERT_OK(db->Get(ropt, cf_handle, "key", &pinnable_val));
-    ASSERT_TRUE(pinnable_val == ("value2b"));
-
-    // Test duplicate keys with rollback
-    TransactionOptions txn_options;
-    Transaction* txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->SetName("xid"));
-    ASSERT_OK(txn0->Put(cf_handle, Slice("key3"), Slice("value3")));
-    ASSERT_OK(txn0->Merge(cf_handle, Slice("key4"), Slice("value4")));
-    ASSERT_OK(txn0->Rollback());
-    ASSERT_OK(db->Get(ropt, cf_handle, "key5", &pinnable_val));
-    ASSERT_TRUE(pinnable_val == ("value2b"));
-    delete txn0;
-
-    delete cf_handle;
-    cf_options.comparator = BytewiseComparator();
-  }
-
-  for (bool do_prepare : {true, false}) {
-    for (bool do_rollback : {true, false}) {
-      for (bool with_commit_batch : {true, false}) {
-        if (with_commit_batch && !do_prepare) {
-          continue;
-        }
-        if (with_commit_batch && do_rollback) {
-          continue;
-        }
-        ReOpen();
-        db->CreateColumnFamily(cf_options, cf_name, &cf_handle);
-        TransactionOptions txn_options;
-        txn_options.use_only_the_last_commit_time_batch_for_recovery = false;
-        WriteOptions write_options;
-        Transaction* txn0 = db->BeginTransaction(write_options, txn_options);
-        auto s = txn0->SetName("xid");
-        ASSERT_OK(s);
-        s = txn0->Put(Slice("foo0"), Slice("bar0a"));
-        ASSERT_OK(s);
-        s = txn0->Put(Slice("foo0"), Slice("bar0b"));
-        ASSERT_OK(s);
-        s = txn0->Put(Slice("foo1"), Slice("bar1"));
-        ASSERT_OK(s);
-        s = txn0->Merge(Slice("foo2"), Slice("bar2a"));
-        ASSERT_OK(s);
-        // Repeat a key after the start of a sub-patch. This should not cause a
-        // duplicate in the most recent sub-patch and hence not creating a new
-        // sub-patch.
-        s = txn0->Put(Slice("foo0"), Slice("bar0c"));
-        ASSERT_OK(s);
-        s = txn0->Merge(Slice("foo2"), Slice("bar2b"));
-        ASSERT_OK(s);
-        // duplicate the keys but in a different cf. It should not be counted as
-        // duplicate.
-        s = txn0->Put(cf_handle, Slice("foo0"), Slice("bar0-cf1"));
-        ASSERT_OK(s);
-        s = txn0->Put(Slice("foo3"), Slice("bar3"));
-        ASSERT_OK(s);
-        s = txn0->Merge(Slice("foo3"), Slice("bar3"));
-        ASSERT_OK(s);
-        s = txn0->Put(Slice("foo4"), Slice("bar4"));
-        ASSERT_OK(s);
-        s = txn0->Delete(Slice("foo4"));
-        ASSERT_OK(s);
-        s = txn0->SingleDelete(Slice("foo4"));
-        ASSERT_OK(s);
-        if (do_prepare) {
-          s = txn0->Prepare();
-          ASSERT_OK(s);
-        }
-        if (do_rollback) {
-          // Test rolling back the batch with duplicates
-          s = txn0->Rollback();
-          ASSERT_OK(s);
-        } else {
-          if (with_commit_batch) {
-            assert(do_prepare);
-            auto cb = txn0->GetCommitTimeWriteBatch();
-            // duplicate a key in the original batch
-            // TODO(myabandeh): the behavior of GetCommitTimeWriteBatch
-            // conflicting with the prepared batch is currently undefined and
-            // gives different results in different implementations.
-
-            // s = cb->Put(Slice("foo0"), Slice("bar0d"));
-            // ASSERT_OK(s);
-            // add a new duplicate key
-            s = cb->Put(Slice("foo6"), Slice("bar6a"));
-            ASSERT_OK(s);
-            s = cb->Put(Slice("foo6"), Slice("bar6b"));
-            ASSERT_OK(s);
-            // add a duplicate key that is removed in the same batch
-            s = cb->Put(Slice("foo7"), Slice("bar7a"));
-            ASSERT_OK(s);
-            s = cb->Delete(Slice("foo7"));
-            ASSERT_OK(s);
-          }
-          s = txn0->Commit();
-          ASSERT_OK(s);
-        }
-        if (!do_prepare && !do_rollback) {
-          auto pdb = reinterpret_cast<PessimisticTransactionDB*>(db);
-          pdb->UnregisterTransaction(txn0);
-        }
-        delete txn0;
-        ReadOptions ropt;
-        PinnableSlice pinnable_val;
-
-        if (do_rollback) {
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-          ASSERT_TRUE(s.IsNotFound());
-          s = db->Get(ropt, cf_handle, "foo0", &pinnable_val);
-          ASSERT_TRUE(s.IsNotFound());
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo1", &pinnable_val);
-          ASSERT_TRUE(s.IsNotFound());
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo2", &pinnable_val);
-          ASSERT_TRUE(s.IsNotFound());
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo3", &pinnable_val);
-          ASSERT_TRUE(s.IsNotFound());
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo4", &pinnable_val);
-          ASSERT_TRUE(s.IsNotFound());
-        } else {
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-          ASSERT_OK(s);
-          ASSERT_TRUE(pinnable_val == ("bar0c"));
-          s = db->Get(ropt, cf_handle, "foo0", &pinnable_val);
-          ASSERT_OK(s);
-          ASSERT_TRUE(pinnable_val == ("bar0-cf1"));
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo1", &pinnable_val);
-          ASSERT_OK(s);
-          ASSERT_TRUE(pinnable_val == ("bar1"));
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo2", &pinnable_val);
-          ASSERT_OK(s);
-          ASSERT_TRUE(pinnable_val == ("bar2a,bar2b"));
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo3", &pinnable_val);
-          ASSERT_OK(s);
-          ASSERT_TRUE(pinnable_val == ("bar3,bar3"));
-          s = db->Get(ropt, db->DefaultColumnFamily(), "foo4", &pinnable_val);
-          ASSERT_TRUE(s.IsNotFound());
-          if (with_commit_batch) {
-            s = db->Get(ropt, db->DefaultColumnFamily(), "foo6", &pinnable_val);
-            ASSERT_OK(s);
-            ASSERT_TRUE(pinnable_val == ("bar6b"));
-            s = db->Get(ropt, db->DefaultColumnFamily(), "foo7", &pinnable_val);
-            ASSERT_TRUE(s.IsNotFound());
-          }
-        }
-        delete cf_handle;
-      }  // with_commit_batch
-    }    // do_rollback
-  }      // do_prepare
-
-  {
-    // Also test with max_successive_merges > 0. max_successive_merges will not
-    // affect our algorithm for duplicate key insertion but we add the test to
-    // verify that.
-    cf_options.max_successive_merges = 2;
-    cf_options.merge_operator = MergeOperators::CreateStringAppendOperator();
-    ReOpen();
-    db->CreateColumnFamily(cf_options, cf_name, &cf_handle);
-    WriteOptions write_options;
-    // Ensure one value for the key
-    db->Put(write_options, cf_handle, Slice("key"), Slice("value"));
-    WriteBatch batch;
-    // Merge more than max_successive_merges times
-    batch.Merge(cf_handle, Slice("key"), Slice("1"));
-    batch.Merge(cf_handle, Slice("key"), Slice("2"));
-    batch.Merge(cf_handle, Slice("key"), Slice("3"));
-    batch.Merge(cf_handle, Slice("key"), Slice("4"));
-    ASSERT_OK(db->Write(write_options, &batch));
-    ReadOptions read_options;
-    string value;
-    ASSERT_OK(db->Get(read_options, cf_handle, "key", &value));
-    ASSERT_EQ(value, "value,1,2,3,4");
-    delete cf_handle;
-  }
-
-  {
-    // Test that the duplicate detection is not compromised after rolling back
-    // to a save point
-    TransactionOptions txn_options;
-    WriteOptions write_options;
-    Transaction* txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0a")));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0b")));
-    txn0->SetSavePoint();
-    txn0->RollbackToSavePoint();
-    ASSERT_OK(txn0->Commit());
-    delete txn0;
-  }
-
-  // Test sucessfull recovery after a crash
-  {
-    ReOpen();
-    TransactionOptions txn_options;
-    WriteOptions write_options;
-    ReadOptions ropt;
-    Transaction* txn0;
-    PinnableSlice pinnable_val;
-    Status s;
-
-    std::unique_ptr<const Comparator> comp_gc(new ThreeBytewiseComparator());
-    cf_options.comparator = comp_gc.get();
-    ASSERT_OK(db->CreateColumnFamily(cf_options, cf_name, &cf_handle));
-    delete cf_handle;
-    std::vector<ColumnFamilyDescriptor> cfds{
-        ColumnFamilyDescriptor(kDefaultColumnFamilyName,
-                               ColumnFamilyOptions(options)),
-        ColumnFamilyDescriptor(cf_name, cf_options),
-    };
-    std::vector<ColumnFamilyHandle*> handles;
-    ASSERT_OK(ReOpenNoDelete(cfds, &handles));
-
-    ASSERT_OK(db->Put(write_options, "foo0", "init"));
-    ASSERT_OK(db->Put(write_options, "foo1", "init"));
-    ASSERT_OK(db->Put(write_options, handles[1], "foo0", "init"));
-    ASSERT_OK(db->Put(write_options, handles[1], "foo1", "init"));
-
-    // one entry
-    txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->SetName("xid"));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0a")));
-    ASSERT_OK(txn0->Prepare());
-    delete txn0;
-    // This will check the asserts inside recovery code
-    db->FlushWAL(true);
-    reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
-    ASSERT_OK(ReOpenNoDelete(cfds, &handles));
-    txn0 = db->GetTransactionByName("xid");
-    ASSERT_TRUE(txn0 != nullptr);
-    ASSERT_OK(txn0->Commit());
-    delete txn0;
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar0a"));
-
-    // two entries, no duplicate
-    txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->SetName("xid"));
-    ASSERT_OK(txn0->Put(handles[1], Slice("foo0"), Slice("bar0b")));
-    ASSERT_OK(txn0->Put(handles[1], Slice("fol1"), Slice("bar1b")));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0b")));
-    ASSERT_OK(txn0->Put(Slice("foo1"), Slice("bar1b")));
-    ASSERT_OK(txn0->Prepare());
-    delete txn0;
-    // This will check the asserts inside recovery code
-    db->FlushWAL(true);
-    // Flush only cf 1
-    reinterpret_cast<DBImpl*>(db->GetRootDB())
-        ->TEST_FlushMemTable(true, handles[1]);
-    reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
-    ASSERT_OK(ReOpenNoDelete(cfds, &handles));
-    txn0 = db->GetTransactionByName("xid");
-    ASSERT_TRUE(txn0 != nullptr);
-    ASSERT_OK(txn0->Commit());
-    delete txn0;
-    pinnable_val.Reset();
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar0b"));
-    pinnable_val.Reset();
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo1", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar1b"));
-    pinnable_val.Reset();
-    s = db->Get(ropt, handles[1], "foo0", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar0b"));
-    pinnable_val.Reset();
-    s = db->Get(ropt, handles[1], "fol1", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar1b"));
-
-    // one duplicate with ::Put
-    txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->SetName("xid"));
-    ASSERT_OK(txn0->Put(handles[1], Slice("key-nonkey0"), Slice("bar0c")));
-    ASSERT_OK(txn0->Put(handles[1], Slice("key-nonkey1"), Slice("bar1d")));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0c")));
-    ASSERT_OK(txn0->Put(Slice("foo1"), Slice("bar1c")));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0d")));
-    ASSERT_OK(txn0->Prepare());
-    delete txn0;
-    // This will check the asserts inside recovery code
-    db->FlushWAL(true);
-    // Flush only cf 1
-    reinterpret_cast<DBImpl*>(db->GetRootDB())
-        ->TEST_FlushMemTable(true, handles[1]);
-    reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
-    ASSERT_OK(ReOpenNoDelete(cfds, &handles));
-    txn0 = db->GetTransactionByName("xid");
-    ASSERT_TRUE(txn0 != nullptr);
-    ASSERT_OK(txn0->Commit());
-    delete txn0;
-    pinnable_val.Reset();
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar0d"));
-    pinnable_val.Reset();
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo1", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar1c"));
-    pinnable_val.Reset();
-    s = db->Get(ropt, handles[1], "key-nonkey2", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar1d"));
-
-    // Duplicate with ::Put, ::Delete
-    txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->SetName("xid"));
-    ASSERT_OK(txn0->Put(handles[1], Slice("key-nonkey0"), Slice("bar0e")));
-    ASSERT_OK(txn0->Delete(handles[1], Slice("key-nonkey1")));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0e")));
-    ASSERT_OK(txn0->Delete(Slice("foo0")));
-    ASSERT_OK(txn0->Prepare());
-    delete txn0;
-    // This will check the asserts inside recovery code
-    db->FlushWAL(true);
-    // Flush only cf 1
-    reinterpret_cast<DBImpl*>(db->GetRootDB())
-        ->TEST_FlushMemTable(true, handles[1]);
-    reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
-    ASSERT_OK(ReOpenNoDelete(cfds, &handles));
-    txn0 = db->GetTransactionByName("xid");
-    ASSERT_TRUE(txn0 != nullptr);
-    ASSERT_OK(txn0->Commit());
-    delete txn0;
-    pinnable_val.Reset();
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-    ASSERT_TRUE(s.IsNotFound());
-    pinnable_val.Reset();
-    s = db->Get(ropt, handles[1], "key-nonkey2", &pinnable_val);
-    ASSERT_TRUE(s.IsNotFound());
-
-    // Duplicate with ::Put, ::SingleDelete
-    txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->SetName("xid"));
-    ASSERT_OK(txn0->Put(handles[1], Slice("key-nonkey0"), Slice("bar0g")));
-    ASSERT_OK(txn0->SingleDelete(handles[1], Slice("key-nonkey1")));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0e")));
-    ASSERT_OK(txn0->SingleDelete(Slice("foo0")));
-    ASSERT_OK(txn0->Prepare());
-    delete txn0;
-    // This will check the asserts inside recovery code
-    db->FlushWAL(true);
-    // Flush only cf 1
-    reinterpret_cast<DBImpl*>(db->GetRootDB())
-        ->TEST_FlushMemTable(true, handles[1]);
-    reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
-    ASSERT_OK(ReOpenNoDelete(cfds, &handles));
-    txn0 = db->GetTransactionByName("xid");
-    ASSERT_TRUE(txn0 != nullptr);
-    ASSERT_OK(txn0->Commit());
-    delete txn0;
-    pinnable_val.Reset();
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-    ASSERT_TRUE(s.IsNotFound());
-    pinnable_val.Reset();
-    s = db->Get(ropt, handles[1], "key-nonkey2", &pinnable_val);
-    ASSERT_TRUE(s.IsNotFound());
-
-    // Duplicate with ::Put, ::Merge
-    txn0 = db->BeginTransaction(write_options, txn_options);
-    ASSERT_OK(txn0->SetName("xid"));
-    ASSERT_OK(txn0->Put(handles[1], Slice("key-nonkey0"), Slice("bar1i")));
-    ASSERT_OK(txn0->Merge(handles[1], Slice("key-nonkey1"), Slice("bar1j")));
-    ASSERT_OK(txn0->Put(Slice("foo0"), Slice("bar0f")));
-    ASSERT_OK(txn0->Merge(Slice("foo0"), Slice("bar0g")));
-    ASSERT_OK(txn0->Prepare());
-    delete txn0;
-    // This will check the asserts inside recovery code
-    db->FlushWAL(true);
-    // Flush only cf 1
-    reinterpret_cast<DBImpl*>(db->GetRootDB())
-        ->TEST_FlushMemTable(true, handles[1]);
-    reinterpret_cast<PessimisticTransactionDB*>(db)->TEST_Crash();
-    ASSERT_OK(ReOpenNoDelete(cfds, &handles));
-    txn0 = db->GetTransactionByName("xid");
-    ASSERT_TRUE(txn0 != nullptr);
-    ASSERT_OK(txn0->Commit());
-    delete txn0;
-    pinnable_val.Reset();
-    s = db->Get(ropt, db->DefaultColumnFamily(), "foo0", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar0f,bar0g"));
-    pinnable_val.Reset();
-    s = db->Get(ropt, handles[1], "key-nonkey2", &pinnable_val);
-    ASSERT_OK(s);
-    ASSERT_TRUE(pinnable_val == ("bar1i,bar1j"));
-
-    for (auto h : handles) {
-      delete h;
-    }
-    delete db;
-    db = nullptr;
-  }
 }
 
 }  // namespace rocksdb

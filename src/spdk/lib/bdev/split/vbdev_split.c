@@ -36,67 +36,187 @@
  * bdev and slices it into multiple smaller bdevs.
  */
 
-#include "spdk/stdinc.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
+#include <pthread.h>
 
 #include "spdk/rpc.h"
 #include "spdk/conf.h"
 #include "spdk/endian.h"
-#include "spdk/string.h"
-#include "spdk/io_channel.h"
-#include "spdk/util.h"
 
 #include "spdk_internal/bdev.h"
 #include "spdk_internal/log.h"
 
-SPDK_DECLARE_BDEV_MODULE(split);
-
-static SPDK_BDEV_PART_TAILQ g_split_disks = TAILQ_HEAD_INITIALIZER(g_split_disks);
-
-struct vbdev_split_channel {
-	struct spdk_bdev_part_channel	part_ch;
+/* Base block device split context */
+struct split_base {
+	struct spdk_bdev	*base_bdev;
+	uint32_t		ref;
 };
 
+/* Context for each split virtual bdev */
+struct split_disk {
+	struct spdk_bdev	disk;
+	struct spdk_bdev	*base_bdev;
+	struct split_base	*split_base;
+	uint64_t		offset_blocks;
+	uint64_t		offset_bytes;
+	TAILQ_ENTRY(split_disk)	tailq;
+};
+
+static TAILQ_HEAD(, split_disk) g_split_disks = TAILQ_HEAD_INITIALIZER(g_split_disks);
+
 static void
-vbdev_split_base_free(struct spdk_bdev_part_base *base)
+split_read(struct split_disk *split_disk, struct spdk_bdev_io *bdev_io)
 {
-	free(base);
+	bdev_io->u.read.offset += split_disk->offset_bytes;
+}
+
+static void
+split_write(struct split_disk *split_disk, struct spdk_bdev_io *bdev_io)
+{
+	bdev_io->u.write.offset += split_disk->offset_bytes;
+}
+
+static void
+split_unmap(struct split_disk *split_disk, struct spdk_bdev_io *bdev_io)
+{
+	uint16_t i;
+	uint64_t lba;
+
+	for (i = 0; i < bdev_io->u.unmap.bdesc_count; i++) {
+		lba = from_be64(&bdev_io->u.unmap.unmap_bdesc[i].lba);
+		lba += split_disk->offset_blocks;
+		to_be64(&bdev_io->u.unmap.unmap_bdesc[i].lba, lba);
+	}
+}
+
+static void
+split_flush(struct split_disk *split_disk, struct spdk_bdev_io *bdev_io)
+{
+	bdev_io->u.flush.offset += split_disk->offset_bytes;
+}
+
+static void
+split_reset(struct split_disk *split_disk, struct spdk_bdev_io *bdev_io)
+{
+	/*
+	 * No offset to modify for reset - pass the I/O through unmodified.
+	 *
+	 * However, we do need to increment the generation count for the split bdev,
+	 * since the spdk_bdev_io_complete() path that normally updates it will not execute
+	 * after we resubmit the I/O to the base_bdev.
+	 */
+	if (bdev_io->u.reset.type == SPDK_BDEV_RESET_HARD) {
+		split_disk->disk.gencnt++;
+	}
+}
+
+static void
+vbdev_split_submit_request(struct spdk_bdev_io *bdev_io)
+{
+	struct split_disk *split_disk = bdev_io->ctx;
+
+	/* Modify the I/O to adjust for the offset within the base bdev. */
+	switch (bdev_io->type) {
+	case SPDK_BDEV_IO_TYPE_READ:
+		split_read(split_disk, bdev_io);
+		break;
+	case SPDK_BDEV_IO_TYPE_WRITE:
+		split_write(split_disk, bdev_io);
+		break;
+	case SPDK_BDEV_IO_TYPE_UNMAP:
+		split_unmap(split_disk, bdev_io);
+		break;
+	case SPDK_BDEV_IO_TYPE_FLUSH:
+		split_flush(split_disk, bdev_io);
+		break;
+	case SPDK_BDEV_IO_TYPE_RESET:
+		split_reset(split_disk, bdev_io);
+		break;
+	default:
+		SPDK_ERRLOG("split: unknown I/O type %d\n", bdev_io->type);
+		spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_FAILED);
+		return;
+	}
+
+	/* Submit the modified I/O to the underlying bdev. */
+	spdk_bdev_io_resubmit(bdev_io, split_disk->base_bdev);
+}
+
+static void
+vbdev_split_base_get_ref(struct split_base *split_base, struct split_disk *split_disk)
+{
+	__sync_fetch_and_add(&split_base->ref, 1);
+	split_disk->split_base = split_base;
+}
+
+static void
+vbdev_split_base_put_ref(struct split_base *split_base)
+{
+	if (__sync_sub_and_fetch(&split_base->ref, 1) == 0) {
+		spdk_bdev_unclaim(split_base->base_bdev);
+		free(split_base);
+	}
+}
+
+static void
+vbdev_split_free(struct split_disk *split_disk)
+{
+	struct split_base *split_base;
+
+	if (!split_disk) {
+		return;
+	}
+
+	split_base = split_disk->split_base;
+
+	TAILQ_REMOVE(&g_split_disks, split_disk, tailq);
+	free(split_disk);
+
+	if (split_base) {
+		vbdev_split_base_put_ref(split_base);
+	}
 }
 
 static int
 vbdev_split_destruct(void *ctx)
 {
-	struct spdk_bdev_part *part = ctx;
+	struct split_disk *split_disk = ctx;
 
-	spdk_bdev_part_free(part);
+	vbdev_split_free(split_disk);
 	return 0;
 }
 
-static void
-vbdev_split_base_bdev_hotremove_cb(void *_base_bdev)
+static bool
+vbdev_split_io_type_supported(void *ctx, enum spdk_bdev_io_type io_type)
 {
-	spdk_bdev_part_base_hotremove(_base_bdev, &g_split_disks);
+	struct split_disk *split_disk = ctx;
+
+	return split_disk->base_bdev->fn_table->io_type_supported(split_disk->base_bdev, io_type);
 }
 
-static void
-vbdev_split_submit_request(struct spdk_io_channel *_ch, struct spdk_bdev_io *bdev_io)
+static struct spdk_io_channel *
+vbdev_split_get_io_channel(void *ctx, uint32_t priority)
 {
-	struct vbdev_split_channel *ch = spdk_io_channel_get_ctx(_ch);
+	struct split_disk *split_disk = ctx;
 
-	spdk_bdev_part_submit_request(&ch->part_ch, bdev_io);
+	return split_disk->base_bdev->fn_table->get_io_channel(split_disk->base_bdev, priority);
 }
 
 static int
 vbdev_split_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
 {
-	struct spdk_bdev_part *part = ctx;
+	struct split_disk *split_disk = ctx;
 
 	spdk_json_write_name(w, "split");
 	spdk_json_write_object_begin(w);
 
 	spdk_json_write_name(w, "base_bdev");
-	spdk_json_write_string(w, spdk_bdev_get_name(part->base->bdev));
+	spdk_json_write_string(w, split_disk->base_bdev->name);
 	spdk_json_write_name(w, "offset_blocks");
-	spdk_json_write_uint64(w, part->offset_blocks);
+	spdk_json_write_uint64(w, split_disk->offset_blocks);
 
 	spdk_json_write_object_end(w);
 
@@ -105,22 +225,26 @@ vbdev_split_dump_config_json(void *ctx, struct spdk_json_write_ctx *w)
 
 static struct spdk_bdev_fn_table vbdev_split_fn_table = {
 	.destruct		= vbdev_split_destruct,
+	.io_type_supported	= vbdev_split_io_type_supported,
 	.submit_request		= vbdev_split_submit_request,
+	.get_io_channel		= vbdev_split_get_io_channel,
 	.dump_config_json	= vbdev_split_dump_config_json,
 };
 
 static int
 vbdev_split_create(struct spdk_bdev *base_bdev, uint64_t split_count, uint64_t split_size_mb)
 {
-	uint64_t split_size_blocks, offset_blocks;
+	uint64_t split_size_bytes, split_size_blocks, offset_bytes, offset_blocks;
 	uint64_t max_split_count;
 	uint64_t mb = 1024 * 1024;
 	uint64_t i;
 	int rc;
-	char *name;
-	struct spdk_bdev_part_base *split_base;
+	struct split_base *split_base;
 
-	assert(split_count > 0);
+	if (!spdk_bdev_claim(base_bdev, NULL, NULL)) {
+		SPDK_ERRLOG("Split bdev %s is already claimed\n", base_bdev->name);
+		return -1;
+	}
 
 	if (split_size_mb) {
 		if (((split_size_mb * mb) % base_bdev->blocklen) != 0) {
@@ -130,12 +254,14 @@ vbdev_split_create(struct spdk_bdev *base_bdev, uint64_t split_count, uint64_t s
 			return -1;
 		}
 		split_size_blocks = (split_size_mb * mb) / base_bdev->blocklen;
-		SPDK_DEBUGLOG(SPDK_LOG_VBDEV_SPLIT, "Split size %" PRIu64 " MB specified by user\n",
+		SPDK_TRACELOG(SPDK_TRACE_VBDEV_SPLIT, "Split size %" PRIu64 " MB specified by user\n",
 			      split_size_mb);
 	} else {
 		split_size_blocks = base_bdev->blockcnt / split_count;
-		SPDK_DEBUGLOG(SPDK_LOG_VBDEV_SPLIT, "Split size not specified by user\n");
+		SPDK_TRACELOG(SPDK_TRACE_VBDEV_SPLIT, "Split size not specified by user\n");
 	}
+
+	split_size_bytes = split_size_blocks * base_bdev->blocklen;
 
 	max_split_count = base_bdev->blockcnt / split_size_blocks;
 	if (split_count > max_split_count) {
@@ -144,77 +270,85 @@ vbdev_split_create(struct spdk_bdev *base_bdev, uint64_t split_count, uint64_t s
 		split_count = max_split_count;
 	}
 
-	SPDK_DEBUGLOG(SPDK_LOG_VBDEV_SPLIT, "base_bdev: %s split_count: %" PRIu64
-		      " split_size_blocks: %" PRIu64 "\n",
-		      spdk_bdev_get_name(base_bdev), split_count, split_size_blocks);
+	SPDK_TRACELOG(SPDK_TRACE_VBDEV_SPLIT, "base_bdev: %s split_count: %" PRIu64
+		      " split_size_bytes: %" PRIu64 "\n",
+		      base_bdev->name, split_count, split_size_bytes);
 
 	split_base = calloc(1, sizeof(*split_base));
 	if (!split_base) {
-		SPDK_ERRLOG("Cannot allocate bdev part base\n");
+		SPDK_ERRLOG("Cannot alloc memory for split base pointer\n");
 		return -1;
 	}
+	split_base->base_bdev = base_bdev;
+	split_base->ref = 0;
 
-	rc = spdk_bdev_part_base_construct(split_base, base_bdev,
-					   vbdev_split_base_bdev_hotremove_cb,
-					   SPDK_GET_BDEV_MODULE(split), &vbdev_split_fn_table,
-					   &g_split_disks, vbdev_split_base_free,
-					   sizeof(struct vbdev_split_channel), NULL, NULL);
-	if (rc) {
-		SPDK_ERRLOG("Cannot construct bdev part base\n");
-		return -1;
-	}
-
+	offset_bytes = 0;
 	offset_blocks = 0;
 	for (i = 0; i < split_count; i++) {
-		struct spdk_bdev_part *d;
+		struct split_disk *d;
 
 		d = calloc(1, sizeof(*d));
-		if (d == NULL) {
-			SPDK_ERRLOG("could not allocate bdev part\n");
-			return -1;
+		if (!d) {
+			SPDK_ERRLOG("Memory allocation failure\n");
+			rc = -1;
+			goto cleanup;
 		}
 
-		name = spdk_sprintf_alloc("%sp%" PRIu64, spdk_bdev_get_name(base_bdev), i);
-		if (!name) {
-			SPDK_ERRLOG("could not allocate name\n");
-			free(d);
-			return -1;
-		}
+		/* Copy properties of the base bdev */
+		d->disk.blocklen = base_bdev->blocklen;
+		d->disk.write_cache = base_bdev->write_cache;
+		d->disk.need_aligned_buffer = base_bdev->need_aligned_buffer;
+		d->disk.thin_provisioning = base_bdev->thin_provisioning;
+		d->disk.max_unmap_bdesc_count = base_bdev->max_unmap_bdesc_count;
 
-		rc = spdk_bdev_part_construct(d, split_base, name, offset_blocks, split_size_blocks,
-					      "Split Disk");
-		if (rc) {
-			SPDK_ERRLOG("could not construct bdev part\n");
-			/* spdk_bdev_part_construct will free name if it fails */
-			free(d);
-			return -1;
-		}
+		/* Append partition number to the base bdev's name, e.g. Malloc0 -> Malloc0p0 */
+		snprintf(d->disk.name, sizeof(d->disk.name), "%sp%" PRIu64, base_bdev->name, i);
+		snprintf(d->disk.product_name, sizeof(d->disk.product_name), "Split Disk");
+		d->base_bdev = base_bdev;
+		d->offset_bytes = offset_bytes;
+		d->offset_blocks = offset_blocks;
+		d->disk.blockcnt = split_size_blocks;
+		d->disk.ctxt = d;
+		d->disk.fn_table = &vbdev_split_fn_table;
 
+		SPDK_TRACELOG(SPDK_TRACE_VBDEV_SPLIT, "Split vbdev %s: base bdev: %s offset_bytes: "
+			      "%" PRIu64 " offset_blocks: %" PRIu64 "\n",
+			      d->disk.name, base_bdev->name, d->offset_bytes, d->offset_blocks);
+
+		vbdev_split_base_get_ref(split_base, d);
+
+		spdk_bdev_register(&d->disk);
+
+		TAILQ_INSERT_TAIL(&g_split_disks, d, tailq);
+
+		offset_bytes += split_size_bytes;
 		offset_blocks += split_size_blocks;
 	}
 
-	return 0;
+	rc = 0;
+
+cleanup:
+	if (split_base->ref == 0) {
+		/* If no split_disk instances were created, free the base context */
+		free(split_base);
+	}
+
+	return rc;
 }
 
 static int
 vbdev_split_init(void)
-{
-	return 0;
-}
-
-static void
-vbdev_split_examine(struct spdk_bdev *bdev)
 {
 	struct spdk_conf_section *sp;
 	const char *base_bdev_name;
 	const char *split_count_str;
 	const char *split_size_str;
 	int i, split_count, split_size;
+	struct spdk_bdev *base_bdev;
 
 	sp = spdk_conf_find_section(NULL, "Split");
 	if (sp == NULL) {
-		spdk_bdev_module_examine_done(SPDK_GET_BDEV_MODULE(split));
-		return;
+		return 0;
 	}
 
 	for (i = 0; ; i++) {
@@ -224,24 +358,26 @@ vbdev_split_examine(struct spdk_bdev *bdev)
 
 		base_bdev_name = spdk_conf_section_get_nmval(sp, "Split", i, 0);
 		if (!base_bdev_name) {
-			SPDK_ERRLOG("Split configuration missing bdev name\n");
-			break;
+			SPDK_ERRLOG("Split configuration missing blockdev name\n");
+			return -1;
 		}
 
-		if (strcmp(base_bdev_name, bdev->name) != 0) {
-			continue;
+		base_bdev = spdk_bdev_get_by_name(base_bdev_name);
+		if (!base_bdev) {
+			SPDK_ERRLOG("Could not find Split bdev %s\n", base_bdev_name);
+			return -1;
 		}
 
 		split_count_str = spdk_conf_section_get_nmval(sp, "Split", i, 1);
 		if (!split_count_str) {
 			SPDK_ERRLOG("Split configuration missing split count\n");
-			break;
+			return -1;
 		}
 
 		split_count = atoi(split_count_str);
 		if (split_count < 1) {
 			SPDK_ERRLOG("Invalid Split count %d\n", split_count);
-			break;
+			return -1;
 		}
 
 		/* Optional split size in MB */
@@ -251,20 +387,27 @@ vbdev_split_examine(struct spdk_bdev *bdev)
 			split_size = atoi(split_size_str);
 			if (split_size <= 0) {
 				SPDK_ERRLOG("Invalid Split size %d\n", split_size);
-				break;
+				return -1;
 			}
 		}
 
-		if (vbdev_split_create(bdev, split_count, split_size)) {
-			SPDK_ERRLOG("could not split bdev %s\n", bdev->name);
-			break;
+		if (vbdev_split_create(base_bdev, split_count, split_size)) {
+			return -1;
 		}
 	}
 
-	spdk_bdev_module_examine_done(SPDK_GET_BDEV_MODULE(split));
+	return 0;
 }
 
+static void
+vbdev_split_fini(void)
+{
+	struct split_disk *split_disk, *tmp;
 
-SPDK_BDEV_MODULE_REGISTER(split, vbdev_split_init, NULL, NULL,
-			  NULL, vbdev_split_examine)
-SPDK_LOG_REGISTER_COMPONENT("vbdev_split", SPDK_LOG_VBDEV_SPLIT)
+	TAILQ_FOREACH_SAFE(split_disk, &g_split_disks, tailq, tmp) {
+		vbdev_split_free(split_disk);
+	}
+}
+
+SPDK_VBDEV_MODULE_REGISTER(vbdev_split_init, vbdev_split_fini, NULL, NULL)
+SPDK_LOG_REGISTER_TRACE_FLAG("vbdev_split", SPDK_TRACE_VBDEV_SPLIT)

@@ -69,7 +69,7 @@ def prepare_filestore(device, journal, secrets, tags, osd_id, fsid):
     # get the latest monmap
     prepare_utils.get_monmap(osd_id)
     # prepare the osd filesystem
-    prepare_utils.osd_mkfs_filestore(osd_id, fsid, cephx_secret)
+    prepare_utils.osd_mkfs_filestore(osd_id, fsid)
     # write the OSD keyring if it doesn't exist already
     prepare_utils.write_keyring(osd_id, cephx_secret)
     if secrets.get('dmcrypt_key'):
@@ -314,19 +314,43 @@ class Prepare(object):
         Once the OSD is ready, an ad-hoc systemd unit will be enabled so that
         it can later get activated and the OSD daemon can get started.
 
+        Most basic Usage looks like (journal will be collocated from the same volume group):
+
+            ceph-volume lvm prepare --data {volume group name}
+
         Encryption is supported via dmcrypt and the --dmcrypt flag.
 
-        Existing logical volume (lv):
+        Example calls for supported scenarios:
 
-            ceph-volume lvm prepare --data {vg/lv}
+        Dedicated volume group for Journal(s)
+        -------------------------------------
 
-        Existing block device, that will be made a group and logical volume:
+          Existing logical volume (lv) or device:
 
-            ceph-volume lvm prepare --data /path/to/device
+              ceph-volume lvm prepare --filestore --data {vg/lv} --journal /path/to/device
 
-        Optionally, can consume db and wal devices or logical volumes:
+          Or:
 
-            ceph-volume lvm prepare --data {vg/lv} --block.wal {device} --block.db {vg/lv}
+              ceph-volume lvm prepare --filestore --data {vg/lv} --journal {vg/lv}
+
+          Existing block device, that will be made a group and logical volume:
+
+              ceph-volume lvm prepare --filestore --data /path/to/device --journal {vg/lv}
+
+        Bluestore
+        ---------
+
+          Existing logical volume (lv):
+
+              ceph-volume lvm prepare --bluestore --data {vg/lv}
+
+          Existing block device, that will be made a group and logical volume:
+
+              ceph-volume lvm prepare --bluestore --data /path/to/device
+
+          Optionally, can consume db and wal devices or logical volumes:
+
+              ceph-volume lvm prepare --bluestore --data {vg/lv} --block.wal {device} --block-db {vg/lv}
         """)
         parser = prepare_parser(
             prog='ceph-volume lvm prepare',
