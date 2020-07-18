@@ -1,0 +1,5 @@
+  * d/p/bug1832105.patch: Cherry pick fix to avoid cython interpreter
+    check raising import error when loading ceph mgr modules
+    (LP: #1832105).
+  * d/p/mgr-*.patch: Misc fixes to resolve Python 3 syntax issues
+    (LP: #1835354).
