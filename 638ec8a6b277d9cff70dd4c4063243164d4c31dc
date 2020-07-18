@@ -1,0 +1,2 @@
+  * d/p/fix-cycles-arch.patch: Skip initialization of cycles_per_sec
+    if rtdsc (or equivalent) is not supported (LP: #1432786). 
