@@ -1,0 +1,3 @@
+  * Fix problem with trailing whitespace in RBD OCF (LP: #1129217):
+    - d/p/ocf-whitespace.patch: Strip any trailing whitespace from the
+      output of rbd showmapped.
