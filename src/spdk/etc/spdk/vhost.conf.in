@@ -19,23 +19,15 @@
   #  on core 0.
   #ReactorMask 0xFFFF
 
+  # Disable PCI access. PCI is enabled by default. Setting this
+  # option will hide any PCI device from all SPDK modules, making
+  # SPDK act as if they don't exist.
+  #NoPci Yes
+
   # Tracepoint group mask for spdk trace buffers
   # Default: 0x0 (all tracepoint groups disabled)
   # Set to 0xFFFFFFFFFFFFFFFF to enable all tracepoint groups.
   #TpointGroupMask 0x0
-
-  # syslog facility
-   LogFacility "local7"
-
-[Rpc]
-  # Defines whether SPDK vhost will enable configuration via RPC.
-  # Default is disabled.  Note that the RPC interface is not
-  # authenticated, so users should be careful about enabling
-  # RPC in non-trusted environments.
-  Enable No
-  # Listen address for the RPC service.
-  # May be an IP address or an absolute path to a Unix socket.
-  Listen 127.0.0.1
 
 # Users may not want to use offload even it is available.
 # Users may use the whitelist to initialize specified devices, IDS
@@ -48,8 +40,8 @@
 # Users must change this section to match the /dev/sdX devices to be
 #  exported as vhost scsi drives. The devices are accessed using Linux AIO.
 [AIO]
-  #AIO /dev/sdb
-  #AIO /dev/sdc
+  #AIO /dev/sdb AIO0
+  #AIO /dev/sdc AIO1
 
 # Users may change this section to create a different number or size of
 #  malloc LUNs.
@@ -90,10 +82,6 @@
   # Units in microseconds.
   AdminPollRate 100000
 
-  # Enable handling of hotplug (runtime insert and remove) events
-  # vhost currently does not support hotplug
-  HotplugEnable No
-
 # The Split virtual block device slices block devices into multiple smaller bdevs.
 [Split]
   # Syntax:
@@ -130,5 +118,17 @@
 
 #[VhostScsi1]
 #  Name vhost.1
-#  Dev0 AIO1
+#  Dev 0 AIO1
 #  Cpumask 0x1
+
+#[VhostBlk0]
+  # Define name for controller
+  #Name vhost.2
+  # Use first partition from the second Malloc device
+  #Dev Malloc2p0
+  # Put controller in read-only mode
+  #ReadOnly no
+  # Start the poller for this vhost controller on one of the cores in
+  #  this cpumask.  By default, it not specified, will use any core in the
+  #  SPDK process.
+  #Cpumask 0x1

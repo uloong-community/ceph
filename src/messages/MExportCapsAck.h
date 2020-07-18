@@ -38,13 +38,14 @@ public:
   }
 
   void encode_payload(uint64_t features) override {
-    ::encode(ino, payload);
-    ::encode(cap_bl, payload);
+    using ceph::encode;
+    encode(ino, payload);
+    encode(cap_bl, payload);
   }
   void decode_payload() override {
-    auto p = payload.begin();
-    ::decode(ino, p);
-    ::decode(cap_bl, p);
+    bufferlist::iterator p = payload.begin();
+    decode(ino, p);
+    decode(cap_bl, p);
   }
 };
 

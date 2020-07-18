@@ -15,18 +15,6 @@
 #include "common/dout.h"
 #include "common/valgrind.h"
 
-#if defined(__FreeBSD__) && defined(__LP64__)	// On FreeBSD pthread_t is a pointer.
-namespace std {
-  template<>
-    struct hash<pthread_t>
-    {
-      size_t
-      operator()(pthread_t __x) const
-      { return (uintptr_t)__x; }
-    };
-} // namespace std
-#endif
-
 /******* Constants **********/
 #define lockdep_dout(v) lsubdout(g_lockdep_ceph_ctx, lockdep, v)
 #define MAX_LOCKS  4096   // increase me as needed
@@ -177,7 +165,7 @@ static int _lockdep_register(const char *name)
       for (auto& p : lock_names) {
 	lockdep_dout(0) << "  lock " << p.first << " " << p.second << dendl;
       }
-      assert(false);
+      ceph_abort();
     }
     if (current_maxid <= (unsigned)id) {
         current_maxid = (unsigned)id + 1;
@@ -216,7 +204,7 @@ void lockdep_unregister(int id)
   std::string name;
   map<int, std::string>::iterator p = lock_names.find(id);
   if (p == lock_names.end())
-    name = { "unknown" };
+    name = "unknown" ;
   else
     name = p->second;
 

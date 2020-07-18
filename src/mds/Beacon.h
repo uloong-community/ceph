@@ -16,8 +16,8 @@
 #ifndef BEACON_STATE_H
 #define BEACON_STATE_H
 
-#include <boost/utility/string_view.hpp>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 #include "include/types.h"
@@ -46,7 +46,7 @@ public:
   using clock = ceph::coarse_mono_clock;
   using time = ceph::coarse_mono_time;
 
-  Beacon(CephContext *cct, MonClient *monc, boost::string_view name);
+  Beacon(CephContext *cct, MonClient *monc, std::string_view name);
   ~Beacon() override;
 
   void init(MDSMap const *mdsmap);
@@ -79,7 +79,7 @@ public:
 
   bool is_laggy();
   double last_cleared_laggy() const {
-    std::unique_lock<std::mutex> lock(mutex);
+    std::unique_lock lock(mutex);
     return std::chrono::duration<double>(clock::now()-last_laggy).count();
   }
 

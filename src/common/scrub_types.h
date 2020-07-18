@@ -18,8 +18,10 @@ struct object_id_wrapper : public librados::object_id_t {
 
 WRITE_CLASS_ENCODER(object_id_wrapper)
 
-inline void decode(librados::object_id_t& obj, bufferlist::iterator& bp) {
+namespace librados {
+inline void decode(object_id_t& obj, bufferlist::iterator& bp) {
   reinterpret_cast<object_id_wrapper&>(obj).decode(bp);
+}
 }
 
 struct osd_shard_wrapper : public librados::osd_shard_t {
@@ -167,8 +169,6 @@ struct inconsistent_snapset_wrapper : public librados::inconsistent_snapset_t {
   void set_clone(snapid_t);
   // the snapset is not consistent with itself
   void set_snapset_error();
-  // soid.snap inconsistent with snapset
-  void set_head_mismatch();
   void set_size_mismatch();
 
   void encode(bufferlist& bl) const;

@@ -1,6 +1,5 @@
 [Global]
   Comment "Global section"
-  LogFacility "local7"
 
 [iSCSI]
   NodeBase "iqn.2013-06.com.intel.ch.spdk"
@@ -10,9 +9,6 @@
   MaxSessions 4
   ImmediateData Yes
   ErrorRecoveryLevel 0
-
-[Rpc]
-  Enable Yes
 
 # Do not specify InitiatorGroup, PortalGroup, Malloc,
 #  or TargetNode entries here - the autotest.sh script

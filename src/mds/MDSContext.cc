@@ -46,23 +46,23 @@ void MDSInternalContextWrapper::finish(int r)
 }
 
 elist<MDSIOContextBase*> MDSIOContextBase::ctx_list(member_offset(MDSIOContextBase, list_item));
-std::atomic_flag MDSIOContextBase::ctx_list_lock = ATOMIC_FLAG_INIT;
+ceph::spinlock MDSIOContextBase::ctx_list_lock;
 
 MDSIOContextBase::MDSIOContextBase(bool track)
 {
   created_at = ceph::coarse_mono_clock::now();
   if (track) {
-    simple_spin_lock(&ctx_list_lock);
+    ctx_list_lock.lock();
     ctx_list.push_back(&list_item);
-    simple_spin_unlock(&ctx_list_lock);
+    ctx_list_lock.unlock();
   }
 }
 
 MDSIOContextBase::~MDSIOContextBase()
 {
-  simple_spin_lock(&ctx_list_lock);
+  ctx_list_lock.lock();
   list_item.remove_myself();
-  simple_spin_unlock(&ctx_list_lock);
+  ctx_list_lock.unlock();
 }
 
 bool MDSIOContextBase::check_ios_in_flight(ceph::coarse_mono_time cutoff,
@@ -72,7 +72,7 @@ bool MDSIOContextBase::check_ios_in_flight(ceph::coarse_mono_time cutoff,
   static const unsigned MAX_COUNT = 100;
   unsigned slow = 0;
 
-  simple_spin_lock(&ctx_list_lock);
+  ctx_list_lock.lock();
   for (elist<MDSIOContextBase*>::iterator p = ctx_list.begin(); !p.end(); ++p) {
     MDSIOContextBase *c = *p;
     if (c->created_at >= cutoff)
@@ -83,7 +83,7 @@ bool MDSIOContextBase::check_ios_in_flight(ceph::coarse_mono_time cutoff,
     if (slow == 1)
       oldest = c->created_at;
   }
-  simple_spin_unlock(&ctx_list_lock);
+  ctx_list_lock.unlock();
 
   if (slow > 0) {
     if (slow > MAX_COUNT)

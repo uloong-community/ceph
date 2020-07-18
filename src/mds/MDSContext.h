@@ -19,7 +19,6 @@
 #include "include/Context.h"
 #include "include/elist.h"
 #include "common/ceph_time.h"
-#include "common/simple_spin.h"
 
 class MDSRank;
 
@@ -98,7 +97,7 @@ private:
   elist<MDSIOContextBase*>::item list_item;
 
   static elist<MDSIOContextBase*> ctx_list;
-  static std::atomic_flag ctx_list_lock;
+  static ceph::spinlock ctx_list_lock;
 };
 
 /**

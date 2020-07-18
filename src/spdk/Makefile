@@ -36,22 +36,41 @@ S :=
 SPDK_ROOT_DIR := $(CURDIR)
 include $(SPDK_ROOT_DIR)/mk/spdk.common.mk
 
-DIRS-y += lib test examples app
+DIRS-y += lib test examples app include
 
-.PHONY: all clean $(DIRS-y) config.h CONFIG.local
+.PHONY: all clean $(DIRS-y) config.h CONFIG.local mk/cc.mk
+
+ifeq ($(CURDIR)/dpdk/build,$(CONFIG_DPDK_DIR))
+DPDKBUILD = dpdkbuild
+DIRS-y += dpdkbuild
+endif
 
 all: $(DIRS-y)
 clean: $(DIRS-y)
+	$(Q)rm -f mk/cc.mk
 	$(Q)rm -f config.h
 
+install: all
+	$(Q)echo "Installed to $(DESTDIR)$(CONFIG_PREFIX)"
+
+lib: $(DPDKBUILD)
 app: lib
 test: lib
 examples: lib
+pkgdep:
+	sh ./scripts/pkgdep.sh
 
-$(DIRS-y): config.h
+$(DIRS-y): mk/cc.mk config.h
+
+mk/cc.mk:
+	$(Q)scripts/detect_cc.sh --cc=$(CC) --cxx=$(CXX) --lto=$(CONFIG_LTO) > $@.tmp; \
+	cmp -s $@.tmp $@ || mv $@.tmp $@ ; \
+	rm -f $@.tmp
 
 config.h: CONFIG CONFIG.local scripts/genconfig.py
-	$(Q)python scripts/genconfig.py $(MAKEFLAGS) > $@.tmp; \
+	$(Q)PYCMD=$$(cat PYTHON_COMMAND 2>/dev/null) ; \
+	test -z "$$PYCMD" && PYCMD=python ; \
+	$$PYCMD scripts/genconfig.py $(MAKEFLAGS) > $@.tmp; \
 	cmp -s $@.tmp $@ || mv $@.tmp $@ ; \
 	rm -f $@.tmp
 

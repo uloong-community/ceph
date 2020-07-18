@@ -1,4 +1,4 @@
-#! /bin/bash
+#!/usr/bin/env bash
 #
 # Copyright (C) 2015 Red Hat <contact@redhat.com>
 #
@@ -320,7 +320,6 @@ EOF
       "locator": "",
       "snap": "head",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 1,
           "snaps": [
@@ -352,7 +351,6 @@ EOF
       "nspace": "",
       "name": "obj11",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 1,
           "snaps": [
@@ -363,40 +361,11 @@ EOF
       }
     },
     {
-      "errors": [
-        "head_mismatch"
-      ],
-      "snap": "head",
-      "locator": "",
-      "nspace": "",
-      "name": "obj12",
-      "snapset": {
-        "head_exists": 0,
-        "snap_context": {
-          "seq": 1,
-          "snaps": [
-            1
-          ]
-        },
-        "clones": [
-          {
-            "snap": 1,
-            "size": 1032,
-            "overlap": "[]",
-            "snaps": [
-              1
-            ]
-          }
-        ]
-      }
-    },
-    {
       "name": "obj14",
       "nspace": "",
       "locator": "",
       "snap": "head",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 1,
           "snaps": [
@@ -448,7 +417,6 @@ EOF
       "nspace": "",
       "name": "obj3",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 3,
           "snaps": [
@@ -490,7 +458,6 @@ EOF
       "nspace": "",
       "name": "obj4",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 7,
           "snaps": [
@@ -538,7 +505,6 @@ EOF
       "nspace": "",
       "name": "obj5",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 6,
           "snaps": [
@@ -600,7 +566,6 @@ EOF
       "nspace": "",
       "name": "obj6",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 1,
           "snaps": [
@@ -615,7 +580,6 @@ EOF
         1
       ],
       "errors": [
-        "head_mismatch",
         "extra_clones"
       ],
       "snap": "head",
@@ -623,7 +587,6 @@ EOF
       "nspace": "",
       "name": "obj7",
       "snapset": {
-        "head_exists": 0,
         "snap_context": {
           "seq": 0,
           "snaps": []
@@ -640,7 +603,6 @@ EOF
       "nspace": "",
       "name": "obj8",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 0,
           "snaps": [
@@ -665,7 +627,6 @@ EOF
       "locator": "",
       "snap": "head",
       "snapset": {
-        "head_exists": 1,
         "snap_context": {
           "seq": 1,
           "snaps": [
@@ -735,23 +696,21 @@ EOF
     err_strings[4]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj5:head : expected clone .*:::obj5:2"
     err_strings[5]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj5:head : expected clone .*:::obj5:1"
     err_strings[6]="log_channel[(]cluster[)] log [[]INF[]] : scrub [0-9]*[.]0 .*:::obj5:head : 2 missing clone[(]s[)]"
-    err_strings[7]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj12:head : snapset.head_exists=false, but head exists"
-    err_strings[8]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj8:head : snaps.seq not set"
-    err_strings[9]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj7:head : snapset.head_exists=false, but head exists"
-    err_strings[10]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj7:1 : is an unexpected clone"
-    err_strings[11]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj3:head : on disk size [(]3840[)] does not match object info size [(]768[)] adjusted for ondisk to [(]768[)]"
-    err_strings[12]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj6:1 : is an unexpected clone"
-    err_strings[13]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj2:head : no 'snapset' attr"
-    err_strings[14]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj2:7 : clone ignored due to missing snapset"
-    err_strings[15]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj2:4 : clone ignored due to missing snapset"
-    err_strings[16]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj4:head : expected clone .*:::obj4:7"
-    err_strings[17]="log_channel[(]cluster[)] log [[]INF[]] : scrub [0-9]*[.]0 .*:::obj4:head : 1 missing clone[(]s[)]"
-    err_strings[18]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj1:1 : is an unexpected clone"
-    err_strings[19]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj9:1 : is missing in clone_size"
-    err_strings[20]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj11:1 : is an unexpected clone"
-    err_strings[21]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj14:1 : size 1032 != clone_size 1033"
-    err_strings[22]="log_channel[(]cluster[)] log [[]ERR[]] : [0-9]*[.]0 scrub 22 errors"
-    err_strings[23]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj15:head : can't decode 'snapset' attr buffer"
+    err_strings[7]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj8:head : snaps.seq not set"
+    err_strings[8]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj7:1 : is an unexpected clone"
+    err_strings[9]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj3:head : on disk size [(]3840[)] does not match object info size [(]768[)] adjusted for ondisk to [(]768[)]"
+    err_strings[10]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj6:1 : is an unexpected clone"
+    err_strings[11]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj2:head : no 'snapset' attr"
+    err_strings[12]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj2:7 : clone ignored due to missing snapset"
+    err_strings[13]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj2:4 : clone ignored due to missing snapset"
+    err_strings[14]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj4:head : expected clone .*:::obj4:7"
+    err_strings[15]="log_channel[(]cluster[)] log [[]INF[]] : scrub [0-9]*[.]0 .*:::obj4:head : 1 missing clone[(]s[)]"
+    err_strings[16]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj1:1 : is an unexpected clone"
+    err_strings[17]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj9:1 : is missing in clone_size"
+    err_strings[18]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj11:1 : is an unexpected clone"
+    err_strings[19]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj14:1 : size 1032 != clone_size 1033"
+    err_strings[20]="log_channel[(]cluster[)] log [[]ERR[]] : [0-9]*[.]0 scrub 20 errors"
+    err_strings[21]="log_channel[(]cluster[)] log [[]ERR[]] : scrub [0-9]*[.]0 .*:::obj15:head : can't decode 'snapset' attr buffer"
 
     for err_string in "${err_strings[@]}"
     do
@@ -833,7 +792,7 @@ function _scrub_snaps_multi() {
     # Since all of the snapshots on the primary is consistent there are no errors here
     if [ $which = "replica" ];
     then
-        scruberrors="21"
+        scruberrors="20"
         jq "$jqfilter" << EOF | python -c "$sortkeys" > $dir/checkcsjson
 {
     "epoch": 23,
@@ -842,7 +801,7 @@ function _scrub_snaps_multi() {
 EOF
 
 else
-        scruberrors="33"
+        scruberrors="30"
         jq "$jqfilter" << EOF | python -c "$sortkeys" > $dir/checkcsjson
 {
     "epoch": 23,
@@ -917,7 +876,6 @@ else
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 1,
                 "snap_context": {
                     "seq": 1,
                     "snaps": [
@@ -943,7 +901,6 @@ else
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 1,
                 "snap_context": {
                     "seq": 1,
                     "snaps": [
@@ -960,40 +917,11 @@ else
             ]
         },
         {
-           "errors": [
-             "head_mismatch"
-           ],
-           "locator": "",
-           "name": "obj12",
-           "nspace": "",
-           "snap": "head",
-           "snapset": {
-             "clones": [
-               {
-                 "overlap": "[]",
-                 "size": 1032,
-                 "snap": 1,
-                 "snaps": [
-                   1
-                 ]
-               }
-             ],
-             "head_exists": 0,
-              "snap_context": {
-              "seq": 1,
-              "snaps": [
-                1
-              ]
-            }
-          }
-        },
-        {
             "name": "obj14",
             "nspace": "",
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 1,
                 "snap_context": {
                     "seq": 1,
                     "snaps": [
@@ -1019,7 +947,6 @@ else
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 1,
                 "snap_context": {
                     "seq": 6,
                     "snaps": [
@@ -1081,7 +1008,6 @@ else
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 1,
                 "snap_context": {
                     "seq": 1,
                     "snaps": [
@@ -1103,7 +1029,6 @@ else
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 0,
                 "snap_context": {
                     "seq": 0,
                     "snaps": []
@@ -1111,7 +1036,6 @@ else
                 "clones": []
             },
             "errors": [
-                "head_mismatch",
                 "extra_clones"
             ],
             "extra clones": [
@@ -1124,7 +1048,6 @@ else
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 1,
                 "snap_context": {
                     "seq": 0,
                     "snaps": [
@@ -1152,7 +1075,6 @@ else
             "locator": "",
             "snap": "head",
             "snapset": {
-                "head_exists": 1,
                 "snap_context": {
                     "seq": 1,
                     "snaps": [

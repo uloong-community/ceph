@@ -17,6 +17,7 @@ import argparse
 #       simple_default_params < blackbox|whitebox_simple_default_params < args
 
 default_params = {
+    "acquire_snapshot_one_in": 10000,
     "block_size": 16384,
     "cache_size": 1048576,
     "use_clock_cache": "false",
@@ -31,12 +32,14 @@ default_params = {
     "max_write_buffer_number": 3,
     "memtablerep": "prefix_hash",
     "mmap_read": lambda: random.randint(0, 1),
+    "nooverwritepercent": 1,
     "open_files": 500000,
     "prefix_size": 7,
     "prefixpercent": 5,
     "progress_reports": 0,
     "readpercent": 45,
     "reopen": 20,
+    "snapshot_hold_ops": 100000,
     "sync": 0,
     "target_file_size_base": 2097152,
     "target_file_size_multiplier": 2,
@@ -44,6 +47,7 @@ default_params = {
     "verify_checksum": 1,
     "write_buffer_size": 4 * 1024 * 1024,
     "writepercent": 35,
+    "log2_keys_per_lock": 2,
     "subcompactions": lambda: random.randint(1, 4),
     "use_merge": lambda: random.randint(0, 1),
     "use_full_merge_v1": lambda: random.randint(0, 1),
@@ -73,7 +77,6 @@ blackbox_default_params = {
 whitebox_default_params = {
     "duration": 10000,
     "log2_keys_per_lock": 10,
-    "nooverwritepercent": 1,
     "ops_per_thread": 200000,
     "test_batches_snapshots": lambda: random.randint(0, 1),
     "write_buffer_size": 4 * 1024 * 1024,
@@ -97,6 +100,7 @@ simple_default_params = {
     "max_write_buffer_number": 3,
     "memtablerep": "skip_list",
     "mmap_read": lambda: random.randint(0, 1),
+    "nooverwritepercent": 1,
     "prefix_size": 0,
     "prefixpercent": 0,
     "progress_reports": 0,
@@ -125,7 +129,6 @@ blackbox_simple_default_params = {
 whitebox_simple_default_params = {
     "duration": 10000,
     "log2_keys_per_lock": 10,
-    "nooverwritepercent": 1,
     "open_files": 500000,
     "ops_per_thread": 200000,
     "write_buffer_size": 32 * 1024 * 1024,
@@ -165,12 +168,12 @@ def gen_cmd_params(args):
 
 
 def gen_cmd(params):
-    cmd = './db_stress ' + ' '.join(
+    cmd = ['./db_stress'] + [
         '--{0}={1}'.format(k, v)
         for k, v in finalize_and_sanitize(params).items()
         if k not in set(['test_type', 'simple', 'duration', 'interval',
                          'random_kill_odd'])
-        and v is not None)
+        and v is not None]
     return cmd
 
 
@@ -195,10 +198,9 @@ def blackbox_crash_main(args):
 
         cmd = gen_cmd(dict(cmd_params.items() + {'db': dbname}.items()))
 
-        child = subprocess.Popen([cmd],
-                                 stderr=subprocess.PIPE, shell=True)
+        child = subprocess.Popen(cmd, stderr=subprocess.PIPE)
         print("Running db_stress with pid=%d: %s\n\n"
-              % (child.pid, cmd))
+              % (child.pid, ' '.join(cmd)))
 
         stop_early = False
         while time.time() < killtime:
@@ -315,11 +317,10 @@ def whitebox_crash_main(args):
         cmd = gen_cmd(dict(cmd_params.items() + additional_opts.items()
                            + {'db': dbname}.items()))
 
-        print "Running:" + cmd + "\n"
+        print "Running:" + ' '.join(cmd) + "\n"  # noqa: E999 T25377293 Grandfathered in
 
-        popen = subprocess.Popen([cmd], stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT,
-                                 shell=True)
+        popen = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT)
         stdoutdata, stderrdata = popen.communicate()
         retncode = popen.returncode
         msg = ("check_mode={0}, kill option={1}, exitcode={2}\n".format(

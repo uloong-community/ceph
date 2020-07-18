@@ -21,7 +21,7 @@ Administering Users With Explicit Tenants
 =========================================
 
 Tenants as such do not have any operations on them. They appear and
-and disappear as needed, when users are administered. In order to create,
+disappear as needed, when users are administered. In order to create,
 modify, and remove users with explicit tenants, either an additional
 option --tenant is supplied, or a syntax "<tenant>$<user>" is used
 in the parameters of the radosgw-admin command.
@@ -95,7 +95,6 @@ Swift with Keystone
 TBD -- don't forget to explain the function of
        rgw keystone implicit tenants = true
        in commit e9259486decab52a362443d3fd3dec33b0ec654f
-       [ There is a description of this in keystone.rst ]
 
 Notes and known issues
 ----------------------
