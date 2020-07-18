@@ -1,0 +1,19 @@
+  [ Eric Desrochers ]
+  * Ensure that daemons are not automatically restarted during package
+    upgrades (LP: #1840347):
+    - d/rules: Use "--no-restart-after-upgrade" and "--no-stop-on-upgrade"
+      instead of "--no-restart-on-upgrade".
+    - d/rules: Drop exclusion for ceph-[osd,mon,mds] for restarts.
+  [ Jesse Williamson ]
+  * d/p/civetweb-755-1.8-somaxconn-configurable*.patch: Backport changes
+    to civetweb to allow tuning of SOMAXCONN in Ceph RADOS Gateway
+    deployments (LP: #1838109).
+  [ James Page ]
+  * d/p/ceph-volume-wait-for-lvs.patch: Cherry pick inflight fix to
+    ensure that required wal and db devices are present before
+    activating OSD's (LP: #1828617).
+  [ Steve Beattie ]
+  * SECURITY UPDATE: RADOS gateway remote denial of service
+    - d/p/CVE-2019-10222.patch: rgw: asio: check the remote endpoint
+      before processing requests.
+    - CVE-2019-10222
