@@ -1,0 +1,3 @@
+  * New upstream stable point release (LP: #1443821):
+    - Includes critical fix for communication from pre-0.94 clients
+      during cluster upgrades.
