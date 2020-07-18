@@ -1,0 +1,7 @@
+  [ Dariusz Gadomski ]
+  * d/p/issue37490.patch: Cherry pick fix to optimize LVM queries in
+    ceph-volume, resolving performance issues in systems under heavy load
+    or with large numbers of disks (LP: #1850754).
+  [ James Page ]
+  * d/p/issue40114.patch: Cherry pick endian fixes to resolve issues
+    using Ceph on big-endian architectures such as s390x (LP: #1851290).
