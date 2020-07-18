@@ -1,0 +1,2 @@
+  * New upstream point release (LP: #1706566).
+    - d/p/sleep-recover.patch: Dropped, superceeded by upstream fixes.
