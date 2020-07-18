@@ -1,0 +1,11 @@
+  * New upstream release.
+  * Sync with changes in upstream packaging:
+    - d/*.install,rules: Use generated systemd unit files for install
+    - d/ceph-test.install: Drop binaries removed upstream.
+  * d/p/*: Refresh and drop as needed.
+  * d/*.symbols: Refresh for new release.
+  * d/rules,calc-max-parallel.sh: Automatically calculate the maximum
+    number of parallel compilation units based on total memory.
+  * d/control: Drop support for 32 bit architectures.
+  * d/control: Update Vcs-* fields for Ubuntu.
+  * d/control: Drop min python version field.
