@@ -1,0 +1,2 @@
+  * Fix issue setting Swift ACL's on existing containers (LP: #1322498):
+    - d/p/bug-8428.patch: Cherry pick proposed fix from upstream VCS.
