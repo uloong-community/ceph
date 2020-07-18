@@ -477,7 +477,8 @@ int MDS::init(int wanted_state)
   want_state = wanted_state;
   if (wanted_state==MDSMap::STATE_STANDBY_REPLAY ||
       wanted_state==MDSMap::STATE_ONESHOT_REPLAY) {
-    g_conf->mds_standby_replay = true;
+    g_conf->set_val_or_die("mds_standby_replay", "true");
+    g_conf->apply_changes(NULL);
     if ( wanted_state == MDSMap::STATE_ONESHOT_REPLAY &&
         (g_conf->mds_standby_for_rank == -1) &&
         g_conf->mds_standby_for_name.empty()) {
@@ -617,6 +618,7 @@ void MDS::beacon_send()
   beacon->set_standby_for_name(standby_for_name);
 
   // include _my_ feature set
+  CompatSet mdsmap_compat(get_mdsmap_compat_set());
   beacon->set_compat(mdsmap_compat);
 
   monc->send_mon_message(beacon);
@@ -715,12 +717,17 @@ void MDS::handle_command(MMonCommand *m)
 {
   dout(10) << "handle_command args: " << m->cmd << dendl;
   if (m->cmd[0] == "injectargs") {
-    std::ostringstream oss;
-    mds_lock.Unlock();
-    g_conf->injectargs(m->cmd[1], &oss);
-    mds_lock.Lock();
-    derr << "injectargs:" << dendl;
-    derr << oss.str() << dendl;
+    if (m->cmd.size() < 2) {
+      derr << "Ignoring empty injectargs!" << dendl;
+    }
+    else {
+      std::ostringstream oss;
+      mds_lock.Unlock();
+      g_conf->injectargs(m->cmd[1], &oss);
+      mds_lock.Lock();
+      derr << "injectargs:" << dendl;
+      derr << oss.str() << dendl;
+    }
   }
   else if (m->cmd[0] == "dumpcache") {
     if (m->cmd.size() > 1)
@@ -848,6 +855,7 @@ void MDS::handle_mds_map(MMDSMap *m)
   monc->sub_got("mdsmap", mdsmap->get_epoch());
 
   // verify compatset
+  CompatSet mdsmap_compat(get_mdsmap_compat_set());
   dout(10) << "     my compat " << mdsmap_compat << dendl;
   dout(10) << " mdsmap compat " << mdsmap->compat << dendl;
   if (!mdsmap_compat.writeable(mdsmap->compat)) {
@@ -1839,14 +1847,14 @@ bool MDS::_dispatch(Message *m)
     if (is_laggy())
       return true;
 
-    Message *m = waiting_for_nolaggy.front();
+    Message *old = waiting_for_nolaggy.front();
     waiting_for_nolaggy.pop_front();
 
-    if (is_stale_message(m)) {
-      m->put();
+    if (is_stale_message(old)) {
+      old->put();
     } else {
-      dout(7) << " processing laggy deferred " << *m << dendl;
-      handle_deferrable_message(m);
+      dout(7) << " processing laggy deferred " << *old << dendl;
+      handle_deferrable_message(old);
     }
 
     // give other threads (beacon!) a chance

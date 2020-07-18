@@ -100,7 +100,7 @@ void client_flush_set_callback(void *p, ObjectCacher::ObjectSet *oset)
 
 dir_result_t::dir_result_t(Inode *in)
   : inode(in), offset(0), next_offset(2),
-    release_count(0),
+    release_count(0), start_shared_gen(0),
     buffer(0) { 
   inode->get();
 }
@@ -233,7 +233,7 @@ inodeno_t Client::get_root_ino()
 
 void Client::dump_inode(Inode *in, set<Inode*>& did)
 {
-  ldout(cct, 1) << "dump_inode: inode " << in->ino << " ref " << in->ref << " dir " << in->dir << dendl;
+  ldout(cct, 1) << "dump_inode: inode " << in->ino << " ref " << in->get_num_ref() << " dir " << in->dir << dendl;
 
   if (in->dir) {
     ldout(cct, 1) << "  dir size " << in->dir->dentries.size() << dendl;
@@ -259,9 +259,9 @@ void Client::dump_cache()
     if (did.count(it->second)) continue;
     
     ldout(cct, 1) << "dump_cache: inode " << it->first
-            << " ref " << it->second->ref 
-            << " dir " << it->second->dir
-	    << " " << *it->second << dendl;
+		  << " ref " << it->second->get_num_ref()
+		  << " dir " << it->second->dir
+		  << " " << *it->second << dendl;
     if (it->second->dir) {
       ldout(cct, 1) << "  dir size " << it->second->dir->dentries.size() << dendl;
     }
@@ -346,7 +346,7 @@ void Client::trim_cache()
   }
 
   // hose root?
-  if (lru.lru_get_size() == 0 && root && root->ref == 0 && inode_map.size() == 1) {
+  if (lru.lru_get_size() == 0 && root && root->get_num_ref() == 0 && inode_map.size() == 1) {
     ldout(cct, 15) << "trim_cache trimmed root " << root << dendl;
     delete root;
     root = 0;
@@ -459,6 +459,7 @@ void Client::update_inode_file_bits(Inode *in,
 Inode * Client::add_update_inode(InodeStat *st, utime_t from, int mds)
 {
   Inode *in;
+  bool was_new = false;
   if (inode_map.count(st->vino)) {
     in = inode_map[st->vino];
     ldout(cct, 12) << "add_update_inode had " << *in << " caps " << ccap_string(st->cap.caps) << dendl;
@@ -476,14 +477,16 @@ Inode * Client::add_update_inode(InodeStat *st, utime_t from, int mds)
     // immutable bits
     in->ino = st->vino.ino;
     in->snapid = st->vino.snapid;
-    in->rdev = st->rdev;
     in->mode = st->mode & S_IFMT;
-    if (new_root) ldout(cct, 10) << "setting this inode as root! " << *in << "; ino: " << root->ino << "; snapid" << root->snapid << dendl;
-    if (in->is_symlink())
-      in->symlink = st->symlink;
-
-    ldout(cct, 12) << "add_update_inode adding " << *in << " caps " << ccap_string(st->cap.caps) << dendl;
+    was_new = true;
   }
+
+  in->rdev = st->rdev;
+  if (in->is_symlink())
+    in->symlink = st->symlink;
+
+  if (was_new)
+    ldout(cct, 12) << "add_update_inode adding " << *in << " caps " << ccap_string(st->cap.caps) << dendl;
 
   if (!st->cap.caps)
     return in;   // as with readdir returning indoes in different snaprealms (no caps!)
@@ -577,9 +580,9 @@ Dentry *Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dl
   if (dir->dentries.count(dname))
     dn = dir->dentries[dname];
   
-  ldout(cct, 12) << "insert_dentry_inode " << dname << " vino " << in->vino()
-	   << " in dir " << dir->parent_inode->vino()
-           << dendl;
+  ldout(cct, 12) << "insert_dentry_inode '" << dname << "' vino " << in->vino()
+		 << " in dir " << dir->parent_inode->vino() << " dn " << dn
+		 << dendl;
   
   if (dn && dn->inode) {
     if (dn->inode->vino() == in->vino()) {
@@ -597,18 +600,11 @@ Dentry *Client::insert_dentry_inode(Dir *dir, const string& dname, LeaseStat *dl
   }
   
   if (!dn || dn->inode == 0) {
-    // have inode linked elsewhere?  -> unlink and relink!
-    if (!in->dn_set.empty() && old_dentry) {
-      ldout(cct, 12) << " had vino " << in->vino()
-	       << " linked at the wrong position, relinking"
-	       << dendl;
-      dn = relink_inode(dir, dname, in, old_dentry, dn);
-    } else {
-      // link
-      ldout(cct, 12) << " had vino " << in->vino()
-	       << " unlinked, linking" << dendl;
-      dn = link(dir, dname, in, dn);
-    }
+    in->get();
+    if (old_dentry)
+      unlink(old_dentry, dir == old_dentry->dir);  // keep dir open if its the same dir
+    dn = link(dir, dname, in, dn);
+    in->put();
     if (set_offset) {
       ldout(cct, 15) << " setting dn offset to " << dir->max_offset << dendl;
       dn->offset = dir->max_offset++;
@@ -791,12 +787,13 @@ Inode* Client::insert_trace(MetaRequest *request, int mds)
     ::decode(complete, p);
     
     ldout(cct, 10) << "insert_trace " << numdn << " readdir items, end=" << (int)end
-	     << ", offset " << request->readdir_offset << dendl;
+		   << ", offset " << request->readdir_offset
+		   << ", readdir_start " << request->readdir_start << dendl;
 
     request->readdir_end = end;
     request->readdir_num = numdn;
 
-    map<string,Dentry*>::iterator pd = dir->dentry_map.upper_bound(request->readdir_start);
+    map<string,Dentry*>::iterator pd = dir->dentry_map.lower_bound(request->readdir_start);
 
     frag_t fg = request->readdir_frag;
     Inode *diri = in;
@@ -808,6 +805,27 @@ Inode* Client::insert_trace(MetaRequest *request, int mds)
       ::decode(dlease, p);
       InodeStat ist(p, features);
 
+      ldout(cct, 15) << "" << i << ": '" << dname << "'" << dendl;
+
+      // remove any skipped names
+      while (pd != dir->dentry_map.end() && pd->first < dname) {
+	if (pd->first < dname &&
+	    diri->dirfragtree[ceph_str_hash_linux(pd->first.c_str(),
+						  pd->first.length())] == fg) {  // do not remove items in earlier frags
+	  ldout(cct, 15) << "insert_trace  unlink '" << pd->first << "'" << dendl;
+	  Dentry *dn = pd->second;
+	  pd++;
+	  unlink(dn, true);
+	} else {
+	  pd++;
+	}
+      }
+
+      if (pd == dir->dentry_map.end())
+	ldout(cct, 15) << " pd is at end" << dendl;
+      else
+	ldout(cct, 15) << " pd is '" << pd->first << "' dn " << pd->second << dendl;
+
       Inode *in = add_update_inode(&ist, request->sent_stamp, mds);
       Dentry *dn;
       if (pd != dir->dentry_map.end() &&
@@ -815,13 +833,14 @@ Inode* Client::insert_trace(MetaRequest *request, int mds)
 	Dentry *olddn = pd->second;
 	if (pd->second->inode != in) {
 	  // replace incorrect dentry
-	  pd++;
+	  pd++;  // we are about to unlink this guy, move past it.
 	  unlink(olddn, true);
 	  dn = link(dir, dname, in, NULL);
 	} else {
 	  // keep existing dn
 	  dn = olddn;
 	  touch_dn(dn);
+	  pd++;  // move past the dentry we just touched.
 	}
       } else {
 	// new dn
@@ -830,19 +849,6 @@ Inode* Client::insert_trace(MetaRequest *request, int mds)
       update_dentry_lease(dn, &dlease, request->sent_stamp, mds);
       dn->offset = dir_result_t::make_fpos(request->readdir_frag, i + request->readdir_offset);
 
-      // remove any extra names
-      while (pd != dir->dentry_map.end() && pd->first <= dname) {
-	if (pd->first < dname &&
-	    diri->dirfragtree[ceph_str_hash_linux(pd->first.c_str(),
-						  pd->first.length())] == fg) {  // do not remove items in earlier frags
-	  ldout(cct, 15) << "insert_trace  unlink '" << pd->first << "'" << dendl;
-	  Dentry *dn = pd->second;
-	  pd++;
-	  unlink(dn, true);
-	} else
-	  pd++;
-      }
-      
       // add to cached result list
       in->get();
       request->readdir_result.push_back(pair<string,Inode*>(dname, in));
@@ -930,7 +936,7 @@ int Client::choose_target_mds(MetaRequest *req)
         /* In most cases there will only be one dentry, so getting it
          * will be the correct action. If there are multiple hard links,
          * I think the MDS should be able to redirect as needed*/
-	in = dentry_of(in)->dir->parent_inode;
+	in = in->get_first_parent()->dir->parent_inode;
       else {
         ldout(cct, 10) << "got unlinked inode, can't look at parent" << dendl;
         break;
@@ -1213,7 +1219,10 @@ void Client::handle_client_session(MClientSession *m)
 {
   ldout(cct, 10) << "handle_client_session " << *m << dendl;
   int from = m->get_source().num();
-  MetaSession *mds_session = mds_sessions[from];
+  MetaSession *mds_session = NULL;
+  if (mds_sessions.count(from))
+    mds_session = mds_sessions[from];
+
   switch (m->get_op()) {
   case CEPH_SESSION_OPEN:
     if (!mds_session)
@@ -1233,7 +1242,8 @@ void Client::handle_client_session(MClientSession *m)
 
   case CEPH_SESSION_CLOSE:
     mount_cond.Signal();
-    remove_session_caps(from);
+    if (mds_session)
+      remove_session_caps(mds_session);
     kick_requests(from, true);
     delete mds_session;
     mds_sessions.erase(from);
@@ -1744,8 +1754,8 @@ void Client::release_lease(Inode *in, Dentry *dn, int mask)
 void Client::put_inode(Inode *in, int n)
 {
   ldout(cct, 10) << "put_inode on " << *in << dendl;
-  in->put(n);
-  if (in->ref == 0) {
+  int left = in->put(n);
+  if (left == 0) {
     // release any caps
     remove_all_caps(in);
 
@@ -1765,12 +1775,13 @@ void Client::put_inode(Inode *in, int n)
 
 void Client::close_dir(Dir *dir)
 {
-  assert(dir->is_empty());
-  
   Inode *in = dir->parent_inode;
-  assert (in->dn_set.size() < 2); //dirs can't be hard-linked
+  ldout(cct, 15) << "close_dir dir " << dir << " on " << in << dendl;
+  assert(dir->is_empty());
+  assert(in->dir == dir);
+  assert(in->dn_set.size() < 2);     // dirs can't be hard-linked
   if (!in->dn_set.empty())
-    dentry_of(in)->put();   // unpin dentry
+    in->get_first_parent()->put();   // unpin dentry
   
   delete in->dir;
   in->dir = 0;
@@ -1784,34 +1795,42 @@ void Client::close_dir(Dir *dir)
    */
 Dentry* Client::link(Dir *dir, const string& name, Inode *in, Dentry *dn)
 {
-  if (!dn) { //create a new Dentry
+  if (!dn) {
+    // create a new Dentry
     dn = new Dentry;
     dn->name = name;
     
     // link to dir
     dn->dir = dir;
-    //cout << "link dir " << dir->parent_inode->ino << " '" << name
-    //<< "' -> inode " << in->ino << endl;
     dir->dentries[dn->name] = dn;
     dir->dentry_map[dn->name] = dn;
     lru.lru_insert_mid(dn);    // mid or top?
+
+    ldout(cct, 15) << "link dir " << dir->parent_inode << " '" << name << "' to inode " << in
+		   << " dn " << dn << " (new dn)" << dendl;
+  } else {
+    ldout(cct, 15) << "link dir " << dir->parent_inode << " '" << name << "' to inode " << in
+		   << " dn " << dn << " (old dn)" << dendl;
   }
 
   if (in) {    // link to inode
     dn->inode = in;
-    if (!in->dn_set.empty())
-      ldout(cct, 5) << "adding new hard link to " << in->vino()
-		    << " from " << dn << dendl;
     in->get();
     if (in->dir)
       dn->get();  // dir -> dn pin
 
+    assert(in->dn_set.count(dn) == 0);
+
     // only one parent for directories!
     if (in->is_dir() && !in->dn_set.empty()) {
-      unlink(dentry_of(in), false);
+      Dentry *olddn = in->get_first_parent();
+      assert(olddn->dir != dir || olddn->name != name);
+      unlink(olddn, false);
     }
 
     in->dn_set.insert(dn);
+
+    ldout(cct, 20) << "link  inode " << in << " parents now " << in->dn_set << dendl; 
   }
   
   return dn;
@@ -1820,13 +1839,17 @@ Dentry* Client::link(Dir *dir, const string& name, Inode *in, Dentry *dn)
 void Client::unlink(Dentry *dn, bool keepdir)
 {
   Inode *in = dn->inode;
+  ldout(cct, 15) << "unlink dir " << dn->dir->parent_inode << " '" << dn->name << "' dn " << dn
+		 << " inode " << dn->inode << dendl;
 
   // unlink from inode
   if (in) {
     if (in->dir)
       dn->put();        // dir -> dn pin
     dn->inode = 0;
+    assert(in->dn_set.count(dn));
     in->dn_set.erase(dn);
+    ldout(cct, 20) << "unlink  inode " << in << " parents now " << in->dn_set << dendl; 
     put_inode(in);
   }
         
@@ -1840,55 +1863,6 @@ void Client::unlink(Dentry *dn, bool keepdir)
   // delete den
   lru.lru_remove(dn);
   dn->put();
-}
-
-/* If an inode's been moved from one dentry to another
- * (via rename, for instance), call this function to move it */
-Dentry *Client::relink_inode(Dir *dir, const string& name, Inode *in, Dentry *olddn,
-			     Dentry *newdn)
-{
-  Dir *olddir = olddn->dir;  // note: might == dir!
-  bool made_new = false;
-
-  // newdn, attach to inode.  don't touch inode ref.
-  if (!newdn) {
-    made_new = true;
-    newdn = new Dentry;
-    newdn->dir = dir;
-    newdn->name = name;
-  } else {
-    assert(newdn->inode == NULL);
-  }
-  newdn->inode = in;
-  in->dn_set.erase(olddn);
-  in->dn_set.insert(newdn);
-
-  if (in->dir) { // dir -> dn pin
-    newdn->get();
-    olddn->put();
-  }
-
-  // unlink old dn from dir
-  olddir->dentries.erase(olddn->name);
-  olddir->dentry_map.erase(olddn->name);
-  olddn->inode = 0;
-  olddn->dir = 0;
-  lru.lru_remove(olddn);
-  olddn->put();
-    
-  // link new dn to dir
-  dir->dentries[name] = newdn;
-  dir->dentry_map[name] = newdn;
-  if (made_new)
-    lru.lru_insert_mid(newdn);
-  else
-    lru.lru_midtouch(newdn);
-    
-  // olddir now empty?  (remember, olddir might == dir)
-  if (olddir->is_empty()) 
-    close_dir(olddir);
-
-  return newdn;
 }
 
 
@@ -2496,16 +2470,13 @@ void Client::add_update_cap(Inode *in, int mds, uint64_t cap_id,
     signal_cond_list(in->waitfor_caps);
 }
 
-void Client::remove_cap(Inode *in, int mds)
+void Client::remove_cap(Cap *cap)
 {
+  Inode *in = cap->inode;
+  MetaSession *session = cap->session;
+  int mds = cap->session->mds_num;
+
   ldout(cct, 10) << "remove_cap mds" << mds << " on " << *in << dendl;
-  if (!in->caps.count(mds)) {
-    ldout(cct, 10) << "no caps from mds " << mds << "on this inode!\n"
-	     << "remove_cap returning" << dendl;
-    return;
-  }
-  Cap *cap = in->caps[mds];
-  MetaSession *session = mds_sessions[mds];
   
   if (!session->release)
     session->release = new MClientCapRelease;
@@ -2539,15 +2510,14 @@ void Client::remove_cap(Inode *in, int mds)
 void Client::remove_all_caps(Inode *in)
 {
   while (in->caps.size())
-    remove_cap(in, in->caps.begin()->first);
+    remove_cap(in->caps.begin()->second);
 }
 
-void Client::remove_session_caps(int mds_num) 
+void Client::remove_session_caps(MetaSession *mds) 
 {
-  if (mds_sessions.count(mds_num)) {
-    MetaSession* mds = mds_sessions[mds_num];
-    while (mds->caps.size())
-      remove_cap((*mds->caps.begin())->inode, mds_num);
+  while (mds->caps.size()) {
+    Cap *cap = *mds->caps.begin();
+    remove_cap(cap);
   }
 }
 
@@ -2570,7 +2540,7 @@ void Client::trim_caps(int mds, int max)
 	continue;
       }
       ldout(cct, 20) << " removing unused, unneeded non-auth cap on " << *in << dendl;
-      remove_cap(in, mds);
+      remove_cap(cap);
       trimmed++;
     } else {
       ldout(cct, 20) << " trying to trim dentries for " << *in << dendl;
@@ -2942,9 +2912,21 @@ void Client::handle_caps(MClientCaps *m)
   if (inode_map.count(vino))
     in = inode_map[vino];
   if (!in) {
-    ldout(cct, 5) << "handle_caps don't have vino " << vino << dendl;
-    m->put();
-    return;
+    if (m->get_op() == CEPH_CAP_OP_IMPORT) {
+      ldout(cct, 5) << "handle_caps adding ino " << vino << " on IMPORT" << dendl;
+      in = new Inode(cct, vino, &m->get_layout());
+      inode_map[vino] = in;
+      in->ino = vino.ino;
+      in->snapid = vino.snapid;
+      in->mode = m->head.mode;
+    } else {
+      ldout(cct, 5) << "handle_caps don't have vino " << vino << ", dropping" << dendl;
+      m->put();
+
+      // in case the mds is waiting on e.g. a revocation
+      flush_cap_releases();
+      return;
+    }
   }
 
   switch (m->get_op()) {
@@ -2981,11 +2963,13 @@ void Client::handle_cap_import(Inode *in, MClientCaps *m)
 		 m->get_caps(), m->get_seq(), m->get_mseq(), m->get_realm(),
 		 CEPH_CAP_FLAG_AUTH);
   
-  // reflush any/all caps
-  if (in->cap_snaps.size())
-    flush_snaps(in, true);
-  if (in->flushing_caps)
-    flush_caps(in, mds);
+  if (in->auth_cap && in->auth_cap->session->mds_num == mds) {
+    // reflush any/all caps (if we are now the auth_cap)
+    if (in->cap_snaps.size())
+      flush_snaps(in, true);
+    if (in->flushing_caps)
+      flush_caps(in, mds);
+  }
 
   if (m->get_mseq() > in->exporting_mseq) {
     ldout(cct, 5) << "handle_cap_import ino " << m->get_ino() << " mseq " << m->get_mseq()
@@ -3037,7 +3021,7 @@ void Client::handle_cap_export(Inode *in, MClientCaps *m)
 	      << " EXPORT from mds" << mds
 	      << ", just removing old cap" << dendl;
 
-    remove_cap(in, mds);
+    remove_cap(cap);
   }
   // else we already released it
 
@@ -3312,7 +3296,7 @@ void Client::unmount()
 
   // NOTE: i'm assuming all caches are already flushing (because all files are closed).
 
-  //clean up any unclosed files
+  // clean up any unclosed files
   if (!fd_map.empty())
     std::cerr << "Warning: Some files were not closed prior to unmounting;\n"
 	      << "Ceph is closing them now.\n";
@@ -3320,7 +3304,8 @@ void Client::unmount()
     int fd = fd_map.begin()->first;
     assert(fd_map.count(fd));
     Fh *fh = fd_map[fd];
-    _release(fh);
+    lderr(cct) << " destroying lost open file " << fh << " on " << *fh->inode << dendl;
+    _release_fh(fh);
     fd_map.erase(fd);
   }
 
@@ -3422,6 +3407,19 @@ public:
   }
 };
 
+void Client::flush_cap_releases()
+{
+  // send any cap releases
+  for (map<int,MetaSession*>::iterator p = mds_sessions.begin();
+       p != mds_sessions.end();
+       p++) {
+    if (p->second->release) {
+      messenger->send_message(p->second->release, mdsmap->get_inst(p->first));
+      p->second->release = 0;
+    }
+  }
+}
+
 void Client::tick()
 {
   ldout(cct, 21) << "tick" << dendl;
@@ -3436,15 +3434,7 @@ void Client::tick()
     if (el > mdsmap->get_session_timeout() / 3.0)
       renew_caps();
 
-    // send any cap releases
-    for (map<int,MetaSession*>::iterator p = mds_sessions.begin();
-	 p != mds_sessions.end();
-	 p++) {
-      if (p->second->release) {
-	messenger->send_message(p->second->release, mdsmap->get_inst(p->first));
-	p->second->release = 0;
-      }
-    }
+    flush_cap_releases();
   }
 
   // delayed caps
@@ -3519,7 +3509,7 @@ int Client::_lookup(Inode *dir, const string& dname, Inode **target)
     if (dir->dn_set.empty())
       r = -ENOENT;
     else
-      *target = dentry_of(dir)->dir->parent_inode; //dirs can't be hard-linked
+      *target = dir->get_first_parent()->dir->parent_inode; //dirs can't be hard-linked
     goto done;
   }
 
@@ -3595,6 +3585,7 @@ int Client::get_or_create(Inode *dir, const char* name,
 			  Dentry **pdn, bool expect_null)
 {
   // lookup
+  ldout(cct, 20) << "get_or_create " << *dir << " name " << name << dendl;
   dir->open_dir();
   if (dir->dir->dentries.count(name)) {
     Dentry *dn = dir->dir->dentries[name];
@@ -4170,8 +4161,9 @@ int Client::_opendir(Inode *in, dir_result_t **dirpp, int uid, int gid)
   if (!in->is_dir())
     return -ENOTDIR;
   (*dirpp)->set_frag(in->dirfragtree[0]);
-  if(in->dir)
+  if (in->dir)
     (*dirpp)->release_count = in->dir->release_count;
+  (*dirpp)->start_shared_gen = in->shared_gen;
   ldout(cct, 10) << "_opendir " << in->ino << ", our cache says the first dirfrag is " << (*dirpp)->frag() << dendl;
   ldout(cct, 3) << "_opendir(" << in->ino << ") = " << 0 << " (" << *dirpp << ")" << dendl;
   return 0;
@@ -4205,6 +4197,7 @@ void Client::rewinddir(dir_result_t *dirp)
 {
   ldout(cct, 3) << "rewinddir(" << dirp << ")" << dendl;
   dir_result_t *d = (dir_result_t*)dirp;
+  _readdir_drop_dirp_buffer(d);
   d->reset();
 }
  
@@ -4223,6 +4216,7 @@ void Client::seekdir(dir_result_t *dirp, loff_t offset)
   if (offset == 0 ||
       dir_result_t::fpos_frag(offset) != d->frag() ||
       dir_result_t::fpos_off(offset) < d->fragpos()) {
+    _readdir_drop_dirp_buffer(d);
     d->reset();
   }
 
@@ -4469,7 +4463,7 @@ int Client::readdir_r_cb(dir_result_t *d, add_dirent_cb_t cb, void *p)
   if (dirp->offset == 1) {
     ldout(cct, 15) << " including .." << dendl;
     assert(!diri->dn_set.empty());
-    Inode *in = dentry_of(diri)->inode;
+    Inode *in = diri->get_first_parent()->inode;
     fill_dirent(&de, "..", S_IFDIR, in->ino, 2);
 
     fill_stat(in, &st);
@@ -4548,7 +4542,9 @@ int Client::readdir_r_cb(dir_result_t *d, add_dirent_cb_t cb, void *p)
       continue;
     }
 
-    if (diri->dir && diri->dir->release_count == dirp->release_count) {
+    if (diri->dir &&
+	diri->dir->release_count == dirp->release_count &&
+	diri->shared_gen == dirp->start_shared_gen) {
       ldout(cct, 10) << " marking I_COMPLETE on " << *diri << dendl;
       diri->flags |= I_COMPLETE;
       if (diri->dir)
@@ -4851,6 +4847,29 @@ Fh *Client::_create_fh(Inode *in, int flags, int cmode)
   return f;
 }
 
+int Client::_release_fh(Fh *f)
+{
+  //ldout(cct, 3) << "op: client->close(open_files[ " << fh << " ]);" << dendl;
+  //ldout(cct, 3) << "op: open_files.erase( " << fh << " );" << dendl;
+  Inode *in = f->inode;
+  ldout(cct, 5) << "_release_fh " << f << " mode " << f->mode << " on " << *in << dendl;
+
+  if (in->snapid == CEPH_NOSNAP) {
+    if (in->put_open_ref(f->mode)) {
+      _flush(in);
+      check_caps(in, false);
+    }
+  } else {
+    assert(in->snap_cap_refs > 0);
+    in->snap_cap_refs--;
+  }
+
+  put_inode( in );
+  delete f;
+
+  return 0;
+}
+
 int Client::_open(Inode *in, int flags, mode_t mode, Fh **fhp, int uid, int gid) 
 {
   int cmode = ceph_flags_to_mode(flags);
@@ -4894,9 +4913,6 @@ int Client::_open(Inode *in, int flags, mode_t mode, Fh **fhp, int uid, int gid)
   return result;
 }
 
-
-
-
 int Client::close(int fd)
 {
   ldout(cct, 3) << "close enter(" << fd << ")" << dendl;
@@ -4906,35 +4922,11 @@ int Client::close(int fd)
 
   assert(fd_map.count(fd));
   Fh *fh = fd_map[fd];
-  _release(fh);
+  _release_fh(fh);
   fd_map.erase(fd);
   ldout(cct, 3) << "close exit(" << fd << ")" << dendl;
   return 0;
 }
-
-int Client::_release(Fh *f)
-{
-  //ldout(cct, 3) << "op: client->close(open_files[ " << fh << " ]);" << dendl;
-  //ldout(cct, 3) << "op: open_files.erase( " << fh << " );" << dendl;
-  Inode *in = f->inode;
-  ldout(cct, 5) << "_release " << f << " mode " << f->mode << " on " << *in << dendl;
-
-  if (in->snapid == CEPH_NOSNAP) {
-    if (in->put_open_ref(f->mode)) {
-      _flush(in);
-      check_caps(in, false);
-    }
-  } else {
-    assert(in->snap_cap_refs > 0);
-    in->snap_cap_refs--;
-  }
-
-  put_inode( in );
-  delete f;
-
-  return 0;
-}
-
 
 
 // ------------
@@ -5522,7 +5514,7 @@ void Client::getcwd(string& dir)
   Inode *in = cwd;
   while (in->ino != CEPH_INO_ROOT) {
     assert(in->dn_set.size() < 2); // dirs can't be hard-linked
-    Dentry *dn = dentry_of(in);
+    Dentry *dn = in->get_first_parent();
     if (!dn) {
       // look it up
       ldout(cct, 10) << "getcwd looking up parent for " << *in << dendl;
@@ -6763,7 +6755,7 @@ int Client::ll_release(Fh *fh)
   tout(cct) << "ll_release" << std::endl;
   tout(cct) << (unsigned long)fh << std::endl;
 
-  _release(fh);
+  _release_fh(fh);
   return 0;
 }
 
@@ -6829,7 +6821,7 @@ int Client::describe_layout(int fd, ceph_file_layout *lp)
 
 // expose osdmap
 
-int Client::get_pool_replication(int pool)
+int Client::get_pool_replication(int64_t pool)
 {
   Mutex::Locker lock(client_lock);
   if (!osdmap->have_pg_pool(pool))

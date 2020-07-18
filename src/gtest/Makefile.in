@@ -72,10 +72,16 @@ am__installdirs = "$(DESTDIR)$(libdir)" "$(DESTDIR)$(bindir)" \
 	"$(DESTDIR)$(pkginclude_internaldir)"
 libLTLIBRARIES_INSTALL = $(INSTALL)
 LTLIBRARIES = $(lib_LTLIBRARIES) $(noinst_LTLIBRARIES)
-lib_libgtest_la_LIBADD =
+lib_libgtest_a_LIBADD =
 am__dirstamp = $(am__leading_dot)dirstamp
+am_lib_libgtest_a_OBJECTS = src/gtest-all.lo
+lib_libgtest_a_OBJECTS = $(am_lib_libgtest_a_OBJECTS)
+lib_libgtest_la_LIBADD =
 am_lib_libgtest_la_OBJECTS = src/gtest-all.lo
 lib_libgtest_la_OBJECTS = $(am_lib_libgtest_la_OBJECTS)
+lib_libgtest_main_a_DEPENDENCIES = lib/libgtest.a
+am_lib_libgtest_main_a_OBJECTS = src/gtest_main.lo
+lib_libgtest_main_a_OBJECTS = $(am_lib_libgtest_main_a_OBJECTS)
 lib_libgtest_main_la_DEPENDENCIES = lib/libgtest.la
 am_lib_libgtest_main_la_OBJECTS = src/gtest_main.lo
 lib_libgtest_main_la_OBJECTS = $(am_lib_libgtest_main_la_OBJECTS)
@@ -128,14 +134,15 @@ CCLD = $(CC)
 LINK = $(LIBTOOL) --tag=CC $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) \
 	--mode=link $(CCLD) $(AM_CFLAGS) $(CFLAGS) $(AM_LDFLAGS) \
 	$(LDFLAGS) -o $@
-SOURCES = $(lib_libgtest_la_SOURCES) $(lib_libgtest_main_la_SOURCES) \
+SOURCES = $(lib_libgtest_a_SOURCES) $(lib_libgtest_la_SOURCES) \
+	$(lib_libgtest_main_a_SOURCES) $(lib_libgtest_main_la_SOURCES) \
 	$(samples_libsamples_la_SOURCES) \
 	$(samples_sample10_unittest_SOURCES) \
 	$(samples_sample1_unittest_SOURCES) \
 	$(test_fused_gtest_test_SOURCES) \
 	$(test_gtest_all_test_SOURCES)
-DIST_SOURCES = $(lib_libgtest_la_SOURCES) \
-	$(lib_libgtest_main_la_SOURCES) \
+DIST_SOURCES = $(lib_libgtest_a_SOURCES) $(lib_libgtest_la_SOURCES) \
+	$(lib_libgtest_main_a_SOURCES) $(lib_libgtest_main_la_SOURCES) \
 	$(samples_libsamples_la_SOURCES) \
 	$(samples_sample10_unittest_SOURCES) \
 	$(samples_sample1_unittest_SOURCES) \
@@ -397,8 +404,10 @@ AM_CPPFLAGS = -I$(srcdir) -I$(srcdir)/include
 @HAVE_PTHREADS_TRUE@AM_LIBS = @PTHREAD_LIBS@
 
 # Build rules for libraries.
-lib_LTLIBRARIES = lib/libgtest.la lib/libgtest_main.la
+lib_LTLIBRARIES = lib/libgtest.la lib/libgtest_main.la lib/libgtest.a \
+	lib/libgtest_main.a
 lib_libgtest_la_SOURCES = src/gtest-all.cc
+lib_libgtest_a_SOURCES = src/gtest-all.cc
 pkginclude_HEADERS = include/gtest/gtest.h \
                      include/gtest/gtest-death-test.h \
                      include/gtest/gtest-message.h \
@@ -424,6 +433,8 @@ pkginclude_internal_HEADERS = \
 
 lib_libgtest_main_la_SOURCES = src/gtest_main.cc
 lib_libgtest_main_la_LIBADD = lib/libgtest.la
+lib_libgtest_main_a_SOURCES = src/gtest_main.cc
+lib_libgtest_main_a_LIBADD = lib/libgtest.a
 
 # Bulid rules for samples and tests. Automake's naming for some of
 # these variables isn't terribly obvious, so this is a brief
@@ -564,9 +575,13 @@ src/gtest-all.lo: src/$(am__dirstamp) src/$(DEPDIR)/$(am__dirstamp)
 lib/$(am__dirstamp):
 	@$(MKDIR_P) lib
 	@: > lib/$(am__dirstamp)
+lib/libgtest.a: $(lib_libgtest_a_OBJECTS) $(lib_libgtest_a_DEPENDENCIES) lib/$(am__dirstamp)
+	$(CXXLINK) -rpath $(libdir) $(lib_libgtest_a_OBJECTS) $(lib_libgtest_a_LIBADD) $(LIBS)
 lib/libgtest.la: $(lib_libgtest_la_OBJECTS) $(lib_libgtest_la_DEPENDENCIES) lib/$(am__dirstamp)
 	$(CXXLINK) -rpath $(libdir) $(lib_libgtest_la_OBJECTS) $(lib_libgtest_la_LIBADD) $(LIBS)
 src/gtest_main.lo: src/$(am__dirstamp) src/$(DEPDIR)/$(am__dirstamp)
+lib/libgtest_main.a: $(lib_libgtest_main_a_OBJECTS) $(lib_libgtest_main_a_DEPENDENCIES) lib/$(am__dirstamp)
+	$(CXXLINK) -rpath $(libdir) $(lib_libgtest_main_a_OBJECTS) $(lib_libgtest_main_a_LIBADD) $(LIBS)
 lib/libgtest_main.la: $(lib_libgtest_main_la_OBJECTS) $(lib_libgtest_main_la_DEPENDENCIES) lib/$(am__dirstamp)
 	$(CXXLINK) -rpath $(libdir) $(lib_libgtest_main_la_OBJECTS) $(lib_libgtest_main_la_LIBADD) $(LIBS)
 samples/$(am__dirstamp):

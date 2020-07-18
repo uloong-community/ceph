@@ -22,6 +22,7 @@
 #include "AnchorClient.h"
 #include "InoTable.h"
 #include "SnapClient.h"
+#include "Mutation.h"
 
 #include "msg/Messenger.h"
 
@@ -3213,12 +3214,7 @@ void Server::handle_client_setlayout(MDRequest *mdr)
   }
 
   // validate layout
-  // FIXME: only set striping parameters, for now.
-  ceph_file_layout layout;
-  memset(&layout, 0, sizeof(layout));
-  layout.fl_cas_hash = 0; // default value; "none"
-  layout.fl_pg_pool = 0; // default value "data" pool
-  layout.fl_pg_preferred = -1; // default value; "none"
+  ceph_file_layout layout = cur->get_projected_inode()->layout;
 
   if (req->head.args.setlayout.layout.fl_object_size > 0)
     layout.fl_object_size = req->head.args.setlayout.layout.fl_object_size;
@@ -3226,6 +3222,14 @@ void Server::handle_client_setlayout(MDRequest *mdr)
     layout.fl_stripe_unit = req->head.args.setlayout.layout.fl_stripe_unit;
   if (req->head.args.setlayout.layout.fl_stripe_count > 0)
     layout.fl_stripe_count=req->head.args.setlayout.layout.fl_stripe_count;
+  if (req->head.args.setlayout.layout.fl_cas_hash > 0)
+    layout.fl_cas_hash = req->head.args.setlayout.layout.fl_cas_hash;
+  if (req->head.args.setlayout.layout.fl_object_stripe_unit > 0)
+    layout.fl_object_stripe_unit = req->head.args.setlayout.layout.fl_object_stripe_unit;
+  if (req->head.args.setlayout.layout.fl_pg_preferred != (__le32)-1)
+    layout.fl_pg_preferred = req->head.args.setlayout.layout.fl_pg_preferred;
+  if (req->head.args.setlayout.layout.fl_pg_pool > 0)
+    layout.fl_pg_pool = req->head.args.setlayout.layout.fl_pg_pool;
   if (!ceph_file_layout_is_valid(&layout)) {
     dout(10) << "bad layout" << dendl;
     reply_request(mdr, -EINVAL);
@@ -3301,6 +3305,7 @@ void Server::handle_client_setdirlayout(MDRequest *mdr)
   if (!ceph_file_layout_is_valid(&layout->layout)) {
     dout(10) << "bad layout" << dendl;
     reply_request(mdr, -EINVAL);
+    delete layout;
     return;
   }
 
@@ -4801,6 +4806,11 @@ struct C_MDS_LoggedRmdirRollback : public Context {
 
 void Server::do_rmdir_rollback(bufferlist &rbl, int master, MDRequest *mdr)
 {
+  // unlink the other rollback methods, the rmdir rollback is only
+  // needed to record the subtree changes in the journal for inode
+  // replicas who are auth for empty dirfrags.  no actual changes to
+  // the file system are taking place here, so there is no Mutation.
+
   rmdir_rollback rollback;
   bufferlist::iterator p = rbl.begin();
   ::decode(rollback, p);
@@ -4810,8 +4820,6 @@ void Server::do_rmdir_rollback(bufferlist &rbl, int master, MDRequest *mdr)
     assert(mds->is_resolve());
     mds->mdcache->add_rollback(rollback.reqid);  // need to finish this update before resolve finishes
   }
-  Mutation *mut = new Mutation(rollback.reqid);
-  mut->ls = mds->mdlog->get_current_segment();
 
   CDir *dir = mds->mdcache->get_dirfrag(rollback.src_dir);
   CDentry *dn = dir->lookup(rollback.src_dname);

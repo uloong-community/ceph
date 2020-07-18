@@ -1,0 +1,9 @@
+  $ touch empty
+
+  $ cauthtool --list --bin empty
+  /bin/sh: line 6: cauthtool: command not found
+  [127]
+
+  $ cauthtool -l --bin empty
+  /bin/sh: line 9: cauthtool: command not found
+  [127]

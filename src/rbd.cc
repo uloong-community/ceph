@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <sys/types.h>
 #include <time.h>
+#include <tr1/memory>
 #include <sys/ioctl.h>
 
 #include "include/rbd_types.h"
@@ -114,6 +115,31 @@ static void print_info(const char *imgname, librbd::image_info_t& info)
        << std::endl;
 }
 
+struct MyProgressContext : public librbd::ProgressContext {
+  const char *operation;
+  int last_pc;
+
+  MyProgressContext(const char *o) : operation(o), last_pc(-1) {
+  }
+  
+  int update_progress(uint64_t offset, uint64_t total) {
+    int pc = total ? (offset * 100ull / total) : 0;
+    if (pc != last_pc) {
+      cout << "\r" << operation << ": "
+	//	   << offset << " / " << total << " "
+	   << pc << "% complete...";
+      cout.flush();
+    }
+    return 0;
+  }
+  void finish() {
+    cout << "\r" << operation << ": 100% complete...done." << std::endl;
+  }
+  void fail() {
+    cout << "\r" << operation << ": " << last_pc << "% complete...failed." << std::endl;
+  }
+};
+
 static int do_list(librbd::RBD &rbd, librados::IoCtx& io_ctx)
 {
   std::vector<string> names;
@@ -155,21 +181,27 @@ static int do_show_info(const char *imgname, librbd::Image& image)
   return 0;
 }
 
- static int do_delete(librbd::RBD &rbd, librados::IoCtx& io_ctx, const char *imgname)
+static int do_delete(librbd::RBD &rbd, librados::IoCtx& io_ctx, const char *imgname)
 {
-  int r = rbd.remove(io_ctx, imgname);
-  if (r < 0)
+  MyProgressContext pc("Removing image");
+  int r = rbd.remove_with_progress(io_ctx, imgname, pc);
+  if (r < 0) {
+    pc.fail();
     return r;
-
+  }
+  pc.finish();
   return 0;
 }
 
 static int do_resize(librbd::Image& image, uint64_t size)
 {
-  int r = image.resize(size);
-  if (r < 0)
+  MyProgressContext pc("Resizing image");
+  int r = image.resize_with_progress(size, pc);
+  if (r < 0) {
+    pc.fail();
     return r;
-
+  }
+  pc.finish();
   return 0;
 }
 
@@ -206,17 +238,28 @@ static int do_remove_snap(librbd::Image& image, const char *snapname)
 
 static int do_rollback_snap(librbd::Image& image, const char *snapname)
 {
-  int r = image.snap_rollback(snapname);
-  if (r < 0)
+  MyProgressContext pc("Rolling back to snapshot");
+  int r = image.snap_rollback_with_progress(snapname, pc);
+  if (r < 0) {
+    pc.fail();
     return r;
-
+  }
+  pc.finish();
   return 0;
 }
+
+struct ExportContext {
+  int fd;
+  MyProgressContext pc;
+
+  ExportContext(int f) : fd(f), pc("Exporting image") {}
+};
 
 static int export_read_cb(uint64_t ofs, size_t len, const char *buf, void *arg)
 {
   ssize_t ret;
-  int fd = *(int *)arg;
+  ExportContext *ec = (ExportContext *)arg;
+  int fd = ec->fd;
 
   if (!buf) /* a hole */
     return 0;
@@ -236,30 +279,32 @@ static int do_export(librbd::Image& image, const char *path)
 {
   int64_t r;
   librbd::image_info_t info;
-  bufferlist bl;
-  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
-  if (fd < 0)
-    return -errno;
+  int fd;
 
   r = image.stat(info, sizeof(info));
   if (r < 0)
     return r;
 
-  r = image.read_iterate(0, info.size, export_read_cb, (void *)&fd);
-  if (r < 0)
-    return r;
+  fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+  if (fd < 0)
+    return -errno;
 
-  r = write(fd, bl.c_str(), bl.length());
+  ExportContext ec(fd);
+  r = image.read_iterate(0, info.size, export_read_cb, (void *)&ec);
   if (r < 0)
-    return r;
+    goto out;
 
   r = ftruncate(fd, info.size);
   if (r < 0)
-    return r;
+    goto out;
 
+ out:
   close(fd);
-
-  return 0;
+  if (r < 0)
+    ec.pc.fail();
+  else
+    ec.pc.finish();
+  return r;
 }
 
 static const char *imgname_from_path(const char *path)
@@ -333,6 +378,7 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
   struct stat stat_buf;
   string md_oid;
   struct fiemap *fiemap;
+  MyProgressContext pc("Importing image");
 
   if (fd < 0) {
     r = -errno;
@@ -411,14 +457,15 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
       
     } while (end_ofs == (off_t)fiemap->fm_extents[extent].fe_logical);
 
-    cerr << "rbd import file_pos=" << file_pos << " extent_len=" << extent_len << std::endl;
+    //cerr << "rbd import file_pos=" << file_pos << " extent_len=" << extent_len << std::endl;
 #define READ_BLOCK_LEN (4 * 1024 * 1024)
     uint64_t left = end_ofs - file_pos;
     while (left) {
+      pc.update_progress(file_pos, size);
       uint64_t cur_seg = (left < READ_BLOCK_LEN ? left : READ_BLOCK_LEN);
       while (cur_seg) {
         bufferptr p(cur_seg);
-        cerr << "reading " << cur_seg << " bytes at offset " << file_pos << std::endl;
+        //cerr << "reading " << cur_seg << " bytes at offset " << file_pos << std::endl;
         ssize_t rval = TEMP_FAILURE_RETRY(::pread(fd, p.c_str(), cur_seg, file_pos));
         if (rval < 0) {
           r = -errno;
@@ -457,17 +504,22 @@ static int do_import(librbd::RBD &rbd, librados::IoCtx& io_ctx,
 
   r = 0;
 
-done:
+ done:
+  if (r < 0)
+    pc.fail();
+  else
+    pc.finish();
   free(fiemap);
 
   return r;
 }
 
-static int do_copy(librbd::RBD &rbd, librados::IoCtx& pp,
-	   const char *imgname, librados::IoCtx& dest_pp,
-	   const char *destname)
+static int do_copy(librbd::Image &src, librados::IoCtx& dest_pp,
+		   const char *destname)
 {
-  int r = rbd.copy(pp, imgname, dest_pp, destname);
+  MyProgressContext pc("Image copy");
+  int r = src.copy_with_progress(dest_pp, destname, pc);
+  pc.finish();
   if (r < 0)
     return r;
   return 0;
@@ -579,19 +631,25 @@ static int read_file(const char *filename, char *buf, size_t bufsize)
     return r;
 }
 
+void do_closedir(DIR *dp)
+{
+  if (dp)
+    closedir(dp);
+}
+
 static int do_kernel_showmapped()
 {
   int r;
   const char *devices_path = "/sys/bus/rbd/devices";
-  DIR *device_dir = opendir(devices_path);
-  if (!device_dir) {
+  std::tr1::shared_ptr<DIR> device_dir(opendir(devices_path), do_closedir);
+  if (!device_dir.get()) {
     r = -errno;
     cerr << "Could not open " << devices_path << ": " << cpp_strerror(-r) << std::endl;
     return r;
   }
 
   struct dirent *dent;
-  dent = readdir(device_dir);
+  dent = readdir(device_dir.get());
   if (!dent) {
     r = -errno;
     cerr << "Error reading " << devices_path << ": " << cpp_strerror(-r) << std::endl;
@@ -635,7 +693,7 @@ static int do_kernel_showmapped()
 
     cout << dent->d_name << "\t" << pool << "\t" << name << "\t" << snap << "\t" << dev << std::endl;
 
-  } while ((dent = readdir(device_dir)));
+  } while ((dent = readdir(device_dir.get())));
 
   return 0;
 }
@@ -742,16 +800,9 @@ enum {
   OPT_SHOWMAPPED,
 };
 
-static int get_cmd(const char *cmd, bool *snapcmd)
+static int get_cmd(const char *cmd, bool snapcmd)
 {
-  if (strcmp(cmd, "snap") == 0) {
-    if (*snapcmd)
-      return -EINVAL;
-    *snapcmd = true;
-    return 0;
-  }
-
-  if (!*snapcmd) {
+  if (!snapcmd) {
     if (strcmp(cmd, "ls") == 0 ||
         strcmp(cmd, "list") == 0)
       return OPT_LIST;
@@ -796,7 +847,7 @@ static int get_cmd(const char *cmd, bool *snapcmd)
       return OPT_SNAP_LIST;
   }
 
-  return -EINVAL;
+  return OPT_NO_CMD;
 }
 
 static void set_conf_param(const char *param, const char **var1, const char **var2)
@@ -809,7 +860,7 @@ static void set_conf_param(const char *param, const char **var1, const char **va
     usage_exit();
 }
 
-int main(int argc, const char **argv) 
+int main(int argc, const char **argv)
 {
   librados::Rados rados;
   librbd::RBD rbd;
@@ -817,7 +868,6 @@ int main(int argc, const char **argv)
   librbd::Image image;
 
   vector<const char*> args;
-  DEFINE_CONF_VARS(usage_exit);
 
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
@@ -827,80 +877,109 @@ int main(int argc, const char **argv)
   common_init_finish(g_ceph_context);
 
   const char *poolname = NULL;
-  uint64_t size = 0;
+  uint64_t size = 0;  // in bytes
   int order = 0;
   const char *imgname = NULL, *snapname = NULL, *destname = NULL, *dest_poolname = NULL, *path = NULL, *secretfile = NULL, *user = NULL, *devpath = NULL;
-  bool is_snap_cmd = false;
-  FOR_EACH_ARG(args) {
-    if (CEPH_ARGPARSE_EQ("help", 'h')) {
+
+  std::string val;
+  std::ostringstream err;
+  long long sizell = 0;
+  std::vector<const char*>::iterator i;
+  for (i = args.begin(); i != args.end(); ) {
+    if (ceph_argparse_double_dash(args, i)) {
+      break;
+    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
       usage();
       exit(0);
-    } else if (CEPH_ARGPARSE_EQ("pool", 'p')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&poolname, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("dest-pool", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&dest_poolname, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("snap", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&snapname, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("image", 'i')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&imgname, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("size", 's')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&size, OPT_LONGLONG);
-      size <<= 20; // MB -> bytes
-    } else if (CEPH_ARGPARSE_EQ("order", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&order, OPT_INT);
-    } else if (CEPH_ARGPARSE_EQ("path", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&path, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("dest", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&destname, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("secret", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&secretfile, OPT_STR);
-    } else if (CEPH_ARGPARSE_EQ("user", '\0')) {
-      CEPH_ARGPARSE_SET_ARG_VAL(&user, OPT_STR);
-    } else {
-      if (!opt_cmd) {
-        opt_cmd = get_cmd(CEPH_ARGPARSE_VAL, &is_snap_cmd);
-        if (opt_cmd < 0) {
-          cerr << "invalid command: " << CEPH_ARGPARSE_VAL << std::endl;
-          usage_exit();
-        }
-      } else {
-        switch (opt_cmd) {
-          case OPT_LIST:
-            set_conf_param(CEPH_ARGPARSE_VAL, &poolname, NULL);
-            break;
-          case OPT_INFO:
-          case OPT_CREATE:
-          case OPT_RESIZE:
-          case OPT_RM:
-          case OPT_SNAP_CREATE:
-          case OPT_SNAP_ROLLBACK:
-          case OPT_SNAP_REMOVE:
-          case OPT_SNAP_LIST:
-          case OPT_WATCH:
-          case OPT_MAP:
-            set_conf_param(CEPH_ARGPARSE_VAL, &imgname, NULL);
-            break;
-          case OPT_UNMAP:
-            set_conf_param(CEPH_ARGPARSE_VAL, &devpath, NULL);
-            break;
-          case OPT_EXPORT:
-            set_conf_param(CEPH_ARGPARSE_VAL, &imgname, &path);
-            break;
-          case OPT_IMPORT:
-            set_conf_param(CEPH_ARGPARSE_VAL, &path, &destname);
-            break;
-          case OPT_COPY:
-          case OPT_RENAME:
-            set_conf_param(CEPH_ARGPARSE_VAL, &imgname, &destname);
-            break;
-        }
+    } else if (ceph_argparse_witharg(args, i, &val, "-p", "--pool", (char*)NULL)) {
+      poolname = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "--dest-pool", (char*)NULL)) {
+      dest_poolname = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "--snap", (char*)NULL)) {
+      snapname = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "-i", "--image", (char*)NULL)) {
+      imgname = strdup(val.c_str());
+    } else if (ceph_argparse_withlonglong(args, i, &sizell, &err, "-s", "--size", (char*)NULL)) {
+      if (!err.str().empty()) {
+	cerr << err.str() << std::endl;
+	exit(EXIT_FAILURE);
       }
+      size = sizell << 20;   // bytes to MB
+    } else if (ceph_argparse_withint(args, i, &order, &err, "--order", (char*)NULL)) {
+      if (!err.str().empty()) {
+	cerr << err.str() << std::endl;
+	exit(EXIT_FAILURE);
+      }
+    } else if (ceph_argparse_witharg(args, i, &val, "--path", (char*)NULL)) {
+      path = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "--dest", (char*)NULL)) {
+      destname = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "--secret", (char*)NULL)) {
+      secretfile = strdup(val.c_str());
+    } else if (ceph_argparse_witharg(args, i, &val, "--user", (char*)NULL)) {
+      user = strdup(val.c_str());
+    } else {
+      ++i;
     }
-    //  usage_exit();
   }
-  if (!opt_cmd)
-    usage_exit();
 
+  i = args.begin();
+  if (i == args.end()) {
+    cerr << "you must specify a command." << std::endl;
+    usage_exit();
+  }
+  else if (strcmp(*i, "snap") == 0) {
+    i = args.erase(i);
+    if (i == args.end()) {
+      cerr << "which snap command do you want?" << std::endl;
+      usage_exit();
+    }
+    opt_cmd = get_cmd(*i, true);
+  }
+  else {
+    opt_cmd = get_cmd(*i, false);
+  }
+  if (opt_cmd == OPT_NO_CMD) {
+    cerr << "error parsing command '" << *i << "'" << std::endl;
+    usage_exit();
+  }
+
+  for (i = args.erase(i); i != args.end(); ++i) {
+    const char *v = *i;
+    switch (opt_cmd) {
+      case OPT_LIST:
+	set_conf_param(v, &poolname, NULL);
+	break;
+      case OPT_INFO:
+      case OPT_CREATE:
+      case OPT_RESIZE:
+      case OPT_RM:
+      case OPT_SNAP_CREATE:
+      case OPT_SNAP_ROLLBACK:
+      case OPT_SNAP_REMOVE:
+      case OPT_SNAP_LIST:
+      case OPT_WATCH:
+      case OPT_MAP:
+	set_conf_param(v, &imgname, NULL);
+	break;
+      case OPT_UNMAP:
+	set_conf_param(v, &devpath, NULL);
+	break;
+      case OPT_EXPORT:
+	set_conf_param(v, &imgname, &path);
+	break;
+      case OPT_IMPORT:
+	set_conf_param(v, &path, &destname);
+	break;
+      case OPT_COPY:
+      case OPT_RENAME:
+	set_conf_param(v, &imgname, &destname);
+	break;
+      default:
+	assert(0);
+	break;
+    }
+  }
   if (!user)
     user = "admin";
 
@@ -966,7 +1045,8 @@ int main(int argc, const char **argv)
   if (imgname &&
       (opt_cmd == OPT_RESIZE || opt_cmd == OPT_INFO || opt_cmd == OPT_SNAP_LIST ||
        opt_cmd == OPT_SNAP_CREATE || opt_cmd == OPT_SNAP_ROLLBACK ||
-       opt_cmd == OPT_SNAP_REMOVE || opt_cmd == OPT_EXPORT || opt_cmd == OPT_WATCH)) {
+       opt_cmd == OPT_SNAP_REMOVE || opt_cmd == OPT_EXPORT || opt_cmd == OPT_WATCH ||
+       opt_cmd == OPT_COPY)) {
     r = rbd.open(io_ctx, image, imgname);
     if (r < 0) {
       cerr << "error opening image " << imgname << ": " << strerror(r) << std::endl;
@@ -1128,7 +1208,7 @@ int main(int argc, const char **argv)
     break;
 
   case OPT_COPY:
-    r = do_copy(rbd, io_ctx, imgname, dest_io_ctx, destname);
+    r = do_copy(image, dest_io_ctx, destname);
     if (r < 0) {
       cerr << "copy failed: " << strerror(-r) << std::endl;
       exit(1);

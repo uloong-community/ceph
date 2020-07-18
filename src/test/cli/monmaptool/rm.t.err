@@ -1,0 +1,20 @@
+  $ monmaptool --create --add foo 2.3.4.5:6789 mymonmap
+  /bin/sh: line 3: monmaptool: command not found
+  [127]
+
+  $ ORIG_FSID="$(monmaptool --print mymonmap|grep ^fsid)"
+  /bin/sh: line 6: monmaptool: command not found
+  [1]
+
+  $ monmaptool --rm foo mymonmap
+  /bin/sh: line 9: monmaptool: command not found
+  [127]
+
+  $ monmaptool --print mymonmap
+  /bin/sh: line 12: monmaptool: command not found
+  [127]
+
+  $ NEW_FSID="$(monmaptool --print mymonmap|grep ^fsid)"
+  /bin/sh: line 15: monmaptool: command not found
+  [1]
+  $ [ "$ORIG_FSID" = "$NEW_FSID" ]

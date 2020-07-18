@@ -24,6 +24,7 @@ using namespace librados;
 #include "global/global_init.h"
 #include "common/Cond.h"
 #include "common/debug.h"
+#include "common/Formatter.h"
 #include "mds/inode_backtrace.h"
 #include "auth/Crypto.h"
 #include <iostream>
@@ -37,6 +38,8 @@ using namespace librados;
 
 int rados_tool_sync(const std::map < std::string, std::string > &opts,
                              std::vector<const char*> &args);
+
+#define STR(x) #x
 
 void usage(ostream& out)
 {
@@ -81,6 +84,8 @@ void usage(ostream& out)
 "       -d / --delete-after          After synchronizing, delete unreferenced\n"
 "                                    files or objects from the target bucket\n"
 "                                    or directory.\n"
+"       --workers                    Number of worker threads to spawn (default "
+STR(DEFAULT_NUM_RADOS_WORKER_THREADS) ")\n"
 "\n"
 "GLOBAL OPTIONS:\n"
 "   -p pool\n"
@@ -573,6 +578,9 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
   uint64_t num_objs = 0;
   int run_length = 0;
 
+  Formatter *formatter = NULL;
+  bool pretty_format = false;
+
   i = opts.find("create");
   if (i != opts.end()) {
     create_pool = true;
@@ -637,6 +645,23 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
   if (i != opts.end()) {
     run_length = strtol(i->second.c_str(), NULL, 10);
   }
+  i = opts.find("pretty-format");
+  if (i != opts.end()) {
+    pretty_format = true;
+  }
+  i = opts.find("format");
+  if (i != opts.end()) {
+    const char *format = i->second.c_str();
+    if (strcmp(format, "xml") == 0)
+      formatter = new XMLFormatter(pretty_format);
+    else if (strcmp(format, "json") == 0)
+      formatter = new JSONFormatter(pretty_format);
+    else {
+      cerr << "unrecognized format: " << format << std::endl;
+      return -EINVAL;
+    }
+  }
+
 
   // open rados
   Rados rados;
@@ -719,41 +744,96 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
     map<string, map<string, pool_stat_t> > stats;
     rados.get_pool_stats(vec, category, stats);
 
-    printf("%-15s %-15s"
-	   "%12s %12s %12s %12s "
-	   "%12s %12s %12s %12s %12s\n",
-	   "pool name",
-	   "category",
-	   "KB", "objects", "clones", "degraded",
-	   "unfound", "rd", "rd KB", "wr", "wr KB");
+    if (!formatter) {
+      printf("%-15s %-15s"
+	     "%12s %12s %12s %12s "
+	     "%12s %12s %12s %12s %12s\n",
+	     "pool name",
+	     "category",
+	     "KB", "objects", "clones", "degraded",
+	     "unfound", "rd", "rd KB", "wr", "wr KB");
+    } else {
+      formatter->open_object_section("stats");
+      formatter->open_array_section("pools");
+    }
     for (map<string, librados::stats_map>::iterator c = stats.begin(); c != stats.end(); ++c) {
-      const string& pool_name = c->first;
+      const char *pool_name = c->first.c_str();
       stats_map& m = c->second;
+      if (formatter) {
+        formatter->open_object_section("pool");
+        int64_t pool_id = rados.pool_lookup(pool_name);
+        formatter->dump_string("name", pool_name);
+        if (pool_id >= 0)
+          formatter->dump_format("id", "%lld", pool_id);
+        else
+          cerr << "ERROR: lookup_pg_pool_name for name=" << pool_name << " returned " << pool_id << std::endl;
+        formatter->open_array_section("categories");
+      }
       for (stats_map::iterator i = m.begin(); i != m.end(); ++i) {
-        const char *category = (i->first.size() ? i->first.c_str() : "-");
-        printf("%-15s "
-               "%-15s "
-	       "%12lld %12lld %12lld %12lld"
-	       "%12lld %12lld %12lld %12lld %12lld\n",
-	       pool_name.c_str(),
-               category,
-	       (long long)i->second.num_kb,
-	       (long long)i->second.num_objects,
-	       (long long)i->second.num_object_clones,
-	       (long long)i->second.num_objects_degraded,
-	       (long long)i->second.num_objects_unfound,
-	       (long long)i->second.num_rd, (long long)i->second.num_rd_kb,
-	       (long long)i->second.num_wr, (long long)i->second.num_wr_kb);
+        const char *category = (i->first.size() ? i->first.c_str() : "");
+        pool_stat_t& s = i->second;
+        if (!formatter) {
+          if (!*category)
+            category = "-";
+          printf("%-15s "
+                 "%-15s "
+	         "%12lld %12lld %12lld %12lld"
+	         "%12lld %12lld %12lld %12lld %12lld\n",
+	         pool_name,
+                 category,
+	         (long long)s.num_kb,
+	         (long long)s.num_objects,
+	         (long long)s.num_object_clones,
+	         (long long)s.num_objects_degraded,
+	         (long long)s.num_objects_unfound,
+	         (long long)s.num_rd, (long long)s.num_rd_kb,
+	         (long long)s.num_wr, (long long)s.num_wr_kb);
+        } else {
+          formatter->open_object_section("category");
+          if (category)
+            formatter->dump_string("name", category);
+          formatter->dump_format("size_bytes", "%lld", s.num_bytes);
+          formatter->dump_format("size_kb", "%lld", s.num_kb);
+          formatter->dump_format("num_objects", "%lld", s.num_objects);
+          formatter->dump_format("num_object_clones", "%lld", s.num_object_clones);
+          formatter->dump_format("num_object_copies", "%lld", s.num_object_copies);
+          formatter->dump_format("num_objects_missing_on_primary", "%lld", s.num_objects_missing_on_primary);
+          formatter->dump_format("num_objects_unfound", "%lld", s.num_objects_unfound);
+          formatter->dump_format("num_objects_degraded", "%lld", s.num_objects_degraded);
+          formatter->dump_format("read_bytes", "%lld", s.num_rd);
+          formatter->dump_format("read_kb", "%lld", s.num_rd_kb);
+          formatter->dump_format("write_bytes", "%lld", s.num_wr);
+          formatter->dump_format("write_kb", "%lld", s.num_wr_kb);
+          formatter->flush(cout);
+        }
+        if (formatter) {
+          formatter->close_section();
+        }
+      }
+      if (formatter) {
+        formatter->close_section();
+        formatter->close_section();
+        formatter->flush(cout);
       }
     }
 
     // total
     cluster_stat_t tstats;
     rados.cluster_stat(tstats);
-    printf("  total used    %12lld %12lld\n", (long long unsigned)tstats.kb_used,
-	   (long long unsigned)tstats.num_objects);
-    printf("  total avail   %12lld\n", (long long unsigned)tstats.kb_avail);
-    printf("  total space   %12lld\n", (long long unsigned)tstats.kb);
+    if (!formatter) {
+      printf("  total used    %12lld %12lld\n", (long long unsigned)tstats.kb_used,
+	     (long long unsigned)tstats.num_objects);
+      printf("  total avail   %12lld\n", (long long unsigned)tstats.kb_avail);
+      printf("  total space   %12lld\n", (long long unsigned)tstats.kb);
+    } else {
+      formatter->close_section();
+      formatter->dump_format("total_objects", "%lld", (long long unsigned)tstats.num_objects);
+      formatter->dump_format("total_used", "%lld", (long long unsigned)tstats.kb_used);
+      formatter->dump_format("total_avail", "%lld", (long long unsigned)tstats.kb_avail);
+      formatter->dump_format("total_space", "%lld", (long long unsigned)tstats.kb);
+      formatter->close_section();
+      formatter->flush(cout);
+    }
   }
 
   else if (strcmp(nargs[0], "ls") == 0) {
@@ -1163,7 +1243,6 @@ static int rados_tool_common(const std::map < std::string, std::string > &opts,
 
 int main(int argc, const char **argv)
 {
-  DEFINE_CONF_VARS(usage_exit);
   vector<const char*> args;
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
@@ -1175,7 +1254,9 @@ int main(int argc, const char **argv)
   std::vector<const char*>::iterator i;
   std::string val;
   for (i = args.begin(); i != args.end(); ) {
-    if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
+    if (ceph_argparse_double_dash(args, i)) {
+      break;
+    } else if (ceph_argparse_flag(args, i, "-h", "--help", (char*)NULL)) {
       usage(cout);
       exit(0);
     } else if (ceph_argparse_flag(args, i, "-f", "--force", (char*)NULL)) {
@@ -1185,6 +1266,8 @@ int main(int argc, const char **argv)
     } else if (ceph_argparse_flag(args, i, "-C", "--create", "--create-pool",
 				  (char*)NULL)) {
       opts["create"] = "true";
+    } else if (ceph_argparse_flag(args, i, "--pretty-format", (char*)NULL)) {
+      opts["pretty-format"] = "true";
     } else if (ceph_argparse_witharg(args, i, &val, "-p", "--pool", (char*)NULL)) {
       opts["pool"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--category", (char*)NULL)) {
@@ -1213,6 +1296,10 @@ int main(int argc, const char **argv)
       opts["read-percent"] = val;
     } else if (ceph_argparse_witharg(args, i, &val, "--num-objects", (char*)NULL)) {
       opts["num-objects"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--workers", (char*)NULL)) {
+      opts["workers"] = val;
+    } else if (ceph_argparse_witharg(args, i, &val, "--format", (char*)NULL)) {
+      opts["format"] = val;
     } else {
       if (val[0] == '-')
         usage_exit();

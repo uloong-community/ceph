@@ -115,11 +115,12 @@ ARFLAGS = cru
 libmds_a_AR = $(AR) $(ARFLAGS)
 libmds_a_LIBADD =
 am_libmds_a_OBJECTS = Dumper.$(OBJEXT) Resetter.$(OBJEXT) \
-	MDS.$(OBJEXT) locks.$(OBJEXT) journal.$(OBJEXT) \
-	Server.$(OBJEXT) MDCache.$(OBJEXT) Locker.$(OBJEXT) \
-	Migrator.$(OBJEXT) MDBalancer.$(OBJEXT) CDentry.$(OBJEXT) \
-	CDir.$(OBJEXT) CInode.$(OBJEXT) LogEvent.$(OBJEXT) \
-	MDSTable.$(OBJEXT) InoTable.$(OBJEXT) MDSTableClient.$(OBJEXT) \
+	MDS.$(OBJEXT) flock.$(OBJEXT) locks.$(OBJEXT) \
+	journal.$(OBJEXT) Server.$(OBJEXT) Mutation.$(OBJEXT) \
+	MDCache.$(OBJEXT) Locker.$(OBJEXT) Migrator.$(OBJEXT) \
+	MDBalancer.$(OBJEXT) CDentry.$(OBJEXT) CDir.$(OBJEXT) \
+	CInode.$(OBJEXT) LogEvent.$(OBJEXT) MDSTable.$(OBJEXT) \
+	InoTable.$(OBJEXT) MDSTableClient.$(OBJEXT) \
 	MDSTableServer.$(OBJEXT) AnchorServer.$(OBJEXT) \
 	AnchorClient.$(OBJEXT) SnapServer.$(OBJEXT) snap.$(OBJEXT) \
 	SessionMap.$(OBJEXT) MDLog.$(OBJEXT)
@@ -268,15 +269,21 @@ am_libmon_la_OBJECTS = CephxKeyServer.lo CephxServiceHandler.lo \
 libmon_la_OBJECTS = $(am_libmon_la_OBJECTS)
 libos_la_DEPENDENCIES = libglobal.la
 am_libos_la_OBJECTS = libos_la-FileJournal.lo libos_la-FileStore.lo \
-	libos_la-JournalingObjectStore.lo
+	libos_la-JournalingObjectStore.lo libos_la-LFNIndex.lo \
+	libos_la-HashIndex.lo libos_la-IndexManager.lo \
+	libos_la-FlatIndex.lo
 libos_la_OBJECTS = $(am_libos_la_OBJECTS)
 libos_la_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(libos_la_CXXFLAGS) \
 	$(CXXFLAGS) $(AM_LDFLAGS) $(LDFLAGS) -o $@
 libosd_la_DEPENDENCIES = libglobal.la
-am_libosd_la_OBJECTS = PG.lo ReplicatedPG.lo Ager.lo OSD.lo OSDCaps.lo \
-	Watch.lo ClassHandler.lo
+am_libosd_la_OBJECTS = libosd_la-PG.lo libosd_la-ReplicatedPG.lo \
+	libosd_la-Ager.lo libosd_la-OSD.lo libosd_la-OSDCaps.lo \
+	libosd_la-Watch.lo libosd_la-ClassHandler.lo
 libosd_la_OBJECTS = $(am_libosd_la_OBJECTS)
+libosd_la_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
+	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(libosd_la_CXXFLAGS) \
+	$(CXXFLAGS) $(AM_LDFLAGS) $(LDFLAGS) -o $@
 libosdc_la_DEPENDENCIES = libcommon.la
 am_libosdc_la_OBJECTS = Objecter.lo ObjectCacher.lo Filer.lo \
 	Journaler.lo
@@ -328,16 +335,17 @@ am__EXEEXT_7 = psim$(EXEEXT) test_mutate$(EXEEXT) testmsgr$(EXEEXT) \
 	$(am__EXEEXT_5) testceph$(EXEEXT) testtimers$(EXEEXT) \
 	testdout_streambuf$(EXEEXT) testsignal_handlers$(EXEEXT) \
 	scratchtool$(EXEEXT) scratchtoolpp$(EXEEXT) radosacl$(EXEEXT) \
-	testlibrbd$(EXEEXT) testlibrbdpp$(EXEEXT) $(am__EXEEXT_6) \
-	testcrypto$(EXEEXT) testkeys$(EXEEXT) \
+	$(am__EXEEXT_6) testcrypto$(EXEEXT) testkeys$(EXEEXT) \
 	testrados_list_parallel$(EXEEXT) \
 	testrados_open_pools_parallel$(EXEEXT) \
 	testrados_delete_pools_parallel$(EXEEXT) \
-	testrados_watch_notify$(EXEEXT) test_rados_api_io$(EXEEXT) \
-	test_rados_api_aio$(EXEEXT) test_rados_api_list$(EXEEXT) \
-	test_rados_api_pool$(EXEEXT) test_rados_api_stat$(EXEEXT) \
+	testrados_watch_notify$(EXEEXT) test_librbd$(EXEEXT) \
+	test_rados_api_io$(EXEEXT) test_rados_api_aio$(EXEEXT) \
+	test_rados_api_list$(EXEEXT) test_rados_api_pool$(EXEEXT) \
+	test_rados_api_stat$(EXEEXT) \
 	test_rados_api_watch_notify$(EXEEXT) \
-	test_rados_api_snapshots$(EXEEXT) test_rados_api_misc$(EXEEXT)
+	test_rados_api_snapshots$(EXEEXT) test_rados_api_misc$(EXEEXT) \
+	test_store$(EXEEXT)
 @WITH_DEBUG_TRUE@am__EXEEXT_8 = $(am__EXEEXT_7)
 binPROGRAMS_INSTALL = $(INSTALL_PROGRAM)
 @WITH_RADOSGW_TRUE@am__EXEEXT_9 = unittest_librgw$(EXEEXT)
@@ -447,7 +455,8 @@ osdmaptool_DEPENDENCIES = $(am__DEPENDENCIES_3)
 am_psim_OBJECTS = psim.$(OBJEXT)
 psim_OBJECTS = $(am_psim_OBJECTS)
 psim_DEPENDENCIES = $(am__DEPENDENCIES_3)
-am_rados_OBJECTS = rados.$(OBJEXT) rados_sync.$(OBJEXT)
+am_rados_OBJECTS = rados.$(OBJEXT) rados_import.$(OBJEXT) \
+	rados_export.$(OBJEXT) rados_sync.$(OBJEXT)
 rados_OBJECTS = $(am_rados_OBJECTS)
 rados_DEPENDENCIES = libglobal.la librados.la $(am__DEPENDENCIES_1) \
 	$(am__DEPENDENCIES_2)
@@ -456,23 +465,26 @@ radosacl_OBJECTS = $(am_radosacl_OBJECTS)
 radosacl_DEPENDENCIES = librados.la $(am__DEPENDENCIES_1) \
 	$(am__DEPENDENCIES_2)
 am__radosgw_SOURCES_DIST = rgw/rgw_fs.cc rgw/rgw_rados.cc \
-	rgw/rgw_user.cc rgw/rgw_access.cc rgw/rgw_op.cc \
-	rgw/rgw_rest.cc rgw/rgw_rest_os.cc rgw/rgw_rest_s3.cc \
-	rgw/rgw_common.cc rgw/rgw_cache.cc rgw/rgw_os.cc \
-	rgw/rgw_os_auth.cc rgw/rgw_formats.cc rgw/rgw_log.cc \
-	rgw/rgw_multi.cc rgw/rgw_env.cc rgw/rgw_main.cc
+	rgw/rgw_tools.cc rgw/rgw_bucket.cc rgw/rgw_user.cc \
+	rgw/rgw_access.cc rgw/rgw_op.cc rgw/rgw_rest.cc \
+	rgw/rgw_rest_swift.cc rgw/rgw_rest_s3.cc rgw/rgw_common.cc \
+	rgw/rgw_cache.cc rgw/rgw_swift.cc rgw/rgw_swift_auth.cc \
+	rgw/rgw_formats.cc rgw/rgw_log.cc rgw/rgw_multi.cc \
+	rgw/rgw_env.cc rgw/rgw_main.cc
 @WITH_RADOSGW_TRUE@am__objects_14 = radosgw-rgw_fs.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_rados.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw-rgw_tools.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw-rgw_bucket.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_user.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_access.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_op.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_rest.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	radosgw-rgw_rest_os.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw-rgw_rest_swift.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_rest_s3.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_common.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_cache.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	radosgw-rgw_os.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	radosgw-rgw_os_auth.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw-rgw_swift.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw-rgw_swift_auth.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_formats.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_log.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw-rgw_multi.$(OBJEXT) \
@@ -488,23 +500,26 @@ radosgw_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) \
 	--mode=link $(CXXLD) $(radosgw_CXXFLAGS) $(CXXFLAGS) \
 	$(AM_LDFLAGS) $(LDFLAGS) -o $@
 am__radosgw_admin_SOURCES_DIST = rgw/rgw_fs.cc rgw/rgw_rados.cc \
-	rgw/rgw_user.cc rgw/rgw_access.cc rgw/rgw_op.cc \
-	rgw/rgw_rest.cc rgw/rgw_rest_os.cc rgw/rgw_rest_s3.cc \
-	rgw/rgw_common.cc rgw/rgw_cache.cc rgw/rgw_os.cc \
-	rgw/rgw_os_auth.cc rgw/rgw_formats.cc rgw/rgw_log.cc \
-	rgw/rgw_multi.cc rgw/rgw_env.cc rgw/rgw_admin.cc
+	rgw/rgw_tools.cc rgw/rgw_bucket.cc rgw/rgw_user.cc \
+	rgw/rgw_access.cc rgw/rgw_op.cc rgw/rgw_rest.cc \
+	rgw/rgw_rest_swift.cc rgw/rgw_rest_s3.cc rgw/rgw_common.cc \
+	rgw/rgw_cache.cc rgw/rgw_swift.cc rgw/rgw_swift_auth.cc \
+	rgw/rgw_formats.cc rgw/rgw_log.cc rgw/rgw_multi.cc \
+	rgw/rgw_env.cc rgw/rgw_admin.cc
 @WITH_RADOSGW_TRUE@am__objects_15 = radosgw_admin-rgw_fs.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_rados.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_tools.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_bucket.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_user.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_access.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_op.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_rest.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_rest_os.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_rest_swift.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_rest_s3.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_common.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_cache.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_os.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_os_auth.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_swift.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	radosgw_admin-rgw_swift_auth.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_formats.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_log.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	radosgw_admin-rgw_multi.$(OBJEXT) \
@@ -525,23 +540,26 @@ rbd_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) \
 	--mode=link $(CXXLD) $(rbd_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
 	$(LDFLAGS) -o $@
 am__rgw_multiparser_SOURCES_DIST = rgw/rgw_fs.cc rgw/rgw_rados.cc \
-	rgw/rgw_user.cc rgw/rgw_access.cc rgw/rgw_op.cc \
-	rgw/rgw_rest.cc rgw/rgw_rest_os.cc rgw/rgw_rest_s3.cc \
-	rgw/rgw_common.cc rgw/rgw_cache.cc rgw/rgw_os.cc \
-	rgw/rgw_os_auth.cc rgw/rgw_formats.cc rgw/rgw_log.cc \
-	rgw/rgw_multi.cc rgw/rgw_env.cc rgw/rgw_multiparser.cc
+	rgw/rgw_tools.cc rgw/rgw_bucket.cc rgw/rgw_user.cc \
+	rgw/rgw_access.cc rgw/rgw_op.cc rgw/rgw_rest.cc \
+	rgw/rgw_rest_swift.cc rgw/rgw_rest_s3.cc rgw/rgw_common.cc \
+	rgw/rgw_cache.cc rgw/rgw_swift.cc rgw/rgw_swift_auth.cc \
+	rgw/rgw_formats.cc rgw/rgw_log.cc rgw/rgw_multi.cc \
+	rgw/rgw_env.cc rgw/rgw_multiparser.cc
 @WITH_RADOSGW_TRUE@am__objects_16 = rgw_multiparser-rgw_fs.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_rados.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_tools.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_bucket.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_user.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_access.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_op.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_rest.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_rest_os.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_rest_swift.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_rest_s3.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_common.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_cache.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_os.$(OBJEXT) \
-@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_os_auth.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_swift.$(OBJEXT) \
+@WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_swift_auth.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_formats.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_log.$(OBJEXT) \
 @WITH_RADOSGW_TRUE@	rgw_multiparser-rgw_multi.$(OBJEXT) \
@@ -973,6 +991,14 @@ test_librados_build_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(test_librados_build_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
 	$(LDFLAGS) -o $@
+am_test_librbd_OBJECTS = test_librbd-test_librbd.$(OBJEXT)
+test_librbd_OBJECTS = $(am_test_librbd_OBJECTS)
+am__DEPENDENCIES_5 = $(top_builddir)/src/gtest/lib/libgtest.a \
+	$(top_builddir)/src/gtest/lib/libgtest_main.a
+test_librbd_DEPENDENCIES = librbd.la librados.la $(am__DEPENDENCIES_5)
+test_librbd_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
+	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(test_librbd_CXXFLAGS) \
+	$(CXXFLAGS) $(AM_LDFLAGS) $(LDFLAGS) -o $@
 am__test_librgw_build_SOURCES_DIST = test/test_libcommon_build.cc \
 	./ceph_ver.c auth/AuthAuthorizeHandler.cc \
 	auth/AuthClientHandler.cc auth/AuthSupported.cc \
@@ -1093,8 +1119,6 @@ test_mutate_DEPENDENCIES = libglobal.la librados.la \
 am_test_rados_api_aio_OBJECTS = test_rados_api_aio-aio.$(OBJEXT) \
 	test_rados_api_aio-test.$(OBJEXT)
 test_rados_api_aio_OBJECTS = $(am_test_rados_api_aio_OBJECTS)
-am__DEPENDENCIES_5 = $(top_builddir)/src/gtest/lib/libgtest.la \
-	$(top_builddir)/src/gtest/lib/libgtest_main.la
 test_rados_api_aio_DEPENDENCIES = librados.la $(am__DEPENDENCIES_5)
 test_rados_api_aio_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1162,6 +1186,13 @@ test_rados_api_watch_notify_LINK = $(LIBTOOL) --tag=CXX \
 	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(test_rados_api_watch_notify_CXXFLAGS) $(CXXFLAGS) \
 	$(test_rados_api_watch_notify_LDFLAGS) $(LDFLAGS) -o $@
+am_test_store_OBJECTS = test_store-store_test.$(OBJEXT)
+test_store_OBJECTS = $(am_test_store_OBJECTS)
+test_store_DEPENDENCIES = librados.la $(am__DEPENDENCIES_5) libos.la \
+	$(am__DEPENDENCIES_3)
+test_store_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
+	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(test_store_CXXFLAGS) \
+	$(CXXFLAGS) $(test_store_LDFLAGS) $(LDFLAGS) -o $@
 am_test_trans_OBJECTS = test_trans.$(OBJEXT)
 test_trans_OBJECTS = $(am_test_trans_OBJECTS)
 test_trans_DEPENDENCIES = libos.la $(am__DEPENDENCIES_3)
@@ -1184,14 +1215,6 @@ testkeys_DEPENDENCIES = libmon.la $(am__DEPENDENCIES_3)
 testkeys_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(testkeys_CXXFLAGS) \
 	$(CXXFLAGS) $(AM_LDFLAGS) $(LDFLAGS) -o $@
-am_testlibrbd_OBJECTS = testlibrbd.$(OBJEXT)
-testlibrbd_OBJECTS = $(am_testlibrbd_OBJECTS)
-testlibrbd_DEPENDENCIES = librbd.la librados.la $(am__DEPENDENCIES_1) \
-	$(am__DEPENDENCIES_2)
-am_testlibrbdpp_OBJECTS = testlibrbdpp.$(OBJEXT)
-testlibrbdpp_OBJECTS = $(am_testlibrbdpp_OBJECTS)
-testlibrbdpp_DEPENDENCIES = librbd.la librados.la \
-	$(am__DEPENDENCIES_1) $(am__DEPENDENCIES_2)
 am_testmsgr_OBJECTS = testmsgr.$(OBJEXT)
 testmsgr_OBJECTS = $(am_testmsgr_OBJECTS)
 testmsgr_DEPENDENCIES = $(am__DEPENDENCIES_3)
@@ -1233,15 +1256,17 @@ testtimers_DEPENDENCIES = $(am__DEPENDENCIES_3)
 am_unittest_admin_socket_OBJECTS =  \
 	unittest_admin_socket-admin_socket.$(OBJEXT)
 unittest_admin_socket_OBJECTS = $(am_unittest_admin_socket_OBJECTS)
+am__DEPENDENCIES_6 = $(top_builddir)/src/gtest/lib/libgtest.la \
+	$(top_builddir)/src/gtest/lib/libgtest_main.la
 unittest_admin_socket_DEPENDENCIES = $(am__DEPENDENCIES_3) \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_admin_socket_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_admin_socket_CXXFLAGS) $(CXXFLAGS) \
 	$(unittest_admin_socket_LDFLAGS) $(LDFLAGS) -o $@
 am_unittest_base64_OBJECTS = unittest_base64-base64.$(OBJEXT)
 unittest_base64_OBJECTS = $(am_unittest_base64_OBJECTS)
-unittest_base64_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_5)
+unittest_base64_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_6)
 unittest_base64_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_base64_CXXFLAGS) $(CXXFLAGS) \
@@ -1249,7 +1274,7 @@ unittest_base64_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_bufferlist_OBJECTS =  \
 	unittest_bufferlist-bufferlist.$(OBJEXT)
 unittest_bufferlist_OBJECTS = $(am_unittest_bufferlist_OBJECTS)
-unittest_bufferlist_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_bufferlist_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_bufferlist_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1259,7 +1284,7 @@ am_unittest_ceph_argparse_OBJECTS =  \
 	unittest_ceph_argparse-ceph_argparse.$(OBJEXT)
 unittest_ceph_argparse_OBJECTS = $(am_unittest_ceph_argparse_OBJECTS)
 unittest_ceph_argparse_DEPENDENCIES = libglobal.la \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_ceph_argparse_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_ceph_argparse_CXXFLAGS) $(CXXFLAGS) \
@@ -1267,7 +1292,7 @@ unittest_ceph_argparse_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_ceph_crypto_OBJECTS =  \
 	unittest_ceph_crypto-ceph_crypto.$(OBJEXT)
 unittest_ceph_crypto_OBJECTS = $(am_unittest_ceph_crypto_OBJECTS)
-unittest_ceph_crypto_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_ceph_crypto_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_ceph_crypto_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1276,7 +1301,7 @@ unittest_ceph_crypto_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_confutils_OBJECTS =  \
 	unittest_confutils-confutils.$(OBJEXT)
 unittest_confutils_OBJECTS = $(am_unittest_confutils_OBJECTS)
-unittest_confutils_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_confutils_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_confutils_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1285,7 +1310,7 @@ unittest_confutils_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_crypto_OBJECTS = unittest_crypto-crypto.$(OBJEXT)
 unittest_crypto_OBJECTS = $(am_unittest_crypto_OBJECTS)
 unittest_crypto_DEPENDENCIES = $(am__DEPENDENCIES_3) \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_crypto_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_crypto_CXXFLAGS) $(CXXFLAGS) \
@@ -1293,7 +1318,7 @@ unittest_crypto_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_daemon_config_OBJECTS =  \
 	unittest_daemon_config-daemon_config.$(OBJEXT)
 unittest_daemon_config_OBJECTS = $(am_unittest_daemon_config_OBJECTS)
-unittest_daemon_config_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_daemon_config_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_daemon_config_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1301,14 +1326,14 @@ unittest_daemon_config_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(unittest_daemon_config_LDFLAGS) $(LDFLAGS) -o $@
 am_unittest_encoding_OBJECTS = unittest_encoding-encoding.$(OBJEXT)
 unittest_encoding_OBJECTS = $(am_unittest_encoding_OBJECTS)
-unittest_encoding_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_5)
+unittest_encoding_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_6)
 unittest_encoding_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_encoding_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
 	$(LDFLAGS) -o $@
 am_unittest_escape_OBJECTS = unittest_escape-escape.$(OBJEXT)
 unittest_escape_OBJECTS = $(am_unittest_escape_OBJECTS)
-unittest_escape_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_escape_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_escape_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1318,7 +1343,7 @@ am_unittest_formatter_OBJECTS =  \
 	unittest_formatter-formatter.$(OBJEXT) \
 	unittest_formatter-rgw_formats.$(OBJEXT)
 unittest_formatter_OBJECTS = $(am_unittest_formatter_OBJECTS)
-unittest_formatter_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_formatter_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_formatter_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1327,7 +1352,7 @@ unittest_formatter_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_gather_OBJECTS = unittest_gather-gather.$(OBJEXT)
 unittest_gather_OBJECTS = $(am_unittest_gather_OBJECTS)
 unittest_gather_DEPENDENCIES = $(am__DEPENDENCIES_3) \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_gather_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_gather_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
@@ -1336,7 +1361,7 @@ am_unittest_heartbeatmap_OBJECTS =  \
 	unittest_heartbeatmap-heartbeat_map.$(OBJEXT) \
 	unittest_heartbeatmap-HeartbeatMap.$(OBJEXT)
 unittest_heartbeatmap_OBJECTS = $(am_unittest_heartbeatmap_OBJECTS)
-unittest_heartbeatmap_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_heartbeatmap_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_heartbeatmap_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1347,14 +1372,14 @@ am_unittest_libceph_config_OBJECTS =  \
 unittest_libceph_config_OBJECTS =  \
 	$(am_unittest_libceph_config_OBJECTS)
 unittest_libceph_config_DEPENDENCIES = libceph.la \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_libceph_config_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_libceph_config_CXXFLAGS) $(CXXFLAGS) \
 	$(unittest_libceph_config_LDFLAGS) $(LDFLAGS) -o $@
 am_unittest_librados_OBJECTS = unittest_librados-librados.$(OBJEXT)
 unittest_librados_OBJECTS = $(am_unittest_librados_OBJECTS)
-unittest_librados_DEPENDENCIES = librados.la $(am__DEPENDENCIES_5)
+unittest_librados_DEPENDENCIES = librados.la $(am__DEPENDENCIES_6)
 unittest_librados_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_librados_CXXFLAGS) $(CXXFLAGS) \
@@ -1364,7 +1389,7 @@ am_unittest_librados_config_OBJECTS =  \
 unittest_librados_config_OBJECTS =  \
 	$(am_unittest_librados_config_OBJECTS)
 unittest_librados_config_DEPENDENCIES = librados.la \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_librados_config_LINK = $(LIBTOOL) --tag=CXX \
 	$(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_librados_config_CXXFLAGS) $(CXXFLAGS) \
@@ -1374,14 +1399,14 @@ am__unittest_librgw_SOURCES_DIST = test/librgw.cc
 @WITH_RADOSGW_TRUE@	unittest_librgw-librgw.$(OBJEXT)
 unittest_librgw_OBJECTS = $(am_unittest_librgw_OBJECTS)
 @WITH_RADOSGW_TRUE@unittest_librgw_DEPENDENCIES = librgw.la \
-@WITH_RADOSGW_TRUE@	$(am__DEPENDENCIES_5) $(am__DEPENDENCIES_3)
+@WITH_RADOSGW_TRUE@	$(am__DEPENDENCIES_6) $(am__DEPENDENCIES_3)
 unittest_librgw_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_librgw_CXXFLAGS) $(CXXFLAGS) \
 	$(unittest_librgw_LDFLAGS) $(LDFLAGS) -o $@
 am_unittest_mime_OBJECTS = unittest_mime-mime.$(OBJEXT)
 unittest_mime_OBJECTS = $(am_unittest_mime_OBJECTS)
-unittest_mime_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_mime_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_mime_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(unittest_mime_CXXFLAGS) \
@@ -1390,14 +1415,14 @@ am_unittest_perf_counters_OBJECTS =  \
 	unittest_perf_counters-perf_counters.$(OBJEXT)
 unittest_perf_counters_OBJECTS = $(am_unittest_perf_counters_OBJECTS)
 unittest_perf_counters_DEPENDENCIES = $(am__DEPENDENCIES_3) \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_perf_counters_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_perf_counters_CXXFLAGS) $(CXXFLAGS) \
 	$(unittest_perf_counters_LDFLAGS) $(LDFLAGS) -o $@
 am_unittest_run_cmd_OBJECTS = unittest_run_cmd-run_cmd.$(OBJEXT)
 unittest_run_cmd_OBJECTS = $(am_unittest_run_cmd_OBJECTS)
-unittest_run_cmd_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_5)
+unittest_run_cmd_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_6)
 unittest_run_cmd_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_run_cmd_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
@@ -1405,7 +1430,7 @@ unittest_run_cmd_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_signals_OBJECTS = unittest_signals-signals.$(OBJEXT)
 unittest_signals_OBJECTS = $(am_unittest_signals_OBJECTS)
 unittest_signals_DEPENDENCIES = $(am__DEPENDENCIES_3) \
-	$(am__DEPENDENCIES_5)
+	$(am__DEPENDENCIES_6)
 unittest_signals_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_signals_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
@@ -1413,14 +1438,14 @@ unittest_signals_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 am_unittest_simple_spin_OBJECTS =  \
 	unittest_simple_spin-simple_spin.$(OBJEXT)
 unittest_simple_spin_OBJECTS = $(am_unittest_simple_spin_OBJECTS)
-unittest_simple_spin_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_5)
+unittest_simple_spin_DEPENDENCIES = libceph.la $(am__DEPENDENCIES_6)
 unittest_simple_spin_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
 	$(unittest_simple_spin_CXXFLAGS) $(CXXFLAGS) $(AM_LDFLAGS) \
 	$(LDFLAGS) -o $@
 am_unittest_strtol_OBJECTS = unittest_strtol-strtol.$(OBJEXT)
 unittest_strtol_OBJECTS = $(am_unittest_strtol_OBJECTS)
-unittest_strtol_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_strtol_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_strtol_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) \
@@ -1428,7 +1453,7 @@ unittest_strtol_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(unittest_strtol_LDFLAGS) $(LDFLAGS) -o $@
 am_unittest_utf8_OBJECTS = unittest_utf8-utf8.$(OBJEXT)
 unittest_utf8_OBJECTS = $(am_unittest_utf8_OBJECTS)
-unittest_utf8_DEPENDENCIES = $(am__DEPENDENCIES_5) \
+unittest_utf8_DEPENDENCIES = $(am__DEPENDENCIES_6) \
 	$(am__DEPENDENCIES_3)
 unittest_utf8_LINK = $(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) \
 	$(LIBTOOLFLAGS) --mode=link $(CXXLD) $(unittest_utf8_CXXFLAGS) \
@@ -1483,17 +1508,18 @@ SOURCES = $(libmds_a_SOURCES) $(libceph_la_SOURCES) \
 	$(test_ioctls_SOURCES) $(test_libceph_build_SOURCES) \
 	$(test_libcommon_build_SOURCES) \
 	$(test_libhadoopcephfs_build_SOURCES) \
-	$(test_librados_build_SOURCES) $(test_librgw_build_SOURCES) \
-	$(test_mutate_SOURCES) $(test_rados_api_aio_SOURCES) \
-	$(test_rados_api_io_SOURCES) $(test_rados_api_list_SOURCES) \
-	$(test_rados_api_misc_SOURCES) $(test_rados_api_pool_SOURCES) \
+	$(test_librados_build_SOURCES) $(test_librbd_SOURCES) \
+	$(test_librgw_build_SOURCES) $(test_mutate_SOURCES) \
+	$(test_rados_api_aio_SOURCES) $(test_rados_api_io_SOURCES) \
+	$(test_rados_api_list_SOURCES) $(test_rados_api_misc_SOURCES) \
+	$(test_rados_api_pool_SOURCES) \
 	$(test_rados_api_snapshots_SOURCES) \
 	$(test_rados_api_stat_SOURCES) \
-	$(test_rados_api_watch_notify_SOURCES) $(test_trans_SOURCES) \
-	$(testceph_SOURCES) $(testcrypto_SOURCES) \
-	$(testdout_streambuf_SOURCES) $(testkeys_SOURCES) \
-	$(testlibrbd_SOURCES) $(testlibrbdpp_SOURCES) \
-	$(testmsgr_SOURCES) $(testrados_delete_pools_parallel_SOURCES) \
+	$(test_rados_api_watch_notify_SOURCES) $(test_store_SOURCES) \
+	$(test_trans_SOURCES) $(testceph_SOURCES) \
+	$(testcrypto_SOURCES) $(testdout_streambuf_SOURCES) \
+	$(testkeys_SOURCES) $(testmsgr_SOURCES) \
+	$(testrados_delete_pools_parallel_SOURCES) \
 	$(testrados_list_parallel_SOURCES) \
 	$(testrados_open_pools_parallel_SOURCES) \
 	$(testrados_watch_notify_SOURCES) \
@@ -1535,18 +1561,18 @@ DIST_SOURCES = $(libmds_a_SOURCES) $(libceph_la_SOURCES) \
 	$(am__test_libceph_build_SOURCES_DIST) \
 	$(am__test_libcommon_build_SOURCES_DIST) \
 	$(am__test_libhadoopcephfs_build_SOURCES_DIST) \
-	$(am__test_librados_build_SOURCES_DIST) \
+	$(am__test_librados_build_SOURCES_DIST) $(test_librbd_SOURCES) \
 	$(am__test_librgw_build_SOURCES_DIST) $(test_mutate_SOURCES) \
 	$(test_rados_api_aio_SOURCES) $(test_rados_api_io_SOURCES) \
 	$(test_rados_api_list_SOURCES) $(test_rados_api_misc_SOURCES) \
 	$(test_rados_api_pool_SOURCES) \
 	$(test_rados_api_snapshots_SOURCES) \
 	$(test_rados_api_stat_SOURCES) \
-	$(test_rados_api_watch_notify_SOURCES) $(test_trans_SOURCES) \
-	$(testceph_SOURCES) $(testcrypto_SOURCES) \
-	$(testdout_streambuf_SOURCES) $(testkeys_SOURCES) \
-	$(testlibrbd_SOURCES) $(testlibrbdpp_SOURCES) \
-	$(testmsgr_SOURCES) $(testrados_delete_pools_parallel_SOURCES) \
+	$(test_rados_api_watch_notify_SOURCES) $(test_store_SOURCES) \
+	$(test_trans_SOURCES) $(testceph_SOURCES) \
+	$(testcrypto_SOURCES) $(testdout_streambuf_SOURCES) \
+	$(testkeys_SOURCES) $(testmsgr_SOURCES) \
+	$(testrados_delete_pools_parallel_SOURCES) \
 	$(testrados_list_parallel_SOURCES) \
 	$(testrados_open_pools_parallel_SOURCES) \
 	$(testrados_watch_notify_SOURCES) \
@@ -1744,13 +1770,12 @@ bin_DEBUGPROGRAMS = psim test_mutate testmsgr test_ioctls dupstore \
 	streamtest test_trans testsnaps $(am__append_18) \
 	$(am__append_19) testceph testtimers testdout_streambuf \
 	testsignal_handlers scratchtool scratchtoolpp radosacl \
-	testlibrbd testlibrbdpp $(am__append_22) testcrypto testkeys \
-	testrados_list_parallel testrados_open_pools_parallel \
-	testrados_delete_pools_parallel testrados_watch_notify \
-	test_rados_api_io test_rados_api_aio test_rados_api_list \
-	test_rados_api_pool test_rados_api_stat \
-	test_rados_api_watch_notify test_rados_api_snapshots \
-	test_rados_api_misc
+	$(am__append_22) testcrypto testkeys testrados_list_parallel \
+	testrados_open_pools_parallel testrados_delete_pools_parallel \
+	testrados_watch_notify test_librbd test_rados_api_io \
+	test_rados_api_aio test_rados_api_list test_rados_api_pool \
+	test_rados_api_stat test_rados_api_watch_notify \
+	test_rados_api_snapshots test_rados_api_misc test_store
 sbin_SCRIPTS = mkcephfs
 bin_SCRIPTS = crun $(srcdir)/cclsinfo cdebugpack crbdnamer \
 	obsync/obsync obsync/boto_tool ceph-coverage
@@ -1945,7 +1970,7 @@ librbd_la_LIBADD = librados.la
 librbd_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 \
 	-export-symbols-regex '^rbd_.*' -lpthread $(EXTRALIBS) 
 
-rados_SOURCES = rados.cc rados_sync.cc
+rados_SOURCES = rados.cc rados_import.cc rados_export.cc rados_sync.cc
 rados_LDADD = libglobal.la librados.la -lpthread -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 scratchtool_SOURCES = scratchtool.c
 scratchtool_LDADD = librados.la -lpthread -lm $(CRYPTO_LIBS) $(EXTRALIBS)
@@ -1956,14 +1981,6 @@ radosacl_LDADD = librados.la -lpthread -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 rbd_SOURCES = rbd.cc common/fiemap.cc common/secret.c
 rbd_CXXFLAGS = ${AM_CXXFLAGS}
 rbd_LDADD = libglobal.la librbd.la librados.la -lpthread -lm -lkeyutils $(CRYPTO_LIBS) $(EXTRALIBS)
-testlibrbd_SOURCES = testlibrbd.c
-testlibrbd_LDADD = librbd.la librados.la -lpthread -lm \
-		   $(CRYPTO_LIBS) $(EXTRALIBS)
-
-testlibrbdpp_SOURCES = testlibrbdpp.cc
-testlibrbdpp_LDADD = librbd.la librados.la -lpthread -lm \
-		     $(CRYPTO_LIBS) $(EXTRALIBS)
-
 @WITH_RADOSGW_TRUE@my_libradosgw_src = \
 @WITH_RADOSGW_TRUE@	rgw/librgw.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_acl.cc \
@@ -1972,16 +1989,18 @@ testlibrbdpp_LDADD = librbd.la librados.la -lpthread -lm \
 @WITH_RADOSGW_TRUE@my_radosgw_src = \
 @WITH_RADOSGW_TRUE@	rgw/rgw_fs.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_rados.cc \
+@WITH_RADOSGW_TRUE@	rgw/rgw_tools.cc \
+@WITH_RADOSGW_TRUE@	rgw/rgw_bucket.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_user.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_access.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_op.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_rest.cc \
-@WITH_RADOSGW_TRUE@	rgw/rgw_rest_os.cc \
+@WITH_RADOSGW_TRUE@	rgw/rgw_rest_swift.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_rest_s3.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_common.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_cache.cc \
-@WITH_RADOSGW_TRUE@	rgw/rgw_os.cc \
-@WITH_RADOSGW_TRUE@	rgw/rgw_os_auth.cc \
+@WITH_RADOSGW_TRUE@	rgw/rgw_swift.cc \
+@WITH_RADOSGW_TRUE@	rgw/rgw_swift_auth.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_formats.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_log.cc \
 @WITH_RADOSGW_TRUE@	rgw/rgw_multi.cc \
@@ -2061,6 +2080,11 @@ UNITTEST_CXXFLAGS = \
 UNITTEST_LDADD = \
 	$(top_builddir)/src/gtest/lib/libgtest.la \
 	$(top_builddir)/src/gtest/lib/libgtest_main.la \
+	-lpthread
+
+UNITTEST_STATIC_LDADD = \
+	$(top_builddir)/src/gtest/lib/libgtest.a \
+	$(top_builddir)/src/gtest/lib/libgtest_main.a \
 	-lpthread
 
 unittest_encoding_SOURCES = test/encoding.cc
@@ -2157,38 +2181,45 @@ unittest_daemon_config_CXXFLAGS = ${CRYPTO_CFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXX
 @WITH_RADOSGW_TRUE@unittest_librgw_LDFLAGS = -lrt -pthread -lcurl ${AM_LDFLAGS}
 @WITH_RADOSGW_TRUE@unittest_librgw_LDADD = librgw.la ${UNITTEST_LDADD} -lexpat -lfcgi $(LIBGLOBAL_LDA)
 @WITH_RADOSGW_TRUE@unittest_librgw_CXXFLAGS = ${CRYPTO_CFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+test_librbd_SOURCES = test/test_librbd.cc
+test_librbd_LDADD = librbd.la librados.la ${UNITTEST_STATIC_LDADD}
+test_librbd_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_io_SOURCES = test/rados-api/io.cc test/rados-api/test.cc
 test_rados_api_io_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_io_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_io_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_io_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_aio_SOURCES = test/rados-api/aio.cc test/rados-api/test.cc
 test_rados_api_aio_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_aio_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_aio_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_aio_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_list_SOURCES = test/rados-api/list.cc test/rados-api/test.cc
 test_rados_api_list_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_list_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_list_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_list_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_pool_SOURCES = test/rados-api/pool.cc test/rados-api/test.cc
 test_rados_api_pool_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_pool_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_pool_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_pool_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_stat_SOURCES = test/rados-api/stat.cc test/rados-api/test.cc
 test_rados_api_stat_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_stat_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_stat_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_stat_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_watch_notify_SOURCES = test/rados-api/watch_notify.cc test/rados-api/test.cc
 test_rados_api_watch_notify_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_watch_notify_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_watch_notify_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_watch_notify_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_snapshots_SOURCES = test/rados-api/snapshots.cc test/rados-api/test.cc
 test_rados_api_snapshots_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_snapshots_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_snapshots_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_snapshots_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 test_rados_api_misc_SOURCES = test/rados-api/misc.cc test/rados-api/test.cc
 test_rados_api_misc_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_misc_LDADD = librados.la ${UNITTEST_LDADD}
+test_rados_api_misc_LDADD = librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_misc_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+test_store_SOURCES = test/store_test.cc
+test_store_LDFLAGS = ${AM_LDFLAGS}
+test_store_LDADD = librados.la ${UNITTEST_STATIC_LDADD} libos.la $(LIBGLOBAL_LDA)
+test_store_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 
 # shell scripts
 editpaths = sed \
@@ -2200,7 +2231,7 @@ editpaths = sed \
 	-e 's|@@GCOV_PREFIX_STRIP[@][@]|$(GCOV_PREFIX_STRIP)|g'
 
 AM_COMMON_FLAGS = -Wall -D__CEPH__ -D_FILE_OFFSET_BITS=64 -D_REENTRANT \
--D_THREAD_SAFE -D__STDC_FORMAT_MACROS -rdynamic \
+-D_THREAD_SAFE -D__STDC_FORMAT_MACROS -D_GNU_SOURCE -rdynamic \
 ${WARN_TYPE_LIMITS} ${WARN_IGNORED_QUALIFIERS} -Winit-self -Wpointer-arith \
 -fno-strict-aliasing
 
@@ -2329,9 +2360,11 @@ libmds_a_SOURCES = \
 	mds/Dumper.cc \
 	mds/Resetter.cc \
 	mds/MDS.cc \
+	mds/flock.cc \
 	mds/locks.c \
 	mds/journal.cc \
 	mds/Server.cc \
+	mds/Mutation.cc \
 	mds/MDCache.cc \
 	mds/Locker.cc \
 	mds/Migrator.cc \
@@ -2354,7 +2387,11 @@ libmds_a_SOURCES = \
 libos_la_SOURCES = \
 	os/FileJournal.cc \
 	os/FileStore.cc \
-	os/JournalingObjectStore.cc
+	os/JournalingObjectStore.cc \
+	os/LFNIndex.cc \
+	os/HashIndex.cc \
+	os/IndexManager.cc \
+	os/FlatIndex.cc
 
 libos_la_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 libos_la_LIBADD = libglobal.la
@@ -2367,6 +2404,7 @@ libosd_la_SOURCES = \
 	osd/Watch.cc \
         osd/ClassHandler.cc
 
+libosd_la_CXXFLAGS = ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 libosd_la_LIBADD = libglobal.la
 libosdc_la_SOURCES = \
 	osdc/Objecter.cc \
@@ -2389,6 +2427,7 @@ python_PYTHON = pybind/rados.py \
 # headers... and everything else we want to include in a 'make dist' 
 # that autotools doesn't magically identify.
 noinst_HEADERS = \
+	rados_sync.h \
 	auth/cephx/CephxAuthorizeHandler.h\
 	auth/cephx/CephxKeyServer.h\
 	auth/cephx/CephxProtocol.h\
@@ -2474,6 +2513,7 @@ noinst_HEADERS = \
 	common/safe_io.h\
         common/config.h\
         common/config_obs.h\
+	common/config_opts.h\
 	common/ceph_crypto.h\
 	common/utf8.h\
 	common/mime.h\
@@ -2545,8 +2585,8 @@ noinst_HEADERS = \
 	include/rbd/librbd.h\
 	include/rbd/librbd.hpp\
 	logrotate.conf\
-	mds/flock.h\
 	mds/inode_backtrace.h\
+	mds/flock.h\
 	mds/locks.c\
 	mds/locks.h\
         mds/Anchor.h\
@@ -2570,6 +2610,7 @@ noinst_HEADERS = \
 	mds/MDSTable.h\
 	mds/MDSTableServer.h\
 	mds/MDSTableClient.h\
+	mds/Mutation.h\
         mds/Migrator.h\
 	mds/Resetter.h\
         mds/ScatterLock.h\
@@ -2720,11 +2761,16 @@ noinst_HEADERS = \
 	obsync/obsync\
 	obsync/boto_tool\
 	os/btrfs_ioctl.h\
+	os/CollectionIndex.h\
         os/Fake.h\
         os/FileJournal.h\
         os/FileStore.h\
+	os/FlatIndex.h\
+	os/HashIndex.h\
+	os/IndexManager.h\
         os/Journal.h\
         os/JournalingObjectStore.h\
+	os/LFNIndex.h\
         os/ObjectStore.h\
         osd/Ager.h\
 	osd/ClassHandler.h\
@@ -2755,12 +2801,14 @@ noinst_HEADERS = \
 	rgw/rgw_log.h\
 	rgw/rgw_multi.h\
 	rgw/rgw_op.h\
-	rgw/rgw_os.h\
-	rgw/rgw_os_auth.h\
+	rgw/rgw_swift.h\
+	rgw/rgw_swift_auth.h\
 	rgw/rgw_rados.h\
 	rgw/rgw_rest.h\
-	rgw/rgw_rest_os.h\
+	rgw/rgw_rest_swift.h\
 	rgw/rgw_rest_s3.h\
+	rgw/rgw_tools.h\
+	rgw/rgw_bucket.h\
 	rgw/rgw_user.h\
 	sample.ceph.conf\
 	tools/common.h\
@@ -2781,13 +2829,15 @@ all_sources = $(cmon_SOURCES) $(ceph_SOURCES) $(cephfs_SOURCES) \
 	$(monmaptool_SOURCES) $(crushtool_SOURCES) \
 	$(osdmaptool_SOURCES) $(cconf_SOURCES) $(mount_ceph_SOURCES) \
 	$(cmds_SOURCES) $(cosd_SOURCES) $(dupstore_SOURCES) \
-	$(streamtest_SOURCES) $(csyn_SOURCES) $(testmsgr_SOURCES) \
-	$(cfuse_SOURCES) $(fakefuse_SOURCES) $(psim_SOURCES) \
-	$(libcommon_files) $(libmon_la_SOURCES) $(libmds_a_SOURCES) \
-	$(libos_la_SOURCES) $(libosd_la_SOURCES) $(libosdc_la_SOURCES) \
-	$(libclient_la_SOURCES) $(ceph_tool_gui_DATA) $(am__append_33)
+	$(store_test_SOURCES) $(streamtest_SOURCES) $(csyn_SOURCES) \
+	$(testmsgr_SOURCES) $(cfuse_SOURCES) $(fakefuse_SOURCES) \
+	$(psim_SOURCES) $(libcommon_files) $(libmon_la_SOURCES) \
+	$(libmds_a_SOURCES) $(libos_la_SOURCES) $(libosd_la_SOURCES) \
+	$(libosdc_la_SOURCES) $(libclient_la_SOURCES) \
+	$(ceph_tool_gui_DATA) $(am__append_33)
 @ENABLE_COVERAGE_TRUE@COV_DIR = $(DESTDIR)$(libdir)/ceph/coverage
 @ENABLE_COVERAGE_TRUE@COV_FILES = $(srcdir)/*.gcno
+@ENABLE_COVERAGE_TRUE@COV_LIB_FILES = $(srcdir)/.libs/*.gcno
 all: $(BUILT_SOURCES) acconfig.h
 	$(MAKE) $(AM_MAKEFLAGS) all-recursive
 
@@ -2926,7 +2976,7 @@ libmon.la: $(libmon_la_OBJECTS) $(libmon_la_DEPENDENCIES)
 libos.la: $(libos_la_OBJECTS) $(libos_la_DEPENDENCIES) 
 	$(libos_la_LINK)  $(libos_la_OBJECTS) $(libos_la_LIBADD) $(LIBS)
 libosd.la: $(libosd_la_OBJECTS) $(libosd_la_DEPENDENCIES) 
-	$(CXXLINK)  $(libosd_la_OBJECTS) $(libosd_la_LIBADD) $(LIBS)
+	$(libosd_la_LINK)  $(libosd_la_OBJECTS) $(libosd_la_LIBADD) $(LIBS)
 libosdc.la: $(libosdc_la_OBJECTS) $(libosdc_la_DEPENDENCIES) 
 	$(CXXLINK)  $(libosdc_la_OBJECTS) $(libosdc_la_LIBADD) $(LIBS)
 librados.la: $(librados_la_OBJECTS) $(librados_la_DEPENDENCIES) 
@@ -3093,6 +3143,9 @@ test_libhadoopcephfs_build$(EXEEXT): $(test_libhadoopcephfs_build_OBJECTS) $(tes
 test_librados_build$(EXEEXT): $(test_librados_build_OBJECTS) $(test_librados_build_DEPENDENCIES) 
 	@rm -f test_librados_build$(EXEEXT)
 	$(test_librados_build_LINK) $(test_librados_build_OBJECTS) $(test_librados_build_LDADD) $(LIBS)
+test_librbd$(EXEEXT): $(test_librbd_OBJECTS) $(test_librbd_DEPENDENCIES) 
+	@rm -f test_librbd$(EXEEXT)
+	$(test_librbd_LINK) $(test_librbd_OBJECTS) $(test_librbd_LDADD) $(LIBS)
 test_librgw_build$(EXEEXT): $(test_librgw_build_OBJECTS) $(test_librgw_build_DEPENDENCIES) 
 	@rm -f test_librgw_build$(EXEEXT)
 	$(test_librgw_build_LINK) $(test_librgw_build_OBJECTS) $(test_librgw_build_LDADD) $(LIBS)
@@ -3123,6 +3176,9 @@ test_rados_api_stat$(EXEEXT): $(test_rados_api_stat_OBJECTS) $(test_rados_api_st
 test_rados_api_watch_notify$(EXEEXT): $(test_rados_api_watch_notify_OBJECTS) $(test_rados_api_watch_notify_DEPENDENCIES) 
 	@rm -f test_rados_api_watch_notify$(EXEEXT)
 	$(test_rados_api_watch_notify_LINK) $(test_rados_api_watch_notify_OBJECTS) $(test_rados_api_watch_notify_LDADD) $(LIBS)
+test_store$(EXEEXT): $(test_store_OBJECTS) $(test_store_DEPENDENCIES) 
+	@rm -f test_store$(EXEEXT)
+	$(test_store_LINK) $(test_store_OBJECTS) $(test_store_LDADD) $(LIBS)
 test_trans$(EXEEXT): $(test_trans_OBJECTS) $(test_trans_DEPENDENCIES) 
 	@rm -f test_trans$(EXEEXT)
 	$(CXXLINK) $(test_trans_OBJECTS) $(test_trans_LDADD) $(LIBS)
@@ -3138,12 +3194,6 @@ testdout_streambuf$(EXEEXT): $(testdout_streambuf_OBJECTS) $(testdout_streambuf_
 testkeys$(EXEEXT): $(testkeys_OBJECTS) $(testkeys_DEPENDENCIES) 
 	@rm -f testkeys$(EXEEXT)
 	$(testkeys_LINK) $(testkeys_OBJECTS) $(testkeys_LDADD) $(LIBS)
-testlibrbd$(EXEEXT): $(testlibrbd_OBJECTS) $(testlibrbd_DEPENDENCIES) 
-	@rm -f testlibrbd$(EXEEXT)
-	$(LINK) $(testlibrbd_OBJECTS) $(testlibrbd_LDADD) $(LIBS)
-testlibrbdpp$(EXEEXT): $(testlibrbdpp_OBJECTS) $(testlibrbdpp_DEPENDENCIES) 
-	@rm -f testlibrbdpp$(EXEEXT)
-	$(CXXLINK) $(testlibrbdpp_OBJECTS) $(testlibrbdpp_LDADD) $(LIBS)
 testmsgr$(EXEEXT): $(testmsgr_OBJECTS) $(testmsgr_DEPENDENCIES) 
 	@rm -f testmsgr$(EXEEXT)
 	$(CXXLINK) $(testmsgr_OBJECTS) $(testmsgr_LDADD) $(LIBS)
@@ -3342,7 +3392,6 @@ mostlyclean-compile:
 distclean-compile:
 	-rm -f *.tab.c
 
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Ager.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/AnchorClient.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/AnchorServer.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/AuthAuthorizeHandler.Po@am__quote@
@@ -3360,7 +3409,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/CephxKeyServer.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/CephxProtocol.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/CephxServiceHandler.Plo@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/ClassHandler.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Client.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Clock.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/ConfUtils.Po@am__quote@
@@ -3400,20 +3448,17 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Monitor.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/MonitorStore.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/MonmapMonitor.Plo@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/OSD.Plo@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/OSDCaps.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Mutation.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/OSDMap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/OSDMonitor.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Object.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/ObjectCacher.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Objecter.Plo@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/PG.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/PGMap.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/PGMonitor.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Paxos.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/PaxosService.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/RadosModel.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/ReplicatedPG.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Resetter.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/RotatingKeyRing.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Server.Po@am__quote@
@@ -3429,7 +3474,6 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Thread.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Timer.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Trace.Plo@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/Watch.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/WorkQueue.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/addr_parsing.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/admin_socket.Po@am__quote@
@@ -3479,6 +3523,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/environment.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/errno.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/escape.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/flock.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/gceph-PGMap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/gceph-common.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/gceph-gceph.Po@am__quote@
@@ -3571,7 +3616,18 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libhadoopcephfs_la-CephFSInterface.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_la-FileJournal.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_la-FileStore.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_la-FlatIndex.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_la-HashIndex.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_la-IndexManager.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_la-JournalingObjectStore.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libos_la-LFNIndex.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libosd_la-Ager.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libosd_la-ClassHandler.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libosd_la-OSD.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libosd_la-OSDCaps.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libosd_la-PG.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libosd_la-ReplicatedPG.Plo@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/libosd_la-Watch.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librados-config.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librados_la-Objecter.Plo@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/librados_la-librados.Plo@am__quote@
@@ -3594,12 +3650,15 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/psim.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados_delete_pools_parallel.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados_export.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados_import.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados_list_parallel.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados_open_pools_parallel.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados_sync.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rados_watch_notify.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosacl.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_access.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_bucket.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_cache.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_common.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_env.Po@am__quote@
@@ -3609,15 +3668,17 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_main.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_multi.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_op.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_os.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_os_auth.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_rados.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_rest.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_rest_os.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_rest_s3.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_rest_swift.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_swift.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_swift_auth.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_tools.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw-rgw_user.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_access.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_admin.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_bucket.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_cache.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_common.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_env.Po@am__quote@
@@ -3626,16 +3687,18 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_log.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_multi.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_op.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_os.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_os_auth.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_rados.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_rest.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_rest_os.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_rest_s3.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_rest_swift.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_swift.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_swift_auth.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_tools.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/radosgw_admin-rgw_user.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rbd-fiemap.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rbd-rbd.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_access.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_bucket.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_cache.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_common.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_env.Po@am__quote@
@@ -3645,12 +3708,13 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_multi.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_multiparser.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_op.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_os.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_os_auth.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_rados.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_rest.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_rest_os.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_rest_s3.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_rest_swift.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_swift.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_swift_auth.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_tools.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/rgw_multiparser-rgw_user.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/run_cmd.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/safe_io.Po@am__quote@
@@ -3876,6 +3940,7 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librados_build-strtol.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librados_build-test_libcommon_build.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librados_build-version.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librbd-test_librbd.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librgw_build-AuthAuthorizeHandler.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librgw_build-AuthClientHandler.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_librgw_build-AuthNoneAuthorizeHandler.Po@am__quote@
@@ -3959,12 +4024,11 @@ distclean-compile:
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_rados_api_stat-test.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_rados_api_watch_notify-test.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_rados_api_watch_notify-watch_notify.Po@am__quote@
+@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_store-store_test.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/test_trans.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testceph.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testcrypto-testcrypto.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testkeys-testkeys.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testlibrbd.Po@am__quote@
-@AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testlibrbdpp.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/testmsgr.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_admin_socket-admin_socket.Po@am__quote@
 @AMDEP_TRUE@@am__include@ @am__quote@./$(DEPDIR)/unittest_base64-base64.Po@am__quote@
@@ -4408,6 +4472,20 @@ MDS.obj: mds/MDS.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o MDS.obj `if test -f 'mds/MDS.cc'; then $(CYGPATH_W) 'mds/MDS.cc'; else $(CYGPATH_W) '$(srcdir)/mds/MDS.cc'; fi`
 
+flock.o: mds/flock.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT flock.o -MD -MP -MF $(DEPDIR)/flock.Tpo -c -o flock.o `test -f 'mds/flock.cc' || echo '$(srcdir)/'`mds/flock.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/flock.Tpo $(DEPDIR)/flock.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='mds/flock.cc' object='flock.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o flock.o `test -f 'mds/flock.cc' || echo '$(srcdir)/'`mds/flock.cc
+
+flock.obj: mds/flock.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT flock.obj -MD -MP -MF $(DEPDIR)/flock.Tpo -c -o flock.obj `if test -f 'mds/flock.cc'; then $(CYGPATH_W) 'mds/flock.cc'; else $(CYGPATH_W) '$(srcdir)/mds/flock.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/flock.Tpo $(DEPDIR)/flock.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='mds/flock.cc' object='flock.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o flock.obj `if test -f 'mds/flock.cc'; then $(CYGPATH_W) 'mds/flock.cc'; else $(CYGPATH_W) '$(srcdir)/mds/flock.cc'; fi`
+
 journal.o: mds/journal.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT journal.o -MD -MP -MF $(DEPDIR)/journal.Tpo -c -o journal.o `test -f 'mds/journal.cc' || echo '$(srcdir)/'`mds/journal.cc
 @am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/journal.Tpo $(DEPDIR)/journal.Po
@@ -4435,6 +4513,20 @@ Server.obj: mds/Server.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='mds/Server.cc' object='Server.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Server.obj `if test -f 'mds/Server.cc'; then $(CYGPATH_W) 'mds/Server.cc'; else $(CYGPATH_W) '$(srcdir)/mds/Server.cc'; fi`
+
+Mutation.o: mds/Mutation.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Mutation.o -MD -MP -MF $(DEPDIR)/Mutation.Tpo -c -o Mutation.o `test -f 'mds/Mutation.cc' || echo '$(srcdir)/'`mds/Mutation.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/Mutation.Tpo $(DEPDIR)/Mutation.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='mds/Mutation.cc' object='Mutation.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Mutation.o `test -f 'mds/Mutation.cc' || echo '$(srcdir)/'`mds/Mutation.cc
+
+Mutation.obj: mds/Mutation.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Mutation.obj -MD -MP -MF $(DEPDIR)/Mutation.Tpo -c -o Mutation.obj `if test -f 'mds/Mutation.cc'; then $(CYGPATH_W) 'mds/Mutation.cc'; else $(CYGPATH_W) '$(srcdir)/mds/Mutation.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/Mutation.Tpo $(DEPDIR)/Mutation.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='mds/Mutation.cc' object='Mutation.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Mutation.obj `if test -f 'mds/Mutation.cc'; then $(CYGPATH_W) 'mds/Mutation.cc'; else $(CYGPATH_W) '$(srcdir)/mds/Mutation.cc'; fi`
 
 MDCache.o: mds/MDCache.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT MDCache.o -MD -MP -MF $(DEPDIR)/MDCache.Tpo -c -o MDCache.o `test -f 'mds/MDCache.cc' || echo '$(srcdir)/'`mds/MDCache.cc
@@ -5339,54 +5431,82 @@ libos_la-JournalingObjectStore.lo: os/JournalingObjectStore.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -c -o libos_la-JournalingObjectStore.lo `test -f 'os/JournalingObjectStore.cc' || echo '$(srcdir)/'`os/JournalingObjectStore.cc
 
-PG.lo: osd/PG.cc
-@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT PG.lo -MD -MP -MF $(DEPDIR)/PG.Tpo -c -o PG.lo `test -f 'osd/PG.cc' || echo '$(srcdir)/'`osd/PG.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/PG.Tpo $(DEPDIR)/PG.Plo
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/PG.cc' object='PG.lo' libtool=yes @AMDEPBACKSLASH@
+libos_la-LFNIndex.lo: os/LFNIndex.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -MT libos_la-LFNIndex.lo -MD -MP -MF $(DEPDIR)/libos_la-LFNIndex.Tpo -c -o libos_la-LFNIndex.lo `test -f 'os/LFNIndex.cc' || echo '$(srcdir)/'`os/LFNIndex.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libos_la-LFNIndex.Tpo $(DEPDIR)/libos_la-LFNIndex.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='os/LFNIndex.cc' object='libos_la-LFNIndex.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o PG.lo `test -f 'osd/PG.cc' || echo '$(srcdir)/'`osd/PG.cc
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -c -o libos_la-LFNIndex.lo `test -f 'os/LFNIndex.cc' || echo '$(srcdir)/'`os/LFNIndex.cc
 
-ReplicatedPG.lo: osd/ReplicatedPG.cc
-@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT ReplicatedPG.lo -MD -MP -MF $(DEPDIR)/ReplicatedPG.Tpo -c -o ReplicatedPG.lo `test -f 'osd/ReplicatedPG.cc' || echo '$(srcdir)/'`osd/ReplicatedPG.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/ReplicatedPG.Tpo $(DEPDIR)/ReplicatedPG.Plo
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/ReplicatedPG.cc' object='ReplicatedPG.lo' libtool=yes @AMDEPBACKSLASH@
+libos_la-HashIndex.lo: os/HashIndex.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -MT libos_la-HashIndex.lo -MD -MP -MF $(DEPDIR)/libos_la-HashIndex.Tpo -c -o libos_la-HashIndex.lo `test -f 'os/HashIndex.cc' || echo '$(srcdir)/'`os/HashIndex.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libos_la-HashIndex.Tpo $(DEPDIR)/libos_la-HashIndex.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='os/HashIndex.cc' object='libos_la-HashIndex.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o ReplicatedPG.lo `test -f 'osd/ReplicatedPG.cc' || echo '$(srcdir)/'`osd/ReplicatedPG.cc
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -c -o libos_la-HashIndex.lo `test -f 'os/HashIndex.cc' || echo '$(srcdir)/'`os/HashIndex.cc
 
-Ager.lo: osd/Ager.cc
-@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Ager.lo -MD -MP -MF $(DEPDIR)/Ager.Tpo -c -o Ager.lo `test -f 'osd/Ager.cc' || echo '$(srcdir)/'`osd/Ager.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/Ager.Tpo $(DEPDIR)/Ager.Plo
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/Ager.cc' object='Ager.lo' libtool=yes @AMDEPBACKSLASH@
+libos_la-IndexManager.lo: os/IndexManager.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -MT libos_la-IndexManager.lo -MD -MP -MF $(DEPDIR)/libos_la-IndexManager.Tpo -c -o libos_la-IndexManager.lo `test -f 'os/IndexManager.cc' || echo '$(srcdir)/'`os/IndexManager.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libos_la-IndexManager.Tpo $(DEPDIR)/libos_la-IndexManager.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='os/IndexManager.cc' object='libos_la-IndexManager.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Ager.lo `test -f 'osd/Ager.cc' || echo '$(srcdir)/'`osd/Ager.cc
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -c -o libos_la-IndexManager.lo `test -f 'os/IndexManager.cc' || echo '$(srcdir)/'`os/IndexManager.cc
 
-OSD.lo: osd/OSD.cc
-@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT OSD.lo -MD -MP -MF $(DEPDIR)/OSD.Tpo -c -o OSD.lo `test -f 'osd/OSD.cc' || echo '$(srcdir)/'`osd/OSD.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/OSD.Tpo $(DEPDIR)/OSD.Plo
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/OSD.cc' object='OSD.lo' libtool=yes @AMDEPBACKSLASH@
+libos_la-FlatIndex.lo: os/FlatIndex.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -MT libos_la-FlatIndex.lo -MD -MP -MF $(DEPDIR)/libos_la-FlatIndex.Tpo -c -o libos_la-FlatIndex.lo `test -f 'os/FlatIndex.cc' || echo '$(srcdir)/'`os/FlatIndex.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libos_la-FlatIndex.Tpo $(DEPDIR)/libos_la-FlatIndex.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='os/FlatIndex.cc' object='libos_la-FlatIndex.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o OSD.lo `test -f 'osd/OSD.cc' || echo '$(srcdir)/'`osd/OSD.cc
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libos_la_CXXFLAGS) $(CXXFLAGS) -c -o libos_la-FlatIndex.lo `test -f 'os/FlatIndex.cc' || echo '$(srcdir)/'`os/FlatIndex.cc
 
-OSDCaps.lo: osd/OSDCaps.cc
-@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT OSDCaps.lo -MD -MP -MF $(DEPDIR)/OSDCaps.Tpo -c -o OSDCaps.lo `test -f 'osd/OSDCaps.cc' || echo '$(srcdir)/'`osd/OSDCaps.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/OSDCaps.Tpo $(DEPDIR)/OSDCaps.Plo
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/OSDCaps.cc' object='OSDCaps.lo' libtool=yes @AMDEPBACKSLASH@
+libosd_la-PG.lo: osd/PG.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -MT libosd_la-PG.lo -MD -MP -MF $(DEPDIR)/libosd_la-PG.Tpo -c -o libosd_la-PG.lo `test -f 'osd/PG.cc' || echo '$(srcdir)/'`osd/PG.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libosd_la-PG.Tpo $(DEPDIR)/libosd_la-PG.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/PG.cc' object='libosd_la-PG.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o OSDCaps.lo `test -f 'osd/OSDCaps.cc' || echo '$(srcdir)/'`osd/OSDCaps.cc
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -c -o libosd_la-PG.lo `test -f 'osd/PG.cc' || echo '$(srcdir)/'`osd/PG.cc
 
-Watch.lo: osd/Watch.cc
-@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Watch.lo -MD -MP -MF $(DEPDIR)/Watch.Tpo -c -o Watch.lo `test -f 'osd/Watch.cc' || echo '$(srcdir)/'`osd/Watch.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/Watch.Tpo $(DEPDIR)/Watch.Plo
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/Watch.cc' object='Watch.lo' libtool=yes @AMDEPBACKSLASH@
+libosd_la-ReplicatedPG.lo: osd/ReplicatedPG.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -MT libosd_la-ReplicatedPG.lo -MD -MP -MF $(DEPDIR)/libosd_la-ReplicatedPG.Tpo -c -o libosd_la-ReplicatedPG.lo `test -f 'osd/ReplicatedPG.cc' || echo '$(srcdir)/'`osd/ReplicatedPG.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libosd_la-ReplicatedPG.Tpo $(DEPDIR)/libosd_la-ReplicatedPG.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/ReplicatedPG.cc' object='libosd_la-ReplicatedPG.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o Watch.lo `test -f 'osd/Watch.cc' || echo '$(srcdir)/'`osd/Watch.cc
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -c -o libosd_la-ReplicatedPG.lo `test -f 'osd/ReplicatedPG.cc' || echo '$(srcdir)/'`osd/ReplicatedPG.cc
 
-ClassHandler.lo: osd/ClassHandler.cc
-@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT ClassHandler.lo -MD -MP -MF $(DEPDIR)/ClassHandler.Tpo -c -o ClassHandler.lo `test -f 'osd/ClassHandler.cc' || echo '$(srcdir)/'`osd/ClassHandler.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/ClassHandler.Tpo $(DEPDIR)/ClassHandler.Plo
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/ClassHandler.cc' object='ClassHandler.lo' libtool=yes @AMDEPBACKSLASH@
+libosd_la-Ager.lo: osd/Ager.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -MT libosd_la-Ager.lo -MD -MP -MF $(DEPDIR)/libosd_la-Ager.Tpo -c -o libosd_la-Ager.lo `test -f 'osd/Ager.cc' || echo '$(srcdir)/'`osd/Ager.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libosd_la-Ager.Tpo $(DEPDIR)/libosd_la-Ager.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/Ager.cc' object='libosd_la-Ager.lo' libtool=yes @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -c -o ClassHandler.lo `test -f 'osd/ClassHandler.cc' || echo '$(srcdir)/'`osd/ClassHandler.cc
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -c -o libosd_la-Ager.lo `test -f 'osd/Ager.cc' || echo '$(srcdir)/'`osd/Ager.cc
+
+libosd_la-OSD.lo: osd/OSD.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -MT libosd_la-OSD.lo -MD -MP -MF $(DEPDIR)/libosd_la-OSD.Tpo -c -o libosd_la-OSD.lo `test -f 'osd/OSD.cc' || echo '$(srcdir)/'`osd/OSD.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libosd_la-OSD.Tpo $(DEPDIR)/libosd_la-OSD.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/OSD.cc' object='libosd_la-OSD.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -c -o libosd_la-OSD.lo `test -f 'osd/OSD.cc' || echo '$(srcdir)/'`osd/OSD.cc
+
+libosd_la-OSDCaps.lo: osd/OSDCaps.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -MT libosd_la-OSDCaps.lo -MD -MP -MF $(DEPDIR)/libosd_la-OSDCaps.Tpo -c -o libosd_la-OSDCaps.lo `test -f 'osd/OSDCaps.cc' || echo '$(srcdir)/'`osd/OSDCaps.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libosd_la-OSDCaps.Tpo $(DEPDIR)/libosd_la-OSDCaps.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/OSDCaps.cc' object='libosd_la-OSDCaps.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -c -o libosd_la-OSDCaps.lo `test -f 'osd/OSDCaps.cc' || echo '$(srcdir)/'`osd/OSDCaps.cc
+
+libosd_la-Watch.lo: osd/Watch.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -MT libosd_la-Watch.lo -MD -MP -MF $(DEPDIR)/libosd_la-Watch.Tpo -c -o libosd_la-Watch.lo `test -f 'osd/Watch.cc' || echo '$(srcdir)/'`osd/Watch.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libosd_la-Watch.Tpo $(DEPDIR)/libosd_la-Watch.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/Watch.cc' object='libosd_la-Watch.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -c -o libosd_la-Watch.lo `test -f 'osd/Watch.cc' || echo '$(srcdir)/'`osd/Watch.cc
+
+libosd_la-ClassHandler.lo: osd/ClassHandler.cc
+@am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -MT libosd_la-ClassHandler.lo -MD -MP -MF $(DEPDIR)/libosd_la-ClassHandler.Tpo -c -o libosd_la-ClassHandler.lo `test -f 'osd/ClassHandler.cc' || echo '$(srcdir)/'`osd/ClassHandler.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/libosd_la-ClassHandler.Tpo $(DEPDIR)/libosd_la-ClassHandler.Plo
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='osd/ClassHandler.cc' object='libosd_la-ClassHandler.lo' libtool=yes @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(libosd_la_CXXFLAGS) $(CXXFLAGS) -c -o libosd_la-ClassHandler.lo `test -f 'osd/ClassHandler.cc' || echo '$(srcdir)/'`osd/ClassHandler.cc
 
 Objecter.lo: osdc/Objecter.cc
 @am__fastdepCXX_TRUE@	$(LIBTOOL) --tag=CXX $(AM_LIBTOOLFLAGS) $(LIBTOOLFLAGS) --mode=compile $(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT Objecter.lo -MD -MP -MF $(DEPDIR)/Objecter.Tpo -c -o Objecter.lo `test -f 'osdc/Objecter.cc' || echo '$(srcdir)/'`osdc/Objecter.cc
@@ -5801,6 +5921,34 @@ radosgw-rgw_rados.obj: rgw/rgw_rados.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_rados.obj `if test -f 'rgw/rgw_rados.cc'; then $(CYGPATH_W) 'rgw/rgw_rados.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rados.cc'; fi`
 
+radosgw-rgw_tools.o: rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_tools.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_tools.Tpo -c -o radosgw-rgw_tools.o `test -f 'rgw/rgw_tools.cc' || echo '$(srcdir)/'`rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_tools.Tpo $(DEPDIR)/radosgw-rgw_tools.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_tools.cc' object='radosgw-rgw_tools.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_tools.o `test -f 'rgw/rgw_tools.cc' || echo '$(srcdir)/'`rgw/rgw_tools.cc
+
+radosgw-rgw_tools.obj: rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_tools.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_tools.Tpo -c -o radosgw-rgw_tools.obj `if test -f 'rgw/rgw_tools.cc'; then $(CYGPATH_W) 'rgw/rgw_tools.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_tools.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_tools.Tpo $(DEPDIR)/radosgw-rgw_tools.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_tools.cc' object='radosgw-rgw_tools.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_tools.obj `if test -f 'rgw/rgw_tools.cc'; then $(CYGPATH_W) 'rgw/rgw_tools.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_tools.cc'; fi`
+
+radosgw-rgw_bucket.o: rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_bucket.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_bucket.Tpo -c -o radosgw-rgw_bucket.o `test -f 'rgw/rgw_bucket.cc' || echo '$(srcdir)/'`rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_bucket.Tpo $(DEPDIR)/radosgw-rgw_bucket.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_bucket.cc' object='radosgw-rgw_bucket.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_bucket.o `test -f 'rgw/rgw_bucket.cc' || echo '$(srcdir)/'`rgw/rgw_bucket.cc
+
+radosgw-rgw_bucket.obj: rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_bucket.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_bucket.Tpo -c -o radosgw-rgw_bucket.obj `if test -f 'rgw/rgw_bucket.cc'; then $(CYGPATH_W) 'rgw/rgw_bucket.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_bucket.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_bucket.Tpo $(DEPDIR)/radosgw-rgw_bucket.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_bucket.cc' object='radosgw-rgw_bucket.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_bucket.obj `if test -f 'rgw/rgw_bucket.cc'; then $(CYGPATH_W) 'rgw/rgw_bucket.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_bucket.cc'; fi`
+
 radosgw-rgw_user.o: rgw/rgw_user.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_user.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_user.Tpo -c -o radosgw-rgw_user.o `test -f 'rgw/rgw_user.cc' || echo '$(srcdir)/'`rgw/rgw_user.cc
 @am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_user.Tpo $(DEPDIR)/radosgw-rgw_user.Po
@@ -5857,19 +6005,19 @@ radosgw-rgw_rest.obj: rgw/rgw_rest.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_rest.obj `if test -f 'rgw/rgw_rest.cc'; then $(CYGPATH_W) 'rgw/rgw_rest.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest.cc'; fi`
 
-radosgw-rgw_rest_os.o: rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_rest_os.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_rest_os.Tpo -c -o radosgw-rgw_rest_os.o `test -f 'rgw/rgw_rest_os.cc' || echo '$(srcdir)/'`rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_rest_os.Tpo $(DEPDIR)/radosgw-rgw_rest_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_os.cc' object='radosgw-rgw_rest_os.o' libtool=no @AMDEPBACKSLASH@
+radosgw-rgw_rest_swift.o: rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_rest_swift.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_rest_swift.Tpo -c -o radosgw-rgw_rest_swift.o `test -f 'rgw/rgw_rest_swift.cc' || echo '$(srcdir)/'`rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_rest_swift.Tpo $(DEPDIR)/radosgw-rgw_rest_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_swift.cc' object='radosgw-rgw_rest_swift.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_rest_os.o `test -f 'rgw/rgw_rest_os.cc' || echo '$(srcdir)/'`rgw/rgw_rest_os.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_rest_swift.o `test -f 'rgw/rgw_rest_swift.cc' || echo '$(srcdir)/'`rgw/rgw_rest_swift.cc
 
-radosgw-rgw_rest_os.obj: rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_rest_os.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_rest_os.Tpo -c -o radosgw-rgw_rest_os.obj `if test -f 'rgw/rgw_rest_os.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_os.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_rest_os.Tpo $(DEPDIR)/radosgw-rgw_rest_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_os.cc' object='radosgw-rgw_rest_os.obj' libtool=no @AMDEPBACKSLASH@
+radosgw-rgw_rest_swift.obj: rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_rest_swift.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_rest_swift.Tpo -c -o radosgw-rgw_rest_swift.obj `if test -f 'rgw/rgw_rest_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_swift.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_rest_swift.Tpo $(DEPDIR)/radosgw-rgw_rest_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_swift.cc' object='radosgw-rgw_rest_swift.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_rest_os.obj `if test -f 'rgw/rgw_rest_os.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_os.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_rest_swift.obj `if test -f 'rgw/rgw_rest_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_swift.cc'; fi`
 
 radosgw-rgw_rest_s3.o: rgw/rgw_rest_s3.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_rest_s3.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_rest_s3.Tpo -c -o radosgw-rgw_rest_s3.o `test -f 'rgw/rgw_rest_s3.cc' || echo '$(srcdir)/'`rgw/rgw_rest_s3.cc
@@ -5913,33 +6061,33 @@ radosgw-rgw_cache.obj: rgw/rgw_cache.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_cache.obj `if test -f 'rgw/rgw_cache.cc'; then $(CYGPATH_W) 'rgw/rgw_cache.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_cache.cc'; fi`
 
-radosgw-rgw_os.o: rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_os.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_os.Tpo -c -o radosgw-rgw_os.o `test -f 'rgw/rgw_os.cc' || echo '$(srcdir)/'`rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_os.Tpo $(DEPDIR)/radosgw-rgw_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os.cc' object='radosgw-rgw_os.o' libtool=no @AMDEPBACKSLASH@
+radosgw-rgw_swift.o: rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_swift.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_swift.Tpo -c -o radosgw-rgw_swift.o `test -f 'rgw/rgw_swift.cc' || echo '$(srcdir)/'`rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_swift.Tpo $(DEPDIR)/radosgw-rgw_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift.cc' object='radosgw-rgw_swift.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_os.o `test -f 'rgw/rgw_os.cc' || echo '$(srcdir)/'`rgw/rgw_os.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_swift.o `test -f 'rgw/rgw_swift.cc' || echo '$(srcdir)/'`rgw/rgw_swift.cc
 
-radosgw-rgw_os.obj: rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_os.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_os.Tpo -c -o radosgw-rgw_os.obj `if test -f 'rgw/rgw_os.cc'; then $(CYGPATH_W) 'rgw/rgw_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_os.Tpo $(DEPDIR)/radosgw-rgw_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os.cc' object='radosgw-rgw_os.obj' libtool=no @AMDEPBACKSLASH@
+radosgw-rgw_swift.obj: rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_swift.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_swift.Tpo -c -o radosgw-rgw_swift.obj `if test -f 'rgw/rgw_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_swift.Tpo $(DEPDIR)/radosgw-rgw_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift.cc' object='radosgw-rgw_swift.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_os.obj `if test -f 'rgw/rgw_os.cc'; then $(CYGPATH_W) 'rgw/rgw_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_swift.obj `if test -f 'rgw/rgw_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift.cc'; fi`
 
-radosgw-rgw_os_auth.o: rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_os_auth.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_os_auth.Tpo -c -o radosgw-rgw_os_auth.o `test -f 'rgw/rgw_os_auth.cc' || echo '$(srcdir)/'`rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_os_auth.Tpo $(DEPDIR)/radosgw-rgw_os_auth.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os_auth.cc' object='radosgw-rgw_os_auth.o' libtool=no @AMDEPBACKSLASH@
+radosgw-rgw_swift_auth.o: rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_swift_auth.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_swift_auth.Tpo -c -o radosgw-rgw_swift_auth.o `test -f 'rgw/rgw_swift_auth.cc' || echo '$(srcdir)/'`rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_swift_auth.Tpo $(DEPDIR)/radosgw-rgw_swift_auth.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift_auth.cc' object='radosgw-rgw_swift_auth.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_os_auth.o `test -f 'rgw/rgw_os_auth.cc' || echo '$(srcdir)/'`rgw/rgw_os_auth.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_swift_auth.o `test -f 'rgw/rgw_swift_auth.cc' || echo '$(srcdir)/'`rgw/rgw_swift_auth.cc
 
-radosgw-rgw_os_auth.obj: rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_os_auth.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_os_auth.Tpo -c -o radosgw-rgw_os_auth.obj `if test -f 'rgw/rgw_os_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_os_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os_auth.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_os_auth.Tpo $(DEPDIR)/radosgw-rgw_os_auth.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os_auth.cc' object='radosgw-rgw_os_auth.obj' libtool=no @AMDEPBACKSLASH@
+radosgw-rgw_swift_auth.obj: rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_swift_auth.obj -MD -MP -MF $(DEPDIR)/radosgw-rgw_swift_auth.Tpo -c -o radosgw-rgw_swift_auth.obj `if test -f 'rgw/rgw_swift_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_swift_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift_auth.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw-rgw_swift_auth.Tpo $(DEPDIR)/radosgw-rgw_swift_auth.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift_auth.cc' object='radosgw-rgw_swift_auth.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_os_auth.obj `if test -f 'rgw/rgw_os_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_os_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os_auth.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -c -o radosgw-rgw_swift_auth.obj `if test -f 'rgw/rgw_swift_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_swift_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift_auth.cc'; fi`
 
 radosgw-rgw_formats.o: rgw/rgw_formats.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_CXXFLAGS) $(CXXFLAGS) -MT radosgw-rgw_formats.o -MD -MP -MF $(DEPDIR)/radosgw-rgw_formats.Tpo -c -o radosgw-rgw_formats.o `test -f 'rgw/rgw_formats.cc' || echo '$(srcdir)/'`rgw/rgw_formats.cc
@@ -6039,6 +6187,34 @@ radosgw_admin-rgw_rados.obj: rgw/rgw_rados.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_rados.obj `if test -f 'rgw/rgw_rados.cc'; then $(CYGPATH_W) 'rgw/rgw_rados.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rados.cc'; fi`
 
+radosgw_admin-rgw_tools.o: rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_tools.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_tools.Tpo -c -o radosgw_admin-rgw_tools.o `test -f 'rgw/rgw_tools.cc' || echo '$(srcdir)/'`rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_tools.Tpo $(DEPDIR)/radosgw_admin-rgw_tools.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_tools.cc' object='radosgw_admin-rgw_tools.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_tools.o `test -f 'rgw/rgw_tools.cc' || echo '$(srcdir)/'`rgw/rgw_tools.cc
+
+radosgw_admin-rgw_tools.obj: rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_tools.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_tools.Tpo -c -o radosgw_admin-rgw_tools.obj `if test -f 'rgw/rgw_tools.cc'; then $(CYGPATH_W) 'rgw/rgw_tools.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_tools.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_tools.Tpo $(DEPDIR)/radosgw_admin-rgw_tools.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_tools.cc' object='radosgw_admin-rgw_tools.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_tools.obj `if test -f 'rgw/rgw_tools.cc'; then $(CYGPATH_W) 'rgw/rgw_tools.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_tools.cc'; fi`
+
+radosgw_admin-rgw_bucket.o: rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_bucket.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_bucket.Tpo -c -o radosgw_admin-rgw_bucket.o `test -f 'rgw/rgw_bucket.cc' || echo '$(srcdir)/'`rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_bucket.Tpo $(DEPDIR)/radosgw_admin-rgw_bucket.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_bucket.cc' object='radosgw_admin-rgw_bucket.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_bucket.o `test -f 'rgw/rgw_bucket.cc' || echo '$(srcdir)/'`rgw/rgw_bucket.cc
+
+radosgw_admin-rgw_bucket.obj: rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_bucket.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_bucket.Tpo -c -o radosgw_admin-rgw_bucket.obj `if test -f 'rgw/rgw_bucket.cc'; then $(CYGPATH_W) 'rgw/rgw_bucket.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_bucket.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_bucket.Tpo $(DEPDIR)/radosgw_admin-rgw_bucket.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_bucket.cc' object='radosgw_admin-rgw_bucket.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_bucket.obj `if test -f 'rgw/rgw_bucket.cc'; then $(CYGPATH_W) 'rgw/rgw_bucket.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_bucket.cc'; fi`
+
 radosgw_admin-rgw_user.o: rgw/rgw_user.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_user.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_user.Tpo -c -o radosgw_admin-rgw_user.o `test -f 'rgw/rgw_user.cc' || echo '$(srcdir)/'`rgw/rgw_user.cc
 @am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_user.Tpo $(DEPDIR)/radosgw_admin-rgw_user.Po
@@ -6095,19 +6271,19 @@ radosgw_admin-rgw_rest.obj: rgw/rgw_rest.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_rest.obj `if test -f 'rgw/rgw_rest.cc'; then $(CYGPATH_W) 'rgw/rgw_rest.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest.cc'; fi`
 
-radosgw_admin-rgw_rest_os.o: rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_rest_os.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_rest_os.Tpo -c -o radosgw_admin-rgw_rest_os.o `test -f 'rgw/rgw_rest_os.cc' || echo '$(srcdir)/'`rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_rest_os.Tpo $(DEPDIR)/radosgw_admin-rgw_rest_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_os.cc' object='radosgw_admin-rgw_rest_os.o' libtool=no @AMDEPBACKSLASH@
+radosgw_admin-rgw_rest_swift.o: rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_rest_swift.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_rest_swift.Tpo -c -o radosgw_admin-rgw_rest_swift.o `test -f 'rgw/rgw_rest_swift.cc' || echo '$(srcdir)/'`rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_rest_swift.Tpo $(DEPDIR)/radosgw_admin-rgw_rest_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_swift.cc' object='radosgw_admin-rgw_rest_swift.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_rest_os.o `test -f 'rgw/rgw_rest_os.cc' || echo '$(srcdir)/'`rgw/rgw_rest_os.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_rest_swift.o `test -f 'rgw/rgw_rest_swift.cc' || echo '$(srcdir)/'`rgw/rgw_rest_swift.cc
 
-radosgw_admin-rgw_rest_os.obj: rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_rest_os.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_rest_os.Tpo -c -o radosgw_admin-rgw_rest_os.obj `if test -f 'rgw/rgw_rest_os.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_os.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_rest_os.Tpo $(DEPDIR)/radosgw_admin-rgw_rest_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_os.cc' object='radosgw_admin-rgw_rest_os.obj' libtool=no @AMDEPBACKSLASH@
+radosgw_admin-rgw_rest_swift.obj: rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_rest_swift.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_rest_swift.Tpo -c -o radosgw_admin-rgw_rest_swift.obj `if test -f 'rgw/rgw_rest_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_swift.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_rest_swift.Tpo $(DEPDIR)/radosgw_admin-rgw_rest_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_swift.cc' object='radosgw_admin-rgw_rest_swift.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_rest_os.obj `if test -f 'rgw/rgw_rest_os.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_os.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_rest_swift.obj `if test -f 'rgw/rgw_rest_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_swift.cc'; fi`
 
 radosgw_admin-rgw_rest_s3.o: rgw/rgw_rest_s3.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_rest_s3.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_rest_s3.Tpo -c -o radosgw_admin-rgw_rest_s3.o `test -f 'rgw/rgw_rest_s3.cc' || echo '$(srcdir)/'`rgw/rgw_rest_s3.cc
@@ -6151,33 +6327,33 @@ radosgw_admin-rgw_cache.obj: rgw/rgw_cache.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_cache.obj `if test -f 'rgw/rgw_cache.cc'; then $(CYGPATH_W) 'rgw/rgw_cache.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_cache.cc'; fi`
 
-radosgw_admin-rgw_os.o: rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_os.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_os.Tpo -c -o radosgw_admin-rgw_os.o `test -f 'rgw/rgw_os.cc' || echo '$(srcdir)/'`rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_os.Tpo $(DEPDIR)/radosgw_admin-rgw_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os.cc' object='radosgw_admin-rgw_os.o' libtool=no @AMDEPBACKSLASH@
+radosgw_admin-rgw_swift.o: rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_swift.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_swift.Tpo -c -o radosgw_admin-rgw_swift.o `test -f 'rgw/rgw_swift.cc' || echo '$(srcdir)/'`rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_swift.Tpo $(DEPDIR)/radosgw_admin-rgw_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift.cc' object='radosgw_admin-rgw_swift.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_os.o `test -f 'rgw/rgw_os.cc' || echo '$(srcdir)/'`rgw/rgw_os.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_swift.o `test -f 'rgw/rgw_swift.cc' || echo '$(srcdir)/'`rgw/rgw_swift.cc
 
-radosgw_admin-rgw_os.obj: rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_os.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_os.Tpo -c -o radosgw_admin-rgw_os.obj `if test -f 'rgw/rgw_os.cc'; then $(CYGPATH_W) 'rgw/rgw_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_os.Tpo $(DEPDIR)/radosgw_admin-rgw_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os.cc' object='radosgw_admin-rgw_os.obj' libtool=no @AMDEPBACKSLASH@
+radosgw_admin-rgw_swift.obj: rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_swift.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_swift.Tpo -c -o radosgw_admin-rgw_swift.obj `if test -f 'rgw/rgw_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_swift.Tpo $(DEPDIR)/radosgw_admin-rgw_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift.cc' object='radosgw_admin-rgw_swift.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_os.obj `if test -f 'rgw/rgw_os.cc'; then $(CYGPATH_W) 'rgw/rgw_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_swift.obj `if test -f 'rgw/rgw_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift.cc'; fi`
 
-radosgw_admin-rgw_os_auth.o: rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_os_auth.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_os_auth.Tpo -c -o radosgw_admin-rgw_os_auth.o `test -f 'rgw/rgw_os_auth.cc' || echo '$(srcdir)/'`rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_os_auth.Tpo $(DEPDIR)/radosgw_admin-rgw_os_auth.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os_auth.cc' object='radosgw_admin-rgw_os_auth.o' libtool=no @AMDEPBACKSLASH@
+radosgw_admin-rgw_swift_auth.o: rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_swift_auth.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_swift_auth.Tpo -c -o radosgw_admin-rgw_swift_auth.o `test -f 'rgw/rgw_swift_auth.cc' || echo '$(srcdir)/'`rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_swift_auth.Tpo $(DEPDIR)/radosgw_admin-rgw_swift_auth.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift_auth.cc' object='radosgw_admin-rgw_swift_auth.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_os_auth.o `test -f 'rgw/rgw_os_auth.cc' || echo '$(srcdir)/'`rgw/rgw_os_auth.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_swift_auth.o `test -f 'rgw/rgw_swift_auth.cc' || echo '$(srcdir)/'`rgw/rgw_swift_auth.cc
 
-radosgw_admin-rgw_os_auth.obj: rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_os_auth.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_os_auth.Tpo -c -o radosgw_admin-rgw_os_auth.obj `if test -f 'rgw/rgw_os_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_os_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os_auth.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_os_auth.Tpo $(DEPDIR)/radosgw_admin-rgw_os_auth.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os_auth.cc' object='radosgw_admin-rgw_os_auth.obj' libtool=no @AMDEPBACKSLASH@
+radosgw_admin-rgw_swift_auth.obj: rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_swift_auth.obj -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_swift_auth.Tpo -c -o radosgw_admin-rgw_swift_auth.obj `if test -f 'rgw/rgw_swift_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_swift_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift_auth.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/radosgw_admin-rgw_swift_auth.Tpo $(DEPDIR)/radosgw_admin-rgw_swift_auth.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift_auth.cc' object='radosgw_admin-rgw_swift_auth.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_os_auth.obj `if test -f 'rgw/rgw_os_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_os_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os_auth.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -c -o radosgw_admin-rgw_swift_auth.obj `if test -f 'rgw/rgw_swift_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_swift_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift_auth.cc'; fi`
 
 radosgw_admin-rgw_formats.o: rgw/rgw_formats.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(radosgw_admin_CXXFLAGS) $(CXXFLAGS) -MT radosgw_admin-rgw_formats.o -MD -MP -MF $(DEPDIR)/radosgw_admin-rgw_formats.Tpo -c -o radosgw_admin-rgw_formats.o `test -f 'rgw/rgw_formats.cc' || echo '$(srcdir)/'`rgw/rgw_formats.cc
@@ -6305,6 +6481,34 @@ rgw_multiparser-rgw_rados.obj: rgw/rgw_rados.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_rados.obj `if test -f 'rgw/rgw_rados.cc'; then $(CYGPATH_W) 'rgw/rgw_rados.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rados.cc'; fi`
 
+rgw_multiparser-rgw_tools.o: rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_tools.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_tools.Tpo -c -o rgw_multiparser-rgw_tools.o `test -f 'rgw/rgw_tools.cc' || echo '$(srcdir)/'`rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_tools.Tpo $(DEPDIR)/rgw_multiparser-rgw_tools.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_tools.cc' object='rgw_multiparser-rgw_tools.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_tools.o `test -f 'rgw/rgw_tools.cc' || echo '$(srcdir)/'`rgw/rgw_tools.cc
+
+rgw_multiparser-rgw_tools.obj: rgw/rgw_tools.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_tools.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_tools.Tpo -c -o rgw_multiparser-rgw_tools.obj `if test -f 'rgw/rgw_tools.cc'; then $(CYGPATH_W) 'rgw/rgw_tools.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_tools.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_tools.Tpo $(DEPDIR)/rgw_multiparser-rgw_tools.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_tools.cc' object='rgw_multiparser-rgw_tools.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_tools.obj `if test -f 'rgw/rgw_tools.cc'; then $(CYGPATH_W) 'rgw/rgw_tools.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_tools.cc'; fi`
+
+rgw_multiparser-rgw_bucket.o: rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_bucket.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_bucket.Tpo -c -o rgw_multiparser-rgw_bucket.o `test -f 'rgw/rgw_bucket.cc' || echo '$(srcdir)/'`rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_bucket.Tpo $(DEPDIR)/rgw_multiparser-rgw_bucket.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_bucket.cc' object='rgw_multiparser-rgw_bucket.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_bucket.o `test -f 'rgw/rgw_bucket.cc' || echo '$(srcdir)/'`rgw/rgw_bucket.cc
+
+rgw_multiparser-rgw_bucket.obj: rgw/rgw_bucket.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_bucket.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_bucket.Tpo -c -o rgw_multiparser-rgw_bucket.obj `if test -f 'rgw/rgw_bucket.cc'; then $(CYGPATH_W) 'rgw/rgw_bucket.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_bucket.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_bucket.Tpo $(DEPDIR)/rgw_multiparser-rgw_bucket.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_bucket.cc' object='rgw_multiparser-rgw_bucket.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_bucket.obj `if test -f 'rgw/rgw_bucket.cc'; then $(CYGPATH_W) 'rgw/rgw_bucket.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_bucket.cc'; fi`
+
 rgw_multiparser-rgw_user.o: rgw/rgw_user.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_user.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_user.Tpo -c -o rgw_multiparser-rgw_user.o `test -f 'rgw/rgw_user.cc' || echo '$(srcdir)/'`rgw/rgw_user.cc
 @am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_user.Tpo $(DEPDIR)/rgw_multiparser-rgw_user.Po
@@ -6361,19 +6565,19 @@ rgw_multiparser-rgw_rest.obj: rgw/rgw_rest.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_rest.obj `if test -f 'rgw/rgw_rest.cc'; then $(CYGPATH_W) 'rgw/rgw_rest.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest.cc'; fi`
 
-rgw_multiparser-rgw_rest_os.o: rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_rest_os.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_rest_os.Tpo -c -o rgw_multiparser-rgw_rest_os.o `test -f 'rgw/rgw_rest_os.cc' || echo '$(srcdir)/'`rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_rest_os.Tpo $(DEPDIR)/rgw_multiparser-rgw_rest_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_os.cc' object='rgw_multiparser-rgw_rest_os.o' libtool=no @AMDEPBACKSLASH@
+rgw_multiparser-rgw_rest_swift.o: rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_rest_swift.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_rest_swift.Tpo -c -o rgw_multiparser-rgw_rest_swift.o `test -f 'rgw/rgw_rest_swift.cc' || echo '$(srcdir)/'`rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_rest_swift.Tpo $(DEPDIR)/rgw_multiparser-rgw_rest_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_swift.cc' object='rgw_multiparser-rgw_rest_swift.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_rest_os.o `test -f 'rgw/rgw_rest_os.cc' || echo '$(srcdir)/'`rgw/rgw_rest_os.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_rest_swift.o `test -f 'rgw/rgw_rest_swift.cc' || echo '$(srcdir)/'`rgw/rgw_rest_swift.cc
 
-rgw_multiparser-rgw_rest_os.obj: rgw/rgw_rest_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_rest_os.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_rest_os.Tpo -c -o rgw_multiparser-rgw_rest_os.obj `if test -f 'rgw/rgw_rest_os.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_os.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_rest_os.Tpo $(DEPDIR)/rgw_multiparser-rgw_rest_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_os.cc' object='rgw_multiparser-rgw_rest_os.obj' libtool=no @AMDEPBACKSLASH@
+rgw_multiparser-rgw_rest_swift.obj: rgw/rgw_rest_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_rest_swift.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_rest_swift.Tpo -c -o rgw_multiparser-rgw_rest_swift.obj `if test -f 'rgw/rgw_rest_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_swift.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_rest_swift.Tpo $(DEPDIR)/rgw_multiparser-rgw_rest_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_rest_swift.cc' object='rgw_multiparser-rgw_rest_swift.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_rest_os.obj `if test -f 'rgw/rgw_rest_os.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_os.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_rest_swift.obj `if test -f 'rgw/rgw_rest_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_rest_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_rest_swift.cc'; fi`
 
 rgw_multiparser-rgw_rest_s3.o: rgw/rgw_rest_s3.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_rest_s3.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_rest_s3.Tpo -c -o rgw_multiparser-rgw_rest_s3.o `test -f 'rgw/rgw_rest_s3.cc' || echo '$(srcdir)/'`rgw/rgw_rest_s3.cc
@@ -6417,33 +6621,33 @@ rgw_multiparser-rgw_cache.obj: rgw/rgw_cache.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_cache.obj `if test -f 'rgw/rgw_cache.cc'; then $(CYGPATH_W) 'rgw/rgw_cache.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_cache.cc'; fi`
 
-rgw_multiparser-rgw_os.o: rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_os.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_os.Tpo -c -o rgw_multiparser-rgw_os.o `test -f 'rgw/rgw_os.cc' || echo '$(srcdir)/'`rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_os.Tpo $(DEPDIR)/rgw_multiparser-rgw_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os.cc' object='rgw_multiparser-rgw_os.o' libtool=no @AMDEPBACKSLASH@
+rgw_multiparser-rgw_swift.o: rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_swift.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_swift.Tpo -c -o rgw_multiparser-rgw_swift.o `test -f 'rgw/rgw_swift.cc' || echo '$(srcdir)/'`rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_swift.Tpo $(DEPDIR)/rgw_multiparser-rgw_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift.cc' object='rgw_multiparser-rgw_swift.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_os.o `test -f 'rgw/rgw_os.cc' || echo '$(srcdir)/'`rgw/rgw_os.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_swift.o `test -f 'rgw/rgw_swift.cc' || echo '$(srcdir)/'`rgw/rgw_swift.cc
 
-rgw_multiparser-rgw_os.obj: rgw/rgw_os.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_os.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_os.Tpo -c -o rgw_multiparser-rgw_os.obj `if test -f 'rgw/rgw_os.cc'; then $(CYGPATH_W) 'rgw/rgw_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_os.Tpo $(DEPDIR)/rgw_multiparser-rgw_os.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os.cc' object='rgw_multiparser-rgw_os.obj' libtool=no @AMDEPBACKSLASH@
+rgw_multiparser-rgw_swift.obj: rgw/rgw_swift.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_swift.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_swift.Tpo -c -o rgw_multiparser-rgw_swift.obj `if test -f 'rgw/rgw_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_swift.Tpo $(DEPDIR)/rgw_multiparser-rgw_swift.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift.cc' object='rgw_multiparser-rgw_swift.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_os.obj `if test -f 'rgw/rgw_os.cc'; then $(CYGPATH_W) 'rgw/rgw_os.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_swift.obj `if test -f 'rgw/rgw_swift.cc'; then $(CYGPATH_W) 'rgw/rgw_swift.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift.cc'; fi`
 
-rgw_multiparser-rgw_os_auth.o: rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_os_auth.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_os_auth.Tpo -c -o rgw_multiparser-rgw_os_auth.o `test -f 'rgw/rgw_os_auth.cc' || echo '$(srcdir)/'`rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_os_auth.Tpo $(DEPDIR)/rgw_multiparser-rgw_os_auth.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os_auth.cc' object='rgw_multiparser-rgw_os_auth.o' libtool=no @AMDEPBACKSLASH@
+rgw_multiparser-rgw_swift_auth.o: rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_swift_auth.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_swift_auth.Tpo -c -o rgw_multiparser-rgw_swift_auth.o `test -f 'rgw/rgw_swift_auth.cc' || echo '$(srcdir)/'`rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_swift_auth.Tpo $(DEPDIR)/rgw_multiparser-rgw_swift_auth.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift_auth.cc' object='rgw_multiparser-rgw_swift_auth.o' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_os_auth.o `test -f 'rgw/rgw_os_auth.cc' || echo '$(srcdir)/'`rgw/rgw_os_auth.cc
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_swift_auth.o `test -f 'rgw/rgw_swift_auth.cc' || echo '$(srcdir)/'`rgw/rgw_swift_auth.cc
 
-rgw_multiparser-rgw_os_auth.obj: rgw/rgw_os_auth.cc
-@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_os_auth.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_os_auth.Tpo -c -o rgw_multiparser-rgw_os_auth.obj `if test -f 'rgw/rgw_os_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_os_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os_auth.cc'; fi`
-@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_os_auth.Tpo $(DEPDIR)/rgw_multiparser-rgw_os_auth.Po
-@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_os_auth.cc' object='rgw_multiparser-rgw_os_auth.obj' libtool=no @AMDEPBACKSLASH@
+rgw_multiparser-rgw_swift_auth.obj: rgw/rgw_swift_auth.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_swift_auth.obj -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_swift_auth.Tpo -c -o rgw_multiparser-rgw_swift_auth.obj `if test -f 'rgw/rgw_swift_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_swift_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift_auth.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/rgw_multiparser-rgw_swift_auth.Tpo $(DEPDIR)/rgw_multiparser-rgw_swift_auth.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='rgw/rgw_swift_auth.cc' object='rgw_multiparser-rgw_swift_auth.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
-@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_os_auth.obj `if test -f 'rgw/rgw_os_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_os_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_os_auth.cc'; fi`
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -c -o rgw_multiparser-rgw_swift_auth.obj `if test -f 'rgw/rgw_swift_auth.cc'; then $(CYGPATH_W) 'rgw/rgw_swift_auth.cc'; else $(CYGPATH_W) '$(srcdir)/rgw/rgw_swift_auth.cc'; fi`
 
 rgw_multiparser-rgw_formats.o: rgw/rgw_formats.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(rgw_multiparser_CXXFLAGS) $(CXXFLAGS) -MT rgw_multiparser-rgw_formats.o -MD -MP -MF $(DEPDIR)/rgw_multiparser-rgw_formats.Tpo -c -o rgw_multiparser-rgw_formats.o `test -f 'rgw/rgw_formats.cc' || echo '$(srcdir)/'`rgw/rgw_formats.cc
@@ -10197,6 +10401,20 @@ test_librados_build-Objecter.obj: osdc/Objecter.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_librados_build_CXXFLAGS) $(CXXFLAGS) -c -o test_librados_build-Objecter.obj `if test -f 'osdc/Objecter.cc'; then $(CYGPATH_W) 'osdc/Objecter.cc'; else $(CYGPATH_W) '$(srcdir)/osdc/Objecter.cc'; fi`
 
+test_librbd-test_librbd.o: test/test_librbd.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_librbd_CXXFLAGS) $(CXXFLAGS) -MT test_librbd-test_librbd.o -MD -MP -MF $(DEPDIR)/test_librbd-test_librbd.Tpo -c -o test_librbd-test_librbd.o `test -f 'test/test_librbd.cc' || echo '$(srcdir)/'`test/test_librbd.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/test_librbd-test_librbd.Tpo $(DEPDIR)/test_librbd-test_librbd.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='test/test_librbd.cc' object='test_librbd-test_librbd.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_librbd_CXXFLAGS) $(CXXFLAGS) -c -o test_librbd-test_librbd.o `test -f 'test/test_librbd.cc' || echo '$(srcdir)/'`test/test_librbd.cc
+
+test_librbd-test_librbd.obj: test/test_librbd.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_librbd_CXXFLAGS) $(CXXFLAGS) -MT test_librbd-test_librbd.obj -MD -MP -MF $(DEPDIR)/test_librbd-test_librbd.Tpo -c -o test_librbd-test_librbd.obj `if test -f 'test/test_librbd.cc'; then $(CYGPATH_W) 'test/test_librbd.cc'; else $(CYGPATH_W) '$(srcdir)/test/test_librbd.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/test_librbd-test_librbd.Tpo $(DEPDIR)/test_librbd-test_librbd.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='test/test_librbd.cc' object='test_librbd-test_librbd.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_librbd_CXXFLAGS) $(CXXFLAGS) -c -o test_librbd-test_librbd.obj `if test -f 'test/test_librbd.cc'; then $(CYGPATH_W) 'test/test_librbd.cc'; else $(CYGPATH_W) '$(srcdir)/test/test_librbd.cc'; fi`
+
 test_librgw_build-test_libcommon_build.o: test/test_libcommon_build.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_librgw_build_CXXFLAGS) $(CXXFLAGS) -MT test_librgw_build-test_libcommon_build.o -MD -MP -MF $(DEPDIR)/test_librgw_build-test_libcommon_build.Tpo -c -o test_librgw_build-test_libcommon_build.o `test -f 'test/test_libcommon_build.cc' || echo '$(srcdir)/'`test/test_libcommon_build.cc
 @am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/test_librgw_build-test_libcommon_build.Tpo $(DEPDIR)/test_librgw_build-test_libcommon_build.Po
@@ -11358,6 +11576,20 @@ test_rados_api_watch_notify-test.obj: test/rados-api/test.cc
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='test/rados-api/test.cc' object='test_rados_api_watch_notify-test.obj' libtool=no @AMDEPBACKSLASH@
 @AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
 @am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_rados_api_watch_notify_CXXFLAGS) $(CXXFLAGS) -c -o test_rados_api_watch_notify-test.obj `if test -f 'test/rados-api/test.cc'; then $(CYGPATH_W) 'test/rados-api/test.cc'; else $(CYGPATH_W) '$(srcdir)/test/rados-api/test.cc'; fi`
+
+test_store-store_test.o: test/store_test.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_store_CXXFLAGS) $(CXXFLAGS) -MT test_store-store_test.o -MD -MP -MF $(DEPDIR)/test_store-store_test.Tpo -c -o test_store-store_test.o `test -f 'test/store_test.cc' || echo '$(srcdir)/'`test/store_test.cc
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/test_store-store_test.Tpo $(DEPDIR)/test_store-store_test.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='test/store_test.cc' object='test_store-store_test.o' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_store_CXXFLAGS) $(CXXFLAGS) -c -o test_store-store_test.o `test -f 'test/store_test.cc' || echo '$(srcdir)/'`test/store_test.cc
+
+test_store-store_test.obj: test/store_test.cc
+@am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_store_CXXFLAGS) $(CXXFLAGS) -MT test_store-store_test.obj -MD -MP -MF $(DEPDIR)/test_store-store_test.Tpo -c -o test_store-store_test.obj `if test -f 'test/store_test.cc'; then $(CYGPATH_W) 'test/store_test.cc'; else $(CYGPATH_W) '$(srcdir)/test/store_test.cc'; fi`
+@am__fastdepCXX_TRUE@	mv -f $(DEPDIR)/test_store-store_test.Tpo $(DEPDIR)/test_store-store_test.Po
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	source='test/store_test.cc' object='test_store-store_test.obj' libtool=no @AMDEPBACKSLASH@
+@AMDEP_TRUE@@am__fastdepCXX_FALSE@	DEPDIR=$(DEPDIR) $(CXXDEPMODE) $(depcomp) @AMDEPBACKSLASH@
+@am__fastdepCXX_FALSE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(test_store_CXXFLAGS) $(CXXFLAGS) -c -o test_store-store_test.obj `if test -f 'test/store_test.cc'; then $(CYGPATH_W) 'test/store_test.cc'; else $(CYGPATH_W) '$(srcdir)/test/store_test.cc'; fi`
 
 testceph.o: client/testceph.cc
 @am__fastdepCXX_TRUE@	$(CXX) $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(CPPFLAGS) $(AM_CXXFLAGS) $(CXXFLAGS) -MT testceph.o -MD -MP -MF $(DEPDIR)/testceph.Tpo -c -o testceph.o `test -f 'client/testceph.cc' || echo '$(srcdir)/'`client/testceph.cc
@@ -12613,11 +12845,14 @@ dist-hook:
 	$(srcdir)/check_version $(srcdir)/.git_version
 
 install-coverage:
-@ENABLE_COVERAGE_TRUE@	-mkdir -p $(COV_DIR)
+@ENABLE_COVERAGE_TRUE@	-mkdir -p $(COV_DIR)/.libs
 @ENABLE_COVERAGE_TRUE@	-$(INSTALL_DATA) $(COV_FILES) $(COV_DIR)
+@ENABLE_COVERAGE_TRUE@	-$(INSTALL_DATA) $(COV_LIB_FILES) $(COV_DIR)/.libs
 
 uninstall-coverage:
 @ENABLE_COVERAGE_TRUE@	-rm $(COV_DIR)/*.gcno
+@ENABLE_COVERAGE_TRUE@	-rm $(COV_DIR)/.libs/*.gcno
+@ENABLE_COVERAGE_TRUE@	-rmdir -p $(COV_DIR)/.libs
 @ENABLE_COVERAGE_TRUE@	-rmdir -p $(COV_DIR)
 
 check-coverage:
@@ -12638,6 +12873,10 @@ project.tgz: clean
 	cov-configure -co /usr/bin/g++
 	cov-build -e emit -o output make
 	tar czvf project.tgz README emit output
+
+submit-coverity:
+	scp project.tgz ceph.newdream.net:ceph.newdream.net/coverity/`git describe`.tgz
+	echo "v2;ceph;"`cat .coverity.build.pass`";MAIL;http://ceph.newdream.net/coverity/"`git describe`.tgz | mail build@submit.scan.coverity.com
 # Tell versions [3.59,3.63) of GNU make to not export all variables.
 # Otherwise a system limit (for SysV at least) may be exceeded.
 .NOEXPORT:

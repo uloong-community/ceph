@@ -1,3 +1,16 @@
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// vim: ts=8 sw=2 smarttab
+/*
+ * Ceph - scalable distributed file system
+ *
+ * Copyright (C) 2011 New Dream Network
+ *
+ * This is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License version 2.1, as published by the Free Software
+ * Foundation.  See file COPYING.
+ *
+ */
 
 #include "osd_types.h"
 
@@ -26,25 +39,25 @@ void osd_reqid_t::decode(bufferlist::iterator &bl)
 int pg_t::print(char *o, int maxlen) const
 {
   if (preferred() >= 0)
-    return snprintf(o, maxlen, "%d.%xp%d", pool(), ps(), preferred());
+    return snprintf(o, maxlen, "%llu.%xp%d", (unsigned long long)pool(), ps(), preferred());
   else
-    return snprintf(o, maxlen, "%d.%x", pool(), ps());
+    return snprintf(o, maxlen, "%llu.%x", (unsigned long long)pool(), ps());
 }
 
 bool pg_t::parse(const char *s)
 {
-  int ppool;
-  int pseed;
-  int pref;
-  int r = sscanf(s, "%d.%xp%d", &ppool, &pseed, &pref);
+  uint64_t ppool;
+  uint32_t pseed;
+  int32_t pref;
+  int r = sscanf(s, "%llu.%xp%d", (long long unsigned *)&ppool, &pseed, &pref);
   if (r < 2)
     return false;
-  v.pool = ppool;
-  v.ps = pseed;
+  m_pool = ppool;
+  m_seed = pseed;
   if (r == 3)
-    v.preferred = pref;
+    m_preferred = pref;
   else
-    v.preferred = -1;
+    m_preferred = -1;
   return true;
 }
 
@@ -78,6 +91,7 @@ bool coll_t::is_pg(pg_t& pgid, snapid_t& snap) const
     snap = strtoull(snap_start+1, 0, 16);
   return true;
 }
+
 
 void coll_t::encode(bufferlist& bl) const
 {
@@ -363,9 +377,9 @@ SnapContext pg_pool_t::get_snap_context() const
 pg_t pg_pool_t::raw_pg_to_pg(pg_t pg) const
 {
   if (pg.preferred() >= 0 && v.lpg_num)
-    pg.v.ps = ceph_stable_mod(pg.ps(), v.lpg_num, lpg_num_mask);
+    pg.set_ps(ceph_stable_mod(pg.ps(), v.lpg_num, lpg_num_mask));
   else
-    pg.v.ps = ceph_stable_mod(pg.ps(), v.pg_num, pg_num_mask);
+    pg.set_ps(ceph_stable_mod(pg.ps(), v.pg_num, pg_num_mask));
   return pg;
 }
   
@@ -541,9 +555,26 @@ void object_info_t::copy_user_bits(const object_info_t& other)
   category = other.category;
 }
 
+ps_t object_info_t::legacy_object_locator_to_ps(const object_t &oid, 
+						const object_locator_t &loc) {
+  ps_t ps;
+  if (loc.key.length())
+    // Hack, we don't have the osd map, so we don't really know the hash...
+    ps = ceph_str_hash(CEPH_STR_HASH_RJENKINS, loc.key.c_str(), 
+		       loc.key.length());
+  else
+    ps = ceph_str_hash(CEPH_STR_HASH_RJENKINS, oid.name.c_str(),
+		       oid.name.length());
+  // mix in preferred osd, so we don't get the same peers for
+  // all of the placement pgs (e.g. 0.0p*)
+  if (loc.get_preferred() >= 0)
+    ps += loc.get_preferred();
+  return ps;
+}
+
 void object_info_t::encode(bufferlist& bl) const
 {
-  const __u8 v = 5;
+  const __u8 v = 7;
   ::encode(v, bl);
   ::encode(soid, bl);
   ::encode(oloc, bl);
@@ -568,9 +599,21 @@ void object_info_t::decode(bufferlist::iterator& bl)
 {
   __u8 v;
   ::decode(v, bl);
-  ::decode(soid, bl);
-  if (v >= 2)
+  if (v >= 2 && v <= 5) {
+    sobject_t obj;
+    ::decode(obj, bl);
     ::decode(oloc, bl);
+    soid = hobject_t(obj.oid, oloc.key, obj.snap, 0);
+    soid.hash = legacy_object_locator_to_ps(soid.oid, oloc);
+  } else if (v >= 6) {
+    ::decode(soid, bl);
+    ::decode(oloc, bl);
+    if (v == 6) {
+      hobject_t hoid(soid.oid, oloc.key, soid.snap, hoid.hash);
+      soid = hoid;
+    }
+  }
+    
   if (v >= 5)
     ::decode(category, bl);
   ::decode(version, bl);
@@ -618,11 +661,11 @@ void ScrubMap::merge_incr(const ScrubMap &l)
   logbl = l.logbl;
   valid_through = l.valid_through;
 
-  for (map<sobject_t,object>::const_iterator p = l.objects.begin();
+  for (map<hobject_t,object>::const_iterator p = l.objects.begin();
        p != l.objects.end();
        p++){
     if (p->second.negative) {
-      map<sobject_t,object>::iterator q = objects.find(p->first);
+      map<hobject_t,object>::iterator q = objects.find(p->first);
       if (q != objects.end()) {
 	objects.erase(q);
       }
@@ -702,7 +745,6 @@ ostream& operator<<(ostream& out, const OSDOp& op)
     switch (op.op.op) {
     case CEPH_OSD_OP_PGLS:
     case CEPH_OSD_OP_PGLS_FILTER:
-      out << " cookie " << op.op.pgls.cookie;
       out << " start_epoch " << op.op.pgls.start_epoch;
       break;
     }

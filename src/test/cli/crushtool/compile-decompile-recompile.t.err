@@ -1,0 +1,21 @@
+  $ cp "$TESTDIR/need_tree_order.crush" .
+  $ crushtool -c need_tree_order.crush -o nto.compiled
+  /bin/sh: line 6: crushtool: command not found
+  [127]
+  $ crushtool -d nto.compiled -o nto.conf
+  /bin/sh: line 9: crushtool: command not found
+  [127]
+  $ crushtool -c nto.conf -o nto.recompiled
+  /bin/sh: line 12: crushtool: command not found
+  [127]
+
+# as the input file is actually exactly what decompilation will spit
+# back out, comments and all, and the compiled format is completely
+# deterministic, we can compare the files to make sure everything
+# worked
+  $ cmp need_tree_order.crush nto.conf
+  cmp: nto.conf: No such file or directory
+  [2]
+  $ cmp nto.compiled nto.recompiled
+  cmp: nto.compiled: No such file or directory
+  [2]

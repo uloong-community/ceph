@@ -62,7 +62,7 @@ void MDSMonitor::create_new_fs(MDSMap &m, int metadata_pool, int data_pool)
   m.data_pg_pools.push_back(data_pool);
   m.metadata_pg_pool = metadata_pool;
   m.cas_pg_pool = -1;
-  m.compat = mdsmap_compat;
+  m.compat = get_mdsmap_compat_set();
   print_map(m);
 }
 
@@ -502,7 +502,9 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
       string val;
       epoch_t epoch = 0;
       for (std::vector<const char*>::iterator i = args.begin()+1; i != args.end(); ) {
-	if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL))
+	if (ceph_argparse_double_dash(args, i))
+	  break;
+	else if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL))
 	  format = val;
 	else if (!epoch)
 	  epoch = atoi(*i++);
@@ -554,10 +556,10 @@ bool MDSMonitor::preprocess_command(MMonCommand *m)
 	if (!b.length()) {
 	  r = -ENOENT;
 	} else {
-	  MDSMap m(g_ceph_context);
-	  m.decode(b);
-	  m.encode(rdata);
-	  ss << "got mdsmap epoch " << m.get_epoch();
+	  MDSMap mm(g_ceph_context);
+	  mm.decode(b);
+	  mm.encode(rdata);
+	  ss << "got mdsmap epoch " << mm.get_epoch();
 	}
       } else {
 	mdsmap.encode(rdata);
@@ -822,12 +824,12 @@ bool MDSMonitor::prepare_command(MMonCommand *m)
 	}
       }
     } else if (m->cmd[1] == "add_data_pool" && m->cmd.size() == 3) {
-      int poolid = atoi(m->cmd[2].c_str());
+      int64_t poolid = atoi(m->cmd[2].c_str());
       pending_mdsmap.add_data_pg_pool(poolid);
       ss << "added data pool " << poolid << " to mdsmap";
       r = 0;
     } else if (m->cmd[1] == "remove_data_pool" && m->cmd.size() == 3) {
-      int poolid = atoi(m->cmd[2].c_str());
+      int64_t poolid = atoi(m->cmd[2].c_str());
       r = pending_mdsmap.remove_data_pg_pool(poolid);
       if (r == 0)
 	ss << "removed data pool " << poolid << " from mdsmap";

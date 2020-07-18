@@ -31,12 +31,47 @@ namespace librbd {
   using librados::IoCtx;
   using librados::Rados;
 
+  // raw callbacks
+  void rados_cb(rados_completion_t cb, void *arg);
+  void rados_buffered_cb(rados_completion_t cb, void *arg);
+  void rados_aio_sparse_read_cb(rados_completion_t cb, void *arg);
+
   class WatchCtx;
 
   struct SnapInfo {
     snap_t id;
     uint64_t size;
     SnapInfo(snap_t _id, uint64_t _size) : id(_id), size(_size) {};
+  };
+
+  struct AioCompletion;
+
+  struct AioBlockCompletion {
+    CephContext *cct;
+    struct AioCompletion *completion;
+    uint64_t ofs;
+    size_t len;
+    char *buf;
+    map<uint64_t,uint64_t> m;
+    bufferlist data_bl;
+
+    AioBlockCompletion(CephContext *cct_, AioCompletion *aio_completion,
+		       uint64_t _ofs, size_t _len, char *_buf)
+      : cct(cct_), completion(aio_completion),
+	ofs(_ofs), len(_len), buf(_buf) {}
+    void complete(ssize_t r);
+  };
+
+  struct ImageCtx;
+
+  struct AioBufferedCompletion {
+    ImageCtx *ictx;
+    AioBlockCompletion *block_completion;
+    uint64_t len;
+    list<AioBufferedCompletion*>::iterator pos;
+    
+    AioBufferedCompletion(ImageCtx *i, AioBlockCompletion *bc, uint64_t l)
+      : ictx(i), block_completion(bc), len(l) {}
   };
 
   struct ImageCtx {
@@ -54,16 +89,26 @@ namespace librbd {
     Mutex refresh_lock;
     Mutex lock; // protects access to snapshot and header information
 
-    ImageCtx(std::string imgname, IoCtx& p) : cct(p.cct()), snapid(CEPH_NOSNAP),
-					      name(imgname),
-					      needs_refresh(true),
-					      refresh_lock("librbd::ImageCtx::refresh_lock"),
-					      lock("librbd::ImageCtx::lock") {
+    list<AioBufferedCompletion*> tx_queue;
+    list<AioBufferedCompletion*>::iterator tx_next;  // next uncompleted item
+    uint64_t tx_unsafe_bytes, tx_pending_bytes, tx_window;
+    int tx_rval;
+
+    ImageCtx(std::string imgname, IoCtx& p)
+      : cct(p.cct()), snapid(CEPH_NOSNAP),
+	name(imgname),
+	needs_refresh(true),
+	refresh_lock("librbd::ImageCtx::refresh_lock"),
+	lock("librbd::ImageCtx::lock"),
+	tx_next(tx_queue.end()),
+	tx_unsafe_bytes(0), tx_pending_bytes(0), tx_window(0), tx_rval(0)
+    {
       md_ctx.dup(p);
       data_ctx.dup(p);
     }
 
     ~ImageCtx() {
+      assert(tx_queue.empty());
     }
 
     int snap_set(std::string snap_name)
@@ -104,6 +149,73 @@ namespace librbd {
     {
       return name + RBD_SUFFIX;
     }
+
+    uint64_t get_image_size() {
+      if (snapname.length() == 0) {
+	return header.image_size;
+      } else {
+	map<std::string,SnapInfo>::iterator p = snaps_by_name.find(snapname);
+	assert(p != snaps_by_name.end());
+	return p->second.size;
+      }
+    }
+
+    librados::AioCompletion *get_buffered_tx_completion(uint64_t len, AioBlockCompletion *abc) {
+      assert(lock.is_locked());
+      if (tx_window > 0) {
+	tx_pending_bytes += len;
+	AioBufferedCompletion *bc = new AioBufferedCompletion(this, abc, len);
+	tx_queue.push_back(bc);
+	bc->pos = tx_queue.end();
+	bc->pos--;
+	if (tx_next == tx_queue.end())
+	  tx_next = bc->pos;
+	ldout(cct, 20) << "get_buffered_tx " << bc << dendl;
+	return Rados::aio_create_completion(bc, NULL, rados_buffered_cb);
+      } else {
+	return Rados::aio_create_completion(abc, NULL, rados_cb);
+      }
+    }
+
+    void finish_buffered_tx(AioBufferedCompletion *bc, int rval) {
+      ldout(cct, 20) << "finish_buffered_tx " << bc << dendl;
+      assert(lock.is_locked());
+      if (bc->pos == tx_next)
+	tx_next++;
+      if (bc->block_completion) {
+	bc->block_completion->complete(0);
+	delete bc->block_completion;
+	tx_pending_bytes -= bc->len;
+	tx_queue.erase(bc->pos);      
+      } else {
+	tx_unsafe_bytes -= bc->len;
+	tx_queue.erase(bc->pos);
+	do_buffered_tx_completions();
+      }
+      if (rval < 0)
+	tx_rval = rval;  // user will see this on next flush().
+    }
+
+    void do_buffered_tx_completions() {
+      assert(lock.is_locked());
+      ldout(cct, 20) << "do_buffered_tx_completions unsafe " << tx_unsafe_bytes 
+		    << " tx_pending " << tx_pending_bytes
+		    << " window " << tx_window
+		    << dendl;
+      while (tx_unsafe_bytes < tx_window && tx_next != tx_queue.end()) {
+	AioBufferedCompletion *bc = *tx_next;
+	tx_unsafe_bytes += bc->len;
+	tx_pending_bytes -= bc->len;
+
+	ldout(cct, 20) << "do_buffered_tx_completion " << bc << dendl;
+	bc->block_completion->complete(0);
+	delete bc->block_completion;
+	bc->block_completion = NULL;
+    
+	tx_next++;
+      }
+    }
+
   };
 
   class WatchCtx : public librados::WatchCtx {
@@ -118,22 +230,6 @@ namespace librbd {
     virtual ~WatchCtx() {}
     void invalidate();
     virtual void notify(uint8_t opcode, uint64_t ver, bufferlist& bl);
-  };
-
-  struct AioCompletion;
-
-  struct AioBlockCompletion {
-    CephContext *cct;
-    struct AioCompletion *completion;
-    uint64_t ofs;
-    size_t len;
-    char *buf;
-    map<uint64_t,uint64_t> m;
-    bufferlist data_bl;
-
-    AioBlockCompletion(CephContext *cct_, AioCompletion *aio_completion, uint64_t _ofs, size_t _len, char *_buf) :
-                                            cct(cct_), completion(aio_completion), ofs(_ofs), len(_len), buf(_buf) {}
-    void complete(ssize_t r);
   };
 
   struct AioCompletion {
@@ -228,30 +324,28 @@ namespace librbd {
     }
   };
 
-  void rados_cb(rados_completion_t cb, void *arg);
-  void rados_aio_sparse_read_cb(rados_completion_t cb, void *arg);
-
   int snap_set(ImageCtx *ictx, const char *snap_name);
   int list(IoCtx& io_ctx, std::vector<string>& names);
   int create(IoCtx& io_ctx, const char *imgname, uint64_t size, int *order);
   int rename(IoCtx& io_ctx, const char *srcname, const char *dstname);
   int info(ImageCtx *ictx, image_info_t& info, size_t image_size);
-  int remove(IoCtx& io_ctx, const char *imgname);
-  int resize(ImageCtx *ictx, uint64_t size);
+  int remove(IoCtx& io_ctx, const char *imgname, ProgressContext& prog_ctx);
+  int resize(ImageCtx *ictx, uint64_t size, ProgressContext& prog_ctx);
   int snap_create(ImageCtx *ictx, const char *snap_name);
   int snap_list(ImageCtx *ictx, std::vector<snap_info_t>& snaps);
-  int snap_rollback(ImageCtx *ictx, const char *snap_name);
+  int snap_rollback(ImageCtx *ictx, const char *snap_name, ProgressContext& prog_ctx);
   int snap_remove(ImageCtx *ictx, const char *snap_name);
   int add_snap(ImageCtx *ictx, const char *snap_name);
   int rm_snap(ImageCtx *ictx, const char *snap_name);
   int ictx_check(ImageCtx *ictx);
   int ictx_refresh(ImageCtx *ictx, const char *snap_name);
-  int copy(IoCtx& src_md_ctx, const char *srcname, IoCtx& dest_md_ctx, const char *destname);
+  int copy(ImageCtx& srci, IoCtx& dest_md_ctx, const char *destname);
 
   int open_image(IoCtx& io_ctx, ImageCtx *ictx, const char *name, const char *snap_name);
   void close_image(ImageCtx *ictx);
 
-  void trim_image(IoCtx& io_ctx, const rbd_obj_header_ondisk &header, uint64_t newsize);
+  void trim_image(IoCtx& io_ctx, const rbd_obj_header_ondisk &header, uint64_t newsize,
+		  ProgressContext& prog_ctx);
   int read_rbd_info(IoCtx& io_ctx, const string& info_oid, struct rbd_info *info);
 
   int touch_rbd_info(IoCtx& io_ctx, const string& info_oid);
@@ -262,9 +356,10 @@ namespace librbd {
   int write_header(IoCtx& io_ctx, const string& md_oid, bufferlist& header);
   int tmap_set(IoCtx& io_ctx, const string& imgname);
   int tmap_rm(IoCtx& io_ctx, const string& imgname);
-  int rollback_image(ImageCtx *ictx, uint64_t snapid);
+  int rollback_image(ImageCtx *ictx, uint64_t snapid, ProgressContext& prog_ctx);
   void image_info(const rbd_obj_header_ondisk& header, image_info_t& info, size_t info_size);
   string get_block_oid(const rbd_obj_header_ondisk &header, uint64_t num);
+  uint64_t get_max_block(uint64_t size, int obj_order);
   uint64_t get_max_block(const rbd_obj_header_ondisk &header);
   uint64_t get_block_size(const rbd_obj_header_ondisk &header);
   uint64_t get_block_num(const rbd_obj_header_ondisk &header, uint64_t ofs);
@@ -283,6 +378,8 @@ namespace librbd {
                 AioCompletion *c);
   int aio_read(ImageCtx *ictx, uint64_t off, size_t len,
                char *buf, AioCompletion *c);
+  int flush(ImageCtx *ictx);
+
   ssize_t handle_sparse_read(CephContext *cct,
 			     bufferlist data_bl,
 			     uint64_t block_ofs,
@@ -364,14 +461,16 @@ string get_block_oid(const rbd_obj_header_ondisk &header, uint64_t num)
   return o;
 }
 
-uint64_t get_max_block(const rbd_obj_header_ondisk &header)
+uint64_t get_max_block(uint64_t size, int obj_order)
 {
-  uint64_t size = header.image_size;
-  int obj_order = header.options.order;
   uint64_t block_size = 1 << obj_order;
   uint64_t numseg = (size + block_size - 1) >> obj_order;
-
   return numseg;
+}
+
+uint64_t get_max_block(const rbd_obj_header_ondisk &header)
+{
+  return get_max_block(header.image_size, header.options.order);
 }
 
 uint64_t get_block_ofs(const rbd_obj_header_ondisk &header, uint64_t ofs)
@@ -400,18 +499,18 @@ int init_rbd_info(struct rbd_info *info)
   return 0;
 }
 
-void trim_image(IoCtx& io_ctx, const rbd_obj_header_ondisk &header, uint64_t newsize)
+void trim_image(IoCtx& io_ctx, const rbd_obj_header_ondisk &header, uint64_t newsize,
+		ProgressContext& prog_ctx)
 {
   CephContext *cct = io_ctx.cct();
+  uint64_t bsize = get_block_size(header);
   uint64_t numseg = get_max_block(header);
   uint64_t start = get_block_num(header, newsize);
   ldout(cct, 2) << "trimming image data from " << numseg << " to " << start << " objects..." << dendl;
   for (uint64_t i=start; i<numseg; i++) {
     string oid = get_block_oid(header, i);
     io_ctx.remove(oid);
-    if ((i & 127) == 0) {
-      ldout(cct, 2) << "\t" << i << "/" << numseg << dendl;
-    }
+    prog_ctx.update_progress(i * bsize, (numseg - start) * bsize);
   }
 }
 
@@ -542,16 +641,18 @@ int tmap_rm(IoCtx& io_ctx, const string& imgname)
   return io_ctx.tmap_update(RBD_DIRECTORY, cmdbl);
 }
 
-int rollback_image(ImageCtx *ictx, uint64_t snapid)
+int rollback_image(ImageCtx *ictx, uint64_t snapid, ProgressContext& prog_ctx)
 {
   assert(ictx->lock.is_locked());
   uint64_t numseg = get_max_block(ictx->header);
+  uint64_t bsize = get_block_size(ictx->header);
 
   for (uint64_t i = 0; i < numseg; i++) {
     int r;
     string oid = get_block_oid(ictx->header, i);
     r = ictx->data_ctx.selfmanaged_snap_rollback(oid, snapid);
     ldout(ictx->cct, 10) << "selfmanaged_snap_rollback on " << oid << " to " << snapid << " returned " << r << dendl;
+    prog_ctx.update_progress(i * bsize, numseg * bsize);
     if (r < 0 && r != -ENOENT)
       return r;
   }
@@ -736,7 +837,7 @@ int info(ImageCtx *ictx, image_info_t& info, size_t infosize)
   return 0;
 }
 
-int remove(IoCtx& io_ctx, const char *imgname)
+int remove(IoCtx& io_ctx, const char *imgname, ProgressContext& prog_ctx)
 {
   CephContext *cct(io_ctx.cct());
   ldout(cct, 20) << "remove " << &io_ctx << " " << imgname << dendl;
@@ -747,7 +848,7 @@ int remove(IoCtx& io_ctx, const char *imgname)
   struct rbd_obj_header_ondisk header;
   int r = read_header(io_ctx, md_oid, &header, NULL);
   if (r >= 0) {
-    trim_image(io_ctx, header, 0);
+    trim_image(io_ctx, header, 0, prog_ctx);
     ldout(cct, 2) << "removing header..." << dendl;
     io_ctx.remove(md_oid);
   }
@@ -767,7 +868,7 @@ int remove(IoCtx& io_ctx, const char *imgname)
   return 0;
 }
 
-int resize(ImageCtx *ictx, uint64_t size)
+int resize(ImageCtx *ictx, uint64_t size, ProgressContext& prog_ctx)
 {
   CephContext *cct = ictx->cct;
   ldout(cct, 20) << "resize " << ictx << " " << ictx->header.image_size << " -> " << size << dendl;
@@ -788,7 +889,7 @@ int resize(ImageCtx *ictx, uint64_t size)
     ictx->header.image_size = size;
   } else {
     ldout(cct, 2) << "shrinking image " << size << " -> " << ictx->header.image_size << " objects" << dendl;
-    trim_image(ictx->data_ctx, ictx->header, size);
+    trim_image(ictx->data_ctx, ictx->header, size, prog_ctx);
     ictx->header.image_size = size;
   }
 
@@ -967,7 +1068,7 @@ int ictx_refresh(ImageCtx *ictx, const char *snap_name)
   return 0;
 }
 
-int snap_rollback(ImageCtx *ictx, const char *snap_name)
+int snap_rollback(ImageCtx *ictx, const char *snap_name, ProgressContext& prog_ctx)
 {
   CephContext *cct = ictx->cct;
   ldout(cct, 20) << "snap_rollback " << ictx << " snap = " << snap_name << dendl;
@@ -983,7 +1084,7 @@ int snap_rollback(ImageCtx *ictx, const char *snap_name)
     return -ENOENT;
   }
 
-  r = rollback_image(ictx, snapid);
+  r = rollback_image(ictx, snapid, prog_ctx);
   if (r < 0) {
     lderr(cct) << "Error rolling back image: " << cpp_strerror(-r) << dendl;
     return r;
@@ -999,72 +1100,89 @@ int snap_rollback(ImageCtx *ictx, const char *snap_name)
   return 0;
 }
 
-int copy(IoCtx& src_md_ctx, const char *srcname, IoCtx& dest_md_ctx, const char *destname)
+struct CopyProgressCtx {
+  CopyProgressCtx(ProgressContext &p)
+	: prog_ctx(p)
+  {
+  }
+  ImageCtx *destictx;
+  uint64_t src_size;
+  ProgressContext &prog_ctx;
+};
+
+int do_copy_extent(uint64_t offset, size_t len, const char *buf, void *data)
 {
-  CephContext *cct = src_md_ctx.cct();
-  struct rbd_obj_header_ondisk header, dest_header;
-  int64_t ret;
-  int r;
-  IoCtx src_data_ctx(src_md_ctx);
-  IoCtx dest_data_ctx(dest_md_ctx);
-  string md_oid, dest_md_oid;
-  md_oid = srcname;
-  md_oid += RBD_SUFFIX;
+  CopyProgressCtx *cp = reinterpret_cast<CopyProgressCtx*>(data);
+  if (buf) {
+    int ret = write(cp->destictx, offset, len, buf);
+    if (ret) {
+      return ret;
+    }
+  }
+  return cp->prog_ctx.update_progress(offset, cp->src_size);
+}
 
-  dest_md_oid = destname;
-  dest_md_oid += RBD_SUFFIX;
+ProgressContext::~ProgressContext()
+{
+}
 
-  ret = read_header(src_md_ctx, md_oid, &header, NULL);
-  if (ret < 0)
-    return ret;
+class NoOpProgressContext : public librbd::ProgressContext
+{
+public:
+  NoOpProgressContext()
+  {
+  }
+  int update_progress(uint64_t offset, uint64_t src_size)
+  {
+    return 0;
+  }
+};
 
-  uint64_t numseg = get_max_block(header);
-  uint64_t block_size = get_block_size(header);
-  int order = header.options.order;
+class CProgressContext : public librbd::ProgressContext
+{
+public:
+  CProgressContext(librbd_progress_fn_t fn, void *data)
+    : m_fn(fn), m_data(data)
+  {
+  }
+  int update_progress(uint64_t offset, uint64_t src_size)
+  {
+    return m_fn(offset, src_size, m_data);
+  }
+private:
+  librbd_progress_fn_t m_fn;
+  void *m_data;
+};
 
-  r = create(dest_md_ctx, destname, header.image_size, &order);
+int copy(ImageCtx& ictx, IoCtx& dest_md_ctx, const char *destname,
+	 ProgressContext &prog_ctx)
+{
+  CephContext *cct = dest_md_ctx.cct();
+  CopyProgressCtx cp(prog_ctx);
+
+  uint64_t src_size = ictx.get_image_size();
+
+  int order = ictx.header.options.order;
+  int r = create(dest_md_ctx, destname, src_size, &order);
   if (r < 0) {
     lderr(cct) << "header creation failed" << dendl;
     return r;
   }
 
-  ret = read_header(dest_md_ctx, dest_md_oid, &dest_header, NULL);
-  if (ret < 0) {
+  cp.destictx = new librbd::ImageCtx(destname, dest_md_ctx);
+  cp.src_size = src_size;
+  r = open_image(dest_md_ctx, cp.destictx, destname, NULL);
+  if (r < 0) {
     lderr(cct) << "failed to read newly created header" << dendl;
-    return ret;
+    return r;
   }
 
-  for (uint64_t i = 0; i < numseg; i++) {
-    bufferlist bl;
-    string oid = get_block_oid(header, i);
-    string dest_oid = get_block_oid(dest_header, i);
-    map<uint64_t, uint64_t> m;
-    map<uint64_t, uint64_t>::iterator iter;
-    r = src_data_ctx.sparse_read(oid, m, bl, block_size, 0);
-    if (r < 0 && r == -ENOENT)
-      r = 0;
-    if (r < 0)
-      return r;
+  r = read_iterate(&ictx, 0, src_size, do_copy_extent, &cp);
 
-
-    for (iter = m.begin(); iter != m.end(); ++iter) {
-      uint64_t extent_ofs = iter->first;
-      size_t extent_len = iter->second;
-      bufferlist wrbl;
-      if (extent_ofs + extent_len > bl.length()) {
-	lderr(cct) << "data error!" << dendl;
-	return -EIO;
-      }
-      bl.copy(extent_ofs, extent_len, wrbl);
-      r = dest_data_ctx.write(dest_oid, wrbl, extent_len, extent_ofs);
-      if (r < 0)
-	goto done;
-    }
-    ldout(cct, 0) << i + 1 << "/" << numseg << " objects copied" << dendl;
+  if (r >= 0) {
+    prog_ctx.update_progress(cp.src_size, cp.src_size);
   }
-  r = 0;
-
-done:
+  close_image(cp.destictx);
   return r;
 }
 
@@ -1093,6 +1211,10 @@ int open_image(IoCtx& io_ctx, ImageCtx *ictx, const char *name, const char *snap
   string sn = snap_name ? snap_name : "NULL";
   ldout(cct, 20) << "open_image " << &io_ctx << " ictx =  " << ictx
 	   << " name =  " << name << " snap_name = " << (snap_name ? snap_name : "NULL") << dendl;
+  
+  // set buffered write / writeback window size
+  if (cct->_conf->rbd_writeback_window > 0)
+    ictx->tx_window = cct->_conf->rbd_writeback_window;
 
   ictx->lock.Lock();
   int r = ictx_refresh(ictx, snap_name);
@@ -1112,6 +1234,7 @@ int open_image(IoCtx& io_ctx, ImageCtx *ictx, const char *name, const char *snap
 void close_image(ImageCtx *ictx)
 {
   ldout(ictx->cct, 20) << "close_image " << ictx << dendl;
+  flush(ictx);
   ictx->lock.Lock();
   ictx->wctx->invalidate();
   ictx->md_ctx.unwatch(ictx->md_oid(), ictx->wctx->cookie);
@@ -1329,15 +1452,48 @@ void rados_cb(rados_completion_t c, void *arg)
   delete block_completion;
 }
 
+void rados_buffered_cb(rados_completion_t c, void *arg)
+{
+  AioBufferedCompletion *bc = (AioBufferedCompletion *)arg;
+  bc->ictx->lock.Lock();
+  bc->ictx->finish_buffered_tx(bc, rados_aio_get_return_value(c));
+  bc->ictx->lock.Unlock();
+  delete bc;
+}
+
 int check_io(ImageCtx *ictx, uint64_t off, uint64_t len)
 {
   ictx->lock.Lock();
-  uint64_t image_size = ictx->header.image_size;
+  uint64_t image_size = ictx->get_image_size();
   ictx->lock.Unlock();
 
   if ((uint64_t)(off + len) > image_size)
     return -EINVAL;
   return 0;
+}
+
+int flush(ImageCtx *ictx)
+{
+  CephContext *cct = ictx->cct;
+  ldout(cct, 20) << "flush " << ictx << dendl;
+
+  int r = ictx_check(ictx);
+  if (r < 0)
+    return r;
+
+  // flush any outstanding writes
+  r = ictx->data_ctx.aio_flush();
+
+  // collect any errors from buffered writes
+  if (ictx->tx_rval < 0) {
+    r =  ictx->tx_rval;
+    ictx->tx_rval = 0;
+  }
+
+  if (r)
+    ldout(cct, 10) << "aio_flush " << ictx << " r = " << r << dendl;
+
+  return r;
 }
 
 int aio_write(ImageCtx *ictx, uint64_t off, size_t len, const char *buf,
@@ -1367,17 +1523,18 @@ int aio_write(ImageCtx *ictx, uint64_t off, size_t len, const char *buf,
 
   c->get();
   for (uint64_t i = start_block; i <= end_block; i++) {
-    bufferlist bl;
+    AioBlockCompletion *block_completion = new AioBlockCompletion(cct, c, off, len, NULL);
+    c->add_block_completion(block_completion);
+
     ictx->lock.Lock();
     string oid = get_block_oid(ictx->header, i);
     uint64_t block_ofs = get_block_ofs(ictx->header, off + total_write);
+    librados::AioCompletion *rados_completion = ictx->get_buffered_tx_completion(len, block_completion);
     ictx->lock.Unlock();
+
     uint64_t write_len = min(block_size - block_ofs, left);
+    bufferlist bl;
     bl.append(buf + total_write, write_len);
-    AioBlockCompletion *block_completion = new AioBlockCompletion(cct, c, off, len, NULL);
-    c->add_block_completion(block_completion);
-    librados::AioCompletion *rados_completion =
-      Rados::aio_create_completion(block_completion, NULL, rados_cb);
     r = ictx->data_ctx.aio_write(oid, rados_completion, bl, write_len, block_ofs);
     rados_completion->release();
     if (r < 0)
@@ -1389,6 +1546,11 @@ int aio_write(ImageCtx *ictx, uint64_t off, size_t len, const char *buf,
 done:
   c->finish_adding_completions();
   c->put();
+
+  ictx->lock.Lock();
+  ictx->do_buffered_tx_completions();
+  ictx->lock.Unlock();
+
   /* FIXME: cleanup all the allocated stuff */
   return r;
 }
@@ -1440,7 +1602,7 @@ int aio_read(ImageCtx *ictx, uint64_t off, size_t len,
     c->add_block_completion(block_completion);
 
     librados::AioCompletion *rados_completion =
-      Rados::aio_create_completion(block_completion, rados_aio_sparse_read_cb, rados_cb);
+      Rados::aio_create_completion(block_completion, rados_aio_sparse_read_cb, NULL);
     r = ictx->data_ctx.aio_sparse_read(oid, rados_completion,
 				       &block_completion->m, &block_completion->data_bl,
 				       read_len, block_ofs);
@@ -1504,19 +1666,20 @@ int RBD::create(IoCtx& io_ctx, const char *name, uint64_t size, int *order)
 
 int RBD::remove(IoCtx& io_ctx, const char *name)
 {
-  int r = librbd::remove(io_ctx, name);
+  librbd::NoOpProgressContext prog_ctx;
+  int r = librbd::remove(io_ctx, name, prog_ctx);
+  return r;
+}
+
+int RBD::remove_with_progress(IoCtx& io_ctx, const char *name, ProgressContext& pctx)
+{
+  int r = librbd::remove(io_ctx, name, pctx);
   return r;
 }
 
 int RBD::list(IoCtx& io_ctx, std::vector<std::string>& names)
 {
   int r = librbd::list(io_ctx, names);
-  return r;
-}
-
-int RBD::copy(IoCtx& src_io_ctx, const char *srcname, IoCtx& dest_io_ctx, const char *destname)
-{
-  int r = librbd::copy(src_io_ctx, srcname, dest_io_ctx, destname);
   return r;
 }
 
@@ -1571,7 +1734,15 @@ Image::~Image()
 int Image::resize(uint64_t size)
 {
   ImageCtx *ictx = (ImageCtx *)ctx;
-  int r = librbd::resize(ictx, size);
+  librbd::NoOpProgressContext prog_ctx;
+  int r = librbd::resize(ictx, size, prog_ctx);
+  return r;
+}
+
+int Image::resize_with_progress(uint64_t size, librbd::ProgressContext& pctx)
+{
+  ImageCtx *ictx = (ImageCtx *)ctx;
+  int r = librbd::resize(ictx, size, pctx);
   return r;
 }
 
@@ -1582,6 +1753,21 @@ int Image::stat(image_info_t& info, size_t infosize)
   return r;
 }
 
+int Image::copy(IoCtx& dest_io_ctx, const char *destname)
+{
+  ImageCtx *ictx = (ImageCtx *)ctx;
+  librbd::NoOpProgressContext prog_ctx;
+  int r = librbd::copy(*ictx, dest_io_ctx, destname, prog_ctx);
+  return r;
+}
+
+int Image::copy_with_progress(IoCtx& dest_io_ctx, const char *destname,
+			      librbd::ProgressContext &pctx)
+{
+  ImageCtx *ictx = (ImageCtx *)ctx;
+  int r = librbd::copy(*ictx, dest_io_ctx, destname, pctx);
+  return r;
+}
 
 int Image::snap_create(const char *snap_name)
 {
@@ -1600,7 +1786,15 @@ int Image::snap_remove(const char *snap_name)
 int Image::snap_rollback(const char *snap_name)
 {
   ImageCtx *ictx = (ImageCtx *)ctx;
-  int r = librbd::snap_rollback(ictx, snap_name);
+  librbd::NoOpProgressContext prog_ctx;
+  int r = librbd::snap_rollback(ictx, snap_name, prog_ctx);
+  return r;
+}
+
+int Image::snap_rollback_with_progress(const char *snap_name, ProgressContext& prog_ctx)
+{
+  ImageCtx *ictx = (ImageCtx *)ctx;
+  int r = librbd::snap_rollback(ictx, snap_name, prog_ctx);
   return r;
 }
 
@@ -1656,6 +1850,12 @@ int Image::aio_read(uint64_t off, size_t len, bufferlist& bl, RBD::AioCompletion
   return librbd::aio_read(ictx, off, len, bl.c_str(), (librbd::AioCompletion *)c->pc);
 }
 
+int Image::flush()
+{
+  ImageCtx *ictx = (ImageCtx *)ctx;
+  return librbd::flush(ictx);
+}
+
 } // namespace librbd
 
 extern "C" void rbd_version(int *major, int *minor, int *extra)
@@ -1709,15 +1909,37 @@ extern "C" int rbd_remove(rados_ioctx_t p, const char *name)
 {
   librados::IoCtx io_ctx;
   librados::IoCtx::from_rados_ioctx_t(p, io_ctx);
-  return librbd::remove(io_ctx, name);
+  librbd::NoOpProgressContext prog_ctx;
+  return librbd::remove(io_ctx, name, prog_ctx);
 }
 
-extern "C" int rbd_copy(rados_ioctx_t src_p, const char *srcname, rados_ioctx_t dest_p, const char *destname)
+extern "C" int rbd_remove_with_progress(rados_ioctx_t p, const char *name,
+					librbd_progress_fn_t cb, void *cbdata)
 {
-  librados::IoCtx src_io_ctx, dest_io_ctx;
-  librados::IoCtx::from_rados_ioctx_t(src_p, src_io_ctx);
+  librados::IoCtx io_ctx;
+  librados::IoCtx::from_rados_ioctx_t(p, io_ctx);
+  librbd::CProgressContext prog_ctx(cb, cbdata);
+  return librbd::remove(io_ctx, name, prog_ctx);
+}
+
+extern "C" int rbd_copy(rbd_image_t image, rados_ioctx_t dest_p, const char *destname)
+{
+  librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
+  librados::IoCtx dest_io_ctx;
   librados::IoCtx::from_rados_ioctx_t(dest_p, dest_io_ctx);
-  return librbd::copy(src_io_ctx, srcname, dest_io_ctx, destname);
+  librbd::NoOpProgressContext prog_ctx;
+  return librbd::copy(*ictx, dest_io_ctx, destname, prog_ctx);
+}
+
+extern "C" int rbd_copy_with_progress(rbd_image_t image, rados_ioctx_t dest_p,
+	      const char *destname, librbd_progress_fn_t fn, void *data)
+{
+  librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
+  librados::IoCtx dest_io_ctx;
+  librados::IoCtx::from_rados_ioctx_t(dest_p, dest_io_ctx);
+  librbd::CProgressContext prog_ctx(fn, data);
+  int ret = librbd::copy(*ictx, dest_io_ctx, destname, prog_ctx);
+  return ret;
 }
 
 extern "C" int rbd_rename(rados_ioctx_t src_p, const char *srcname, const char *destname)
@@ -1749,7 +1971,16 @@ extern "C" int rbd_close(rbd_image_t image)
 extern "C" int rbd_resize(rbd_image_t image, uint64_t size)
 {
   librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
-  return librbd::resize(ictx, size);
+  librbd::NoOpProgressContext prog_ctx;
+  return librbd::resize(ictx, size, prog_ctx);
+}
+
+extern "C" int rbd_resize_with_progress(rbd_image_t image, uint64_t size,
+					librbd_progress_fn_t cb, void *cbdata)
+{
+  librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
+  librbd::CProgressContext prog_ctx(cb, cbdata);
+  return librbd::resize(ictx, size, prog_ctx);
 }
 
 extern "C" int rbd_stat(rbd_image_t image, rbd_image_info_t *info, size_t infosize)
@@ -1774,7 +2005,16 @@ extern "C" int rbd_snap_remove(rbd_image_t image, const char *snap_name)
 extern "C" int rbd_snap_rollback(rbd_image_t image, const char *snap_name)
 {
   librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
-  return librbd::snap_rollback(ictx, snap_name);
+  librbd::NoOpProgressContext prog_ctx;
+  return librbd::snap_rollback(ictx, snap_name, prog_ctx);
+}
+
+extern "C" int rbd_snap_rollback_with_progress(rbd_image_t image, const char *snap_name,
+					       librbd_progress_fn_t cb, void *cbdata)
+{
+  librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
+  librbd::CProgressContext prog_ctx(cb, cbdata);
+  return librbd::snap_rollback(ictx, snap_name, prog_ctx);
 }
 
 extern "C" int rbd_snap_list(rbd_image_t image, rbd_snap_info_t *snaps, int *max_snaps)
@@ -1865,6 +2105,12 @@ extern "C" int rbd_aio_read(rbd_image_t image, uint64_t off, size_t len, char *b
   librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
   librbd::RBD::AioCompletion *comp = (librbd::RBD::AioCompletion *)c;
   return librbd::aio_read(ictx, off, len, buf, (librbd::AioCompletion *)comp->pc);
+}
+
+extern "C" int rbd_flush(rbd_image_t image)
+{
+  librbd::ImageCtx *ictx = (librbd::ImageCtx *)image;
+  return librbd::flush(ictx);
 }
 
 extern "C" int rbd_aio_wait_for_complete(rbd_completion_t c)

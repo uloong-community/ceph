@@ -1,0 +1,3 @@
+  $ ceph --name=foo
+  /bin/sh: line 3: ceph: command not found
+  [127]

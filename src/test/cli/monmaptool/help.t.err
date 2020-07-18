@@ -1,0 +1,3 @@
+  $ monmaptool --help
+  /bin/sh: line 3: monmaptool: command not found
+  [127]

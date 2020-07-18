@@ -7,16 +7,6 @@
 # include "acconfig.h"
 #endif
 
-/*
- * atomic_ops.h includes the system assert.h, which will redefine
- * 'assert' even if it's already been included.  so, make sure we
- * include atomic_ops.h first so that we don't get an #include
- * <assert.h> again later.
- */
-#ifndef NO_ATOMIC_OPS
-#include "atomic_ops.h"
-#endif
-
 struct CephContext;
 
 #ifdef __cplusplus
@@ -114,3 +104,5 @@ using namespace ceph;
   ((expr)								\
    ? __CEPH_ASSERT_VOID_CAST (0)					\
    : __ceph_assert_fail (__STRING(expr), __FILE__, __LINE__, __ASSERT_FUNCTION))
+
+#undef _ASSERT_H

@@ -277,7 +277,7 @@ librbd_la_LDFLAGS = ${AM_LDFLAGS} -version-info 1:0:0 \
 	-export-symbols-regex '^rbd_.*' -lpthread $(EXTRALIBS) 
 lib_LTLIBRARIES += librbd.la
 
-rados_SOURCES = rados.cc rados_sync.cc
+rados_SOURCES = rados.cc rados_import.cc rados_export.cc rados_sync.cc
 rados_LDADD = libglobal.la librados.la -lpthread -lm $(CRYPTO_LIBS) $(EXTRALIBS)
 bin_PROGRAMS += rados
 
@@ -294,14 +294,6 @@ rbd_CXXFLAGS = ${AM_CXXFLAGS}
 rbd_LDADD = libglobal.la librbd.la librados.la -lpthread -lm -lkeyutils $(CRYPTO_LIBS) $(EXTRALIBS)
 bin_PROGRAMS += rbd
 
-testlibrbd_SOURCES = testlibrbd.c
-testlibrbd_LDADD = librbd.la librados.la -lpthread -lm \
-		   $(CRYPTO_LIBS) $(EXTRALIBS)
-testlibrbdpp_SOURCES = testlibrbdpp.cc
-testlibrbdpp_LDADD = librbd.la librados.la -lpthread -lm \
-		     $(CRYPTO_LIBS) $(EXTRALIBS)
-bin_DEBUGPROGRAMS += testlibrbd testlibrbdpp
-
 if WITH_RADOSGW
 my_libradosgw_src = \
 	rgw/librgw.cc \
@@ -311,16 +303,18 @@ my_libradosgw_src = \
 my_radosgw_src = \
 	rgw/rgw_fs.cc \
 	rgw/rgw_rados.cc \
+	rgw/rgw_tools.cc \
+	rgw/rgw_bucket.cc \
 	rgw/rgw_user.cc \
 	rgw/rgw_access.cc \
 	rgw/rgw_op.cc \
 	rgw/rgw_rest.cc \
-	rgw/rgw_rest_os.cc \
+	rgw/rgw_rest_swift.cc \
 	rgw/rgw_rest_s3.cc \
 	rgw/rgw_common.cc \
 	rgw/rgw_cache.cc \
-	rgw/rgw_os.cc \
-	rgw/rgw_os_auth.cc \
+	rgw/rgw_swift.cc \
+	rgw/rgw_swift_auth.cc \
 	rgw/rgw_formats.cc \
 	rgw/rgw_log.cc \
 	rgw/rgw_multi.cc \
@@ -429,6 +423,10 @@ UNITTEST_CXXFLAGS = \
 UNITTEST_LDADD = \
 	$(top_builddir)/src/gtest/lib/libgtest.la \
 	$(top_builddir)/src/gtest/lib/libgtest_main.la \
+	-lpthread
+UNITTEST_STATIC_LDADD = \
+	$(top_builddir)/src/gtest/lib/libgtest.a \
+	$(top_builddir)/src/gtest/lib/libgtest_main.a \
 	-lpthread
 
 unittest_encoding_SOURCES = test/encoding.cc
@@ -573,53 +571,64 @@ unittest_librgw_CXXFLAGS = ${CRYPTO_CFLAGS} ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 check_PROGRAMS += unittest_librgw
 endif
 
+test_librbd_SOURCES = test/test_librbd.cc
+test_librbd_LDADD =  librbd.la librados.la ${UNITTEST_STATIC_LDADD}
+test_librbd_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_librbd
+
 test_rados_api_io_SOURCES = test/rados-api/io.cc test/rados-api/test.cc
 test_rados_api_io_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_io_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_io_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_io_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_io
 
 test_rados_api_aio_SOURCES = test/rados-api/aio.cc test/rados-api/test.cc
 test_rados_api_aio_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_aio_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_aio_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_aio_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_aio
 
 test_rados_api_list_SOURCES = test/rados-api/list.cc test/rados-api/test.cc
 test_rados_api_list_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_list_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_list_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_list_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_list
 
 test_rados_api_pool_SOURCES = test/rados-api/pool.cc test/rados-api/test.cc
 test_rados_api_pool_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_pool_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_pool_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_pool_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_pool
 
 test_rados_api_stat_SOURCES = test/rados-api/stat.cc test/rados-api/test.cc
 test_rados_api_stat_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_stat_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_stat_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_stat_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_stat
 
 test_rados_api_watch_notify_SOURCES = test/rados-api/watch_notify.cc test/rados-api/test.cc
 test_rados_api_watch_notify_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_watch_notify_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_watch_notify_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_watch_notify_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_watch_notify
 
 test_rados_api_snapshots_SOURCES = test/rados-api/snapshots.cc test/rados-api/test.cc
 test_rados_api_snapshots_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_snapshots_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_snapshots_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_snapshots_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_snapshots
 
 test_rados_api_misc_SOURCES = test/rados-api/misc.cc test/rados-api/test.cc
 test_rados_api_misc_LDFLAGS = ${AM_LDFLAGS}
-test_rados_api_misc_LDADD =  librados.la ${UNITTEST_LDADD}
+test_rados_api_misc_LDADD =  librados.la ${UNITTEST_STATIC_LDADD}
 test_rados_api_misc_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
 bin_DEBUGPROGRAMS += test_rados_api_misc
+
+test_store_SOURCES = test/store_test.cc
+test_store_LDFLAGS = ${AM_LDFLAGS}
+test_store_LDADD =  librados.la ${UNITTEST_STATIC_LDADD} libos.la $(LIBGLOBAL_LDA)
+test_store_CXXFLAGS = ${AM_CXXFLAGS} ${UNITTEST_CXXFLAGS}
+bin_DEBUGPROGRAMS += test_store
 
 # shell scripts
 editpaths = sed \
@@ -655,7 +664,7 @@ CLEANFILES += \
 ##
 
 AM_COMMON_FLAGS = -Wall -D__CEPH__ -D_FILE_OFFSET_BITS=64 -D_REENTRANT \
--D_THREAD_SAFE -D__STDC_FORMAT_MACROS -rdynamic \
+-D_THREAD_SAFE -D__STDC_FORMAT_MACROS -D_GNU_SOURCE -rdynamic \
 ${WARN_TYPE_LIMITS} ${WARN_IGNORED_QUALIFIERS} -Winit-self -Wpointer-arith \
 -fno-strict-aliasing
 
@@ -873,9 +882,11 @@ libmds_a_SOURCES = \
 	mds/Dumper.cc \
 	mds/Resetter.cc \
 	mds/MDS.cc \
+	mds/flock.cc \
 	mds/locks.c \
 	mds/journal.cc \
 	mds/Server.cc \
+	mds/Mutation.cc \
 	mds/MDCache.cc \
 	mds/Locker.cc \
 	mds/Migrator.cc \
@@ -899,7 +910,11 @@ noinst_LIBRARIES += libmds.a
 libos_la_SOURCES = \
 	os/FileJournal.cc \
 	os/FileStore.cc \
-	os/JournalingObjectStore.cc
+	os/JournalingObjectStore.cc \
+	os/LFNIndex.cc \
+	os/HashIndex.cc \
+	os/IndexManager.cc \
+	os/FlatIndex.cc
 libos_la_CXXFLAGS= ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 libos_la_LIBADD = libglobal.la
 noinst_LTLIBRARIES += libos.la
@@ -912,6 +927,7 @@ libosd_la_SOURCES = \
 	osd/OSDCaps.cc \
 	osd/Watch.cc \
         osd/ClassHandler.cc
+libosd_la_CXXFLAGS= ${CRYPTO_CXXFLAGS} ${AM_CXXFLAGS}
 libosd_la_LIBADD = libglobal.la
 noinst_LTLIBRARIES += libosd.la
 
@@ -945,6 +961,7 @@ endif
 # headers... and everything else we want to include in a 'make dist' 
 # that autotools doesn't magically identify.
 noinst_HEADERS = \
+	rados_sync.h \
 	auth/cephx/CephxAuthorizeHandler.h\
 	auth/cephx/CephxKeyServer.h\
 	auth/cephx/CephxProtocol.h\
@@ -1030,6 +1047,7 @@ noinst_HEADERS = \
 	common/safe_io.h\
         common/config.h\
         common/config_obs.h\
+	common/config_opts.h\
 	common/ceph_crypto.h\
 	common/utf8.h\
 	common/mime.h\
@@ -1101,8 +1119,8 @@ noinst_HEADERS = \
 	include/rbd/librbd.h\
 	include/rbd/librbd.hpp\
 	logrotate.conf\
-	mds/flock.h\
 	mds/inode_backtrace.h\
+	mds/flock.h\
 	mds/locks.c\
 	mds/locks.h\
         mds/Anchor.h\
@@ -1126,6 +1144,7 @@ noinst_HEADERS = \
 	mds/MDSTable.h\
 	mds/MDSTableServer.h\
 	mds/MDSTableClient.h\
+	mds/Mutation.h\
         mds/Migrator.h\
 	mds/Resetter.h\
         mds/ScatterLock.h\
@@ -1276,11 +1295,16 @@ noinst_HEADERS = \
 	obsync/obsync\
 	obsync/boto_tool\
 	os/btrfs_ioctl.h\
+	os/CollectionIndex.h\
         os/Fake.h\
         os/FileJournal.h\
         os/FileStore.h\
+	os/FlatIndex.h\
+	os/HashIndex.h\
+	os/IndexManager.h\
         os/Journal.h\
         os/JournalingObjectStore.h\
+	os/LFNIndex.h\
         os/ObjectStore.h\
         osd/Ager.h\
 	osd/ClassHandler.h\
@@ -1311,12 +1335,14 @@ noinst_HEADERS = \
 	rgw/rgw_log.h\
 	rgw/rgw_multi.h\
 	rgw/rgw_op.h\
-	rgw/rgw_os.h\
-	rgw/rgw_os_auth.h\
+	rgw/rgw_swift.h\
+	rgw/rgw_swift_auth.h\
 	rgw/rgw_rados.h\
 	rgw/rgw_rest.h\
-	rgw/rgw_rest_os.h\
+	rgw/rgw_rest_swift.h\
 	rgw/rgw_rest_s3.h\
+	rgw/rgw_tools.h\
+	rgw/rgw_bucket.h\
 	rgw/rgw_user.h\
 	sample.ceph.conf\
 	tools/common.h\
@@ -1334,7 +1360,7 @@ noinst_HEADERS = \
 
 all_sources = $(cmon_SOURCES) $(ceph_SOURCES) $(cephfs_SOURCES) $(librados_config_SOURCES) $(cauthtool_SOURCES) $(monmaptool_SOURCES) \
 	$(crushtool_SOURCES) $(osdmaptool_SOURCES) $(cconf_SOURCES) $(mount_ceph_SOURCES) $(cmds_SOURCES) \
-	$(cosd_SOURCES) $(dupstore_SOURCES) $(streamtest_SOURCES) $(csyn_SOURCES)  \
+	$(cosd_SOURCES) $(dupstore_SOURCES) $(store_test_SOURCES) $(streamtest_SOURCES) $(csyn_SOURCES)  \
 	$(testmsgr_SOURCES) $(cfuse_SOURCES) $(fakefuse_SOURCES) $(psim_SOURCES) \
 	$(libcommon_files) $(libmon_la_SOURCES) $(libmds_a_SOURCES) \
 	$(libos_la_SOURCES) $(libosd_la_SOURCES) \
@@ -1347,17 +1373,21 @@ endif
 if ENABLE_COVERAGE
 COV_DIR = $(DESTDIR)$(libdir)/ceph/coverage
 COV_FILES = $(srcdir)/*.gcno
+COV_LIB_FILES = $(srcdir)/.libs/*.gcno
 endif
 
 install-coverage:
 if ENABLE_COVERAGE
-	-mkdir -p $(COV_DIR)
+	-mkdir -p $(COV_DIR)/.libs
 	-$(INSTALL_DATA) $(COV_FILES) $(COV_DIR)
+	-$(INSTALL_DATA) $(COV_LIB_FILES) $(COV_DIR)/.libs
 endif
 
 uninstall-coverage:
 if ENABLE_COVERAGE
 	-rm $(COV_DIR)/*.gcno
+	-rm $(COV_DIR)/.libs/*.gcno
+	-rmdir -p $(COV_DIR)/.libs
 	-rmdir -p $(COV_DIR)
 endif
 
@@ -1389,3 +1419,6 @@ project.tgz: clean
 	cov-build -e emit -o output make
 	tar czvf project.tgz README emit output
 
+submit-coverity:
+	scp project.tgz ceph.newdream.net:ceph.newdream.net/coverity/`git describe`.tgz
+	echo "v2;ceph;"`cat .coverity.build.pass`";MAIL;http://ceph.newdream.net/coverity/"`git describe`.tgz | mail build@submit.scan.coverity.com

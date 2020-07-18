@@ -145,6 +145,7 @@ struct dir_result_t {
   string last_name;      // last entry in previous chunk
 
   uint64_t release_count;
+  int start_shared_gen;  // dir shared_gen at start of readdir
 
   frag_t buffer_frag;
   vector<pair<string,Inode*> > *buffer;
@@ -197,6 +198,7 @@ class Client : public Dispatcher {
   utime_t last_cap_renew;
   void renew_caps();
   void renew_caps(int s);
+  void flush_cap_releases();
 public:
   void tick();
 
@@ -324,11 +326,6 @@ protected:
   Dentry* link(Dir *dir, const string& name, Inode *in, Dentry *dn);
   void unlink(Dentry *dn, bool keepdir);
 
-  /* If an inode's been moved from one dentry to another
-   * (via rename, for instance), call this function to move it */
-  Dentry *relink_inode(Dir *dir, const string& name, Inode *in, Dentry *olddn,
-                       Dentry *newdn);
-
   // path traversal for high-level interface
   Inode *cwd;
   int path_walk(const filepath& fp, Inode **end, bool followsym=true);
@@ -387,9 +384,9 @@ protected:
   void add_update_cap(Inode *in, int mds, uint64_t cap_id,
 		      unsigned issued, unsigned seq, unsigned mseq, inodeno_t realm,
 		      int flags);
-  void remove_cap(Inode *in, int mds);
+  void remove_cap(Cap *cap);
   void remove_all_caps(Inode *in);
-  void remove_session_caps(int mds_num);
+  void remove_session_caps(MetaSession *session);
   void mark_caps_dirty(Inode *in, int caps);
   int mark_caps_flushing(Inode *in);
   void flush_caps();
@@ -471,6 +468,7 @@ private:
   void _ll_drop_pins();
 
   Fh *_create_fh(Inode *in, int flags, int cmode);
+  int _release_fh(Fh *fh);
 
   int _read_sync(Fh *f, uint64_t off, uint64_t len, bufferlist *bl);
   int _read_async(Fh *f, uint64_t off, uint64_t len, bufferlist *bl);
@@ -495,7 +493,6 @@ private:
   int _removexattr(Inode *in, const char *nm, int uid=-1, int gid=-1);
   int _open(Inode *in, int flags, mode_t mode, Fh **fhp, int uid=-1, int gid=-1);
   int _create(Inode *in, const char *name, int flags, mode_t mode, Inode **inp, Fh **fhp, int uid=-1, int gid=-1);
-  int _release(Fh *fh);
   loff_t _lseek(Fh *fh, loff_t offset, int whence);
   int _read(Fh *fh, int64_t offset, uint64_t size, bufferlist *bl);
   int _write(Fh *fh, int64_t offset, uint64_t size, const char *buf);
@@ -601,7 +598,7 @@ public:
 
   // expose osdmap 
   int get_local_osd();
-  int get_pool_replication(int pool);
+  int get_pool_replication(int64_t pool);
 
   void set_default_file_stripe_unit(int stripe_unit);
   void set_default_file_stripe_count(int count);
