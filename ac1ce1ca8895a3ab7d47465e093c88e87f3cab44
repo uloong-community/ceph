@@ -1,0 +1,21 @@
+  [ Dmitry Smirnov ]
+  * New major upstream release [October 2014].
+    + new "libradosstriper*" binary packages.
+  * Patchworks (removed old patches, refreshed remaining ones).
+    + "bug-9814.patch" to prevent OSD crash. Thanks, Haomai Wang.
+  * Install systemd sleep handler.
+  * Exclude erasure-code plugins from `dh_makeshlibs` processing to avoid
+    useless calls to `ldconfig` in maintainer scripts.
+  * Build-Depends:
+    + libbabeltrace-dev
+    + libbabeltrace-ctf-dev
+    + libbz2-dev
+    + libudev-dev
+    + zlib1g-dev
+  * Build with "--with-babeltrace".
+  * Build and statically link bundled RocksDB.
+  [ James Page ]
+  * d/control,rules: Disable test suite execution and drop BD's on
+    virtualenv and valgrind for Ubuntu.
+  * d/p/modules.patch,d/ceph.install: Mark new erasure coding libraries
+    as modules, install via wildcard.
