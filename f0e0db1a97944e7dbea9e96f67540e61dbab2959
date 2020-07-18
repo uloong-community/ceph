@@ -1,0 +1,9 @@
+  * SECURITY UPDATE: encryption key leak in log
+    - debian/patches/CVE-2018-16889.patch: sanitize customer encryption
+      keys from log output in src/rgw/rgw_auth_s3.cc,
+      src/rgw/rgw_rest_s3.cc.
+    - CVE-2018-16889
+  * SECURITY UPDATE: civetweb file descriptor leak
+    - debian/patches/CVE-2019-3821.patch: properly close connection in
+      src/civetweb/src/civetweb.c.
+    - CVE-2019-3821
