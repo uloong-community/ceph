@@ -1,6 +1,1 @@
-overrides:
-  ceph:
-    conf:
-      global:
-        osd_pool_default_size: 2
-        osd_pool_default_min_size: 2
+../../../../overrides/2-size-2-min-size.yaml

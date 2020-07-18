@@ -14,7 +14,7 @@ overrides:
         ceph_test: true                                                                                                                                                                                     
         journal_collocation: true                                                                                                                                                                           
         journal_size: 1024                                                                                                                                                                                  
-        osd_auto_discovery: false 
+        osd_auto_discovery: false           
 
 tasks:
 - ssh-keys:

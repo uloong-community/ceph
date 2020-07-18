@@ -3,8 +3,7 @@
 
 #ifndef CEPH_RGW_LOG_H
 #define CEPH_RGW_LOG_H
-
-#include <boost/container/flat_set.hpp>
+#include <boost/container/flat_map.hpp>
 #include "rgw_common.h"
 #include "include/utime.h"
 #include "common/Formatter.h"
@@ -14,7 +13,7 @@ class RGWRados;
 
 struct rgw_log_entry {
 
-  using headers_map = std::map<std::string, std::string>;
+  using headers_map = boost::container::flat_map<std::string, std::string>;
 
   rgw_user object_owner;
   rgw_user bucket_owner;
@@ -123,11 +122,11 @@ class OpsLogSocket : public OutputDataSocket {
   void formatter_to_bl(bufferlist& bl);
 
 protected:
-  void init_connection(bufferlist& bl);
+  void init_connection(bufferlist& bl) override;
 
 public:
   OpsLogSocket(CephContext *cct, uint64_t _backlog);
-  ~OpsLogSocket();
+  ~OpsLogSocket() override;
 
   void log(struct rgw_log_entry& entry);
 };

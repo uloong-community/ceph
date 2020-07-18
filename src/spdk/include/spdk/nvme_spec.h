@@ -31,6 +31,11 @@
  *   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+/**
+ * \file
+ * NVMe specification definitions
+ */
+
 #ifndef SPDK_NVME_SPEC_H
 #define SPDK_NVME_SPEC_H
 
@@ -44,17 +49,18 @@ extern "C" {
 #include "spdk/assert.h"
 
 /**
- * \file
- *
- */
-
-/**
  * Use to mark a command to apply to all namespaces, or to retrieve global
  *  log pages.
  */
 #define SPDK_NVME_GLOBAL_NS_TAG		((uint32_t)0xFFFFFFFF)
 
-#define SPDK_NVME_MAX_IO_QUEUES		(1 << 16)
+#define SPDK_NVME_MAX_IO_QUEUES		(65535)
+
+#define SPDK_NVME_ADMIN_QUEUE_MIN_ENTRIES	2
+#define SPDK_NVME_ADMIN_QUEUE_MAX_ENTRIES	4096
+
+#define SPDK_NVME_IO_QUEUE_MIN_ENTRIES		2
+#define SPDK_NVME_IO_QUEUE_MAX_ENTRIES		65536
 
 /**
  * Indicates the maximum number of range sets that may be specified
@@ -62,8 +68,8 @@ extern "C" {
  */
 #define SPDK_NVME_DATASET_MANAGEMENT_MAX_RANGES	256
 
-union spdk_nvme_cap_lo_register {
-	uint32_t	raw;
+union spdk_nvme_cap_register {
+	uint64_t	raw;
 	struct {
 		/** maximum queue entries supported */
 		uint32_t mqes		: 16;
@@ -78,17 +84,12 @@ union spdk_nvme_cap_lo_register {
 
 		/** timeout */
 		uint32_t to		: 8;
-	} bits;
-};
-SPDK_STATIC_ASSERT(sizeof(union spdk_nvme_cap_lo_register) == 4, "Incorrect size");
 
-union spdk_nvme_cap_hi_register {
-	uint32_t	raw;
-	struct {
 		/** doorbell stride */
 		uint32_t dstrd		: 4;
 
-		uint32_t reserved3	: 1;
+		/** NVM subsystem reset supported */
+		uint32_t nssrs		: 1;
 
 		/** command sets supported */
 		uint32_t css_nvm	: 1;
@@ -102,10 +103,10 @@ union spdk_nvme_cap_hi_register {
 		/** memory page size maximum */
 		uint32_t mpsmax		: 4;
 
-		uint32_t reserved1	: 8;
+		uint32_t reserved3	: 8;
 	} bits;
 };
-SPDK_STATIC_ASSERT(sizeof(union spdk_nvme_cap_hi_register) == 4, "Incorrect size");
+SPDK_STATIC_ASSERT(sizeof(union spdk_nvme_cap_register) == 8, "Incorrect size");
 
 union spdk_nvme_cc_register {
 	uint32_t	raw;
@@ -185,7 +186,8 @@ SPDK_STATIC_ASSERT(sizeof(union spdk_nvme_aqa_register) == 4, "Incorrect size");
 union spdk_nvme_vs_register {
 	uint32_t	raw;
 	struct {
-		uint32_t reserved1	: 8;
+		/** indicates the tertiary version */
+		uint32_t ter		: 8;
 		/** indicates the minor version */
 		uint32_t mnr		: 8;
 		/** indicates the major version */
@@ -193,6 +195,16 @@ union spdk_nvme_vs_register {
 	} bits;
 };
 SPDK_STATIC_ASSERT(sizeof(union spdk_nvme_vs_register) == 4, "Incorrect size");
+
+/** Generate raw version in the same format as \ref spdk_nvme_vs_register for comparison. */
+#define SPDK_NVME_VERSION(mjr, mnr, ter) \
+	(((uint32_t)(mjr) << 16) | \
+	((uint32_t)(mnr) << 8) | \
+	(uint32_t)(ter))
+
+/* Test that the shifts are correct */
+SPDK_STATIC_ASSERT(SPDK_NVME_VERSION(1, 0, 0) == 0x00010000, "version macro error");
+SPDK_STATIC_ASSERT(SPDK_NVME_VERSION(1, 2, 1) == 0x00010201, "version macro error");
 
 union spdk_nvme_cmbloc_register {
 	uint32_t	raw;
@@ -230,8 +242,7 @@ SPDK_STATIC_ASSERT(sizeof(union spdk_nvme_cmbsz_register) == 4, "Incorrect size"
 
 struct spdk_nvme_registers {
 	/** controller capabilities */
-	union spdk_nvme_cap_lo_register	cap_lo;
-	union spdk_nvme_cap_hi_register	cap_hi;
+	union spdk_nvme_cap_register	cap;
 
 	/** version of NVMe specification */
 	union spdk_nvme_vs_register vs;
@@ -242,7 +253,7 @@ struct spdk_nvme_registers {
 	union spdk_nvme_cc_register	cc;
 
 	uint32_t	reserved1;
-	uint32_t	csts;		/* controller status */
+	union spdk_nvme_csts_register	csts;		/* controller status */
 	uint32_t	nssr;		/* NVM subsystem reset */
 
 	/** admin queue attributes */
@@ -263,7 +274,7 @@ struct spdk_nvme_registers {
 };
 
 /* NVMe controller register space offsets */
-SPDK_STATIC_ASSERT(0x00 == offsetof(struct spdk_nvme_registers, cap_lo),
+SPDK_STATIC_ASSERT(0x00 == offsetof(struct spdk_nvme_registers, cap),
 		   "Incorrect register offset");
 SPDK_STATIC_ASSERT(0x08 == offsetof(struct spdk_nvme_registers, vs), "Incorrect register offset");
 SPDK_STATIC_ASSERT(0x0C == offsetof(struct spdk_nvme_registers, intms),
@@ -286,20 +297,39 @@ enum spdk_nvme_sgl_descriptor_type {
 	SPDK_NVME_SGL_TYPE_BIT_BUCKET		= 0x1,
 	SPDK_NVME_SGL_TYPE_SEGMENT		= 0x2,
 	SPDK_NVME_SGL_TYPE_LAST_SEGMENT		= 0x3,
-	/* 0x4 - 0xe reserved */
-	SPDK_NVME_SGL_TYPE_VENDOR_SPECIFIC	= 0xf
+	SPDK_NVME_SGL_TYPE_KEYED_DATA_BLOCK	= 0x4,
+	/* 0x5 - 0xE reserved */
+	SPDK_NVME_SGL_TYPE_VENDOR_SPECIFIC	= 0xF
+};
+
+enum spdk_nvme_sgl_descriptor_subtype {
+	SPDK_NVME_SGL_SUBTYPE_ADDRESS		= 0x0,
+	SPDK_NVME_SGL_SUBTYPE_OFFSET		= 0x1,
 };
 
 struct __attribute__((packed)) spdk_nvme_sgl_descriptor {
 	uint64_t address;
-	uint32_t length;
-	uint8_t reserved[3];
+	union {
+		struct {
+			uint8_t reserved[7];
+			uint8_t subtype	: 4;
+			uint8_t type	: 4;
+		} generic;
 
-	/** SGL descriptor type */
-	uint8_t type : 4;
+		struct {
+			uint32_t length;
+			uint8_t reserved[3];
+			uint8_t subtype	: 4;
+			uint8_t type	: 4;
+		} unkeyed;
 
-	/** SGL descriptor type specific */
-	uint8_t type_specific : 4;
+		struct {
+			uint64_t length 	: 24;
+			uint64_t key		: 32;
+			uint64_t subtype	: 4;
+			uint64_t type		: 4;
+		} keyed;
+	};
 };
 SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_sgl_descriptor) == 16, "Incorrect size");
 
@@ -308,6 +338,40 @@ enum spdk_nvme_psdt_value {
 	SPDK_NVME_PSDT_SGL_MPTR_CONTIG	= 0x1,
 	SPDK_NVME_PSDT_SGL_MPTR_SGL	= 0x2,
 	SPDK_NVME_PSDT_RESERVED		= 0x3
+};
+
+/**
+ * Submission queue priority values for Create I/O Submission Queue Command.
+ *
+ * Only valid for weighted round robin arbitration method.
+ */
+enum spdk_nvme_qprio {
+	SPDK_NVME_QPRIO_URGENT		= 0x0,
+	SPDK_NVME_QPRIO_HIGH		= 0x1,
+	SPDK_NVME_QPRIO_MEDIUM		= 0x2,
+	SPDK_NVME_QPRIO_LOW		= 0x3
+};
+
+/**
+ * Optional Arbitration Mechanism Supported by the controller.
+ *
+ * Two bits for CAP.AMS (18:17) field are set to '1' when the controller supports.
+ * There is no bit for AMS_RR where all controllers support and set to 0x0 by default.
+ */
+enum spdk_nvme_cap_ams {
+	SPDK_NVME_CAP_AMS_WRR		= 0x1,	/**< weighted round robin */
+	SPDK_NVME_CAP_AMS_VS		= 0x2,	/**< vendor specific */
+};
+
+/**
+ * Arbitration Mechanism Selected to the controller.
+ *
+ * Value 0x2 to 0x6 is reserved.
+ */
+enum spdk_nvme_cc_ams {
+	SPDK_NVME_CC_AMS_RR		= 0x0,	/**< default round robin */
+	SPDK_NVME_CC_AMS_WRR		= 0x1,	/**< weighted round robin */
+	SPDK_NVME_CC_AMS_VS		= 0x7,	/**< vendor specific */
 };
 
 struct spdk_nvme_cmd {
@@ -382,7 +446,23 @@ SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_cpl) == 16, "Incorrect size");
  * Dataset Management range
  */
 struct spdk_nvme_dsm_range {
-	uint32_t attributes;
+	union {
+		struct {
+			uint32_t af		: 4; /**< access frequencey */
+			uint32_t al		: 2; /**< access latency */
+			uint32_t reserved0	: 2;
+
+			uint32_t sr		: 1; /**< sequential read range */
+			uint32_t sw		: 1; /**< sequential write range */
+			uint32_t wp		: 1; /**< write prepare */
+			uint32_t reserved1	: 13;
+
+			uint32_t access_size	: 8; /**< command access size */
+		} bits;
+
+		uint32_t raw;
+	} attributes;
+
 	uint32_t length;
 	uint64_t starting_lba;
 };
@@ -416,10 +496,25 @@ enum spdk_nvme_generic_command_status_code {
 	SPDK_NVME_SC_ABORTED_MISSING_FUSED		= 0x0a,
 	SPDK_NVME_SC_INVALID_NAMESPACE_OR_FORMAT	= 0x0b,
 	SPDK_NVME_SC_COMMAND_SEQUENCE_ERROR		= 0x0c,
+	SPDK_NVME_SC_INVALID_SGL_SEG_DESCRIPTOR		= 0x0d,
+	SPDK_NVME_SC_INVALID_NUM_SGL_DESCIRPTORS	= 0x0e,
+	SPDK_NVME_SC_DATA_SGL_LENGTH_INVALID		= 0x0f,
+	SPDK_NVME_SC_METADATA_SGL_LENGTH_INVALID	= 0x10,
+	SPDK_NVME_SC_SGL_DESCRIPTOR_TYPE_INVALID	= 0x11,
+	SPDK_NVME_SC_INVALID_CONTROLLER_MEM_BUF		= 0x12,
+	SPDK_NVME_SC_INVALID_PRP_OFFSET			= 0x13,
+	SPDK_NVME_SC_ATOMIC_WRITE_UNIT_EXCEEDED		= 0x14,
+	SPDK_NVME_SC_INVALID_SGL_OFFSET			= 0x16,
+	SPDK_NVME_SC_INVALID_SGL_SUBTYPE		= 0x17,
+	SPDK_NVME_SC_HOSTID_INCONSISTENT_FORMAT		= 0x18,
+	SPDK_NVME_SC_KEEP_ALIVE_EXPIRED			= 0x19,
+	SPDK_NVME_SC_KEEP_ALIVE_INVALID			= 0x1a,
 
 	SPDK_NVME_SC_LBA_OUT_OF_RANGE			= 0x80,
 	SPDK_NVME_SC_CAPACITY_EXCEEDED			= 0x81,
 	SPDK_NVME_SC_NAMESPACE_NOT_READY		= 0x82,
+	SPDK_NVME_SC_RESERVATION_CONFLICT               = 0x83,
+	SPDK_NVME_SC_FORMAT_IN_PROGRESS                 = 0x84,
 };
 
 /**
@@ -437,7 +532,24 @@ enum spdk_nvme_command_specific_status_code {
 	SPDK_NVME_SC_INVALID_INTERRUPT_VECTOR		= 0x08,
 	SPDK_NVME_SC_INVALID_LOG_PAGE			= 0x09,
 	SPDK_NVME_SC_INVALID_FORMAT			= 0x0a,
-	SPDK_NVME_SC_FIRMWARE_REQUIRES_RESET		= 0x0b,
+	SPDK_NVME_SC_FIRMWARE_REQ_CONVENTIONAL_RESET    = 0x0b,
+	SPDK_NVME_SC_INVALID_QUEUE_DELETION             = 0x0c,
+	SPDK_NVME_SC_FEATURE_ID_NOT_SAVEABLE            = 0x0d,
+	SPDK_NVME_SC_FEATURE_NOT_CHANGEABLE             = 0x0e,
+	SPDK_NVME_SC_FEATURE_NOT_NAMESPACE_SPECIFIC     = 0x0f,
+	SPDK_NVME_SC_FIRMWARE_REQ_NVM_RESET             = 0x10,
+	SPDK_NVME_SC_FIRMWARE_REQ_RESET                 = 0x11,
+	SPDK_NVME_SC_FIRMWARE_REQ_MAX_TIME_VIOLATION    = 0x12,
+	SPDK_NVME_SC_FIRMWARE_ACTIVATION_PROHIBITED     = 0x13,
+	SPDK_NVME_SC_OVERLAPPING_RANGE                  = 0x14,
+	SPDK_NVME_SC_NAMESPACE_INSUFFICIENT_CAPACITY    = 0x15,
+	SPDK_NVME_SC_NAMESPACE_ID_UNAVAILABLE           = 0x16,
+	/* 0x17 - reserved */
+	SPDK_NVME_SC_NAMESPACE_ALREADY_ATTACHED         = 0x18,
+	SPDK_NVME_SC_NAMESPACE_IS_PRIVATE               = 0x19,
+	SPDK_NVME_SC_NAMESPACE_NOT_ATTACHED             = 0x1a,
+	SPDK_NVME_SC_THINPROVISIONING_NOT_SUPPORTED     = 0x1b,
+	SPDK_NVME_SC_CONTROLLER_LIST_INVALID            = 0x1c,
 
 	SPDK_NVME_SC_CONFLICTING_ATTRIBUTES		= 0x80,
 	SPDK_NVME_SC_INVALID_PROTECTION_INFO		= 0x81,
@@ -455,6 +567,7 @@ enum spdk_nvme_media_error_status_code {
 	SPDK_NVME_SC_REFERENCE_TAG_CHECK_ERROR		= 0x84,
 	SPDK_NVME_SC_COMPARE_FAILURE			= 0x85,
 	SPDK_NVME_SC_ACCESS_DENIED			= 0x86,
+	SPDK_NVME_SC_DEALLOCATED_OR_UNWRITTEN_BLOCK     = 0x87,
 };
 
 /**
@@ -480,6 +593,8 @@ enum spdk_nvme_admin_opcode {
 	SPDK_NVME_OPC_FIRMWARE_IMAGE_DOWNLOAD		= 0x11,
 
 	SPDK_NVME_OPC_NS_ATTACHMENT			= 0x15,
+
+	SPDK_NVME_OPC_KEEP_ALIVE			= 0x18,
 
 	SPDK_NVME_OPC_FORMAT_NVM			= 0x80,
 	SPDK_NVME_OPC_SECURITY_SEND			= 0x81,
@@ -507,6 +622,34 @@ enum spdk_nvme_nvm_opcode {
 	SPDK_NVME_OPC_RESERVATION_RELEASE		= 0x15,
 };
 
+/**
+ * Data transfer (bits 1:0) of an NVMe opcode.
+ *
+ * \sa spdk_nvme_opc_get_data_transfer
+ */
+enum spdk_nvme_data_transfer {
+	/** Opcode does not transfer data */
+	SPDK_NVME_DATA_NONE				= 0,
+	/** Opcode transfers data from host to controller (e.g. Write) */
+	SPDK_NVME_DATA_HOST_TO_CONTROLLER		= 1,
+	/** Opcode transfers data from controller to host (e.g. Read) */
+	SPDK_NVME_DATA_CONTROLLER_TO_HOST		= 2,
+	/** Opcode transfers data both directions */
+	SPDK_NVME_DATA_BIDIRECTIONAL			= 3
+};
+
+/**
+ * Extract the Data Transfer bits from an NVMe opcode.
+ *
+ * This determines whether a command requires a data buffer and
+ * which direction (host to controller or controller to host) it is
+ * transferred.
+ */
+static inline enum spdk_nvme_data_transfer spdk_nvme_opc_get_data_transfer(uint8_t opc)
+{
+	return (enum spdk_nvme_data_transfer)(opc & 3);
+}
+
 enum spdk_nvme_feat {
 	/* 0x00 - reserved */
 	SPDK_NVME_FEAT_ARBITRATION				= 0x01,
@@ -522,6 +665,7 @@ enum spdk_nvme_feat {
 	SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION		= 0x0B,
 	SPDK_NVME_FEAT_AUTONOMOUS_POWER_STATE_TRANSITION	= 0x0C,
 	SPDK_NVME_FEAT_HOST_MEM_BUFFER				= 0x0D,
+	SPDK_NVME_FEAT_KEEP_ALIVE_TIMER				= 0x0F,
 	/* 0x0C-0x7F - reserved */
 	SPDK_NVME_FEAT_SOFTWARE_PROGRESS_MARKER			= 0x80,
 	/* 0x81-0xBF - command set specific */
@@ -565,6 +709,39 @@ struct spdk_nvme_power_state {
 };
 SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_power_state) == 32, "Incorrect size");
 
+/** Identify command CNS value */
+enum spdk_nvme_identify_cns {
+	/** Identify namespace indicated in CDW1.NSID */
+	SPDK_NVME_IDENTIFY_NS				= 0x00,
+
+	/** Identify controller */
+	SPDK_NVME_IDENTIFY_CTRLR			= 0x01,
+
+	/** List active NSIDs greater than CDW1.NSID */
+	SPDK_NVME_IDENTIFY_ACTIVE_NS_LIST		= 0x02,
+
+	/** List allocated NSIDs greater than CDW1.NSID */
+	SPDK_NVME_IDENTIFY_ALLOCATED_NS_LIST		= 0x10,
+
+	/** Identify namespace if CDW1.NSID is allocated */
+	SPDK_NVME_IDENTIFY_NS_ALLOCATED			= 0x11,
+
+	/** Get list of controllers starting at CDW10.CNTID that are attached to CDW1.NSID */
+	SPDK_NVME_IDENTIFY_NS_ATTACHED_CTRLR_LIST	= 0x12,
+
+	/** Get list of controllers starting at CDW10.CNTID */
+	SPDK_NVME_IDENTIFY_CTRLR_LIST			= 0x13,
+};
+
+/** NVMe over Fabrics controller model */
+enum spdk_nvmf_ctrlr_model {
+	/** NVM subsystem uses dynamic controller model */
+	SPDK_NVMF_CTRLR_MODEL_DYNAMIC			= 0,
+
+	/** NVM subsystem uses static controller model */
+	SPDK_NVMF_CTRLR_MODEL_STATIC			= 1,
+};
+
 struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 	/* bytes 0-255: controller capabilities and features */
 
@@ -589,8 +766,13 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 	/** ieee oui identifier */
 	uint8_t			ieee[3];
 
-	/** multi-interface capabilities */
-	uint8_t			mic;
+	/** controller multi-path I/O and namespace sharing capabilities */
+	struct {
+		uint8_t multi_port	: 1;
+		uint8_t multi_host	: 1;
+		uint8_t sr_iov		: 1;
+		uint8_t reserved	: 5;
+	} cmic;
 
 	/** maximum data transfer size */
 	uint8_t			mdts;
@@ -599,7 +781,7 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 	uint16_t		cntlid;
 
 	/** version */
-	uint32_t		ver;
+	union spdk_nvme_vs_register	ver;
 
 	/** RTD3 resume latency */
 	uint32_t		rtd3r;
@@ -608,9 +790,25 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 	uint32_t		rtd3e;
 
 	/** optional asynchronous events supported */
-	uint32_t		oaes;
+	struct {
+		uint32_t	reserved1 : 8;
 
-	uint8_t			reserved1[160];
+		/** Supports sending Namespace Attribute Notices. */
+		uint32_t	ns_attribute_notices : 1;
+
+		/** Supports sending Firmware Activation Notices. */
+		uint32_t	fw_activation_notices : 1;
+
+		uint32_t	reserved2 : 22;
+	} oaes;
+
+	/** controller attributes */
+	struct {
+		uint32_t	host_id_exhid_supported: 1;
+		uint32_t	reserved: 31;
+	} ctratt;
+
+	uint8_t			reserved1[156];
 
 	/* bytes 256-511: admin command set attributes */
 
@@ -625,7 +823,10 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 		/* supports firmware activate/download commands */
 		uint16_t	firmware  : 1;
 
-		uint16_t	oacs_rsvd : 13;
+		/* supports ns manage/ns attach commands */
+		uint16_t	ns_manage  : 1;
+
+		uint16_t	oacs_rsvd : 12;
 	} oacs;
 
 	/** abort command limit */
@@ -642,7 +843,10 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 		/* number of firmware slots */
 		uint8_t		num_slots : 3;
 
-		uint8_t		frmw_rsvd : 4;
+		/* support activation without reset */
+		uint8_t		activation_without_reset : 1;
+
+		uint8_t		frmw_rsvd : 3;
 	} frmw;
 
 	/** log page attributes */
@@ -651,7 +855,9 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 		uint8_t		ns_smart : 1;
 		/* command effects log page */
 		uint8_t		celp : 1;
-		uint8_t		lpa_rsvd : 6;
+		/* extended data for get log page */
+		uint8_t		edlp: 1;
+		uint8_t		lpa_rsvd : 5;
 	} lpa;
 
 	/** error log page entries */
@@ -709,7 +915,11 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 		uint8_t		access_size;
 	} rpmbs;
 
-	uint8_t			reserved2[196];
+	uint8_t			reserved2[4];
+
+	uint16_t		kas;
+
+	uint8_t			reserved3[190];
 
 	/* bytes 512-703: nvm command set attributes */
 
@@ -725,7 +935,7 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 		uint8_t		max : 4;
 	} cqes;
 
-	uint8_t			reserved3[2];
+	uint16_t		maxcmd;
 
 	/** number of namespaces */
 	uint32_t		nn;
@@ -745,7 +955,12 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 	uint16_t		fuses;
 
 	/** format nvm attributes */
-	uint8_t			fna;
+	struct {
+		uint8_t		format_all_ns: 1;
+		uint8_t		erase_all_ns: 1;
+		uint8_t		crypto_erase_supported: 1;
+		uint8_t		reserved: 5;
+	} fna;
 
 	/** volatile write cache */
 	struct {
@@ -772,16 +987,46 @@ struct __attribute__((packed)) spdk_nvme_ctrlr_data {
 	/** SGL support */
 	struct {
 		uint32_t	supported : 1;
-		uint32_t	reserved : 15;
-		uint32_t	bit_bucket_descriptor_supported : 1;
-		uint32_t	metadata_pointer_supported : 1;
-		uint32_t	oversized_sgl_supported : 1;
+		uint32_t	reserved0 : 1;
+		uint32_t	keyed_sgl : 1;
+		uint32_t	reserved1 : 13;
+		uint32_t	bit_bucket_descriptor : 1;
+		uint32_t	metadata_pointer : 1;
+		uint32_t	oversized_sgl : 1;
+		uint32_t	metadata_address : 1;
+		uint32_t	sgl_offset : 1;
+		uint32_t	reserved2: 11;
 	} sgls;
 
-	uint8_t			reserved4[164];
+	uint8_t			reserved4[228];
 
-	/* bytes 704-2047: i/o command set attributes */
-	uint8_t			reserved5[1344];
+	uint8_t			subnqn[256];
+
+	uint8_t			reserved5[768];
+
+	/** NVMe over Fabrics-specific fields */
+	struct {
+		/** I/O queue command capsule supported size (16-byte units) */
+		uint32_t	ioccsz;
+
+		/** I/O queue response capsule supported size (16-byte units) */
+		uint32_t	iorcsz;
+
+		/** In-capsule data offset (16-byte units) */
+		uint16_t	icdoff;
+
+		/** Controller attributes */
+		struct {
+			/** Controller model: \ref spdk_nvmf_ctrlr_model */
+			uint8_t	ctrlr_model : 1;
+			uint8_t reserved : 7;
+		} ctrattr;
+
+		/** Maximum SGL block descriptors (0 = no limit) */
+		uint8_t		msdbd;
+
+		uint8_t		reserved[244];
+	} nvmf_specific;
 
 	/* bytes 2048-3071: power state descriptors */
 	struct spdk_nvme_power_state	psd[32];
@@ -895,7 +1140,10 @@ struct spdk_nvme_ns_data {
 		uint8_t		raw;
 	} nsrescap;
 	/** format progress indicator */
-	uint8_t			fpi;
+	struct {
+		uint8_t		percentage_remaining : 7;
+		uint8_t		fpi_supported : 1;
+	} fpi;
 
 	uint8_t			reserved33;
 
@@ -1085,7 +1333,12 @@ enum spdk_nvme_log_page {
 	/** Command effects log (optional) */
 	SPDK_NVME_LOG_COMMAND_EFFECTS_LOG	= 0x05,
 
-	/* 0x06-0x7F - reserved */
+	/* 0x06-0x6F - reserved */
+
+	/** Discovery(refer to the NVMe over Fabrics specification) */
+	SPDK_NVME_LOG_DISCOVERY		= 0x70,
+
+	/* 0x71-0x7f - reserved for NVMe over Fabrics */
 
 	/** Reservation notification (optional) */
 	SPDK_NVME_LOG_RESERVATION_NOTIFICATION	= 0x80,
@@ -1202,9 +1455,110 @@ enum spdk_nvme_ns_management_type {
 	/* 0x2-0xF - Reserved */
 };
 
+struct spdk_nvme_ns_list {
+	uint32_t ns_list[1024];
+};
+SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_ns_list) == 4096, "Incorrect size");
+
+struct spdk_nvme_ctrlr_list {
+	uint16_t ctrlr_count;
+	uint16_t ctrlr_list[2047];
+};
+SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_ctrlr_list) == 4096, "Incorrect size");
+
+enum spdk_nvme_secure_erase_setting {
+	SPDK_NVME_FMT_NVM_SES_NO_SECURE_ERASE	= 0x0,
+	SPDK_NVME_FMT_NVM_SES_USER_DATA_ERASE	= 0x1,
+	SPDK_NVME_FMT_NVM_SES_CRYPTO_ERASE	= 0x2,
+};
+
+enum spdk_nvme_pi_location {
+	SPDK_NVME_FMT_NVM_PROTECTION_AT_TAIL	= 0x0,
+	SPDK_NVME_FMT_NVM_PROTECTION_AT_HEAD	= 0x1,
+};
+
+enum spdk_nvme_pi_type {
+	SPDK_NVME_FMT_NVM_PROTECTION_DISABLE		= 0x0,
+	SPDK_NVME_FMT_NVM_PROTECTION_TYPE1		= 0x1,
+	SPDK_NVME_FMT_NVM_PROTECTION_TYPE2		= 0x2,
+	SPDK_NVME_FMT_NVM_PROTECTION_TYPE3		= 0x3,
+};
+
+enum spdk_nvme_metadata_setting {
+	SPDK_NVME_FMT_NVM_METADATA_TRANSFER_AS_BUFFER	= 0x0,
+	SPDK_NVME_FMT_NVM_METADATA_TRANSFER_AS_LBA	= 0x1,
+};
+
+struct spdk_nvme_format {
+	uint32_t	lbaf		: 4;
+	uint32_t	ms		: 1;
+	uint32_t	pi		: 3;
+	uint32_t	pil		: 1;
+	uint32_t	ses		: 3;
+	uint32_t	reserved	: 20;
+};
+SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_format) == 4, "Incorrect size");
+
+struct spdk_nvme_protection_info {
+	uint16_t	guard;
+	uint16_t	app_tag;
+	uint32_t	ref_tag;
+};
+SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_protection_info) == 8, "Incorrect size");
+
+/** Parameters for SPDK_NVME_OPC_FIRMWARE_COMMIT cdw10: commit action */
+enum spdk_nvme_fw_commit_action {
+	/**
+	 * Downloaded image replaces the image specified by
+	 * the Firmware Slot field. This image is not activated.
+	 */
+	SPDK_NVME_FW_COMMIT_REPLACE_IMG			= 0x0,
+	/**
+	 * Downloaded image replaces the image specified by
+	 * the Firmware Slot field. This image is activated at the next reset.
+	 */
+	SPDK_NVME_FW_COMMIT_REPLACE_AND_ENABLE_IMG	= 0x1,
+	/**
+	 * The image specified by the Firmware Slot field is
+	 * activated at the next reset.
+	 */
+	SPDK_NVME_FW_COMMIT_ENABLE_IMG			= 0x2,
+	/**
+	 * The image specified by the Firmware Slot field is
+	 * requested to be activated immediately without reset.
+	 */
+	SPDK_NVME_FW_COMMIT_RUN_IMG			= 0x3,
+};
+
+/** Parameters for SPDK_NVME_OPC_FIRMWARE_COMMIT cdw10 */
+struct spdk_nvme_fw_commit {
+	/**
+	 * Firmware Slot. Specifies the firmware slot that shall be used for the
+	 * Commit Action. The controller shall choose the firmware slot (slot 1 - 7)
+	 * to use for the operation if the value specified is 0h.
+	 */
+	uint32_t	fs		: 3;
+	/**
+	 * Commit Action. Specifies the action that is taken on the image downloaded
+	 * with the Firmware Image Download command or on a previously downloaded and
+	 * placed image.
+	 */
+	uint32_t	ca		: 3;
+	uint32_t	reserved	: 26;
+};
+SPDK_STATIC_ASSERT(sizeof(struct spdk_nvme_fw_commit) == 4, "Incorrect size");
+
 #define spdk_nvme_cpl_is_error(cpl)					\
 	((cpl)->status.sc != 0 || (cpl)->status.sct != 0)
 
+/** Enable protection information checking of the Logical Block Reference Tag field */
+#define SPDK_NVME_IO_FLAGS_PRCHK_REFTAG (1U << 26)
+/** Enable protection information checking of the Application Tag field */
+#define SPDK_NVME_IO_FLAGS_PRCHK_APPTAG (1U << 27)
+/** Enable protection information checking of the Guard field */
+#define SPDK_NVME_IO_FLAGS_PRCHK_GUARD (1U << 28)
+/** The protection information is stripped or inserted when set this bit */
+#define SPDK_NVME_IO_FLAGS_PRACT (1U << 29)
 #define SPDK_NVME_IO_FLAGS_FORCE_UNIT_ACCESS (1U << 30)
 #define SPDK_NVME_IO_FLAGS_LIMITED_RETRY (1U << 31)
 

@@ -194,7 +194,7 @@ private:
 		   1) {
       start();
     }
-    virtual ~ThreadPoolSingleton() {
+    ~ThreadPoolSingleton() override {
       stop();
     }
   };
@@ -248,7 +248,12 @@ template <typename I>
 int ImageState<I>::open(bool skip_open_parent) {
   C_SaferCond ctx;
   open(skip_open_parent, &ctx);
-  return ctx.wait();
+
+  int r = ctx.wait();
+  if (r < 0) {
+    delete m_image_ctx;
+  }
+  return r;
 }
 
 template <typename I>
@@ -306,7 +311,7 @@ void ImageState<I>::handle_update_notification() {
 template <typename I>
 bool ImageState<I>::is_refresh_required() const {
   Mutex::Locker locker(m_lock);
-  return (m_last_refresh != m_refresh_seq);
+  return (m_last_refresh != m_refresh_seq || find_pending_refresh() != nullptr);
 }
 
 template <typename I>
@@ -338,7 +343,14 @@ int ImageState<I>::refresh_if_required() {
   C_SaferCond ctx;
   {
     m_lock.Lock();
-    if (m_last_refresh == m_refresh_seq) {
+    Action action(ACTION_TYPE_REFRESH);
+    action.refresh_seq = m_refresh_seq;
+
+    auto refresh_action = find_pending_refresh();
+    if (refresh_action != nullptr) {
+      // if a refresh is in-flight, delay until it is finished
+      action = *refresh_action;
+    } else if (m_last_refresh == m_refresh_seq) {
       m_lock.Unlock();
       return 0;
     } else if (is_closed()) {
@@ -346,8 +358,6 @@ int ImageState<I>::refresh_if_required() {
       return -ESHUTDOWN;
     }
 
-    Action action(ACTION_TYPE_REFRESH);
-    action.refresh_seq = m_refresh_seq;
     execute_action_unlock(action, &ctx);
   }
 
@@ -355,11 +365,30 @@ int ImageState<I>::refresh_if_required() {
 }
 
 template <typename I>
-void ImageState<I>::snap_set(const std::string &snap_name, Context *on_finish) {
+const typename ImageState<I>::Action *
+ImageState<I>::find_pending_refresh() const {
+  assert(m_lock.is_locked());
+
+  auto it = std::find_if(m_actions_contexts.rbegin(),
+                         m_actions_contexts.rend(),
+                         [](const ActionContexts& action_contexts) {
+      return (action_contexts.first == ACTION_TYPE_REFRESH);
+    });
+  if (it != m_actions_contexts.rend()) {
+    return &it->first;
+  }
+  return nullptr;
+}
+
+template <typename I>
+void ImageState<I>::snap_set(const cls::rbd::SnapshotNamespace &snap_namespace,
+			     const std::string &snap_name,
+			     Context *on_finish) {
   CephContext *cct = m_image_ctx->cct;
   ldout(cct, 20) << __func__ << ": snap_name=" << snap_name << dendl;
 
   Action action(ACTION_TYPE_SET_SNAP);
+  action.snap_namespace = snap_namespace;
   action.snap_name = snap_name;
 
   m_lock.Lock();
@@ -535,7 +564,7 @@ void ImageState<I>::complete_action_unlock(State next_state, int r) {
     ctx->complete(r);
   }
 
-  if (next_state != STATE_CLOSED) {
+  if (next_state != STATE_UNINITIALIZED && next_state != STATE_CLOSED) {
     m_lock.Lock();
     if (!is_transition_state() && !m_actions_contexts.empty()) {
       execute_next_action_unlock();
@@ -668,7 +697,7 @@ void ImageState<I>::send_set_snap_unlock() {
     *m_image_ctx, create_context_callback<
       ImageState<I>, &ImageState<I>::handle_set_snap>(this));
   image::SetSnapRequest<I> *req = image::SetSnapRequest<I>::create(
-    *m_image_ctx, action_contexts.first.snap_name, ctx);
+    *m_image_ctx, action_contexts.first.snap_namespace, action_contexts.first.snap_name, ctx);
 
   m_lock.Unlock();
   req->send();

@@ -9,11 +9,8 @@ class TestBacktrace(CephFSTestCase):
         are updated correctly.
         """
 
-        def get_pool_id(name):
-            return self.fs.mon_manager.get_pool_dump(name)['pool']
-
         old_data_pool_name = self.fs.get_data_pool_name()
-        old_pool_id = get_pool_id(old_data_pool_name)
+        old_pool_id = self.fs.get_data_pool_id()
 
         # Create a file for subsequent checks
         self.mount_a.run_shell(["mkdir", "parent_a"])
@@ -44,13 +41,11 @@ class TestBacktrace(CephFSTestCase):
 
         # Create a new data pool
         new_pool_name = "data_new"
-        self.fs.mon_manager.raw_cluster_cmd('osd', 'pool', 'create', new_pool_name,
-                                            self.fs.get_pgs_per_fs_pool().__str__())
-        self.fs.mon_manager.raw_cluster_cmd('mds', 'add_data_pool', new_pool_name)
-        new_pool_id = get_pool_id(new_pool_name)
+        new_pool_id = self.fs.add_data_pool(new_pool_name)
 
         # That an object which has switched pools gets its backtrace updated
-        self.mount_a.run_shell(["setfattr", "-n", "ceph.file.layout.pool", "-v", new_pool_name, "./parent_b/alpha"])
+        self.mount_a.setfattr("./parent_b/alpha",
+                              "ceph.file.layout.pool", new_pool_name)
         self.fs.mds_asok(["flush", "journal"])
         backtrace_old_pool = self.fs.read_backtrace(file_ino, pool=old_data_pool_name)
         self.assertEqual(backtrace_old_pool['pool'], new_pool_id)
@@ -70,7 +65,8 @@ class TestBacktrace(CephFSTestCase):
         self.assertEqual(['alpha', 'parent_c'], [a['dname'] for a in backtrace_new_pool['ancestors']])
 
         # That layout is written to new pool after change to other field in layout
-        self.mount_a.run_shell(["setfattr", "-n", "ceph.file.layout.object_size", "-v", "8388608", "./parent_c/alpha"])
+        self.mount_a.setfattr("./parent_c/alpha",
+                              "ceph.file.layout.object_size", "8388608")
 
         self.fs.mds_asok(["flush", "journal"])
         new_pool_layout = self.fs.read_layout(file_ino, pool=new_pool_name)

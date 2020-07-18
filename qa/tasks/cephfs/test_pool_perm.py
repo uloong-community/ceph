@@ -62,9 +62,7 @@ class TestPoolPerm(CephFSTestCase):
         # Set up
         client_name = "client.{0}".format(self.mount_a.client_id)
         new_pool_name = "data_new"
-        self.fs.mon_manager.raw_cluster_cmd('osd', 'pool', 'create', new_pool_name,
-                                            self.fs.get_pgs_per_fs_pool().__str__())
-        self.fs.mon_manager.raw_cluster_cmd('mds', 'add_data_pool', new_pool_name)
+        self.fs.add_data_pool(new_pool_name)
 
         self.mount_a.run_shell(["touch", "layoutfile"])
         self.mount_a.run_shell(["mkdir", "layoutdir"])
@@ -80,15 +78,14 @@ class TestPoolPerm(CephFSTestCase):
 
         self.mount_a.umount_wait()
         self.mount_a.mount()
+        self.mount_a.wait_until_mounted()
 
         with self.assertRaises(CommandFailedError):
-            self.mount_a.run_shell(["setfattr",
-                                    "-n", "ceph.file.layout.pool",
-                                    "-v", new_pool_name, "layoutfile"])
+            self.mount_a.setfattr("layoutfile", "ceph.file.layout.pool",
+                                  new_pool_name)
         with self.assertRaises(CommandFailedError):
-            self.mount_a.run_shell(["setfattr",
-                                    "-n", "ceph.dir.layout.pool",
-                                    "-v", new_pool_name, "layoutdir"])
+            self.mount_a.setfattr("layoutdir", "ceph.dir.layout.pool",
+                                  new_pool_name)
         self.mount_a.umount_wait()
 
         # Set MDS 'rwp' perms: should now be able to set layouts
@@ -100,12 +97,11 @@ class TestPoolPerm(CephFSTestCase):
                 self.fs.get_data_pool_names()[1],
             ))
         self.mount_a.mount()
-        self.mount_a.run_shell(["setfattr",
-                                "-n", "ceph.file.layout.pool",
-                                "-v", new_pool_name, "layoutfile"])
-        self.mount_a.run_shell(["setfattr",
-                                "-n", "ceph.dir.layout.pool",
-                                "-v", new_pool_name, "layoutdir"])
+        self.mount_a.wait_until_mounted()
+        self.mount_a.setfattr("layoutfile", "ceph.file.layout.pool",
+                              new_pool_name)
+        self.mount_a.setfattr("layoutdir", "ceph.dir.layout.pool",
+                              new_pool_name)
         self.mount_a.umount_wait()
 
     def tearDown(self):

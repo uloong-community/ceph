@@ -6,8 +6,10 @@ meta:
 tasks:
 - install:
     branch: jewel
+    exclude_packages: ['ceph-mgr','libcephfs2','libcephfs-devel','libcephfs-dev']
 - print: "**** done installing jewel"
 - ceph:
+    skip_mgr_daemons: true
 - print: "**** done ceph"
 - install.upgrade:
     mon.a:
