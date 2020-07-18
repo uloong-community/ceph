@@ -1,0 +1,2 @@
+  * d/tests/python-ceph: Fix python3 test support resolving
+    autopkgtest failure.
