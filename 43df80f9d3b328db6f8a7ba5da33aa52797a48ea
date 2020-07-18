@@ -1,0 +1,28 @@
+  * New upstream release candidate for Ceph Jewel
+    (see http://pad.lv/1563714 for FFe):
+    - d/control,rules,librgw*: Add new binary packages for librgw2.
+    - d/p/fix-systemd-escaping.patch,pybind-flags.patch: Dropped,
+      included upstream.
+    - d/p/*: Refresh remaining patches.
+    - d/control: Add BD on libldap2-dev for rados gateway.
+    - d/p/disable-openssl-linking.patch: Disable build time linking
+      with OpenSSL due to licensing incompatibilities.
+    - d/*.symbols: Add new symbols for RC.
+    - d/python-*.install: Correct wildcards for python module install.
+    - d/p/32bit-compat.patch: Cherry pick upstream fix for 32 bit
+      compatibility, resolving FTBFS on armhf/i386.
+  * d/rules: Strip rbd-mirror package correctly.
+  * d/rules: Install upstart and systemd configurations for rbd-mirror.
+  * d/copyright: Ensure that jerasure and gf-complete are not stripped
+    from the upstream release tarball.
+  * d/p/drop-user-group-osd-prestart.patch: Drop --setuser/--setgroup
+    arguments from call to ceph-osd-prestart.sh; they are not supported
+    and generate spurious non-fatal warning messages (LP: #1557461).
+  * d/p/tasksmax-infinity.patch: Drop systemd limitation of number of
+    processes and threads to long running ceph processes; the default
+    of 512 tasks is way to low for even a modest Ceph cluster
+    (LP: #1564917).
+  * d/rules: Ensure that dh_systemd_start does not insert maintainer
+    script snippets for ceph-mon and ceph-create-keys - service restart
+    should be handled outside of the packaging as it is under upstart
+    and for all other systemd unit files installed (LP: #1563330).
