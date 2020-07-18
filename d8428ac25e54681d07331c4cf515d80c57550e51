@@ -1,0 +1,3 @@
+  * Re-introduce Ceph Mimic to Ubuntu Cosmic (LP: #1805355).
+  * d/p/misc-32-bit-fixes.patch: Update type of rgw_max_attr_name_len,
+    resolving SIGABRT in radosgw (LP: #1805145).
