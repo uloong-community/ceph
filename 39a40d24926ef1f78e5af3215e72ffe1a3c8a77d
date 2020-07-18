@@ -1,0 +1,3 @@
+  * [2d1482] Add upstream patch to fix building without libatomic-ops
+    (Closes: #801477)
+  * [4d408f] Remove build dependency on libatomic-ops-dev for armel
