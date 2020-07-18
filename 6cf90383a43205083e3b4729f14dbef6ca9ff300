@@ -1,0 +1,3 @@
+  * d/control: Recommends->Suggests on ceph-fuse for ceph-mds
+    package to avoid main inclusion.
+  * d/rules: Skip radosgw, ceph-common and rbd-mirror packages on i386.
