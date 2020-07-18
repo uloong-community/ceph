@@ -1,0 +1,6 @@
+  * Merge from Debian unstable, remaining changes:
+    - d/control: Add missing Depends on python3-{distutils,routes} to
+      ceph-mgr-dashboard package (LP: #1858304).
+  * All other changes merged into Debian packaging (Thanks Bernd).
+  * d/control: Fix misnamed package Recommends brbd1 -> librbd1.
+  * d/control: Add missing debhelper misc:Depends for python3-ceph.
