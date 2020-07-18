@@ -1,0 +1,2 @@
+  * [27a321] Fix builds on 32bit architectures
+  * [346bfa] Fix linking radosgw without BEAST frontend
