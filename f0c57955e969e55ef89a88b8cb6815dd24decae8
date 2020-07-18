@@ -1,0 +1,9 @@
+  * New upstream release (LP: #1512292):
+    - d/p/ceph-radosgw-init.patch: Dropped, included upstream.
+    - d/p/*: Refresh
+  * Fixup problems with missing erasure coding plugins and dangling
+    symlinks (LP: #1507244):
+    - d/p/modules.patch: Add jerasure_neon and shec erasure coding plugins
+      to generate unversioned so's for plugin loading.
+    - d/rules: Ensure that any remaining versioned so symlinks are dropped
+      from the packaging - this is all test code.
