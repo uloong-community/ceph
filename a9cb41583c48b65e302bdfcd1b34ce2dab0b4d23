@@ -1,0 +1,19 @@
+  [ Bernd Zeimetz ]
+  * [3bcd5ac] Configure gbp for experimental
+  * [bd0b051] New upstream version 14.2.5
+  * [46cbe61] Merge upstream changes for 14.2.5
+  * [4dfd819] Refreshing patches
+  * [da26f25] Fix copy&paste errors in build-deps.
+  * [7ff43a2] Mark build-deps needed for make check.
+    And remove the need to install them.
+  * [5ef8ac3] Remove left over patch file
+  * [91ab5b9] */lib_tp.so files are not built, don't install them.
+  * [44591e4] Don't try to install files we don't build
+  * [db0994e] librbd1.symbols: add new symbols.
+  * [d53724e] Add install/postinstall files for ceph-mgr-k8sevents
+  * [acada37] Add lintian override for .chm file.
+    Source and build info is shipped.
+  * [bbb0bd6] copy the radosgw init file in override_dh_installinit.
+  * [a5958d5] Avoid duplicate files.
+    etc/bash_completion.d/ceph was accidentally shipped in ceph-base again.
+  * [fbc33a3] Add missing > in Dependency.
