@@ -1,0 +1,2 @@
+  * Fix compile failure with boost 1.58 (LP: #1483403):
+    - src/mon/OSDMonitor.cc: remove unused variable (Ceph issue #11576)
