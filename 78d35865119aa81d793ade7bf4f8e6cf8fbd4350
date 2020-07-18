@@ -1,0 +1,6 @@
+  * New upstream point release (LP: #1880084).
+  * d/p/32bit-fixes.patch: Misc fixes for 32 bit architecture build
+    failures.
+  * d/p/riscv64-link-pthread.patch: Refresh.
+  * d/p/revert-rgw-move-frontends-initial-init-to-after-glob.patch:
+    Drop, equivalent fix included in upstream release.
