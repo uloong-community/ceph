@@ -1,0 +1,2 @@
+  [ guessi ]
+  * d/ceph-mds.postinst: Fixup syntax error (LP: #1544647).
