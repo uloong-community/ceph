@@ -82,6 +82,7 @@ EGREP = @EGREP@
 EXEEXT = @EXEEXT@
 F77 = @F77@
 FFLAGS = @FFLAGS@
+GCOV_PREFIX_STRIP = @GCOV_PREFIX_STRIP@
 GREP = @GREP@
 GTKMM_CFLAGS = @GTKMM_CFLAGS@
 GTKMM_LIBS = @GTKMM_LIBS@
@@ -125,6 +126,8 @@ SET_MAKE = @SET_MAKE@
 SHELL = @SHELL@
 STRIP = @STRIP@
 VERSION = @VERSION@
+WARN_IGNORED_QUALIFIERS = @WARN_IGNORED_QUALIFIERS@
+WARN_TYPE_LIMITS = @WARN_TYPE_LIMITS@
 abs_builddir = @abs_builddir@
 abs_srcdir = @abs_srcdir@
 abs_top_builddir = @abs_top_builddir@
@@ -206,7 +209,6 @@ dist_man_MANS = \
 	rados.8 \
 	librados-config.8 \
 	rbd.8 \
-	cclass.8 \
 	cclsinfo.8 \
 	cdebugpack.8 \
 	cephfs.8

@@ -15,70 +15,13 @@
 #ifndef CEPH_CLOCK_H
 #define CEPH_CLOCK_H
 
-#include <iomanip>
-#include <iostream>
-#include <sys/time.h>
-#include <time.h>
-
 #include "include/utime.h"
 
-class Clock {
- protected:
-  //utime_t start_offset;
-  //utime_t abs_last;
-  utime_t last;
-  utime_t zero;
+#include <time.h>
 
- public:
-  Clock();
-  ~Clock();
+class CephContext;
 
-  // real time.
-  utime_t real_now() {
-    utime_t realnow = now();
-    realnow += zero;
-    //gettimeofday(&realnow.timeval(), NULL);
-    return realnow;
-  }
-
-  utime_t now() {
-    //lock.Lock();  
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    utime_t n(&tv);
-    n -= zero;
-    if (n < last) {
-      //derr << "WARNING: clock jumped backwards from " << last << " to " << n << dendl;
-      n = last;    // clock jumped backwards!
-    } else
-      last = n;
-    //lock.Unlock();
-    return n;
-  }
-  utime_t recent_now() {
-    return last;
-  }
-
-  void realify(utime_t& t) {
-    t += zero;
-  }
-
-  void make_timespec(utime_t& t, struct timespec *ts) {
-    utime_t real = t;
-    realify(real);
-
-    memset(ts, 0, sizeof(*ts));
-    ts->tv_sec = real.sec();
-    ts->tv_nsec = real.nsec();
-  }
-
-  // absolute time
-  time_t gettime() {
-    return real_now().sec();
-  }
-
-};
-
-extern Clock g_clock;
+extern utime_t ceph_clock_now(CephContext *cct);
+extern time_t ceph_clock_gettime(CephContext *cct);
 
 #endif

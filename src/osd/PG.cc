@@ -34,11 +34,19 @@
 
 #define DOUT_SUBSYS osd
 #undef dout_prefix
-#define dout_prefix _prefix(this, osd->whoami, osd->osdmap)
-static ostream& _prefix(const PG *pg, int whoami, OSDMap *osdmap) {
-  return *_dout << "osd" << whoami << " " << (osdmap ? osdmap->get_epoch():0) << " " << *pg << " ";
+#define dout_prefix _prefix(_dout, this)
+static ostream& _prefix(std::ostream *_dout, const PG *pg) {
+  return *_dout << pg->gen_prefix();
 }
 
+std::string PG::gen_prefix() const {
+  stringstream out;
+  out << "osd" << osd->whoami 
+      << " " << (osd->osdmap ? osd->osdmap->get_epoch():0) 
+      << " " << *this << " ";
+  return out.str();
+}
+  
 /******* PGLog ********/
 
 void PG::Log::copy_after(const Log &other, eversion_t v) 
@@ -169,91 +177,109 @@ void PG::trim_write_ahead()
 
 }
 
+void PG::proc_master_log(ObjectStore::Transaction& t, Info &oinfo, Log &olog, Missing& omissing, int from)
+{
+  dout(10) << "proc_master_log for osd" << from << ": " << olog << " " << omissing << dendl;
+  assert(!is_active() && is_primary());
+
+  // merge log into our own log to build master log.  no need to
+  // make any adjustments to their missing map; we are taking their
+  // log to be authoritative (i.e., their entries are by definitely
+  // non-divergent).
+  merge_log(t, oinfo, olog, from);
+  peer_info[from] = oinfo;
+  dout(10) << " peer osd" << from << " now " << oinfo << " " << omissing << dendl;
+  might_have_unfound.insert(from);
+
+  search_for_missing(oinfo, &omissing, from);
+  peer_missing[from].swap(omissing);
+}
+    
 void PG::proc_replica_log(ObjectStore::Transaction& t, Info &oinfo, Log &olog, Missing& omissing, int from)
 {
-  dout(10) << "proc_replica_log for osd" << from << ": " << olog << " " << omissing << dendl;
-  assert(!is_active());
+  dout(10) << "proc_replica_log for osd" << from << ": " << oinfo << " " << olog << " " << omissing << dendl;
 
-  if (!have_master_log) {
-    // merge log into our own log to build master log.  no need to
-    // make any adjustments to their missing map; we are taking their
-    // log to be authoritative (i.e., their entries are by definitely
-    // non-divergent).
-    merge_log(t, oinfo, olog, from);
+  // This was a side effect in _process_pg_info. At this point I don't
+  // think it's necessary, since we're in the GetMissing state,
+  // but we'll keep it here for now
+  osd->unreg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
+  info.history.merge(oinfo.history);
+  osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
 
-  } else if (is_acting(from)) {
-    // replica.  have master log. 
-    // populate missing; check for divergence
-    
-    /*
-      basically what we're doing here is rewinding the remote log,
-      dropping divergent entries, until we find something that matches
-      our master log.  we then reset last_update to reflect the new
-      point up to which missing is accurate.
+  /*
+    basically what we're doing here is rewinding the remote log,
+    dropping divergent entries, until we find something that matches
+    our master log.  we then reset last_update to reflect the new
+    point up to which missing is accurate.
 
-      later, in activate(), missing will get wound forward again and
-      we will send the peer enough log to arrive at the same state.
-    */
+    later, in activate(), missing will get wound forward again and
+    we will send the peer enough log to arrive at the same state.
+  */
 
-    list<Log::Entry>::const_reverse_iterator pp = olog.log.rbegin();
-    eversion_t lu(oinfo.last_update);
-    while (true) {
-      if (pp == olog.log.rend()) {
+  for (map<sobject_t, Missing::item>::iterator i = omissing.missing.begin();
+       i != omissing.missing.end();
+       ++i) {
+    dout(10) << "Missing sobject: " << i->first << dendl;
+  }
+  list<Log::Entry>::const_reverse_iterator pp = olog.log.rbegin();
+  eversion_t lu(oinfo.last_update);
+  while (true) {
+    if (pp == olog.log.rend()) {
+      if (pp != olog.log.rbegin())   // no last_update adjustment if we discard nothing!
 	lu = olog.tail;
-	break;
-      }
-      const Log::Entry& oe = *pp;
+      break;
+    }
+    const Log::Entry& oe = *pp;
 
-      // don't continue past the tail of our log.
-      if (oe.version <= log.tail)
-	break;
+    // don't continue past the tail of our log.
+    if (oe.version <= log.tail)
+      break;
 
-      if (!log.objects.count(oe.soid)) {
-        dout(10) << " had " << oe << " new dne : divergent, ignoring" << dendl;
-        ++pp;
-        continue;
-      }
+    if (!log.objects.count(oe.soid)) {
+      dout(10) << " had " << oe << " new dne : divergent, ignoring" << dendl;
+      ++pp;
+      continue;
+    }
       
-      Log::Entry& ne = *log.objects[oe.soid];
-      if (ne.version == oe.version) {
-	dout(10) << " had " << oe << " new " << ne << " : match, stopping" << dendl;
-	lu = pp->version;
-	break;
-      }
-      if (ne.version > oe.version) {
-	dout(10) << " had " << oe << " new " << ne << " : new will supercede" << dendl;
-      } else {
-	if (oe.is_delete()) {
-	  if (ne.is_delete()) {
-	    // old and new are delete
-	    dout(20) << " had " << oe << " new " << ne << " : both deletes" << dendl;
-	  } else {
-	    // old delete, new update.
-	    dout(20) << " had " << oe << " new " << ne << " : missing" << dendl;
-	    omissing.add(ne.soid, ne.version, eversion_t());
-	  }
+    Log::Entry& ne = *log.objects[oe.soid];
+    if (ne.version == oe.version) {
+      dout(10) << " had " << oe << " new " << ne << " : match, stopping" << dendl;
+      lu = pp->version;
+      break;
+    }
+    if (ne.version > oe.version) {
+      dout(10) << " had " << oe << " new " << ne << " : new will supercede" << dendl;
+    } else {
+      if (oe.is_delete()) {
+	if (ne.is_delete()) {
+	  // old and new are delete
+	  dout(10) << " had " << oe << " new " << ne << " : both deletes" << dendl;
 	} else {
-	  if (ne.is_delete()) {
-	    // old update, new delete
-	    dout(10) << " had " << oe << " new " << ne << " : new will supercede" << dendl;
-	    omissing.rm(oe.soid, oe.version);
-	  } else {
-	    // old update, new update
-	    dout(10) << " had " << oe << " new " << ne << " : new will supercede" << dendl;
-	    omissing.revise_need(ne.soid, ne.version);
-	  }
+	  // old delete, new update.
+	  dout(10) << " had " << oe << " new " << ne << " : missing" << dendl;
+	  omissing.add(ne.soid, ne.version, eversion_t());
+	}
+      } else {
+	if (ne.is_delete()) {
+	  // old update, new delete
+	  dout(10) << " had " << oe << " new " << ne << " : new will supercede" << dendl;
+	  omissing.rm(oe.soid, oe.version);
+	} else {
+	  // old update, new update
+	  dout(10) << " had " << oe << " new " << ne << " : new will supercede" << dendl;
+	  omissing.revise_need(ne.soid, ne.version);
 	}
       }
-
-      ++pp;
-    }    
-
-    if (lu < oinfo.last_update) {
-      dout(10) << " peer osd" << from << " last_update now " << lu << dendl;
-      oinfo.last_update = lu;
-      if (lu < oinfo.last_complete)
-	oinfo.last_complete = lu;
     }
+
+    ++pp;
+  }    
+
+  if (lu < oinfo.last_update) {
+    dout(10) << " peer osd" << from << " last_update now " << lu << dendl;
+    oinfo.last_update = lu;
+    if (lu < oinfo.last_complete)
+      oinfo.last_complete = lu;
   }
 
   peer_info[from] = oinfo;
@@ -261,7 +287,42 @@ void PG::proc_replica_log(ObjectStore::Transaction& t, Info &oinfo, Log &olog, M
   might_have_unfound.insert(from);
 
   search_for_missing(oinfo, &omissing, from);
+  for (map<sobject_t, Missing::item>::iterator i = omissing.missing.begin();
+       i != omissing.missing.end();
+       ++i) {
+    dout(10) << "Final Missing sobject: " << i->first << dendl;
+  }
   peer_missing[from].swap(omissing);
+}
+
+bool PG::proc_replica_info(int from, Info &oinfo)
+{
+  map<int,PG::Info>::iterator p = peer_info.find(from);
+  if (p != peer_info.end() && p->second.last_update == oinfo.last_update) {
+    dout(10) << " got dup osd" << from << " info " << oinfo << ", identical to ours" << dendl;
+    return false;
+  }
+
+  dout(10) << " got osd" << from << " " << oinfo << dendl;
+  assert(is_primary());
+  peer_info[from] = oinfo;
+  might_have_unfound.insert(from);
+  
+  osd->unreg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
+  info.history.merge(oinfo.history);
+  osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
+  
+  // stray?
+  if (!is_acting(from)) {
+    dout(10) << " osd" << from << " has stray content: " << oinfo << dendl;
+    stray_set.insert(from);
+    if (is_clean()) {
+      purge_strays();
+    }
+  }
+  update_stats();
+
+  return true;
 }
 
 
@@ -325,18 +386,25 @@ void PG::merge_log(ObjectStore::Transaction& t,
 {
   dout(10) << "merge_log " << olog << " from osd" << fromosd
            << " into " << log << dendl;
+
+  // Check preconditions
+
+  // If our log is empty, the incoming log either needs to have a backlog
+  // or have not been trimmed
+  assert(!log.empty() || olog.backlog || olog.tail == eversion_t());
+  // If the logs don't overlap, we need both backlogs
+  assert(log.head >= olog.tail || ((log.backlog || log.empty()) && olog.backlog));
+
+  for (map<sobject_t, Missing::item>::iterator i = missing.missing.begin();
+       i != missing.missing.end();
+       ++i) {
+    dout(20) << "Missing sobject: " << i->first << dendl;
+  }
+
   bool changed = false;
 
-  if (log.empty() ||
-      (olog.tail > log.head && olog.backlog)) { // e.g. log=(0,20] olog=(40,50]+backlog) 
-
-    if (is_primary()) {
-      // we should have our own backlog already; see peer() code where
-      // we request this.
-    } else {
-      // primary should have requested our backlog during peer().
-    }
-
+  if (log.head < olog.tail) {
+    // We need to throw away our log and process the backlogs
     hash_map<sobject_t, Log::Entry*> old_objects;
     old_objects.swap(log.objects);
 
@@ -363,7 +431,7 @@ void PG::merge_log(ObjectStore::Transaction& t,
     for (; p != log.log.end(); p++) {
       Log::Entry &ne = *p;
       dout(20) << "merge_log merging " << ne << dendl;
-      missing.add_next_event(ne);
+      missing.add_next_event(ne, oinfo);
       if (ne.is_delete())
 	t.remove(coll, ne.soid);
     }
@@ -379,6 +447,15 @@ void PG::merge_log(ObjectStore::Transaction& t,
 	merge_old_entry(t, oe);
     }
 
+    // Remove objects whose removals we missed
+    for (hash_map<sobject_t, Log::Entry*>::iterator i = old_objects.begin();
+	 i != old_objects.end();
+	 ++i) {
+      if (!log.objects.count(i->first)) {
+	t.remove(coll, i->first);
+      }
+    }
+
     info.last_update = log.head = olog.head;
     info.log_tail = log.tail = olog.tail;
     info.log_backlog = log.backlog = olog.backlog;
@@ -386,17 +463,14 @@ void PG::merge_log(ObjectStore::Transaction& t,
       oinfo.stats.reported = info.stats.reported;
     info.stats = oinfo.stats;
     changed = true;
-  } 
-
-  else {
-    // try to merge the two logs?
+  } else {
+    // log.head >= olog.tail, we can do a normal merge
 
     // extend on tail?
     //  this is just filling in history.  it does not affect our
     //  missing set, as that should already be consistent with our
     //  current log.
-    // FIXME: what if we have backlog, but they have lower tail?
-    if (olog.tail < log.tail && olog.head >= log.tail && !log.backlog) {
+    if (olog.tail < log.tail && !log.backlog) {
       dout(10) << "merge_log extending tail to " << olog.tail
                << (olog.backlog ? " +backlog":"")
 	       << dendl;
@@ -410,7 +484,8 @@ void PG::merge_log(ObjectStore::Transaction& t,
         log.index(*to);
         dout(15) << *to << dendl;
       }
-      assert(to != olog.log.end());
+      assert(to != olog.log.end() ||
+	     (olog.head == info.last_update));
       
       // splice into our log.
       log.log.splice(log.log.begin(),
@@ -422,8 +497,7 @@ void PG::merge_log(ObjectStore::Transaction& t,
     }
     
     // extend on head?
-    if (olog.head > log.head &&
-        olog.tail <= log.head) {
+    if (olog.head > log.head) {
       dout(10) << "merge_log extending head to " << olog.head << dendl;
       
       // find start point in olog
@@ -448,7 +522,7 @@ void PG::merge_log(ObjectStore::Transaction& t,
 	Log::Entry &ne = *p;
         dout(20) << "merge_log " << ne << dendl;
 	log.index(ne);
-	missing.add_next_event(ne);
+	missing.add_next_event(ne, info);
 	if (ne.is_delete())
 	  t.remove(coll, ne.soid);
       }
@@ -475,6 +549,8 @@ void PG::merge_log(ObjectStore::Transaction& t,
       // splice
       log.log.splice(log.log.end(), 
                      olog.log, from, to);
+      log.index();   
+
       
       info.last_update = log.head = olog.head;
       if (oinfo.stats.reported < info.stats.reported)   // make sure reported always increases
@@ -483,8 +559,6 @@ void PG::merge_log(ObjectStore::Transaction& t,
 
       // process divergent items
       if (!divergent.empty()) {
-	// removing items screws screws our index
-	log.index();   
 	for (list<Log::Entry>::iterator d = divergent.begin(); d != divergent.end(); d++)
 	  merge_old_entry(t, *d);
       }
@@ -494,7 +568,6 @@ void PG::merge_log(ObjectStore::Transaction& t,
   }
   
   dout(10) << "merge_log result " << log << " " << missing << " changed=" << changed << dendl;
-  //log.print(cout);
 
   if (changed) {
     write_info(t);
@@ -509,10 +582,11 @@ void PG::merge_log(ObjectStore::Transaction& t,
  * TODO: if the missing set becomes very large, this could get expensive.
  * Instead, we probably want to just iterate over our unfound set.
  */
-void PG::search_for_missing(const Info &oinfo, const Missing *omissing,
+bool PG::search_for_missing(const Info &oinfo, const Missing *omissing,
 			    int fromosd)
 {
   bool stats_updated = false;
+  bool found_missing = false;
 
   // found items?
   for (map<sobject_t,Missing::item>::iterator p = missing.missing.begin();
@@ -520,7 +594,6 @@ void PG::search_for_missing(const Info &oinfo, const Missing *omissing,
        ++p) {
     const sobject_t &soid(p->first);
     eversion_t need = p->second.need;
-    eversion_t have = p->second.have;
     if (oinfo.last_update < need) {
       dout(10) << "search_for_missing " << soid << " " << need
 	       << " also missing on osd" << fromosd
@@ -560,12 +633,14 @@ void PG::search_for_missing(const Info &oinfo, const Missing *omissing,
     else {
       ml->second.insert(fromosd);
     }
+    found_missing = true;
   }
   if (stats_updated) {
     update_stats();
   }
 
   dout(20) << "search_for_missing missing " << missing.missing << dendl;
+  return found_missing;
 }
 
 void PG::discover_all_missing(map< int, map<pg_t,PG::Query> > &query_map)
@@ -714,7 +789,7 @@ void PG::assemble_backlog(map<eversion_t,Log::Entry>& omap)
       
       // note the prior version
       if (le->prior_version == eversion_t() ||  // either new object, or
-	  le->prior_version >= log.tail) {      // prior_version also already in log
+	  le->prior_version > log.tail) {      // prior_version also already in log
 	dout(15) << " skipping " << be << " (have " << *le << ")" << dendl;
       } else {
 	be.version = le->prior_version;
@@ -907,10 +982,8 @@ void PG::trim_past_intervals()
 
 
 // true if the given map affects the prior set
-bool PG::prior_set_affected(const OSDMap *osdmap) const
+bool PG::prior_set_affected(PgPriorSet &prior, const OSDMap *osdmap) const
 {
-  const PgPriorSet &prior = *prior_set.get();
-
   for (set<int>::iterator p = prior.cur.begin();
        p != prior.cur.end();
        ++p)
@@ -919,7 +992,7 @@ bool PG::prior_set_affected(const OSDMap *osdmap) const
 
     // did someone in the prior set go down?
     if (osdmap->is_down(o) && prior.down.count(o) == 0) {
-      dout(10) << "prior_set_affected: osd" << osd << " now down" << dendl;
+      dout(10) << "prior_set_affected: osd" << o << " now down" << dendl;
       return true;
     }
 
@@ -954,7 +1027,7 @@ bool PG::prior_set_affected(const OSDMap *osdmap) const
       }
     }
   }
-  
+
   // did a significant osd's up_thru change?
   for (map<int,epoch_t>::const_iterator p = prior.up_thru.begin();
        p != prior.up_thru.end();
@@ -967,6 +1040,18 @@ bool PG::prior_set_affected(const OSDMap *osdmap) const
       return true;
     }
 
+  return false;
+}
+
+bool PG::adjust_need_up_thru(const OSDMap *osdmap)
+{
+  epoch_t up_thru = osd->osdmap->get_up_thru(osd->whoami);
+  if (need_up_thru &&
+      up_thru >= info.history.same_acting_since) {
+    dout(10) << "adjust_need_up_thru now " << up_thru << ", need_up_thru now false" << dendl;
+    need_up_thru = false;
+    return true;
+  }
   return false;
 }
 
@@ -987,6 +1072,8 @@ bool PG::all_unfound_are_lost(const OSDMap* osdmap) const
       return false;
     }
   }
+  dout(10) << "all_unfound_are_lost all of might_have_unfound " << might_have_unfound 
+	   << " are marked lost!" << dendl;
   return true;
 }
 
@@ -1040,7 +1127,7 @@ void PG::mark_all_unfound_as_lost(ObjectStore::Transaction& t)
   log.print(*_dout);
   *_dout << dendl;
 
-  utime_t mtime = g_clock.now();
+  utime_t mtime = ceph_clock_now(g_ceph_context);
   eversion_t old_last_update = info.last_update;
   info.last_update.epoch = osd->osdmap->get_epoch();
   map<sobject_t, Missing::item>::iterator m = missing.missing.begin();
@@ -1070,230 +1157,68 @@ void PG::mark_all_unfound_as_lost(ObjectStore::Transaction& t)
   log.print(*_dout);
   *_dout << dendl;
 
+  if (missing.num_missing() == 0) {
+    // advance last_complete since nothing else is missing!
+    info.last_complete = info.last_update;
+    write_info(t);
+  }
+
   // Send out the PG log to all replicas
   // So that they know what is lost
   share_pg_log(old_last_update);
 }
 
-void PG::build_prior()
+void PG::build_prior(std::auto_ptr<PgPriorSet> &prior_set)
 {
   if (1) {
     // sanity check
     for (map<int,Info>::iterator it = peer_info.begin();
 	 it != peer_info.end();
-	 it++)
+	 it++) {
       assert(info.history.last_epoch_started >= it->second.history.last_epoch_started);
+    }
+  }
+  prior_set.reset(new PgPriorSet(osd->whoami,
+				 *osd->osdmap,
+				 past_intervals,
+				 up,
+				 acting,
+				 info,
+				 this));
+  PgPriorSet &prior(*prior_set.get());
+				 
+  // take note that we care about the primary's up_thru.  if it
+  // changes later, it will affect our prior_set, and we'll want
+  // to rebuild it!
+  if (prior.crashed) {
+    state_set(PG_STATE_CRASHED);
+  }
+  if (prior.pg_down) {
+    state_set(PG_STATE_DOWN);
   }
 
-  /*
-   * We have to be careful to gracefully deal with situations like
-   * so. Say we have a power outage or something that takes out both
-   * OSDs, but the monitor doesn't mark them down in the same epoch.
-   * The history may look like
-   *
-   *  1: A B
-   *  2:   B
-   *  3:       let's say B dies for good, too (say, from the power spike) 
-   *  4: A
-   *
-   * which makes it look like B may have applied updates to the PG
-   * that we need in order to proceed.  This sucks...
-   *
-   * To minimize the risk of this happening, we CANNOT go active if
-   * _any_ OSDs in the prior set are down until we send an MOSDAlive
-   * to the monitor such that the OSDMap sets osd_up_thru to an epoch.
-   * Then, we have something like
-   *
-   *  1: A B
-   *  2:   B   alive_thru[B]=0
-   *  3:
-   *  4: A
-   *
-   * -> we can ignore B, bc it couldn't have gone active (alive_thru
-   *    still 0).
-   *
-   * or,
-   *
-   *  1: A B
-   *  2:   B   alive_thru[B]=0
-   *  3:   B   alive_thru[B]=2
-   *  4:
-   *  5: A    
-   *
-   * -> we must wait for B, bc it was alive through 2, and could have
-        written to the pg.
-   *
-   * If B is really dead, then an administrator will need to manually
-   * intervene by marking the OSD as "lost."
-   */
-
-  prior_set.reset(new PgPriorSet());
-  PgPriorSet& prior(*prior_set.get());
-
-  // current up and/or acting nodes, of course.
-  for (unsigned i=0; i<up.size(); i++)
-    if (up[i] != osd->whoami)
-      prior.cur.insert(up[i]);
-  for (unsigned i=0; i<acting.size(); i++)
-    if (acting[i] != osd->whoami)
-      prior.cur.insert(acting[i]);
-
-  // and prior PG mappings.  move backwards in time.
-  state_clear(PG_STATE_CRASHED);
-  state_clear(PG_STATE_DOWN);
-  bool some_down = false;
-
-  // generate past intervals, if we don't have them.
-  generate_past_intervals();
+  if (prior.some_down) {
+    for (vector<Interval>::iterator i = prior.inter_up_thru.begin();
+	 i != prior.inter_up_thru.end();
+	 ++i) {
+      OSDMap *lastmap = osd->get_map(i->last);
+      prior.up_thru[i->acting[0]] = lastmap->get_up_thru(i->acting[0]);
+    }
+  }
   
-  // see if i have ever started since joining the pg.  this is important only
-  // if we want to exclude lost osds.
-  set<int> started_since_joining;
-  for (vector<int>::iterator q = acting.begin(); q != acting.end(); q++) {
-    int o = *q;
-    
-    for (map<epoch_t,Interval>::reverse_iterator p = past_intervals.rbegin();
-	 p != past_intervals.rend();
-	 p++) {
-      Interval &interval = p->second;
-      if (interval.last < info.history.last_epoch_started)
-	break;  // we don't care
-      if (!interval.maybe_went_rw)
-	continue;
-      if (std::find(interval.acting.begin(), interval.acting.end(), o)
-	  != interval.acting.end())
-	started_since_joining.insert(o);
-      break;
-    }
+  // NOTE: we can skip the up_thru check if this is a new PG and there
+  // were no prior intervals.
+  if (info.history.epoch_created < info.history.same_acting_since &&
+      osd->osdmap->get_up_thru(osd->whoami) < info.history.same_acting_since) {
+    dout(10) << "up_thru " << osd->osdmap->get_up_thru(osd->whoami)
+	     << " < same_since " << info.history.same_acting_since
+	     << ", must notify monitor" << dendl;
+    need_up_thru = true;
+  } else {
+    dout(10) << "up_thru " << osd->osdmap->get_up_thru(osd->whoami)
+	     << " >= same_since " << info.history.same_acting_since
+	     << ", all is well" << dendl;
   }
-
-  dout(10) << "build_prior " << started_since_joining << " have started since joining this pg" << dendl;
-
-  for (map<epoch_t,Interval>::reverse_iterator p = past_intervals.rbegin();
-       p != past_intervals.rend();
-       p++) {
-    Interval &interval = p->second;
-    dout(10) << "build_prior " << interval << dendl;
-
-    if (interval.last < info.history.last_epoch_started)
-      break;  // we don't care
-
-    if (interval.acting.empty())
-      continue;
-
-    int crashed = 0;
-    int need_down = 0;
-    bool any_survived = false;
-
-    // consider UP osds
-    for (unsigned i=0; i<interval.up.size(); i++) {
-      int o = interval.up[i];
-
-      if (osd->osdmap->is_up(o)) {  // is up now
-	if (o != osd->whoami)       // and is not me
-	  prior.cur.insert(o);
-      }
-    }
-
-    // consider ACTING osds
-    for (unsigned i=0; i<interval.acting.size(); i++) {
-      int o = interval.acting[i];
-
-      const osd_info_t *pinfo = 0;
-      if (osd->osdmap->exists(o))
-	pinfo = &osd->osdmap->get_info(o);
-
-      // if the osd restarted after this interval but is not known to have
-      // cleanly survived through this interval, we mark the pg crashed.
-      if (pinfo && (pinfo->up_from > interval.last &&
-		    !(pinfo->last_clean_first <= interval.first &&
-		      pinfo->last_clean_last >= interval.last))) {
-	dout(10) << "build_prior  prior osd" << o
-		 << " up_from " << pinfo->up_from
-		 << " and last clean interval " << pinfo->last_clean_first << "-" << pinfo->last_clean_last
-		 << " does not include us" << dendl;
-	crashed++;
-      }
-
-      if (osd->osdmap->is_up(o)) {  // is up now
-	// did any osds survive _this_ interval?
-	any_survived = true;
-      } else if (!pinfo || pinfo->lost_at > interval.first) {
-	prior.down.insert(0);
-	if (started_since_joining.size()) {
-	  if (pinfo)
-	    dout(10) << "build_prior  prior osd" << o
-		     << " is down, but marked lost at " << pinfo->lost_at
-		     << ", and " << started_since_joining << " have started since joining pg"
-		     << dendl;
-	  else
-	    dout(10) << "build_prior  prior osd" << o
-		     << " no longer exists, and " << started_since_joining << " have started since joining pg"
-		     << dendl;
-
-	} else {
-	  if (pinfo)
-	    dout(10) << "build_prior  prior osd" << o
-		     << " is down, but marked lost at " << pinfo->lost_at
-		     << ", and NO acting osds have started since joining pg, so i may not have any pg state :/"
-		     << dendl;
-	  else
-	    dout(10) << "build_prior  prior osd" << o
-		     << " no longer exists, and NO acting osds have started since joining pg, so i may not have any pg state :/"
-		     << dendl;
-	  need_down++;
-	}
-      } else {
-	dout(10) << "build_prior  prior osd" << o
-		 << " is down" << dendl;
-	need_down++;
-	prior.down.insert(o);
-      }
-    }
-
-    // if nobody survived this interval, and we may have gone rw,
-    // then we need to wait for one of those osds to recover to
-    // ensure that we haven't lost any information.
-    if (!any_survived && need_down && interval.maybe_went_rw) {
-      // fixme: how do we identify a "clean" shutdown anyway?
-      dout(10) << "build_prior  " << need_down
-	       << " osds possibly went active+rw, no survivors, including" << dendl;
-      for (unsigned i=0; i<interval.acting.size(); i++)
-	if (osd->osdmap->is_down(interval.acting[i])) {
-	  prior.cur.insert(interval.acting[i]);
-	  state_set(PG_STATE_DOWN);
-	}
-      some_down = true;
-      
-      // take note that we care about the primary's up_thru.  if it
-      // changes later, it will affect our prior_set, and we'll want
-      // to rebuild it!
-      OSDMap *lastmap = osd->get_map(interval.last);
-      prior.up_thru[interval.acting[0]] = lastmap->get_up_thru(interval.acting[0]);
-    }
-
-    if (crashed) {
-      dout(10) << "build_prior  one of " << interval.acting 
-	       << " possibly crashed, marking pg crashed" << dendl;
-      state_set(PG_STATE_CRASHED);
-    }
-  }
-
-  // Build prior_set.lost
-  for (set<int>::const_iterator i = prior.cur.begin();
-       i != prior.cur.end(); ++i) {
-    int o = *i;
-    const osd_info_t& pinfo(osd->osdmap->get_info(o));
-    if (pinfo.lost_at > pinfo.up_from) {
-      prior.lost.insert(o);
-    }
-  }
-
-  dout(10) << "build_prior: " << prior << " "
-	   << (is_crashed() ? " crashed":"")
-	   << (is_down() ? " down":"")
-	   << (some_down ? " some_down":"")
-	   << dendl;
 }
 
 void PG::clear_primary_state()
@@ -1302,9 +1227,7 @@ void PG::clear_primary_state()
 
   // clear peering state
   have_master_log = false;
-  prior_set.reset(NULL);
   stray_set.clear();
-  peer_info_requested.clear();
   peer_log_requested.clear();
   peer_backlog_requested.clear();
   peer_missing_requested.clear();
@@ -1314,6 +1237,7 @@ void PG::clear_primary_state()
   peer_last_complete_ondisk.clear();
   peer_activated.clear();
   min_last_complete_ondisk = eversion_t();
+  pg_trim_to = eversion_t();
   stray_purged.clear();
   might_have_unfound.clear();
 
@@ -1331,37 +1255,48 @@ void PG::clear_primary_state()
   osd->snap_trim_wq.dequeue(this);
 }
 
-bool PG::choose_acting(int newest_update_osd)
+bool PG::choose_acting(int newest_update_osd) const
 {
-  vector<int> want = up;
-  
-  Info& newest = (newest_update_osd == osd->whoami) ? info : peer_info[newest_update_osd];
-  Info& oprimi = (want[0] == osd->whoami) ? info : peer_info[want[0]];
-  if (newest_update_osd != want[0] &&
-      oprimi.last_update < newest.log_tail && !newest.log_backlog) {
-    // up[0] needs a backlog to catch up
-    // make newest_update_osd primary instead?
-    for (unsigned i=1; i<want.size(); i++)
-      if (want[i] == newest_update_osd) {
-	dout(10) << "choose_acting  up[0] osd" << want[0] << " needs backlog to catch up, making "
-		 << want[i] << " primary" << dendl;
-	want[0] = want[i];
-	want[i] = up[0];
-	break;
-      }
-  }
-  // exclude peers who need backlogs to catch up?
-  Info& primi = (want[0] == osd->whoami) ? info : peer_info[want[0]];
-  for (vector<int>::iterator p = want.begin() + 1; p != want.end(); ) {
-    Info& pi = (*p == osd->whoami) ? info : peer_info[*p];
-    if (pi.last_update < primi.log_tail && !primi.log_backlog) {
-      dout(10) << "choose_acting  osd" << *p << " needs primary backlog to catch up" << dendl;
-      p = want.erase(p);
+  vector<int> want;
+
+  map<int, Info> all_info(peer_info.begin(), peer_info.end());
+  all_info[osd->whoami] = info;
+
+  const Info &best_info = all_info.find(newest_update_osd)->second;
+  dout(10) << "choose_acting best_info is " << best_info
+	   << " from osd" << newest_update_osd << dendl;
+  for (vector<int>::const_iterator i = up.begin();
+       i != up.end();
+       ++i) {
+    const Info &cur_info = all_info.find(*i)->second;
+    if (best_info.log_tail <= cur_info.last_update || best_info.log_backlog) {
+      // Can be brought up to date without stopping to generate a backlog
+      want.push_back(*i);
+      dout(10) << " osd" << *i << " (up) accepted" << dendl;
     } else {
-      dout(10) << "choose_acting  osd" << *p << " can catch up with osd" << want[0] << " log" << dendl;
-      p++;
+      dout(10) << " osd" << *i << " (up) REJECTED" << dendl;
     }
   }
+
+  for (map<int, Info>::const_iterator i = all_info.begin();
+       i != all_info.end();
+       ++i) {
+    if (want.size() >= osd->osdmap->get_pg_size(info.pgid))
+      break;
+
+    vector<int>::const_iterator up_it = find(up.begin(), up.end(), i->first);
+    if (up_it != up.end())
+      continue;
+
+    if (best_info.log_tail <= i->second.last_update || best_info.log_backlog) {
+      // Can be brought up to date without stopping to generate a backlog
+      want.push_back(i->first);
+      dout(10) << " osd" << i->first << " (stray) accepted" << dendl;
+    } else {
+      dout(10) << " osd" << i->first << " (stray) REJECTED" << dendl;
+    }
+  }
+
   if (want != acting) {
     dout(10) << "choose_acting  want " << want << " != acting " << acting
 	     << ", requesting pg_temp change" << dendl;
@@ -1376,353 +1311,114 @@ bool PG::choose_acting(int newest_update_osd)
   return true;
 }
 
-// if false, stop.
-bool PG::recover_master_log(map< int, map<pg_t,Query> >& query_map,
-			    eversion_t &oldest_update)
+bool PG::choose_log_location(const PgPriorSet &prior_set,
+			     bool &need_backlog,
+			     bool &wait_on_backlog,
+			     int &pull_from,
+			     eversion_t &newest_update,
+			     eversion_t &oldest_update) const
 {
-  dout(10) << "recover_master_log" << dendl;
+  pull_from = -1;
+  const Info *best_info = NULL;
+  need_backlog = false;
+  wait_on_backlog = false;
+  map<int, Info> all_info(peer_info.begin(), peer_info.end());
+  all_info[osd->whoami] = info;
 
-  // -- query info from everyone in prior_set.
-  bool lack_info = false;
-  for (set<int>::const_iterator it = prior_set->cur.begin();
-       it != prior_set->cur.end();
+  for (map<int, Info>::const_iterator i = all_info.begin();
+       i != all_info.end();
+       ++i) {
+    if (prior_set.cur.find(i->first) == prior_set.cur.end()) {
+      dout(10) << "osd" << i->first << " not in current prior set, skipping" << dendl;
+      continue;
+    }
+
+    // We always want the latest last update, but we prefer one that
+    // has a backlog. If last update and backlog status are the same,
+    // prefer the one with the longer log.
+    if (!best_info ||
+	i->second.last_update > best_info->last_update ||
+	((i->second.last_update == best_info->last_update) &&
+	 (((i->second.log_tail < best_info->log_tail &&
+	   (i->second.log_backlog || !best_info->log_backlog))) ||
+	  (i->second.log_backlog && !best_info->log_backlog)))) {
+      best_info = &(i->second);
+      pull_from = i->first;
+      newest_update = i->second.last_update;
+    }
+    if (oldest_update > i->second.last_update) {
+      oldest_update = i->second.last_update;
+    }
+  }
+
+  dout(10) << "choose_log_location newest_update " << newest_update
+	   << " on osd" << pull_from << dendl;
+
+  if (!choose_acting(pull_from)) {
+    return false;
+  }
+
+  for (vector<int>::const_iterator it = ++acting.begin();
+       it != acting.end();
        ++it) {
-    if (peer_info.count(*it)) {
-      dout(10) << " have info from osd" << *it 
-               << ": " << peer_info[*it]
-               << dendl;      
+    const Info &pi = peer_info.find(*it)->second;
+    if (best_info->log_tail > pi.last_update) {
+      wait_on_backlog = true;
+      need_backlog = true;
+    }
+  }
+
+  for (vector<int>::const_iterator it = up.begin();
+       it != up.end();
+       ++it) {
+    if (*it == osd->whoami) continue;
+    const Info &pi = peer_info.find(*it)->second;
+
+    vector<int>::const_iterator acting_it = find(acting.begin(), acting.end(), *it);
+    if (acting_it != acting.end())
       continue;
-    }
-    lack_info = true;
 
-    if (peer_info_requested.find(*it) != peer_info_requested.end()) {
-      dout(10) << " waiting for osd" << *it << dendl;
-      continue;
-    }
-    
-    if (osd->osdmap->is_up(*it)) {
-      dout(10) << " querying info from osd" << *it << dendl;
-      query_map[*it][info.pgid] = Query(Query::INFO, info.history);
-      peer_info_requested.insert(*it);
-    } else {
-      dout(10) << " not querying info from down osd" << *it << dendl;
+    if (pi.last_update < best_info->log_tail) {
+      dout(10) << "must generate backlog for up but !acting peer osd" << *it
+	       << " whose last_update " << pi.last_update
+	       << " < best_info->tail " << best_info->log_tail << dendl;
+      need_backlog = true;
     }
   }
-  if (lack_info)
-    return false;
 
-  
-  // -- ok, we have all (prior_set) info.  (and maybe others.)
-  dout(10) << " have prior_set info.  min_last_complete_ondisk " << min_last_complete_ondisk << dendl;
-
-  // who (of all priors and active) has the latest PG version?
-  eversion_t newest_update = info.last_update;
-  int newest_update_osd = osd->whoami;
-
-  oldest_update = info.last_update;  // only of acting (current) osd set.
-  int oldest_who = osd->whoami;
-  min_last_complete_ondisk = info.last_complete;
-  
-  for (map<int,Info>::iterator it = peer_info.begin();
-       it != peer_info.end();
-       it++) {
-    if (osd->osdmap->is_down(it->first))
-      continue;
-    dout(10) << " have info from osd" << it->first << ": " << it->second << dendl;
-    if (it->second.last_update > newest_update ||
-	(it->second.last_update == newest_update &&    // prefer osds in the prior set
-	 prior_set->cur.count(newest_update_osd) == 0)) {
-      newest_update = it->second.last_update;
-      newest_update_osd = it->first;
-    }
-    if (is_acting(it->first)) {
-      if (it->second.last_update < oldest_update) {
-        oldest_update = it->second.last_update;
-	oldest_who = it->first;
-      }
-    }
-    if (is_up(it->first)) {
-      if (it->second.last_complete < min_last_complete_ondisk)
-        min_last_complete_ondisk = it->second.last_complete;
-    }
-  }
-  if (newest_update == info.last_update)   // or just me, if nobody better.
-    newest_update_osd = osd->whoami;
-  
-  // -- decide what acting set i want, based on state of up set
-  if (!choose_acting(newest_update_osd))
-    return false;
-
-  // gather log(+missing) from that person!
-  if (newest_update_osd != osd->whoami) {
-    Info& pi = peer_info[newest_update_osd];
-    if (pi.log_tail <= log.head) {
-      if (peer_log_requested.count(newest_update_osd)) {
-	dout(10) << " newest update on osd" << newest_update_osd
-		 << " v " << newest_update 
-		 << ", already queried log" 
-		 << dendl;
-      } else {
-	// we'd _like_ it back to oldest_update, but take what we can get.
-	dout(10) << " newest update on osd" << newest_update_osd
-		 << " v " << newest_update 
-		 << ", querying since oldest_update " << oldest_update
-		 << dendl;
-	query_map[newest_update_osd][info.pgid] = Query(Query::LOG, oldest_update, info.history);
-	peer_log_requested.insert(newest_update_osd);
-      }
-    } else {
-      dout(10) << " newest update on osd" << newest_update_osd
-	       << ", whose log.tail " << pi.log_tail
-	       << " > my log.head " << log.head
-	       << ", i will need backlog for me+them." << dendl;
-      // it's possible another peer could fill in the missing bits, but
-      // pretty unlikely.  someday it may be worth the complexity to
-      // try.  until then, just get the full backlogs.
-      if (!log.backlog) {
-	osd->queue_generate_backlog(this);
-	return false;
-      }
-      
-      if (peer_backlog_requested.count(newest_update_osd)) {
-	dout(10) << " newest update on osd" << newest_update_osd
-		 << " v " << newest_update 
-		 << ", already queried summary/backlog" 
-		 << dendl;
-      } else {
-	dout(10) << " newest update on osd" << newest_update_osd
-		 << " v " << newest_update 
-		 << ", querying entire summary/backlog"
-		 << dendl;
-	query_map[newest_update_osd][info.pgid] = Query(Query::BACKLOG, info.history);
-	peer_backlog_requested.insert(newest_update_osd);
-      }
-    }
-    return false;
-  } else {
-    dout(10) << " newest_update " << info.last_update << " (me)" << dendl;
+  // check our own info -- we aren't in peer_info
+  if (best_info->log_tail > info.last_update) {
+    wait_on_backlog = true;
+    need_backlog = true;
   }
 
-  dout(10) << " oldest_update " << oldest_update << " (osd" << oldest_who << ")" << dendl;
-
-  if (is_down()) {
-    dout(10) << " down.  we wait." << dendl;    
-    return false;
+  // do i need a backlog due to mis-trimmed log?  (compensate for past(!) bugs)
+  if (info.last_complete < info.log_tail && !info.log_backlog) {
+    dout(10) << "must generate backlog because my last_complete " << info.last_complete
+	     << " < log.tail " << info.log_tail << " and no backlog" << dendl;
+    need_backlog = true;
+    wait_on_backlog = true;
+  }
+  for (vector<int>::const_iterator it = ++acting.begin();
+       it != acting.end();
+       ++it) {
+    const Info& pi = peer_info.find(*it)->second;
+    if (pi.last_complete < pi.log_tail && !pi.log_backlog &&
+	pi.last_complete < info.log_tail) {
+      dout(10) << "must generate backlog for replica peer osd" << *it
+	       << " who has a last_complete " << pi.last_complete
+	       << " < their log.tail " << pi.log_tail << " and no backlog" << dendl;
+      need_backlog = true;
+      wait_on_backlog = true;
+      break;
+    }
   }
 
-  have_master_log = true;
-
+  dout(10) << "choose_log_location"
+	   << (need_backlog ? " need_backlog" : "")
+	   << (wait_on_backlog ? " wait_on_backlog" : "")
+	   << dendl;
   return true;
-}
-
-eversion_t PG::calc_oldest_known_update() const
-{
-  eversion_t oldest_update(info.last_update);
-  for (map<int,Info>::const_iterator it = peer_info.begin();
-       it != peer_info.end();
-       ++it) {
-    if (osd->osdmap->is_down(it->first))
-      continue;
-    if (!is_acting(it->first))
-      continue;
-    if (it->second.last_update < oldest_update) {
-      oldest_update = it->second.last_update;
-    }
-  }
-  return oldest_update;
-}
-
-void PG::do_peer(ObjectStore::Transaction& t, list<Context*>& tfin,
-              map< int, map<pg_t,Query> >& query_map,
-	      map<int, MOSDPGInfo*> *activator_map)
-{
-  dout(10) << "PG::do_peer: peer up " << up << ", acting "
-	   << acting << dendl;
-
-  if (!is_active())
-    state_set(PG_STATE_PEERING);
-  
-  if (!prior_set.get())
-    build_prior();
-
-  dout(10) << "PG::do_peer: peer prior_set is "
-	   << *prior_set << dendl;
-  
-  eversion_t oldest_update;
-  if (!have_master_log) {
-    if (!recover_master_log(query_map, oldest_update))
-      return;
-  }
-  else {
-    if (up != acting) {
-      // are we done generating backlog(s)?
-      if (!choose_acting(osd->whoami))
-	return;
-    }
-    oldest_update = calc_oldest_known_update();
-  }
-
-  // -- do i need to generate backlog?
-  if (!log.backlog) {
-    if (oldest_update < log.tail) {
-      dout(10) << "must generate backlog for some peers, my tail " 
-	       << log.tail << " > oldest_update " << oldest_update
-	       << dendl;
-      osd->queue_generate_backlog(this);
-      return;
-    }
-
-    // do i need a backlog due to mis-trimmed log?  (compensate for past(!) bugs)
-    if (info.last_complete < log.tail) {
-      dout(10) << "must generate backlog because my last_complete " << info.last_complete
-	       << " < log.tail " << log.tail << " and no backlog" << dendl;
-      osd->queue_generate_backlog(this);
-      return;
-    }
-    for (unsigned i=1; i<acting.size(); i++) {
-      int o = acting[i];
-      Info& pi = peer_info[o];
-      if (pi.last_complete < pi.log_tail && !pi.log_backlog &&
-	  pi.last_complete < log.tail) {
-	dout(10) << "must generate backlog for replica peer osd" << o
-		 << " who has a last_complete " << pi.last_complete
-		 << " < their log.tail " << pi.log_tail << " and no backlog" << dendl;
-	osd->queue_generate_backlog(this);
-	return;
-      }
-    }
-
-    // do i need a backlog for an up peer excluded from acting?
-    bool need_backlog = false;
-    for (unsigned i=0; i<up.size(); i++) {
-      int o = up[i];
-      if (o == osd->whoami || is_acting(o))
-	continue;
-      Info& pi = peer_info[o];
-      if (pi.last_update < log.tail) {
-	dout(10) << "must generate backlog for up but !acting peer osd" << o
-		 << " whose last_update " << pi.last_update
-		 << " < my log.tail " << log.tail << dendl;
-	need_backlog = true;
-      }
-    }
-    if (need_backlog)
-      osd->queue_generate_backlog(this);
-  }
-
-
-  /** COLLECT MISSING+LOG FROM PEERS **********/
-  /*
-    we also detect divergent replicas here by pulling the full log
-    from everyone.  
-
-    for example:
-   0:    1:    2:    
-    2'6   2'6    2'6
-    2'7   2'7    2'7
-    3'8 | 2'8    2'8
-    3'9 |        2'9
-    
-  */  
-
-  // gather missing from peers
-  bool have_all_missing = true;
-  for (unsigned i=1; i<acting.size(); i++) {
-    int peer = acting[i];
-    Info& pi = peer_info[peer];
-    dout(10) << " peer osd" << peer << " " << pi << dendl;
-
-    if (pi.is_empty())
-      continue;
-    if (peer_missing.find(peer) == peer_missing.end()) {
-      if (pi.last_update == pi.last_complete &&  // peer has no missing
-	  pi.last_update == info.last_update) {  // peer is up to date
-	// replica has no missing and identical log as us.  no need to
-	// pull anything.
-	dout(10) << " infering up to date and no missing (last_update==last_complete) for osd" << peer << dendl;
-	peer_missing[peer].num_missing();  // just create the entry.
-	search_for_missing(peer_info[peer], &peer_missing[peer], peer);
-	continue;
-      } else {
-	dout(10) << " still need log+missing from osd" << peer << dendl;
-	have_all_missing = false;
-      }
-    }
-    if (peer_log_requested.find(peer) != peer_log_requested.end())
-      continue;
-    if (peer_backlog_requested.find(peer) != peer_backlog_requested.end())
-      continue;
-   
-    assert(pi.last_update <= log.head);
-
-    if (pi.last_update < log.tail) {
-      // we need the full backlog in order to build this node's missing map.
-      dout(10) << " osd" << peer << " last_update " << pi.last_update
-	       << " < log.tail " << log.tail
-	       << ", pulling missing+backlog" << dendl;
-      query_map[peer][info.pgid] = Query(Query::BACKLOG, info.history);
-      peer_backlog_requested.insert(peer);
-    } else {
-      // we need just enough log to get any divergent items so that we
-      // can appropriate adjust the missing map.  that can be as far back
-      // as the peer's last_epoch_started.
-      eversion_t from(pi.history.last_epoch_started, 0);
-      dout(10) << " osd" << peer << " last_update " << pi.last_update
-	       << ", pulling missing+log from it's last_epoch_started " << from << dendl;
-      query_map[peer][info.pgid] = Query(Query::LOG, from, info.history);
-      peer_log_requested.insert(peer);
-    }
-  }
-  if (!have_all_missing)
-    return;
-
-  {
-    int num_missing = missing.num_missing();
-    int num_locs = missing_loc.size();
-    dout(10) << "num_missing = " << num_missing
-	     << ", num_unfound = " << (num_missing - num_locs) << dendl;
-  }
-
-  // sanity check
-  assert(info.last_complete >= log.tail || log.backlog);
-
-  // -- do need to notify the monitor?
-  if (true) {
-    // NOTE: we can skip the up_thru check if this is a new PG and there
-    // were no prior intervals.
-    if (info.history.epoch_created < info.history.same_acting_since &&
-	osd->osdmap->get_up_thru(osd->whoami) < info.history.same_acting_since) {
-      dout(10) << "up_thru " << osd->osdmap->get_up_thru(osd->whoami)
-	       << " < same_since " << info.history.same_acting_since
-	       << ", must notify monitor" << dendl;
-      need_up_thru = true;
-      osd->queue_want_up_thru(info.history.same_acting_since);
-      return;
-    } else {
-      dout(10) << "up_thru " << osd->osdmap->get_up_thru(osd->whoami)
-	       << " >= same_since " << info.history.same_acting_since
-	       << ", all is well" << dendl;
-    }
-  }
-
-  // -- crash recovery?
-  if (is_crashed()) {
-    replay_until = g_clock.now();
-    replay_until += g_conf.osd_replay_window;
-    dout(10) << "crashed, allowing op replay for " << g_conf.osd_replay_window
-	     << " until " << replay_until << dendl;
-    state_set(PG_STATE_REPLAY);
-    osd->replay_queue_lock.Lock();
-    osd->replay_queue.push_back(pair<pg_t,utime_t>(info.pgid, replay_until));
-    osd->replay_queue_lock.Unlock();
-  }
-
-  if (!is_active()) {
-    activate(t, tfin, query_map, activator_map);
-  }
-
-  if (is_all_uptodate()) 
-    finish_recovery(t, tfin);
 }
 
 /* Build the might_have_unfound set.
@@ -1760,7 +1456,8 @@ void PG::build_might_have_unfound()
     std::vector<int>::const_iterator a = interval.acting.begin();
     std::vector<int>::const_iterator a_end = interval.acting.end();
     for (; a != a_end; ++a) {
-      might_have_unfound.insert(*a);
+      if (*a != osd->whoami)
+	might_have_unfound.insert(*a);
     }
   }
 
@@ -1769,10 +1466,6 @@ void PG::build_might_have_unfound()
        p != peer_info.end();
        p++)
     might_have_unfound.insert(p->first);
-
-  // The objects which are unfound on the primary can't be found on the
-  // primary itself.
-  might_have_unfound.erase(osd->whoami);
 
   dout(15) << __func__ << ": built " << might_have_unfound << dendl;
 }
@@ -1791,6 +1484,17 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 		  map<int, MOSDPGInfo*> *activator_map)
 {
   assert(!is_active());
+  // -- crash recovery?
+  if (is_crashed()) {
+    replay_until = ceph_clock_now(g_ceph_context);
+    replay_until += g_conf->osd_replay_window;
+    dout(10) << "crashed, allowing op replay for " << g_conf->osd_replay_window
+	     << " until " << replay_until << dendl;
+    state_set(PG_STATE_REPLAY);
+    osd->replay_queue_lock.Lock();
+    osd->replay_queue.push_back(pair<pg_t,utime_t>(info.pgid, replay_until));
+    osd->replay_queue_lock.Unlock();
+  }
 
   // twiddle pg state
   state_set(PG_STATE_ACTIVE);
@@ -1824,9 +1528,6 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 
   need_up_thru = false;
 
-  // clear prior set (and dependency info)... we are done peering!
-  prior_set.reset(NULL);
-
   // if we are building a backlog, cancel it!
   if (up == acting)
     osd->cancel_generate_backlog(this);
@@ -1839,6 +1540,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
   clean_up_local(t); 
 
   // find out when we commit
+  get();   // for callback
   tfin.push_back(new C_PG_ActivateCommitted(this, info.history.same_acting_since));
   
   // initialize snap_trimq
@@ -1851,7 +1553,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
   }
 
   // Check local snaps
-  adjust_local_snaps(t, info.purged_snaps);
+  adjust_local_snaps();
 
   // init complete pointer
   if (missing.num_missing() == 0 &&
@@ -1870,7 +1572,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
     while (log.complete_to->version <= info.last_complete)
       log.complete_to++;
     assert(log.complete_to != log.log.end());
-    log.last_requested = eversion_t();
+    log.last_requested = 0;
     dout(10) << "activate -     complete_to = " << log.complete_to->version << dendl;
     if (is_primary()) {
       dout(10) << "activate - starting recovery" << dendl;
@@ -1879,6 +1581,8 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 	discover_all_missing(query_map);
     }
   }
+
+  log_weirdness();
 
   // if primary..
   if (is_primary()) {
@@ -1896,7 +1600,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 
       if (pi.last_update == info.last_update && !need_old_log_entries) {
         // empty log
-	if (activator_map) {
+	if (!pi.is_empty() && activator_map) {
 	  dout(10) << "activate peer osd" << peer << " is up to date, queueing in pending_activators" << dendl;
 	  if (activator_map->count(peer) == 0)
 	    (*activator_map)[peer] = new MOSDPGInfo(osd->osdmap->get_epoch());
@@ -1912,7 +1616,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
 	  // the replica's tail is after it's last_complete and it has no backlog.
 	  // ick, this shouldn't normally happen.  but we can compensate!
 	  dout(10) << "activate peer osd" << peer << " has last_complete < log tail and no backlog, compensating" << dendl;
-	  if (log.tail >= pi.last_complete) {
+	  if (log.tail <= pi.last_complete) {
 	    // _our_ log is sufficient, phew!
 	    m->log.copy_after(log, pi.last_complete);
 	  } else {
@@ -1939,7 +1643,7 @@ void PG::activate(ObjectStore::Transaction& t, list<Context*>& tfin,
              p != m->log.log.end();
              p++) 
           if (p->version > plu)
-            pm.add_event(*p);
+            pm.add_next_event(*p, pi);
       }
       
       if (m) {
@@ -2009,24 +1713,30 @@ void PG::replay_queued_ops()
 
 void PG::_activate_committed(epoch_t e)
 {
-  if (e < info.history.same_acting_since) {
+  osd->map_lock.get_read();
+  lock();
+  if (e < last_warm_restart) {
     dout(10) << "_activate_committed " << e << ", that was an old interval" << dendl;
-    return;
-  }
-
-  if (is_primary()) {
+  } else if (is_primary()) {
     peer_activated.insert(osd->whoami);
-    dout(10) << "_activate_committed " << e << " peer_activated now " << peer_activated << dendl;
+    dout(10) << "_activate_committed " << e << " peer_activated now " << peer_activated 
+	     << " last_epoch_started " << info.history.last_epoch_started
+	     << " same_acting_since " << info.history.same_acting_since << dendl;
     if (peer_activated.size() == acting.size())
       all_activated_and_committed();
   } else {
     dout(10) << "_activate_committed " << e << " telling primary" << dendl;
-    MOSDPGInfo *m = new MOSDPGInfo(osd->osdmap->get_epoch());
+    epoch_t cur_epoch = osd->osdmap->get_epoch();
+    entity_inst_t primary = osd->osdmap->get_cluster_inst(acting[0]);
+    MOSDPGInfo *m = new MOSDPGInfo(cur_epoch);
     PG::Info i = info;
     i.history.last_epoch_started = e;
     m->pg_info.push_back(i);
-    osd->cluster_messenger->send_message(m, osd->osdmap->get_cluster_inst(acting[0]));
+    osd->cluster_messenger->send_message(m, primary);
   }
+  osd->map_lock.put_read();
+  unlock();
+  put();
 }
 
 /*
@@ -2214,7 +1924,6 @@ void PG::purge_strays()
 
   // clear _requested maps; we may have to peer() again if we discover
   // (more) stray content
-  peer_info_requested.clear();
   peer_log_requested.clear();
   peer_backlog_requested.clear();
   peer_missing_requested.clear();
@@ -2244,23 +1953,18 @@ void PG::update_stats()
     pg_stats_stable.log_start = log.tail;
     pg_stats_stable.ondisk_log_start = log.tail;
 
-    pg_stats_stable.num_object_copies = pg_stats_stable.num_objects * osd->osdmap->get_pg_size(info.pgid);
+    pg_stats_stable.stats.calc_copies_degraded(osd->osdmap->get_pg_size(info.pgid), acting.size());
 
-    if (is_degraded())
-      pg_stats_stable.num_objects_degraded =
-	pg_stats_stable.num_objects * (osd->osdmap->get_pg_size(info.pgid) - acting.size());
-    else
-      pg_stats_stable.num_objects_degraded = 0;
     if (!is_clean() && is_active()) {
-      pg_stats_stable.num_objects_missing_on_primary = missing.num_missing();
+      pg_stats_stable.stats.sum.num_objects_missing_on_primary = missing.num_missing();
       int degraded = missing.num_missing();
       for (unsigned i=1; i<acting.size(); i++) {
 	assert(peer_missing.count(acting[i]));
 	degraded += peer_missing[acting[i]].num_missing();
       }
-      pg_stats_stable.num_objects_degraded += degraded;
+      pg_stats_stable.stats.sum.num_objects_degraded += degraded;
 
-      pg_stats_stable.num_objects_unfound = get_num_unfound();
+      pg_stats_stable.stats.sum.num_objects_unfound = get_num_unfound();
     }
 
     dout(15) << "update_stats " << pg_stats_stable.reported << dendl;
@@ -2396,7 +2100,7 @@ void PG::trim_ondisklog_to(ObjectStore::Transaction& t, eversion_t v)
   ::encode(ondisklog, blb);
   t.collection_setattr(coll, "ondisklog", blb);
 
-  if (!g_conf.osd_preserve_trimmed_log)
+  if (!g_conf->osd_preserve_trimmed_log)
     t.zero(coll_t::META_COLL, log_oid, 0, ondisklog.tail & ~4095);
 }
 
@@ -2747,6 +2451,49 @@ void PG::read_state(ObjectStore *store)
     write_info(t);
     store->apply_transaction(t);
   }
+
+  // log any weirdness
+  log_weirdness();
+}
+
+void PG::log_weirdness()
+{
+  if (log.tail != info.log_tail)
+    osd->clog.error() << info.pgid
+		      << " info mismatch, log.tail " << log.tail
+		      << " != info.log_tail " << info.log_tail
+		      << "\n";
+  if (log.head != info.last_update)
+    osd->clog.error() << info.pgid
+		      << " info mismatch, log.head " << log.head
+		      << " != info.last_update " << info.last_update
+		      << "\n";
+
+  if (log.log.empty()) {
+    // shoudl it be?
+    if (log.head != log.tail)
+      osd->clog.error() << info.pgid
+			<< " log bound mismatch, empty but (" << log.tail 
+			<< "," << log.head << "]" << (log.backlog ? "+backlog":"")
+			<< "\n";
+  } else {
+    if ((log.log.begin()->version <= log.tail && !log.backlog) || // sloppy check
+	(log.log.rbegin()->version != log.head && !(log.head == log.tail && log.backlog)))
+      osd->clog.error() << info.pgid
+			<< " log bound mismatch, info (" << log.tail 
+			<< "," << log.head << "]" << (log.backlog ? "+backlog":"")
+			<< " actual ["
+			<< log.log.begin()->version << ","
+			<< log.log.rbegin()->version << "]"
+			<< "\n";
+  }
+  
+  if (info.last_complete < log.tail && !log.backlog)
+    osd->clog.error() << info.pgid
+		      << " last_complete " << info.last_complete
+		      << " < log.tail " << log.tail
+		      << " and !backlog"
+		      << "\n";
 }
 
 coll_t PG::make_snap_collection(ObjectStore::Transaction& t, snapid_t s)
@@ -2763,20 +2510,33 @@ coll_t PG::make_snap_collection(ObjectStore::Transaction& t, snapid_t s)
   return c;
 }
 
-void PG::adjust_local_snaps(ObjectStore::Transaction &t, interval_set<snapid_t> &to_check)
+void PG::update_snap_collections(vector<Log::Entry> &log_entries)
 {
-  interval_set<snapid_t> to_remove;
-  to_remove.intersection_of(snap_collections, to_check);
-  while (!to_remove.empty()) {
-    snapid_t current = to_remove.range_start();
-    coll_t c(info.pgid, current);
-    t.remove_collection(c);
-    to_remove.erase(current);
-    snap_collections.erase(current);
+  for (vector<Log::Entry>::iterator i = log_entries.begin();
+       i != log_entries.end();
+       ++i) {
+    if (i->is_clone()) {
+      vector<snapid_t> snaps;
+      bufferlist::iterator p = i->snaps.begin();
+      ::decode(snaps, p);
+      if (!snap_collections.contains(*snaps.begin())) {
+	snap_collections.insert(*snaps.begin());
+      }
+      if (snaps.size() > 1 && !snap_collections.contains(*(snaps.end() - 1))) {
+	snap_collections.insert(*(snaps.end() - 1));
+      }
+    }
   }
-  write_info(t);
 }
 
+void PG::adjust_local_snaps()
+{
+  interval_set<snapid_t> to_remove;
+  to_remove.intersection_of(snap_collections, info.purged_snaps);
+  if (!to_remove.empty()) {
+    queue_snap_trim();
+  }
+}
 
 void PG::take_object_waiters(map<sobject_t, list<Message*> >& m)
 {
@@ -2821,7 +2581,7 @@ bool PG::sched_scrub()
   }
 
   // just scrubbed?
-  if (info.history.last_scrub_stamp + g_conf.osd_scrub_min_interval > g_clock.now()) {
+  if (info.history.last_scrub_stamp + g_conf->osd_scrub_min_interval > ceph_clock_now(g_ceph_context)) {
     dout(20) << "sched_scrub: just scrubbed, skipping" << dendl;
     return true;
   }
@@ -2908,6 +2668,7 @@ void PG::_scan_list(ScrubMap &map, vector<sobject_t> &ls)
     if (r == 0) {
       ScrubMap::object &o = map.objects[poid];
       o.size = st.st_size;
+      assert(!o.negative);
       osd->store->getattrs(coll, poid, o.attrs);
       dout(25) << "_scan_list  " << poid << dendl;
     } else {
@@ -3112,7 +2873,7 @@ void PG::build_inc_scrub_map(ScrubMap &map, eversion_t v)
       ls.push_back(p->soid);
     } else if (p->is_delete()) {
       map.objects[p->soid];
-      map.objects[p->soid].negative = 1;
+      map.objects[p->soid].negative = true;
     }
   }
 
@@ -3139,7 +2900,7 @@ void PG::repair_object(const sobject_t& soid, ScrubMap::object *po, int bad_peer
     missing.add(soid, oi.version, eversion_t());
     missing_loc[soid].insert(ok_peer);
 
-    log.last_requested = eversion_t();
+    log.last_requested = 0;
   }
   osd->queue_for_recovery(this);
 }
@@ -3285,6 +3046,7 @@ void PG::scrub()
     if (scrub_epoch_start != info.history.same_acting_since) {
       dout(10) << "scrub  pg changed, aborting" << dendl;
       scrub_clear_state();
+      scrub_unreserve_replicas();
       unlock();
       return;
     }
@@ -3306,6 +3068,7 @@ void PG::scrub()
   if (scrub_epoch_start != info.history.same_acting_since) {
     dout(10) << "scrub  pg changed, aborting" << dendl;
     scrub_clear_state();
+    scrub_unreserve_replicas();
     unlock();
     return;
   }
@@ -3335,11 +3098,10 @@ void PG::scrub_clear_state()
   // active -> nothing.
   osd->dec_scrubs_active();
 
-  scrub_unreserve_replicas();
-  
   osd->take_waiters(waiting_for_active);
 
   finalizing_scrub = false;
+  scrub_received_maps.clear();
 }
 
 bool PG::scrub_gather_replica_maps() {
@@ -3469,6 +3231,7 @@ void PG::scrub_finalize() {
   if (scrub_epoch_start != info.history.same_acting_since) {
     dout(10) << "scrub  pg changed, aborting" << dendl;
     scrub_clear_state();
+    scrub_unreserve_replicas();
     unlock();
     osd->map_lock.put_read();
     return;
@@ -3574,7 +3337,7 @@ void PG::scrub_finalize() {
   // finish up
   osd->unreg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
   info.history.last_scrub = info.last_update;
-  info.history.last_scrub_stamp = g_clock.now();
+  info.history.last_scrub_stamp = ceph_clock_now(g_ceph_context);
   osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
 
   {
@@ -3585,6 +3348,7 @@ void PG::scrub_finalize() {
   }
 
   scrub_clear_state();
+  scrub_unreserve_replicas();
   unlock();
 
   osd->map_lock.get_read();
@@ -3669,6 +3433,266 @@ void PG::share_pg_log(const eversion_t &oldver)
   }
 }
 
+void PG::fulfill_info(int from, const Query &query, 
+		      pair<int, Info> &notify_info)
+{
+  assert(!acting.empty());
+  assert(from == acting[0]);
+  assert(query.type == PG::Query::INFO);
+
+  // info
+  dout(10) << "sending info" << dendl;
+  notify_info = make_pair(from, info);
+}
+
+void PG::fulfill_log(int from, const Query &query)
+{
+  assert(!acting.empty());
+  assert(from == acting[0]);
+  assert(query.type != PG::Query::INFO);
+  if (query.type == PG::Query::BACKLOG &&
+      !log.backlog) {
+    assert(0); // generated in the state machine
+  } else {
+    MOSDPGLog *mlog = new MOSDPGLog(osd->osdmap->get_epoch(), info);
+    mlog->missing = missing;
+	
+    // primary -> other, when building master log
+    if (query.type == PG::Query::LOG) {
+      dout(10) << " sending info+missing+log since " << query.since
+	       << dendl;
+      if (query.since != eversion_t() && query.since < log.tail) {
+	osd->clog.error() << info.pgid << " got broken Query::LOG since " << query.since
+			  << " when my log.tail is " << log.tail
+			  << ", sending full log instead\n";
+	mlog->log = log;           // primary should not have requested this!!
+      } else
+	mlog->log.copy_after(log, query.since);
+    }
+	
+    if (query.type == PG::Query::BACKLOG) {
+      dout(10) << "sending info+missing+backlog" << dendl;
+      assert(log.backlog);
+      mlog->log = log;
+    } 
+    else if (query.type == PG::Query::FULLLOG) {
+      dout(10) << " sending info+missing+full log" << dendl;
+      mlog->log.copy_non_backlog(log);
+    }
+	
+    dout(10) << " sending " << mlog->log << " " << mlog->missing << dendl;
+	
+    osd->_share_map_outgoing(osd->osdmap->get_cluster_inst(from));
+    osd->cluster_messenger->send_message(mlog, 
+					 osd->osdmap->get_cluster_inst(from));
+  }
+}
+
+bool PG::acting_up_affected(const vector<int>& newup, const vector<int>& newacting)
+{
+  if (acting != newacting || up != newup) {
+    return true;
+  } else {
+    return false;
+  }
+}
+
+bool PG::old_peering_msg(const epoch_t &msg_epoch)
+{
+  return (last_warm_restart > msg_epoch);
+}
+
+void PG::reset_last_warm_restart() {
+  const OSDMap &osdmap = *osd->osdmap;
+  last_warm_restart = osdmap.get_epoch();
+}
+
+/* Called before initializing peering during advance_map */
+void PG::warm_restart(const OSDMap& lastmap, const vector<int>& newup, const vector<int>& newacting)
+{
+  const OSDMap &osdmap = *osd->osdmap;
+
+  // -- there was a change! --
+  kick();
+
+  reset_last_warm_restart();
+
+  vector<int> oldacting, oldup;
+  int oldrole = get_role();
+  int oldprimary = get_primary();
+  acting.swap(oldacting);
+  up.swap(oldup);
+
+  up = newup;
+  acting = newacting;
+
+  int role = osdmap.calc_pg_role(osd->whoami, acting, acting.size());
+  set_role(role);
+
+  // did acting, up, primary|acker change?
+  if (acting != oldacting || up != oldup) {
+    // remember past interval
+    PG::Interval& i = past_intervals[info.history.same_acting_since];
+    i.first = info.history.same_acting_since;
+    i.last = osdmap.get_epoch() - 1;
+    i.acting = oldacting;
+    i.up = oldup;
+
+    if (oldacting != acting || oldup != up) {
+      info.history.same_acting_since = osdmap.get_epoch();
+    }
+    if (oldup != up) {
+      info.history.same_up_since = osdmap.get_epoch();
+    }
+
+    if (i.acting.size()) {
+      i.maybe_went_rw = 
+	(lastmap.get_up_thru(i.acting[0]) >= i.first &&
+	 lastmap.get_up_from(i.acting[0]) <= i.first) ||
+	i.first == info.history.epoch_created;
+    } else {
+      i.maybe_went_rw = 0;
+    }
+
+    if (oldprimary != get_primary()) {
+      info.history.same_primary_since = osdmap.get_epoch();
+    }
+
+    dout(10) << " noting past " << i << dendl;
+    dirty_info = true;
+  }
+
+  dout(10) << " up " << oldup << " -> " << up 
+	   << ", acting " << oldacting << " -> " << acting 
+	   << ", role " << oldrole << " -> " << role << dendl; 
+
+  // deactivate.
+  state_clear(PG_STATE_ACTIVE);
+  state_clear(PG_STATE_DOWN);
+  state_clear(PG_STATE_PEERING);  // we'll need to restart peering
+  state_clear(PG_STATE_DEGRADED);
+  state_clear(PG_STATE_REPLAY);
+  state_clear(PG_STATE_CRASHED);
+
+  osd->cancel_generate_backlog(this);
+
+  peer_missing.clear();
+
+  if (is_primary()) {
+    if (osdmap.get_pg_size(info.pgid) != acting.size())
+      state_set(PG_STATE_DEGRADED);
+  }
+
+  // reset primary state?
+  if (oldrole == 0 || get_role() == 0)
+    clear_primary_state();
+
+    
+  // pg->on_*
+  /* TODO on_osd_failure does NOTHING! */
+#if 0
+  for (unsigned i=0; i<oldacting.size(); i++)
+    if (osdmap.is_down(oldacting[i]))
+      ->on_osd_failure(oldacting[i]);
+#endif
+
+  on_change();
+
+  if (deleting) {
+    dout(10) << *this << " canceling deletion!" << dendl;
+    deleting = false;
+    osd->remove_wq.dequeue(this);
+  }
+    
+  if (role != oldrole) {
+    // old primary?
+    if (oldrole == 0) {
+      state_clear(PG_STATE_CLEAN);
+      clear_stats();
+	
+      // take replay queue waiters
+      list<Message*> ls;
+      for (map<eversion_t,MOSDOp*>::iterator it = replay_queue.begin();
+	   it != replay_queue.end();
+	   it++)
+	ls.push_back(it->second);
+      replay_queue.clear();
+      osd->take_waiters(ls);
+    }
+
+    on_role_change();
+
+    // take active waiters
+    osd->take_waiters(waiting_for_active);
+
+    // new primary?
+    if (role == 0) {
+      // i am new primary
+      state_clear(PG_STATE_STRAY);
+    } else {
+      // i am now replica|stray.  we need to send a notify.
+      state_set(PG_STATE_STRAY);
+      have_master_log = false;
+    }
+      
+  } else {
+    // no role change.
+    // did primary change?
+    if (get_primary() != oldprimary) {    
+      // we need to announce
+      state_set(PG_STATE_STRAY);
+        
+      dout(10) << *this << " " << oldacting << " -> " << acting 
+	       << ", acting primary " 
+	       << oldprimary << " -> " << get_primary() 
+	       << dendl;
+    } else {
+      // primary is the same.
+      if (role == 0) {
+	// i am (still) primary. but my replica set changed.
+	state_clear(PG_STATE_CLEAN);
+	  
+	dout(10) << oldacting << " -> " << acting
+		 << ", replicas changed" << dendl;
+      }
+    }
+  }
+  // make sure we clear out any pg_temp change requests
+  osd->pg_temp_wanted.erase(info.pgid);
+  cancel_recovery();
+
+  if (acting.empty() && up.size() && up[0] == osd->whoami) {
+    dout(10) << " acting empty, but i am up[0], clearing pg_temp" << dendl;
+    osd->queue_want_pg_temp(info.pgid, acting);
+  }
+}
+
+void PG::proc_primary_info(ObjectStore::Transaction &t, const Info &oinfo)
+{
+  assert(is_replica());
+  assert(is_active());
+  info.stats = oinfo.stats;
+
+  osd->unreg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
+  info.history.merge(oinfo.history);
+  osd->reg_last_pg_scrub(info.pgid, info.history.last_scrub_stamp);
+
+  // Handle changes to purged_snaps ONLY IF we have caught up
+  if (last_complete_ondisk.epoch >= info.history.last_epoch_started) {
+    interval_set<snapid_t> p;
+    p.union_of(oinfo.purged_snaps, info.purged_snaps);
+    p.subtract(info.purged_snaps);
+    info.purged_snaps = oinfo.purged_snaps;
+    if (!p.empty()) {
+      dout(10) << " purged_snaps " << info.purged_snaps
+	       << " -> " << oinfo.purged_snaps
+	       << " removed " << p << dendl;
+      adjust_local_snaps();
+    }
+    write_info(t);
+  }
+}
+
 unsigned int PG::Missing::num_missing() const
 {
   return missing.size();
@@ -3714,42 +3738,30 @@ eversion_t PG::Missing::have_old(const sobject_t& oid) const
  * this needs to be called in log order as we extend the log.  it
  * assumes missing is accurate up through the previous log entry.
  */
-void PG::Missing::add_next_event(Log::Entry& e)
+void PG::Missing::add_next_event(Log::Entry& e, const Info &info)
 {
   if (e.is_update()) {
     if (e.prior_version == eversion_t()) {
       // new object.
       //assert(missing.count(e.soid) == 0);  // might already be missing divergent item.
       if (missing.count(e.soid))  // already missing divergent item
-	rmissing.erase(missing[e.soid].need);
+	rmissing.erase(missing[e.soid].need.version);
       missing[e.soid] = item(e.version, eversion_t());  // .have = nil
     } else if (missing.count(e.soid)) {
       // already missing (prior).
       //assert(missing[e.soid].need == e.prior_version);
-      rmissing.erase(missing[e.soid].need);
+      rmissing.erase(missing[e.soid].need.version);
       missing[e.soid].need = e.version;  // leave .have unchanged.
+    } else if (e.is_backlog() ||
+	       e.prior_version <= info.log_tail ||
+	       e.prior_version > info.last_update) {
+      // May not have prior version
+      missing[e.soid].need = e.version;
     } else {
       // not missing, we must have prior_version (if any)
       missing[e.soid] = item(e.version, e.prior_version);
     }
-    rmissing[e.version] = e.soid;
-  } else
-    rm(e.soid, e.version);
-}
-
-void PG::Missing::add_event(Log::Entry& e)
-{
-  if (e.is_update()) {
-    if (missing.count(e.soid)) {
-      if (missing[e.soid].need >= e.version)
-	return;   // already missing same or newer.
-      // missing older, revise need
-      rmissing.erase(missing[e.soid].need);
-      missing[e.soid].need = e.version;
-    } else
-      // not missing => have prior_version (if any)
-      missing[e.soid] = item(e.version, e.prior_version);
-    rmissing[e.version] = e.soid;
+    rmissing[e.version.version] = e.soid;
   } else
     rm(e.soid, e.version);
 }
@@ -3757,24 +3769,24 @@ void PG::Missing::add_event(Log::Entry& e)
 void PG::Missing::revise_need(sobject_t oid, eversion_t need)
 {
   if (missing.count(oid)) {
-    rmissing.erase(missing[oid].need);
+    rmissing.erase(missing[oid].need.version);
     missing[oid].need = need;            // no not adjust .have
   } else {
     missing[oid] = item(need, eversion_t());
   }
-  rmissing[need] = oid;
+  rmissing[need.version] = oid;
 }
 
 void PG::Missing::add(const sobject_t& oid, eversion_t need, eversion_t have)
 {
   missing[oid] = item(need, have);
-  rmissing[need] = oid;
+  rmissing[need.version] = oid;
 }
 
 void PG::Missing::rm(const sobject_t& oid, eversion_t v)
 {
   if (missing.count(oid) && missing[oid].need <= v) {
-    rmissing.erase(missing[oid].need);
+    rmissing.erase(missing[oid].need.version);
     missing.erase(oid);
   }
 }
@@ -3783,13 +3795,13 @@ void PG::Missing::got(const sobject_t& oid, eversion_t v)
 {
   assert(missing.count(oid));
   assert(missing[oid].need <= v);
-  rmissing.erase(missing[oid].need);
+  rmissing.erase(missing[oid].need.version);
   missing.erase(oid);
 }
 
 void PG::Missing::got(const std::map<sobject_t, Missing::item>::iterator &m)
 {
-  rmissing.erase(m->second.need);
+  rmissing.erase(m->second.need.version);
   missing.erase(m);
 }
 
@@ -3818,9 +3830,8 @@ ostream& operator<<(ostream& out, const PG& pg)
       out << " (log bound mismatch, empty)";
     }
   } else {
-    if (((pg.log.log.begin()->version.version <= pg.log.tail.version) &&  // sloppy check
-         !pg.log.backlog) ||
-        (pg.log.log.rbegin()->version.version != pg.log.head.version)) {
+    if ((pg.log.log.begin()->version <= pg.log.tail && !pg.log.backlog) || // sloppy check
+        (pg.log.log.rbegin()->version != pg.log.head && !(pg.log.head == pg.log.tail && pg.log.backlog))) {
       out << " (log bound mismatch, actual=["
 	  << pg.log.log.begin()->version << ","
 	  << pg.log.log.rbegin()->version << "]";
@@ -3868,3 +3879,1117 @@ std::ostream& operator<<(std::ostream& oss,
       << "lost=" << prior.lost << " ]]";
   return oss;
 }
+
+/*------------ Recovery State Machine----------------*/
+#undef dout_prefix
+#define dout_prefix (*_dout << context< RecoveryMachine >().pg->gen_prefix() \
+		     << "state<" << get_state_name() << ">: ")
+
+/*------Crashed-------*/
+PG::RecoveryState::Crashed::Crashed(my_context ctx) : my_base(ctx) {
+  state_name = "Crashed";
+  context< RecoveryMachine >().log_enter(state_name);
+  assert(0 == "we got a bad state machine event");
+}
+
+
+/*------Initial-------*/
+PG::RecoveryState::Initial::Initial(my_context ctx) : my_base(ctx) {
+  state_name = "Initial";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+boost::statechart::result 
+PG::RecoveryState::Initial::react(const MNotifyRec& notify) {
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->proc_replica_info(notify.from, notify.info);
+  return transit< Primary >();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Initial::react(const MInfoRec& i) {
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(!pg->is_primary());
+  post_event(i);
+  return transit< Stray >();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Initial::react(const MLogRec& i) {
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(!pg->is_primary());
+  post_event(i);
+  return transit< Stray >();
+}
+
+void PG::RecoveryState::Initial::exit() {
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->reset_last_warm_restart();
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*------Started-------*/
+PG::RecoveryState::Started::Started(my_context ctx) : my_base(ctx) {
+  state_name = "Started";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+boost::statechart::result 
+PG::RecoveryState::Started::react(const AdvMap& advmap) {
+  dout(10) << "Started advmap" << dendl;
+  PG *pg = context< RecoveryMachine >().pg;
+  if (pg->acting_up_affected(advmap.newup, advmap.newacting)) {
+    dout(10) << "up or acting affected, transitioning to Reset" << dendl;
+    post_event(advmap);
+    return transit< Reset >();
+  }
+  return discard_event();
+}
+
+void PG::RecoveryState::Started::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*--------Reset---------*/
+PG::RecoveryState::Reset::Reset(my_context ctx) : my_base(ctx) {
+  state_name = "Reset";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+boost::statechart::result 
+PG::RecoveryState::Reset::react(const AdvMap& advmap) {
+  PG *pg = context< RecoveryMachine >().pg;
+  dout(10) << "Reset advmap" << dendl;
+  if (pg->acting_up_affected(advmap.newup, advmap.newacting)) {
+    dout(10) << "up or acting affected, calling warm_restart again" << dendl;
+    pg->warm_restart(advmap.lastmap, advmap.newup, advmap.newacting);
+  }
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Reset::react(const ActMap&) {
+  PG *pg = context< RecoveryMachine >().pg;
+  if (pg->is_stray() && pg->get_primary() >= 0) {
+    context< RecoveryMachine >().send_notify(pg->get_primary(),
+					     pg->info);
+  }
+  return transit< Started >();
+}
+
+void PG::RecoveryState::Reset::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*-------Start---------*/
+PG::RecoveryState::Start::Start(my_context ctx) : my_base(ctx) {
+  state_name = "Start";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  if (pg->is_primary()) {
+    dout(1) << "transitioning to Primary" << dendl;
+    post_event(MakePrimary());
+  } else { //is_stray
+    dout(1) << "transitioning to Stray" << dendl; 
+    post_event(MakeStray());
+  }
+}
+
+void PG::RecoveryState::Start::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*---------Primary--------*/
+PG::RecoveryState::Primary::Primary(my_context ctx) : my_base(ctx) {
+  state_name = "Started/Primary";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+boost::statechart::result 
+PG::RecoveryState::Primary::react(const BacklogComplete&) {
+  PG *pg = context< RecoveryMachine >().pg;
+  dout(10) << "BacklogComplete" << dendl;
+  pg->choose_acting(pg->osd->whoami);
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Primary::react(const MNotifyRec& notevt) {
+  dout(7) << "handle_pg_notify from osd" << notevt.from << dendl;
+  PG *pg = context< RecoveryMachine >().pg;
+  if (pg->peer_info.count(notevt.from) &&
+      pg->peer_info[notevt.from].last_update == notevt.info.last_update) {
+    dout(10) << *pg << " got dup osd" << notevt.from << " info " << notevt.info
+	     << ", identical to ours" << dendl;
+  } else {
+    pg->proc_replica_info(notevt.from, notevt.info);
+  }
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Primary::react(const ActMap&) {
+  dout(7) << "handle ActMap primary" << dendl;
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->update_stats();
+  return discard_event();
+}
+
+boost::statechart::result
+PG::RecoveryState::Primary::react(const AdvMap& advmap) 
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  OSDMap &osdmap = advmap.osdmap;
+
+  // Remove any downed osds from peer_info
+  map<int,PG::Info>::iterator p = pg->peer_info.begin();
+  while (p != pg->peer_info.end()) {
+    if (!osdmap.is_up(p->first)) {
+      dout(10) << " dropping down osd" << p->first << " info " << p->second << dendl;
+      pg->peer_missing.erase(p->first);
+      pg->peer_info.erase(p++);
+    } else
+      p++;
+  }
+  return forward_event();
+}
+
+void PG::RecoveryState::Primary::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*---------Peering--------*/
+PG::RecoveryState::Peering::Peering(my_context ctx)
+  : my_base(ctx) {
+  state_name = "Started/Primary/Peering";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(!pg->is_active());
+  assert(!pg->is_peering());
+  assert(pg->is_primary());
+  pg->state_set(PG_STATE_PEERING);
+} 
+
+boost::statechart::result PG::RecoveryState::Peering::react(const AdvMap& advmap) 
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  dout(10) << "Peering advmap" << dendl;
+  if (pg->prior_set_affected(*prior_set.get(), &advmap.osdmap)) {
+    dout(1) << "Peering, priors_set_affected, going to Reset" << dendl;
+    pg->state_clear(PG_STATE_PEERING);
+    post_event(advmap);
+    return transit< Reset >();
+  }
+  
+  pg->adjust_need_up_thru(&advmap.osdmap);
+  
+  return forward_event();
+}
+
+void PG::RecoveryState::Peering::exit() {
+  dout(10) << "Leaving Peering" << dendl;
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*---------Active---------*/
+PG::RecoveryState::Active::Active(my_context ctx) : my_base(ctx) {
+  state_name = "Started/Primary/Active";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(pg->is_primary());
+  dout(10) << "In Active, about to call activate" << dendl;
+  pg->activate(*context< RecoveryMachine >().get_cur_transaction(),
+	       *context< RecoveryMachine >().get_context_list(),
+	       *context< RecoveryMachine >().get_query_map(),
+	       context< RecoveryMachine >().get_info_map());
+  assert(pg->is_active());
+  dout(10) << "Activate Finished" << dendl;
+}
+
+boost::statechart::result 
+PG::RecoveryState::Active::react(const AdvMap& advmap) {
+  PG *pg = context< RecoveryMachine >().pg;
+  dout(10) << "Active advmap" << dendl;
+  if (!pg->pool->newly_removed_snaps.empty()) {
+    pg->snap_trimq.union_of(pg->pool->newly_removed_snaps);
+    dout(10) << *pg << " snap_trimq now " << pg->snap_trimq << dendl;
+    pg->dirty_info = true;
+  }
+  return forward_event();
+}
+    
+boost::statechart::result 
+PG::RecoveryState::Active::react(const ActMap&) {
+  PG *pg = context< RecoveryMachine >().pg;
+  dout(10) << "Active: handling ActMap" << dendl;
+  assert(pg->is_active());
+  assert(pg->is_primary());
+  pg->check_recovery_op_pulls(pg->osd->osdmap);
+	
+  if (g_conf->osd_check_for_log_corruption)
+    pg->check_log_for_corruption(pg->osd->store);
+
+  int unfound = pg->missing.num_missing() - pg->missing_loc.size();
+  if (unfound > 0 &&
+      pg->all_unfound_are_lost(pg->osd->osdmap)) {
+    if (g_conf->osd_auto_mark_unfound_lost) {
+      pg->osd->clog.error() << pg->info.pgid << " has " << unfound
+			    << " objects unfound and apparently lost, automatically marking lost\n";
+      pg->mark_all_unfound_as_lost(*context< RecoveryMachine >().get_cur_transaction());
+    } else
+      pg->osd->clog.error() << pg->info.pgid << " has " << unfound << " objects unfound and apparently lost\n";
+  }
+
+  if (!pg->snap_trimq.empty() &&
+      pg->is_clean()) {
+    dout(10) << "Active: queuing snap trim" << dendl;
+    pg->queue_snap_trim();
+  }
+
+  if (pg->is_all_uptodate()) {
+    dout(10) << "Active: all up to date, going clean" << dendl;
+    pg->finish_recovery(*context< RecoveryMachine >().get_cur_transaction(),
+			*context< RecoveryMachine >().get_context_list());
+  }
+
+  pg->choose_acting(pg->osd->whoami);
+
+  return forward_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Active::react(const MNotifyRec& notevt) {
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(pg->is_active());
+  assert(pg->is_primary());
+  if (pg->peer_info.count(notevt.from)) {
+    dout(10) << "Active: got notify from " << notevt.from 
+	     << ", already have info from that osd, ignoring" 
+	     << dendl;
+  } else {
+    dout(10) << "Active: got notify from " << notevt.from 
+	     << ", calling proc_replica_info and discover_all_missing"
+	     << dendl;
+    pg->proc_replica_info(notevt.from, notevt.info);
+    if (pg->have_unfound()) {
+      pg->discover_all_missing(*context< RecoveryMachine >().get_query_map());
+    }
+  }
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Active::react(const MInfoRec& infoevt) {
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(pg->is_active());
+  assert(pg->is_primary());
+
+  // don't update history (yet) if we are active and primary; the replica
+  // may be telling us they have activated (and committed) but we can't
+  // share that until _everyone_ does the same.
+  if (pg->is_acting(infoevt.from)) {
+    assert(pg->info.history.last_epoch_started < 
+	   pg->info.history.same_acting_since);
+    assert(infoevt.info.history.last_epoch_started >= 
+	   pg->info.history.same_acting_since);
+    dout(10) << " peer osd" << infoevt.from << " activated and committed" 
+	     << dendl;
+    pg->peer_activated.insert(infoevt.from);
+  }
+
+  if (pg->peer_activated.size() == pg->acting.size()) {
+    pg->all_activated_and_committed();
+  }
+  return discard_event();
+}
+
+boost::statechart::result
+PG::RecoveryState::Active::react(const MLogRec& logevt) {
+  dout(10) << "searching osd" << logevt.from
+           << " log for unfound items" << dendl;
+  PG *pg = context< RecoveryMachine >().pg;
+  bool got_missing = pg->search_for_missing(logevt.msg->info,
+                                            &logevt.msg->missing, logevt.from);
+  if (got_missing)
+    pg->osd->queue_for_recovery(pg);
+  return discard_event();
+}
+
+void PG::RecoveryState::Active::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*------ReplicaActive-----*/
+PG::RecoveryState::ReplicaActive::ReplicaActive(my_context ctx) 
+  : my_base(ctx) {
+  state_name = "Started/ReplicaActive";
+
+  context< RecoveryMachine >().log_enter(state_name);
+  dout(10) << "In ReplicaActive, about to call activate" << dendl;
+  PG *pg = context< RecoveryMachine >().pg;
+  map< int, map< pg_t, Query> > query_map;
+  pg->activate(*context< RecoveryMachine >().get_cur_transaction(),
+	       *context< RecoveryMachine >().get_context_list(),
+	       query_map, NULL);
+  dout(10) << "Activate Finished" << dendl;
+}
+
+boost::statechart::result 
+PG::RecoveryState::ReplicaActive::react(const MInfoRec& infoevt) {
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->proc_primary_info(*context<RecoveryMachine>().get_cur_transaction(),
+			infoevt.info);
+  return discard_event();
+}
+
+boost::statechart::result
+PG::RecoveryState::ReplicaActive::react(const ActMap&) {
+  PG *pg = context< RecoveryMachine >().pg;
+  if (pg->is_stray() && pg->get_primary() >= 0) {
+    context< RecoveryMachine >().send_notify(pg->get_primary(),
+					     pg->info);
+  }
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::ReplicaActive::react(const MQuery& query) {
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(query.query.type == Query::MISSING);
+  pg->fulfill_log(query.from, query.query);
+  return discard_event();
+}
+
+void PG::RecoveryState::ReplicaActive::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*-------Stray---*/
+PG::RecoveryState::Stray::Stray(my_context ctx) 
+  : my_base(ctx), backlog_requested(false) {
+  state_name = "Started/Stray";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(!pg->is_active());
+  assert(!pg->is_peering());
+  assert(!pg->is_primary());
+}
+
+boost::statechart::result 
+PG::RecoveryState::Stray::react(const MLogRec& logevt) {
+  PG *pg = context< RecoveryMachine >().pg;
+  MOSDPGLog *msg = logevt.msg;
+  dout(10) << "received log from " << logevt.from << dendl;
+  pg->merge_log(*context<RecoveryMachine>().get_cur_transaction(),
+		msg->info, msg->log, logevt.from);
+
+  assert(pg->log.tail <= pg->info.last_complete || pg->log.backlog);
+  assert(pg->log.head == pg->info.last_update);
+
+  pg->write_info(*context<RecoveryMachine>().get_cur_transaction());
+  dout(10) << "activating!" << dendl;
+  post_event(Activate());
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Stray::react(const MInfoRec& infoevt) {
+  PG *pg = context< RecoveryMachine >().pg;
+  dout(10) << "received info from " << infoevt.from << dendl;
+
+  assert(pg->log.tail <= pg->info.last_complete || pg->log.backlog);
+  assert(pg->log.head == pg->info.last_update);
+
+  pg->write_info(*context<RecoveryMachine>().get_cur_transaction());
+  dout(10) << "activating!" << dendl;
+  post_event(Activate());
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Stray::react(const BacklogComplete&) {
+  PG *pg = context< RecoveryMachine >().pg;
+  assert(backlog_requested);
+  dout(10) << "BacklogComplete" << dendl;
+  for (map<int, Query>::iterator i = pending_queries.begin();
+       i != pending_queries.end();
+       pending_queries.erase(i++)) {
+    dout(10) << "sending log to " << i->first << dendl;
+    pg->fulfill_log(i->first, i->second);
+  }
+  backlog_requested = false;
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::Stray::react(const MQuery& query) {
+  PG *pg = context< RecoveryMachine >().pg;
+  if (query.query.type == Query::BACKLOG) {
+    if (!pg->log.backlog) {
+      dout(10) << "Stray, need a backlog!" 
+	       << dendl;
+      pending_queries[query.from] = query.query;
+      if (!backlog_requested) {
+	dout(10) << "Stray, generating a backlog!" 
+		 << dendl;
+	backlog_requested = true;
+	pg->osd->queue_generate_backlog(pg);
+      }
+      return discard_event();
+    }
+  }
+
+  if (query.query.type == Query::INFO) {
+    pair<int, Info> notify_info;
+    pg->fulfill_info(query.from, query.query, notify_info);
+    context< RecoveryMachine >().send_notify(notify_info.first, notify_info.second);
+  } else {
+    pg->fulfill_log(query.from, query.query);
+  }
+  return discard_event();
+}
+
+boost::statechart::result
+PG::RecoveryState::Stray::react(const ActMap&) {
+  PG *pg = context< RecoveryMachine >().pg;
+  if (pg->is_stray() && pg->get_primary() >= 0) {
+    context< RecoveryMachine >().send_notify(pg->get_primary(),
+					     pg->info);
+  }
+  return discard_event();
+}
+
+void PG::RecoveryState::Stray::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*--------GetInfo---------*/
+PG::RecoveryState::GetInfo::GetInfo(my_context ctx) : my_base(ctx) 
+{
+  state_name = "Started/Primary/Peering/GetInfo";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  pg->generate_past_intervals();
+  auto_ptr<PgPriorSet> &prior_set = context< Peering >().prior_set;
+
+  if (!prior_set.get())
+    pg->build_prior(prior_set);
+
+  if (pg->need_up_thru)
+    pg->osd->queue_want_up_thru(pg->info.history.same_acting_since);
+
+  get_infos();
+}
+
+void PG::RecoveryState::GetInfo::get_infos()
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  auto_ptr<PgPriorSet> &prior_set = context< Peering >().prior_set;
+
+  for (set<int>::const_iterator it = prior_set->cur.begin();
+       it != prior_set->cur.end();
+       ++it) {
+    int peer = *it;
+    if (peer == pg->osd->whoami) {
+      continue;
+    }
+    if (pg->peer_info.count(peer)) {
+      dout(10) << " have osd" << peer << " info " << pg->peer_info[peer] << dendl;
+      continue;
+    }
+    if (peer_info_requested.count(peer)) {
+      dout(10) << " already requested info from osd" << peer << dendl;
+    } else if (!pg->osd->osdmap->is_up(peer)) {
+      dout(10) << " not querying info from down osd" << peer << dendl;
+    } else {
+      dout(10) << " querying info from osd" << peer << dendl;
+      context< RecoveryMachine >().send_query(peer, Query(Query::INFO, pg->info.history));
+      peer_info_requested.insert(peer);
+    }
+  }
+  
+  if (peer_info_requested.empty() && !prior_set->some_down) {
+    post_event(GotInfo());
+  }
+}
+
+boost::statechart::result PG::RecoveryState::GetInfo::react(const MNotifyRec& infoevt) 
+{
+  set<int>::iterator p = peer_info_requested.find(infoevt.from);
+  if (p != peer_info_requested.end())
+    peer_info_requested.erase(p);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  epoch_t old_start = pg->info.history.last_epoch_started;
+  if (pg->proc_replica_info(infoevt.from, infoevt.info)) {
+    // we got something new ...
+    auto_ptr<PgPriorSet> &prior_set = context< Peering >().prior_set;
+    if (old_start < pg->info.history.last_epoch_started) {
+      dout(10) << " last_epoch_started moved forward, rebuilding prior" << dendl;
+      pg->build_prior(prior_set);
+      get_infos();
+    } else {
+      // are we done getting everything?
+      if (peer_info_requested.empty() && !prior_set->some_down)
+	post_event(GotInfo());
+    }
+  }
+  return discard_event();
+}
+
+void PG::RecoveryState::GetInfo::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*------GetLog------------*/
+PG::RecoveryState::GetLog::GetLog(my_context ctx) : 
+  my_base(ctx), newest_update_osd(-1), need_backlog(false),
+  wait_on_backlog(false), msg(0)
+{
+  state_name = "Started/Primary/Peering/GetLog";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+
+  eversion_t newest_update;
+  eversion_t oldest_update;
+  if (!pg->choose_log_location(*context< Peering >().prior_set.get(),
+			       need_backlog,
+			       wait_on_backlog,
+			       newest_update_osd,
+			       newest_update,
+			       oldest_update)) {
+    post_event(NeedNewMap());
+  } else {
+    if (need_backlog && !pg->log.backlog) {
+      pg->osd->queue_generate_backlog(pg);
+    }
+
+    if (newest_update_osd != pg->osd->whoami) {
+      dout(10) << " requesting master log from osd" << newest_update_osd << dendl;
+      context<RecoveryMachine>().send_query(newest_update_osd,
+					    wait_on_backlog ? 
+					    Query(Query::BACKLOG, pg->info.history) :
+					    Query(Query::LOG, oldest_update, pg->info.history));
+    }
+
+    if (pg->log.backlog) {
+      wait_on_backlog = false;
+    }
+
+    if (!wait_on_backlog && newest_update_osd == pg->osd->whoami) {
+      dout(10) << " neither backlog nor master log needed, "
+	       << "moving to GetMissing" << dendl;
+      post_event(GotLog());
+    }
+  }
+}
+
+boost::statechart::result 
+PG::RecoveryState::GetLog::react(const MLogRec& logevt) {
+  assert(!msg);
+  if (logevt.from != newest_update_osd) {
+    dout(10) << "GetLog: discarding log from "
+	     << "non-newest_update_osd osd" << logevt.from << dendl;
+    return discard_event();
+  }
+  dout(10) << "GetLog: recieved master log from osd" 
+	   << logevt.from << dendl;
+  msg = logevt.msg;
+  msg->get();
+  if (!wait_on_backlog) {
+    dout(10) << "GetLog: already have/don't need backlog." 
+	     << "moving on to GetMissing" << dendl;
+    post_event(GotLog());
+  }
+  dout(10) << "GetLog: Still need backlog" << dendl;
+  return discard_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::GetLog::react(const BacklogComplete&) {
+  wait_on_backlog = false;
+  PG *pg = context< RecoveryMachine >().pg;
+  if (msg || newest_update_osd == pg->osd->whoami) {
+    dout(10) << "GetLog: already have/don't need master log." 
+	     << "moving on to GetMissing" << dendl;
+    post_event(GotLog());
+  } else {
+    dout(10) << "GetLog: Still need master log" << dendl;
+  }
+  return forward_event();
+}
+
+boost::statechart::result 
+PG::RecoveryState::GetLog::react(const GotLog&) {
+  dout(10) << "leaving GetLog" << dendl;
+  PG *pg = context< RecoveryMachine >().pg;
+  if (msg) {
+    dout(10) << "processing master log" << dendl;
+    pg->proc_master_log(*context<RecoveryMachine>().get_cur_transaction(),
+			msg->info, msg->log, msg->missing, 
+			newest_update_osd);
+  }
+  return transit< GetMissing >();
+}
+
+void PG::RecoveryState::GetLog::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+PG::RecoveryState::GetLog::~GetLog() {
+  if (msg)
+    msg->put();
+}
+
+/*------WaitActingChange--------*/
+PG::RecoveryState::WaitActingChange::WaitActingChange(my_context ctx) : my_base(ctx)
+{
+  state_name = "Started/Primary/Peering/WaitActingChange";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+boost::statechart::result 
+PG::RecoveryState::WaitActingChange::react(const MLogRec& logevt) {
+  dout(10) << "In WaitActingChange, ignoring MLocRec" << dendl;
+  return discard_event();
+}
+
+void PG::RecoveryState::WaitActingChange::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*------GetMissing--------*/
+PG::RecoveryState::GetMissing::GetMissing(my_context ctx) : my_base(ctx)
+{
+  state_name = "Started/Primary/Peering/GetMissing";
+  context< RecoveryMachine >().log_enter(state_name);
+
+  PG *pg = context< RecoveryMachine >().pg;
+  for (vector<int>::iterator i = pg->acting.begin() + 1;
+       i != pg->acting.end();
+       ++i) {
+    const Info& pi = pg->peer_info[*i];
+
+    if (pi.is_empty())
+      continue;                                // Does not have the PG yet
+
+    if (pi.last_update == pi.last_complete &&  // peer has no missing
+	pi.last_update == pg->info.last_update) {  // peer is up to date
+      // replica has no missing and identical log as us.  no need to
+      // pull anything.
+      // FIXME: we can do better here.  if last_update==last_complete we
+      //        can infer the rest!
+      dout(10) << " osd" << *i << " has no missing, identical log" << dendl;
+      pg->peer_missing[*i];
+      pg->search_for_missing(pi, &pg->peer_missing[*i], *i);
+      continue;
+    }
+
+    // We pull the log from the peer's last_epoch_started to ensure we
+    // get enough log to detect divergent updates.
+    eversion_t since(pi.history.last_epoch_started, 0);
+    if (pi.last_update < pg->info.log_tail) {
+      // Replica needs to generate a backlog for merge_log to catch deletions
+      dout(10) << " requesting log+missing since " << since << " from osd" << *i << dendl;
+      context< RecoveryMachine >().send_query(*i, Query(Query::BACKLOG, pg->info.history));
+    } else if (pi.log_tail <= since) {
+      dout(10) << " requesting log+missing since " << since << " from osd" << *i << dendl;
+      context< RecoveryMachine >().send_query(*i, Query(Query::LOG, since, pg->info.history));
+    } else if (pi.log_backlog) {
+      dout(10) << " requesting backlog+missing from osd" << *i
+	       << " (want since " << since << " < log.tail " << pi.log_tail << ")"
+	       << dendl;
+      context< RecoveryMachine >().send_query(*i, Query(Query::BACKLOG, pg->info.history));
+    } else {
+      // hmm, is this case valid?
+      dout(10) << " requesting fulllog+missing from osd" << *i
+	       << " (want since " << since << " < log.tail " << pi.log_tail << ")"
+	       << dendl;
+      context< RecoveryMachine >().send_query(*i, Query(Query::FULLLOG, pg->info.history));
+    }
+    peer_missing_requested.insert(*i);
+  }
+
+  if (peer_missing_requested.empty()) {
+    if (pg->need_up_thru) {
+      dout(10) << " still need up_thru update before going active" << dendl;
+      post_event(NeedUpThru());
+      return;
+    }
+
+    // all good!
+    post_event(Activate());
+  }
+}
+
+boost::statechart::result PG::RecoveryState::GetMissing::react(const MLogRec& logevt)
+{
+  PG *pg = context< RecoveryMachine >().pg;
+  MOSDPGLog *msg = logevt.msg;
+
+  peer_missing_requested.erase(logevt.from);
+  pg->proc_replica_log(*context<RecoveryMachine>().get_cur_transaction(),
+		       msg->info, msg->log, msg->missing, logevt.from);
+  
+  if (peer_missing_requested.empty()) {
+    post_event(Activate());
+  }
+  return discard_event();
+};
+
+void PG::RecoveryState::GetMissing::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*------WaitUpThru--------*/
+PG::RecoveryState::WaitUpThru::WaitUpThru(my_context ctx) : my_base(ctx)
+{
+  state_name = "Started/Primary/Peering/WaitUpThru";
+  context< RecoveryMachine >().log_enter(state_name);
+}
+
+boost::statechart::result PG::RecoveryState::WaitUpThru::react(const ActMap& am) {
+  PG *pg = context< RecoveryMachine >().pg;
+  if (!pg->need_up_thru) {
+    post_event(Activate());
+    return discard_event();
+  }
+  return forward_event();
+}
+
+boost::statechart::result PG::RecoveryState::WaitUpThru::react(const MLogRec& logevt)
+{
+  dout(10) << "searching osd" << logevt.from
+           << " log for unfound items" << dendl;
+  PG *pg = context< RecoveryMachine >().pg;
+  bool got_missing = pg->search_for_missing(logevt.msg->info,
+                                            &logevt.msg->missing, logevt.from);
+
+  // hmm.. should we?
+  (void)got_missing;
+  //if (got_missing)
+  //pg->osd->queue_for_recovery(pg);
+
+  return discard_event();
+}
+
+void PG::RecoveryState::WaitUpThru::exit() {
+  context< RecoveryMachine >().log_exit(state_name, enter_time);
+}
+
+/*----RecoveryState::RecoveryMachine Methods-----*/
+#undef dout_prefix
+#define dout_prefix *_dout << pg->gen_prefix() 
+
+void PG::RecoveryState::RecoveryMachine::log_enter(const char *state_name)
+{
+  dout(20) << "enter " << state_name << dendl;
+  pg->osd->pg_recovery_stats.log_enter(state_name);
+}
+
+void PG::RecoveryState::RecoveryMachine::log_exit(const char *state_name, utime_t enter_time)
+{
+  utime_t dur = ceph_clock_now(g_ceph_context) - enter_time;
+  dout(20) << "exit " << state_name << " " << dur << " " << event_count << " " << event_time << dendl;
+  pg->osd->pg_recovery_stats.log_exit(state_name, ceph_clock_now(g_ceph_context) - enter_time,
+				      event_count, event_time);
+  event_count = 0;
+  event_time = utime_t();
+}
+
+
+/*----RecoveryState Methods-----*/
+#undef dout_prefix
+#define dout_prefix *_dout << machine.pg->gen_prefix() 
+
+void PG::RecoveryState::handle_notify(int from, PG::Info& i,
+				      RecoveryCtx *rctx)
+{
+  dout(10) << "handle_notify " << i << " from osd" << from << dendl;
+  start_handle(rctx);
+  machine.process_event(MNotifyRec(from, i));
+  end_handle();
+}
+
+void PG::RecoveryState::handle_info(int from, PG::Info& i,
+				    RecoveryCtx *rctx)
+{
+  dout(10) << "handle_info " << i << " from osd" << from << dendl;
+  start_handle(rctx);
+  machine.process_event(MInfoRec(from, i));
+  end_handle();
+}
+
+void PG::RecoveryState::handle_log(int from,
+				   MOSDPGLog *msg,
+				   RecoveryCtx *rctx)
+{
+  dout(10) << "handle_log " << *msg << " from osd" << from << dendl;
+  start_handle(rctx);
+  machine.process_event(MLogRec(from, msg));
+  end_handle();
+}
+
+void PG::RecoveryState::handle_query(int from, const PG::Query& q,
+				     RecoveryCtx *rctx)
+{
+  dout(10) << "handle_query " << q << " from osd" << from << dendl;
+  start_handle(rctx);
+  machine.process_event(MQuery(from, q));
+  end_handle();
+}
+
+void PG::RecoveryState::handle_advance_map(OSDMap &osdmap, OSDMap &lastmap,
+					   vector<int>& newup, vector<int>& newacting,
+					   RecoveryCtx *rctx)
+{
+  dout(10) << "handle_advance_map " << newup << "/" << newacting << dendl;
+  start_handle(rctx);
+  machine.process_event(AdvMap(osdmap, lastmap, newup, newacting));
+  end_handle();
+}
+
+void PG::RecoveryState::handle_activate_map(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_activate_map " << dendl;
+  start_handle(rctx);
+  machine.process_event(ActMap());
+  end_handle();
+}
+
+void PG::RecoveryState::handle_backlog_generated(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_backlog_generated" << dendl;
+  start_handle(rctx);
+  machine.process_event(BacklogComplete());
+  end_handle();
+}
+
+void PG::RecoveryState::handle_loaded(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_backlog_loaded" << dendl;
+  start_handle(rctx);
+  machine.process_event(Load());
+  end_handle();
+}
+
+void PG::RecoveryState::handle_create(RecoveryCtx *rctx)
+{
+  dout(10) << "handle_create" << dendl;
+  start_handle(rctx);
+  machine.process_event(Initialize());
+  end_handle();
+}
+
+/*---------------------------------------------------*/
+#undef dout_prefix
+#define dout_prefix (*_dout << pg->gen_prefix() << "PgPriorSet: ")
+
+PG::PgPriorSet::PgPriorSet(int whoami,
+			   const OSDMap &osdmap,
+			   const map<epoch_t, Interval> &past_intervals,
+			   const vector<int> &up,
+			   const vector<int> &acting,
+			   const PG::Info &info,
+			   const PG* pg)
+  : crashed(false), pg_down(false), some_down(false), pg(pg)
+{
+  /*
+   * We have to be careful to gracefully deal with situations like
+   * so. Say we have a power outage or something that takes out both
+   * OSDs, but the monitor doesn't mark them down in the same epoch.
+   * The history may look like
+   *
+   *  1: A B
+   *  2:   B
+   *  3:       let's say B dies for good, too (say, from the power spike) 
+   *  4: A
+   *
+   * which makes it look like B may have applied updates to the PG
+   * that we need in order to proceed.  This sucks...
+   *
+   * To minimize the risk of this happening, we CANNOT go active if
+   * _any_ OSDs in the prior set are down until we send an MOSDAlive
+   * to the monitor such that the OSDMap sets osd_up_thru to an epoch.
+   * Then, we have something like
+   *
+   *  1: A B
+   *  2:   B   alive_thru[B]=0
+   *  3:
+   *  4: A
+   *
+   * -> we can ignore B, bc it couldn't have gone active (alive_thru
+   *    still 0).
+   *
+   * or,
+   *
+   *  1: A B
+   *  2:   B   alive_thru[B]=0
+   *  3:   B   alive_thru[B]=2
+   *  4:
+   *  5: A    
+   *
+   * -> we must wait for B, bc it was alive through 2, and could have
+        written to the pg.
+   *
+   * If B is really dead, then an administrator will need to manually
+   * intervene by marking the OSD as "lost."
+   */
+  // current up and/or acting nodes, of course.
+  for (unsigned i=0; i<up.size(); i++)
+    cur.insert(up[i]);
+  for (unsigned i=0; i<acting.size(); i++)
+    cur.insert(acting[i]);
+
+  // see if i have ever started since joining the pg.  this is important only
+  // if we want to exclude lost osds.
+  set<int> started_since_joining;
+  for (vector<int>::const_iterator q = acting.begin(); q != acting.end(); q++) {
+    int o = *q;
+    
+    for (map<epoch_t,Interval>::const_reverse_iterator p = past_intervals.rbegin();
+	 p != past_intervals.rend();
+	 p++) {
+      const Interval &interval = p->second;
+      if (interval.last < info.history.last_epoch_started)
+	break;  // we don't care
+      if (!interval.maybe_went_rw)
+	continue;
+      if (std::find(interval.acting.begin(), interval.acting.end(), o)
+	  != interval.acting.end())
+	started_since_joining.insert(o);
+      break;
+    }
+  }
+
+  dout(10) << "build_prior " << started_since_joining << " have started since joining this pg" << dendl;
+
+  for (map<epoch_t,Interval>::const_reverse_iterator p = past_intervals.rbegin();
+       p != past_intervals.rend();
+       p++) {
+    const Interval &interval = p->second;
+    dout(10) << "build_prior " << interval << dendl;
+
+    if (interval.last < info.history.last_epoch_started)
+      break;  // we don't care
+
+    if (interval.acting.empty())
+      continue;
+
+    int need_down = 0;
+    bool any_survived = false;
+
+    // consider UP osds
+    for (unsigned i=0; i<interval.up.size(); i++) {
+      int o = interval.up[i];
+
+      if (osdmap.is_up(o)) // is up now
+	cur.insert(o);
+    }
+
+    // consider ACTING osds
+    for (unsigned i=0; i<interval.acting.size(); i++) {
+      int o = interval.acting[i];
+
+      const osd_info_t *pinfo = 0;
+      if (osdmap.exists(o))
+	pinfo = &osdmap.get_info(o);
+
+      // if the osd restarted after this interval but is not known to have
+      // cleanly survived through this interval, we mark the pg crashed.
+      if (pinfo && (pinfo->up_from > interval.last &&
+		    !(pinfo->last_clean_first <= interval.first &&
+		      pinfo->last_clean_last >= interval.last))) {
+	dout(10) << "build_prior  prior osd" << o
+	    << " up_from " << pinfo->up_from
+	    << " and last clean interval " << pinfo->last_clean_first << "-" << pinfo->last_clean_last
+	    << " does not include us" << dendl;
+	crashed = true;
+      }
+
+      if (osdmap.is_up(o)) {  // is up now
+	// include past acting osds if they are up
+	cur.insert(o);
+
+	// did any osds survive _this_ interval?
+	any_survived = true;
+      } else if (!pinfo || pinfo->lost_at > interval.first) {
+	down.insert(0);
+	if (started_since_joining.size()) {
+	  if (pinfo)
+	    dout(10) << "build_prior  prior osd" << o
+		<< " is down, but marked lost at " << pinfo->lost_at
+		<< ", and " << started_since_joining << " have started since joining pg"
+		<< dendl;
+	  else
+	    dout(10) << "build_prior  prior osd" << o
+		<< " no longer exists, and " << started_since_joining << " have started since joining pg"
+		<< dendl;
+
+	} else {
+	  if (pinfo)
+	    dout(10) << "build_prior  prior osd" << o
+		<< " is down, but marked lost at " << pinfo->lost_at
+		<< ", and NO acting osds have started since joining pg, so i may not have any pg state :/"
+		<< dendl;
+	  else
+	    dout(10) << "build_prior  prior osd" << o
+		     << " no longer exists, and NO acting osds have started since joining pg, so i may not have any pg state :/"
+		     << dendl;
+	  need_down++;
+	}
+      } else {
+	dout(10) << "build_prior  prior osd" << o
+	    << " is down" << dendl;
+	need_down++;
+	down.insert(o);
+      }
+    }
+
+    // if nobody survived this interval, and we may have gone rw,
+    // then we need to wait for one of those osds to recover to
+    // ensure that we haven't lost any information.
+    if (!any_survived && need_down && interval.maybe_went_rw) {
+      // fixme: how do we identify a "clean" shutdown anyway?
+      dout(10) << "build_prior  " << need_down
+	  << " osds possibly went active+rw, no survivors, including" << dendl;
+      for (unsigned i=0; i<interval.acting.size(); i++)
+	if (osdmap.is_down(interval.acting[i])) {
+	  cur.insert(interval.acting[i]);
+	  pg_down = true;
+	}
+      some_down = true;
+      inter_up_thru.push_back(interval);
+    }
+
+    if (crashed) {
+      dout(10) << "build_prior  one of " << interval.acting
+	  << " possibly crashed, marking pg crashed" << dendl;
+    }
+  }
+
+  // Build prior_set.lost
+  for (set<int>::const_iterator i = cur.begin();
+       i != cur.end(); ++i) {
+    int o = *i;
+    const osd_info_t& pinfo(osdmap.get_info(o));
+    if (pinfo.lost_at > pinfo.up_from) {
+      lost.insert(o);
+    }
+  }
+
+  dout(10) << "build_prior final: cur " << cur << " down " << down << " lost " << lost
+	   << " up_thru " << up_thru
+	   << " inter_up_thru " << inter_up_thru
+	   << (crashed ? " crashed":"")
+	   << (pg_down ? " pg_down":"")
+	   << (some_down ? " some_down":"")
+	   << dendl;
+}
+

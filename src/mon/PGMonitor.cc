@@ -31,6 +31,8 @@
 #include "messages/MOSDScrub.h"
 
 #include "common/Timer.h"
+#include "common/Formatter.h"
+#include "common/ceph_argparse.h"
 
 #include "osd/osd_types.h"
 #include "osd/PG.h"  // yuck
@@ -40,11 +42,41 @@
 
 #define DOUT_SUBSYS mon
 #undef dout_prefix
-#define dout_prefix _prefix(mon, pg_map)
-static ostream& _prefix(Monitor *mon, PGMap& pg_map) {
+#define dout_prefix _prefix(_dout, mon, pg_map)
+static ostream& _prefix(std::ostream *_dout, Monitor *mon, PGMap& pg_map) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".pg v" << pg_map.version << " ";
+}
+
+class RatioMonitor : public md_config_obs_t {
+  PGMonitor *mon;
+public:
+  RatioMonitor(PGMonitor *pgmon) : mon(pgmon) {}
+  virtual ~RatioMonitor() {}
+  virtual const char **get_tracked_conf_keys() const {
+    static const char *KEYS[] = { "mon_osd_full_ratio",
+				  "mon_osd_nearfull_ratio", NULL };
+    return KEYS;
+  }
+  virtual void handle_conf_change(const md_config_t *conf,
+				  const std::set<std::string>& changed) {
+    mon->update_full_ratios(((float)conf->mon_osd_full_ratio) / 100,
+			    ((float)conf->mon_osd_nearfull_ratio) / 100);
+  }
+};
+
+PGMonitor::PGMonitor(Monitor *mn, Paxos *p)
+  : PaxosService(mn, p)
+{
+  ratio_monitor = new RatioMonitor(this);
+  g_conf->add_observer(ratio_monitor);
+}
+
+PGMonitor::~PGMonitor()
+{
+  g_conf->remove_observer(ratio_monitor);
+  delete ratio_monitor;
 }
 
 /*
@@ -56,6 +88,13 @@ void PGMonitor::on_election_start()
   // clear leader state
   last_sent_pg_create.clear();
   last_osd_report.clear();
+}
+
+void PGMonitor::on_active()
+{
+  if (mon->is_leader()) {
+    check_osd_map(mon->osdmon()->osdmap.epoch);
+  }
 }
 
 void PGMonitor::tick() 
@@ -99,7 +138,7 @@ bool PGMonitor::update_from_paxos()
   } 
 
   // walk through incrementals
-  utime_t now(g_clock.now());
+  utime_t now(ceph_clock_now(g_ceph_context));
   while (paxosv > pg_map.version) {
     bufferlist bl;
     bool success = paxos->read(pg_map.version+1, bl);
@@ -116,6 +155,7 @@ bool PGMonitor::update_from_paxos()
 	      << "incremental update: " << e.what() << dendl;
       return false;
     }
+
     pg_map.apply_incremental(inc);
     
     dout(10) << pg_map << dendl;
@@ -130,7 +170,6 @@ bool PGMonitor::update_from_paxos()
   bufferlist bl;
   pg_map.encode(bl);
   paxos->stash_latest(paxosv, bl);
-  mon->store->put_int(paxosv, "pgmap", "last_consumed");
 
   // dump pgmap summaries?  (useful for debugging)
   if (0) {
@@ -155,14 +194,15 @@ void PGMonitor::handle_osd_timeouts()
 {
   if (!mon->is_leader())
     return;
-  utime_t now(g_clock.now());
-  utime_t timeo(g_conf.mon_osd_report_timeout, 0);
+  utime_t now(ceph_clock_now(g_ceph_context));
+  utime_t timeo(g_conf->mon_osd_report_timeout, 0);
   if (now - mon->get_leader_since() < timeo) {
     // We haven't been the leader for long enough to consider OSD timeouts
     return;
   }
 
-  mon->osdmon()->handle_osd_timeouts(now, last_osd_report);
+  if (mon->osdmon()->paxos->is_writeable())
+    mon->osdmon()->handle_osd_timeouts(now, last_osd_report);
 }
 
 void PGMonitor::create_pending()
@@ -252,7 +292,7 @@ void PGMonitor::handle_statfs(MStatfs *statfs)
   reply->h.st.kb = pg_map.osd_sum.kb;
   reply->h.st.kb_used = pg_map.osd_sum.kb_used;
   reply->h.st.kb_avail = pg_map.osd_sum.kb_avail;
-  reply->h.st.num_objects = pg_map.pg_sum.num_objects;
+  reply->h.st.num_objects = pg_map.pg_sum.stats.sum.num_objects;
 
   // reply
   mon->send_reply(statfs, reply);
@@ -361,7 +401,7 @@ bool PGMonitor::prepare_pg_stats(MPGStats *stats)
     return false;
   }
 
-  last_osd_report[from] = g_clock.now();
+  last_osd_report[from] = ceph_clock_now(g_ceph_context);
 
   if (!stats->get_orig_source().is_osd() ||
       !mon->osdmon()->osdmap.is_up(from) ||
@@ -484,13 +524,13 @@ void PGMonitor::check_osd_map(epoch_t epoch)
   }
 
   if (!mon->osdmon()->paxos->is_readable()) {
-    dout(10) << "register_new_pgs -- osdmap not readable, waiting" << dendl;
+    dout(10) << "check_osd_map -- osdmap not readable, waiting" << dendl;
     mon->osdmon()->paxos->wait_for_readable(new RetryCheckOSDMap(this, epoch));
     return;
   }
 
   if (!paxos->is_writeable()) {
-    dout(10) << "register_new_pgs -- pgmap not writeable, waiting" << dendl;
+    dout(10) << "check_osd_map -- pgmap not writeable, waiting" << dendl;
     paxos->wait_for_writeable(new RetryCheckOSDMap(this, epoch));
     return;
   }
@@ -559,7 +599,7 @@ void PGMonitor::register_pg(pg_pool_t& pool, pg_t pgid, epoch_t epoch, bool new_
   pending_inc.pg_stat_updates[pgid].created = epoch;
   pending_inc.pg_stat_updates[pgid].parent = parent;
   pending_inc.pg_stat_updates[pgid].parent_split_bits = split_bits;
-  
+
   if (split_bits == 0) {
     dout(10) << "register_new_pgs  will create " << pgid << dendl;
   } else {
@@ -606,7 +646,7 @@ bool PGMonitor::register_new_pgs()
 	continue;
       }
       created++;
-      register_pg(pool, pgid, epoch, new_pool);
+      register_pg(pool, pgid, pool.get_last_change(), new_pool);
     }
 
     for (ps_t ps = 0; ps < pool.get_lpg_num(); ps++) {
@@ -617,10 +657,10 @@ bool PGMonitor::register_new_pgs()
 	  continue;
 	}
 	created++;
-	register_pg(pool, pgid, epoch, new_pool);
+	register_pg(pool, pgid, pool.get_last_change(), new_pool);
       }
     }
-  } 
+  }
 
   int max = MIN(osdmap->get_max_osd(), osdmap->crush.get_max_devices());
   int removed = 0;
@@ -664,7 +704,7 @@ void PGMonitor::send_pg_creates()
   dout(10) << "send_pg_creates to " << pg_map.creating_pgs.size() << " pgs" << dendl;
 
   map<int, MOSDPGCreate*> msg;
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(g_ceph_context);
   
   OSDMap *osdmap = &mon->osdmon()->osdmap;
   int max = MIN(osdmap->get_max_osd(), osdmap->crush.get_max_devices());
@@ -691,7 +731,7 @@ void PGMonitor::send_pg_creates()
 
     // throttle?
     if (last_sent_pg_create.count(osd) &&
-	now - g_conf.mon_pg_create_interval < last_sent_pg_create[osd]) 
+	now - g_conf->mon_pg_create_interval < last_sent_pg_create[osd]) 
       continue;
       
     dout(20) << "send_pg_creates  " << pgid << " -> osd" << osd 
@@ -708,7 +748,7 @@ void PGMonitor::send_pg_creates()
        p++) {
     dout(10) << "sending pg_create to osd" << p->first << dendl;
     mon->messenger->send_message(p->second, mon->osdmon()->osdmap.get_inst(p->first));
-    last_sent_pg_create[p->first] = g_clock.now();
+    last_sent_pg_create[p->first] = ceph_clock_now(g_ceph_context);
   }
 }
 
@@ -717,6 +757,10 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
   int r = -1;
   bufferlist rdata;
   stringstream ss;
+
+  vector<const char*> args;
+  for (unsigned i = 1; i < m->cmd.size(); i++)
+    args.push_back(m->cmd[i].c_str());
 
   if (m->cmd.size() > 1) {
     if (m->cmd[1] == "stat") {
@@ -734,10 +778,81 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
       r = 0;
     }
     else if (m->cmd[1] == "dump") {
+      string format = "plain";
+      string what = "all";
+      string val;
+      for (std::vector<const char*>::iterator i = args.begin()+1; i != args.end(); ) {
+	if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL)) {
+	  format = val;
+	} else {
+	  what = *i++;
+	}
+      }
+      Formatter *f = 0;
+      r = 0;
+      if (format == "json")
+	f = new JSONFormatter(true);
+      else if (format == "plain")
+	f = 0; //new PlainFormatter();
+      else {
+	r = -EINVAL;
+	ss << "unknown format '" << format << "'";
+      }
+
+      if (r == 0) {
+	stringstream ds;
+	if (f) {
+	  if (what == "all") {
+	    f->open_object_section("pg_map");
+	    pg_map.dump(f);
+	    f->close_section();
+	  } else if (what == "summary" || what == "sum") {
+	    f->open_object_section("pg_map");
+	    pg_map.dump_basic(f);
+	    f->close_section();
+	  } else if (what == "pools") {
+	    pg_map.dump_pool_stats(f);
+	  } else if (what == "osds") {
+	    pg_map.dump_osd_stats(f);
+	  } else if (what == "pgs") {
+	    pg_map.dump_pg_stats(f);
+	  } else {
+	    r = -EINVAL;
+	    ss << "i don't know how to dump '" << what << "' is";
+	  }
+	  if (r == 0)
+	    f->flush(ds);
+	  delete f;
+	} else {
+	  pg_map.dump(ds);
+	}
+	if (r == 0) {
+	  rdata.append(ds);
+	  ss << "dumped " << what << " in format " << format;
+	}
+	r = 0;
+      }
+    }
+    else if (m->cmd[1] == "dump_json") {
       ss << "ok";
       r = 0;
+      JSONFormatter jsf(true);
+      jsf.open_object_section("pg_map");
+      pg_map.dump(&jsf);
+      jsf.close_section();
       stringstream ds;
-      pg_map.dump(ds);
+      jsf.flush(ds);
+      rdata.append(ds);
+    }
+    else if (m->cmd[1] == "dump_pools_json") {
+      ss << "ok";
+      r = 0;
+      JSONFormatter jsf(true);
+      jsf.open_object_section("pg_map");
+      pg_map.dump(&jsf);
+      jsf.close_section();
+      stringstream ds;
+      jsf.flush(ds);
       rdata.append(ds);
     }
     else if (m->cmd[1] == "map" && m->cmd.size() == 3) {
@@ -785,7 +900,7 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
 	for (hash_map<pg_t,pg_stat_t>::const_iterator s = pg_map.pg_stat.begin();
 	     s != end; ++s)
 	{
-	  if (s->second.num_objects_unfound > 0) {
+	  if (s->second.stats.sum.num_objects_unfound > 0) {
 	    unfound_objects_exist = true;
 	    break;
 	  }
@@ -803,7 +918,7 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
 	for (hash_map<pg_t,pg_stat_t>::const_iterator s = pg_map.pg_stat.begin();
 	     s != end; ++s)
 	{
-	  if (s->second.num_objects_degraded > 0) {
+	  if (s->second.stats.sum.num_objects_degraded > 0) {
 	    degraded_pgs_exist = true;
 	    break;
 	  }
@@ -831,12 +946,40 @@ bool PGMonitor::preprocess_command(MMonCommand *m)
 bool PGMonitor::prepare_command(MMonCommand *m)
 {
   stringstream ss;
+  pg_t pgid;
+  epoch_t epoch = mon->osdmon()->osdmap.get_epoch();
   string rs;
+
+  if (m->cmd.size() <= 1 || m->cmd[1] != "force_create_pg") {
+    // nothing here yet
+    ss << "unrecognized command";
+    goto out;
+  }
+  if (m->cmd.size() <= 2) {
+    ss << "usage: pg force_create_pg <pg>";
+    goto out;
+  }
+  if (!pgid.parse(m->cmd[2].c_str())) {
+    ss << "pg " << m->cmd[2] << " invalid";
+    goto out;
+  }
+  if (!pg_map.pg_stat.count(pgid)) {
+    ss << "pg " << pgid << " dne";
+    goto out;
+  }
+  if (pg_map.creating_pgs.count(pgid)) {
+    ss << "pg " << pgid << " already creating";
+    goto out;
+  }
+  pending_inc.pg_stat_updates[pgid].state = PG_STATE_CREATING;
+  pending_inc.pg_stat_updates[pgid].created = epoch;
+  ss << "pg " << m->cmd[2] << " now creating, ok";
+  getline(ss, rs);
+  paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
+  return true;
+
+ out:
   int err = -EINVAL;
-
-  // nothing here yet
-  ss << "unrecognized command";
-
   getline(ss, rs);
   mon->reply_command(m, err, rs, paxos->get_version());
   return false;
@@ -845,52 +988,41 @@ bool PGMonitor::prepare_command(MMonCommand *m)
 enum health_status_t PGMonitor::get_health(std::ostream &ss) const
 {
   enum health_status_t ret(HEALTH_OK);
+  map<string,int> note;
 
-  const hash_map<pg_t,pg_stat_t> &pg_stat = pg_map.pg_stat;
-
-  hash_map<pg_t,pg_stat_t>::const_iterator p = pg_stat.begin();
-  hash_map<pg_t,pg_stat_t>::const_iterator p_end = pg_stat.end();
-  int seen = 0;
+  hash_map<int,int>::const_iterator p = pg_map.num_pg_by_state.begin();
+  hash_map<int,int>::const_iterator p_end = pg_map.num_pg_by_state.end();
   for (; p != p_end; ++p) {
-    seen |= p->second.state;
+    if (p->first & PG_STATE_DOWN)
+      note["down"] += p->second;
+    if (p->first & PG_STATE_DEGRADED)
+      note["degraded"] += p->second;
+    if (p->first & PG_STATE_INCONSISTENT)
+      note["inconsistent"] += p->second;
+    if (p->first & PG_STATE_PEERING)
+      note["peering"] += p->second;
+    if (p->first & PG_STATE_REPAIR)
+      note["repair"] += p->second;
+    if (p->first & PG_STATE_SPLITTING)
+      note["splitting"] += p->second;
+  }
+  if (!note.empty()) {
+    ret = HEALTH_WARN;
+    for (map<string,int>::iterator p = note.begin(); p != note.end(); p++) {
+      if (p != note.begin())
+	ss << ", ";
+      ss << p->second << " pgs " << p->first;
+    }
   }
 
-  string prequel(" Some PGs are: ");
-  if (seen & PG_STATE_CRASHED) {
-    ss << prequel << "crashed";
-    prequel = ",";
+  stringstream rss;
+  pg_map.recovery_summary(rss);
+  if (!rss.str().empty()) {
+    if (ret != HEALTH_OK)
+      ss << ", ";
+    ret = HEALTH_WARN;
+    ss << rss.str();
   }
-  if (seen & PG_STATE_DOWN) {
-    ss << prequel << "down";
-    prequel = ",";
-  }
-  if (seen & PG_STATE_REPLAY) {
-    ss << prequel << "replaying";
-    prequel = ",";
-  }
-  if (seen & PG_STATE_SPLITTING) {
-    ss << prequel << "splitting";
-    prequel = ",";
-  }
-  if (seen & PG_STATE_DEGRADED) {
-    ss << prequel << "degraded";
-    prequel = ",";
-  }
-  if (seen & PG_STATE_INCONSISTENT) {
-    ss << prequel << "inconsistent";
-    prequel = ",";
-  }
-  if (seen & PG_STATE_PEERING) {
-    ss << prequel << "peering";
-    prequel = ",";
-  }
-  if (seen & PG_STATE_REPAIR) {
-    ss << prequel << "repairing";
-    prequel = ",";
-  }
-  if (prequel == ",") {
-    if (ret > HEALTH_WARN)
-      ret = HEALTH_WARN;
-  }
+
   return ret;
 }

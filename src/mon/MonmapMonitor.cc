@@ -18,6 +18,7 @@
 
 #include "messages/MMonCommand.h"
 #include "common/Timer.h"
+#include "common/ceph_argparse.h"
 #include "mon/MDSMonitor.h"
 #include "mon/OSDMonitor.h"
 #include "mon/PGMonitor.h"
@@ -27,8 +28,8 @@
 
 #define DOUT_SUBSYS mon
 #undef dout_prefix
-#define dout_prefix _prefix(mon)
-static ostream& _prefix(Monitor *mon) {
+#define dout_prefix _prefix(_dout, mon)
+static ostream& _prefix(std::ostream *_dout, Monitor *mon) {
   return *_dout << "mon." << mon->name << "@" << mon->rank
 		<< (mon->is_starting() ? (const char*)"(starting)":(mon->is_leader() ? (const char*)"(leader)":(mon->is_peon() ? (const char*)"(peon)":(const char*)"(?\?)")))
 		<< ".monmap v" << mon->monmap->epoch << " ";
@@ -87,7 +88,7 @@ void MonmapMonitor::create_pending()
 {
   pending_map = *mon->monmap;
   pending_map.epoch++;
-  pending_map.last_changed = g_clock.now();
+  pending_map.last_changed = ceph_clock_now(g_ceph_context);
   dout(10) << "create_pending monmap epoch " << pending_map.epoch << dendl;
 }
 
@@ -119,6 +120,10 @@ bool MonmapMonitor::preprocess_command(MMonCommand *m)
   bufferlist rdata;
   stringstream ss;
 
+  vector<const char*> args;
+  for (unsigned i = 1; i < m->cmd.size(); i++)
+    args.push_back(m->cmd[i].c_str());
+
   if (m->cmd.size() > 1) {
     if (m->cmd[1] == "stat") {
       mon->monmap->print_summary(ss);
@@ -130,49 +135,96 @@ bool MonmapMonitor::preprocess_command(MMonCommand *m)
       r = 0;
       ss << "got latest monmap";
     }
-    else if (m->cmd[1] == "injectargs" && m->cmd.size() == 4) {
-      if (m->cmd[2] == "*") {
-	for (unsigned i=0; i<mon->monmap->size(); i++)
-	  mon->inject_args(mon->monmap->get_inst(i), m->cmd[3]);
-	r = 0;
-	ss << "ok bcast";
-      } else {
-	errno = 0;
-	int who = strtol(m->cmd[2].c_str(), 0, 10);
-	if (!errno && who >= 0) {
-	  mon->inject_args(mon->monmap->get_inst(who), m->cmd[3]);
+    else if (m->cmd[1] == "dump") {
+      string format = "plain";
+      string val;
+      epoch_t epoch = 0;
+      string cmd = args[0];
+      for (std::vector<const char*>::iterator i = args.begin()+1; i != args.end(); ) {
+	if (ceph_argparse_witharg(args, i, &val, "-f", "--format", (char*)NULL))
+	  format = val;
+	else if (!epoch)
+	  epoch = atoi(*i++);
+	else
+	  i++;
+      }
+
+      MonMap *p = mon->monmap;
+      if (epoch) {
+	/*
+	bufferlist b;
+	mon->store->get_bl_sn(b,"osdmap_full", epoch);
+	if (!b.length()) {
+	  p = 0;
+	  r = -ENOENT;
+	} else {
+	  p = new OSDMap;
+	  p->decode(b);
+	}
+	*/
+      }
+      if (p) {
+	stringstream ds;
+	if (format == "json") {
+	  Formatter *f = new JSONFormatter(true);
+	  f->open_object_section("monmap");
+	  p->dump(f);
+	  f->open_array_section("quorum");
+	  for (set<int>::iterator q = mon->get_quorum().begin(); q != mon->get_quorum().end(); ++q)
+	    f->dump_int("mon", *q);
+	  f->close_section();
+	  f->close_section();
+	  f->flush(ds);
+	  delete f;
 	  r = 0;
-	  ss << "ok";
-	} else 
-	  ss << "specify mon number or *";
+	} else if (format == "plain") {
+	  p->print(ds);
+	  r = 0;
+	} else {
+	  ss << "unrecognized format '" << format << "'";
+	  r = -EINVAL;
+	}
+	if (r == 0) {
+	  rdata.append(ds);
+	  ss << "dumped monmap epoch " << p->get_epoch();
+	}
+  	if (p != mon->monmap)
+	  delete p;
+      }
+
+      
+
+    }
+    else if (m->cmd.size() >= 3 && m->cmd[1] == "tell") {
+      dout(20) << "got tell: " << m->cmd << dendl;
+      if (m->cmd[2] == "*") { // send to all mons and do myself
+        for (unsigned i = 0; i < mon->monmap->size(); ++i) {
+	  MMonCommand *newm = new MMonCommand(m->fsid, m->version);
+	  newm->cmd.insert(newm->cmd.begin(), m->cmd.begin() + 3, m->cmd.end());
+	  mon->messenger->send_message(newm, mon->monmap->get_inst(i));
+        }
+        ss << "bcast to all mons";
+        r = 0;
+      } else {
+        // find target
+        int target = atoi(m->cmd[2].c_str());
+        stringstream ss;
+        if (target == 0 && m->cmd[2] != "0") {
+          ss << "could not parse target " << m->cmd[2];
+        } else {
+          // send to target, or handle if it's me
+   	  MMonCommand *newm = new MMonCommand(m->fsid, m->version);
+	  newm->cmd.insert(newm->cmd.begin(), m->cmd.begin() + 3, m->cmd.end());
+	  mon->messenger->send_message(newm, mon->monmap->get_inst(target));
+	  ss << "fw to mon." << target;
+	  r = 0;
+        }
       }
     }
     else if (m->cmd[1] == "add")
       return false;
     else if (m->cmd[1] == "remove")
       return false;
-  }
-  else if (m->cmd[0] == "health") {
-    ostringstream oss;
-    health_status_t overall = HEALTH_OK;
-    try {
-      health_status_t ret;
-      ret = mon->mdsmon()->get_health(oss);
-      if (ret < overall)
-	overall = ret;
-      ret = mon->osdmon()->get_health(oss);
-      if (ret < overall)
-	overall = ret;
-      ret = mon->pgmon()->get_health(oss);
-      if (ret < overall)
-	overall = ret;
-    }
-    catch (const std::exception &e) {
-      oss << " monmapmonitor: caught exception while "
-	  << "checking health: '" << e.what() << "'";
-    }
-    ss << overall << oss.str();
-    r = 0;
   }
 
   if (r != -1) {
@@ -225,7 +277,7 @@ bool MonmapMonitor::prepare_command(MMonCommand *m)
       }
 
       pending_map.add(name, addr);
-      pending_map.last_changed = g_clock.now();
+      pending_map.last_changed = ceph_clock_now(g_ceph_context);
       ss << "added mon." << name << " at " << addr;
       getline(ss, rs);
       paxos->wait_for_commit(new Monitor::C_Command(mon, m, 0, rs, paxos->get_version()));
@@ -241,7 +293,7 @@ bool MonmapMonitor::prepare_command(MMonCommand *m)
 
       entity_addr_t addr = pending_map.get_addr(name);
       pending_map.remove(name);
-      pending_map.last_changed = g_clock.now();
+      pending_map.last_changed = ceph_clock_now(g_ceph_context);
       ss << "removed mon." << name << " at " << addr << ", there are now " << pending_map.size() << " monitors" ;
       getline(ss, rs);
       // send reply immediately in case we get removed
@@ -275,3 +327,16 @@ void MonmapMonitor::tick()
   update_from_paxos();
 }
 
+enum health_status_t MonmapMonitor::get_health(std::ostream &ss) const
+{
+  enum health_status_t ret(HEALTH_OK);
+  
+  int max = mon->monmap->size();
+  int actual = mon->get_quorum().size();
+  if (actual < max) {
+    ret = HEALTH_WARN;
+    ss << (max-actual) << " mons down, quorum " << mon->get_quorum();
+  }
+
+  return ret;
+}

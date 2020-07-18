@@ -11,7 +11,7 @@
 
 #include "librados.h"
 
-struct md_config_t;
+class CephContext;
 
 namespace librados
 {
@@ -22,6 +22,7 @@ namespace librados
   class IoCtxImpl;
   class ObjectOperationImpl;
   class ObjListCtx;
+  class PoolAsyncCompletionImpl;
   class RadosClient;
 
   typedef void *list_ctx_t;
@@ -44,6 +45,8 @@ namespace librados
     uint64_t num_objects_degraded;
     uint64_t num_rd, num_rd_kb, num_wr, num_wr_kb;
   };
+
+  typedef std::map<std::string, pool_stat_t> stats_map;
 
   typedef void *completion_t;
   typedef void (*callback_t)(completion_t cb, void *arg);
@@ -73,7 +76,7 @@ namespace librados
   class WatchCtx {
   public:
     virtual ~WatchCtx();
-    virtual void notify(uint8_t opcode, uint64_t ver) = 0;
+    virtual void notify(uint8_t opcode, uint64_t ver, bufferlist& bl) = 0;
   };
 
   struct AioCompletion {
@@ -90,6 +93,21 @@ namespace librados
     AioCompletionImpl *pc;
   };
 
+  struct PoolAsyncCompletion {
+    PoolAsyncCompletion(PoolAsyncCompletionImpl *pc_) : pc(pc_) {}
+    int set_callback(void *cb_arg, callback_t cb);
+    int wait();
+    bool is_complete();
+    int get_return_value();
+    void release();
+    PoolAsyncCompletionImpl *pc;
+  };
+
+  enum ObjectOperationFlags {
+    OP_EXCL =   1,
+    OP_FAILOK = 2,
+  };
+
   /*
    * ObjectOperation : compount object operation
    * Batch multiple object operations into a single request, to be applied
@@ -99,9 +117,45 @@ namespace librados
   {
   public:
     ObjectOperation();
-    ~ObjectOperation();
+    virtual ~ObjectOperation();
+
+    size_t size();
+    void set_op_flags(ObjectOperationFlags flags);
+
+    void cmpxattr(const char *name, uint8_t op, const bufferlist& val);
+    void cmpxattr(const char *name, uint8_t op, uint64_t v);
+    void src_cmpxattr(const std::string& src_oid,
+		      const char *name, int op, const bufferlist& val);
+    void src_cmpxattr(const std::string& src_oid,
+		      const char *name, int op, uint64_t v);
+
+  protected:
+    ObjectOperationImpl *impl;
+    ObjectOperation(const ObjectOperation& rhs);
+    ObjectOperation& operator=(const ObjectOperation& rhs);
+    friend class IoCtx;
+    friend class Rados;
+  };
+
+  /*
+   * ObjectWriteOperation : compount object write operation
+   * Batch multiple object operations into a single request, to be applied
+   * atomically.
+   */
+  class ObjectWriteOperation : public ObjectOperation
+  {
+  protected:
+    time_t *pmtime;
+  public:
+    ObjectWriteOperation() : pmtime(NULL) {}
+    ~ObjectWriteOperation() {}
+
+    void mtime(time_t *pt) {
+      pmtime = pt;
+    }
 
     void create(bool exclusive);
+    void create(bool exclusive, const std::string& category);
     void write(uint64_t off, const bufferlist& bl);
     void write_full(const bufferlist& bl);
     void append(const bufferlist& bl);
@@ -111,27 +165,40 @@ namespace librados
     void rmxattr(const char *name);
     void setxattr(const char *name, const bufferlist& bl);
     void tmap_update(const bufferlist& cmdbl);
+    void clone_range(uint64_t dst_off,
+                     const std::string& src_oid, uint64_t src_off,
+                     size_t len);
 
-    void exec(const char *cls, const char *method, bufferlist& bl);
-
-  private:
-    ObjectOperationImpl *impl;
-    ObjectOperation(const ObjectOperation& rhs);
-    ObjectOperation& operator=(const ObjectOperation& rhs);
     friend class IoCtx;
-    friend class Rados;
   };
+
+  /*
+   * ObjectReadOperation : compount object operation that return value
+   * Batch multiple object operations into a single request, to be applied
+   * atomically.
+   */
+  class ObjectReadOperation : public ObjectOperation
+  {
+  public:
+    ObjectReadOperation() {}
+    ~ObjectReadOperation() {}
+
+    void stat();
+    void getxattr(const char *name);
+    void getxattrs();
+    void read(size_t off, uint64_t len);
+  };
+
 
   /* IoCtx : This is a context in which we can perform I/O.
    * It includes a Pool,
    *
    * Typical use (error checking omitted):
    *
-   * IoCtx *p;
-   * rados.ioctx_create("my_pool", &p);
+   * IoCtx p;
+   * rados.ioctx_create("my_pool", p);
    * p->stat(&stats);
    * ... etc ...
-   * delete p; // close our pool handle
    */
   class IoCtx
   {
@@ -141,8 +208,10 @@ namespace librados
     IoCtx(const IoCtx& rhs);
     IoCtx& operator=(const IoCtx& rhs);
 
-    // Close our pool handle
     ~IoCtx();
+
+    // Close our pool handle
+    void close();
 
     // deep copy
     void dup(const IoCtx& rhs);
@@ -150,12 +219,22 @@ namespace librados
     // set pool auid
     int set_auid(uint64_t auid_);
 
+    // set pool auid
+    int set_auid_async(uint64_t auid_, PoolAsyncCompletion *c);
+
+    // get pool auid
+    int get_auid(uint64_t *auid_);
+
     // create an object
     int create(const std::string& oid, bool exclusive);
+    int create(const std::string& oid, bool exclusive, const std::string& category);
 
     int write(const std::string& oid, bufferlist& bl, size_t len, uint64_t off);
     int append(const std::string& oid, bufferlist& bl, size_t len);
     int write_full(const std::string& oid, bufferlist& bl);
+    int clone_range(const std::string& dst_oid, uint64_t dst_off,
+                   const std::string& src_oid, uint64_t src_off,
+                   size_t len);
     int read(const std::string& oid, bufferlist& bl, size_t len, uint64_t off);
     int remove(const std::string& oid);
     int trunc(const std::string& oid, uint64_t size);
@@ -169,6 +248,8 @@ namespace librados
     int exec(const std::string& oid, const char *cls, const char *method,
 	     bufferlist& inbl, bufferlist& outbl);
     int tmap_update(const std::string& oid, bufferlist& cmdbl);
+    int tmap_put(const std::string& oid, bufferlist& bl);
+    int tmap_get(const std::string& oid, bufferlist& bl);
 
     void snap_set_read(snap_t seq);
     int selfmanaged_snap_set_write_ctx(snap_t seq, std::vector<snap_t>& snaps);
@@ -214,24 +295,33 @@ namespace librados
     int aio_append(const std::string& oid, AioCompletion *c, const bufferlist& bl,
 		  size_t len);
     int aio_write_full(const std::string& oid, AioCompletion *c, const bufferlist& bl);
+    
+    int aio_flush();
 
     // compound object operations
-    int operate(const std::string& oid, ObjectOperation *op, bufferlist *pbl);
-    int aio_operate(const std::string& oid, AioCompletion *c, ObjectOperation *op, bufferlist *pbl);
+    int operate(const std::string& oid, ObjectWriteOperation *op);
+    int operate(const std::string& oid, ObjectReadOperation *op, bufferlist *pbl);
+    int aio_operate(const std::string& oid, AioCompletion *c, ObjectOperation *op);
 
     // watch/notify
     int watch(const std::string& o, uint64_t ver, uint64_t *handle,
 	      librados::WatchCtx *ctx);
     int unwatch(const std::string& o, uint64_t handle);
-    int notify(const std::string& o, uint64_t ver);
+    int notify(const std::string& o, uint64_t ver, bufferlist& bl);
     void set_notify_timeout(uint32_t timeout);
 
     // assert version for next sync operations
     void set_assert_version(uint64_t ver);
+    void set_assert_src_version(const std::string& o, uint64_t ver);
 
     const std::string& get_pool_name() const;
 
     void locator_set_key(const std::string& key);
+
+    int get_id();
+
+    CephContext *cct();
+
   private:
     /* You can only get IoCtx instances from Rados */
     IoCtx(IoCtxImpl *io_ctx_impl_);
@@ -250,29 +340,40 @@ namespace librados
     ~Rados();
 
     int init(const char * const id);
-    int init_with_config(md_config_t * conf);
+    int init_with_context(CephContext *cct_);
     int connect();
     void shutdown();
     int conf_read_file(const char * const path) const;
+    int conf_parse_argv(int argc, const char ** argv) const;
     int conf_set(const char *option, const char *value);
-    void reopen_log();
     int conf_get(const char *option, std::string &val);
 
     int pool_create(const char *name);
     int pool_create(const char *name, uint64_t auid);
     int pool_create(const char *name, uint64_t auid, __u8 crush_rule);
+    int pool_create_async(const char *name, PoolAsyncCompletion *c);
+    int pool_create_async(const char *name, uint64_t auid, PoolAsyncCompletion *c);
+    int pool_create_async(const char *name, uint64_t auid, __u8 crush_rule, PoolAsyncCompletion *c);
     int pool_delete(const char *name);
+    int pool_delete_async(const char *name, PoolAsyncCompletion *c);
     int pool_lookup(const char *name);
+
 
     int ioctx_create(const char *name, IoCtx &pioctx);
 
     /* listing objects */
     int pool_list(std::list<std::string>& v);
     int get_pool_stats(std::list<std::string>& v,
-		       std::map<std::string,pool_stat_t>& stats);
+		       std::map<std::string, stats_map>& stats);
+    int get_pool_stats(std::list<std::string>& v,
+                       std::string& category,
+		       std::map<std::string, stats_map>& stats);
     int cluster_stat(cluster_stat_t& result);
 
-    // -- aio --
+    /* pool aio */
+    static PoolAsyncCompletion *pool_async_create_completion();
+
+   // -- aio --
     static AioCompletion *aio_create_completion();
     static AioCompletion *aio_create_completion(void *cb_arg, callback_t cb_complete,
 						callback_t cb_safe);

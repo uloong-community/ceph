@@ -17,7 +17,7 @@
 
 #include "MDS.h"
 
-class ProfLogger;
+class PerfCounters;
 class LogEvent;
 class MDRequest;
 class Mutation;
@@ -41,7 +41,7 @@ class Server {
   MDCache *mdcache;
   MDLog *mdlog;
   Messenger *messenger;
-  ProfLogger *logger;
+  PerfCounters *logger;
 
 public:
   int failed_reconnects;
@@ -57,11 +57,11 @@ public:
     terminating_sessions(false) {
   }
   ~Server() {
-    logger_remove(logger);
+    g_ceph_context->GetPerfCountersCollection()->logger_remove(logger);
     delete logger;
   }
 
-  void open_logger();
+  void create_logger();
 
   // message handler
   void dispatch(Message *m);
@@ -110,6 +110,7 @@ public:
   void encode_null_lease(bufferlist& bl);
 
   void handle_slave_request(MMDSSlaveRequest *m);
+  void handle_slave_request_reply(MMDSSlaveRequest *m);
   void dispatch_slave_request(MDRequest *mdr);
   void handle_slave_auth_pin(MDRequest *mdr);
   void handle_slave_auth_pin_ack(MDRequest *mdr, MMDSSlaveRequest *ack);
@@ -191,7 +192,14 @@ public:
   void _unlink_local(MDRequest *mdr, CDentry *dn, CDentry *straydn);
   void _unlink_local_finish(MDRequest *mdr, 
 			    CDentry *dn, CDentry *straydn,
-			    version_t);    
+			    version_t);
+  void _rmdir_prepare_witness(MDRequest *mdr, int who, CDentry *dn, CDentry *straydn);
+  void handle_slave_rmdir_prep(MDRequest *mdr);
+  void _logged_slave_rmdir(MDRequest *mdr, CDentry *srcdn, CDentry *straydn);
+  void _commit_slave_rmdir(MDRequest *mdr, int r);
+  void handle_slave_rmdir_prep_ack(MDRequest *mdr, MMDSSlaveRequest *ack);
+  void do_rmdir_rollback(bufferlist &rbl, int master, MDRequest *mdr);
+  void _rmdir_rollback_finish(MDRequest *mdr, metareqid_t reqid, CDentry *dn, CDentry *straydn);
 
   // rename
   void handle_client_rename(MDRequest *mdr);
@@ -211,6 +219,9 @@ public:
   void _rename_prepare(MDRequest *mdr,
 		       EMetaBlob *metablob, bufferlist *client_map_bl,
 		       CDentry *srcdn, CDentry *destdn, CDentry *straydn);
+  /* set not_journaling=true if you're going to discard the results --
+   * this bypasses the asserts to make sure we're journaling the right
+   * things on the right nodes */
   void _rename_apply(MDRequest *mdr, CDentry *srcdn, CDentry *destdn, CDentry *straydn); 
 
   // slaving

@@ -55,7 +55,8 @@
 
 #define DOUT_SUBSYS mds
 #undef DOUT_COND
-#define DOUT_COND(l) l<=g_conf.debug_mds || l <= g_conf.debug_mds_log || l <= g_conf.debug_mds_log_expire
+#define DOUT_COND(cct, l) l<=cct->_conf->debug_mds || l <= cct->_conf->debug_mds_log \
+			      || l <= cct->_conf->debug_mds_log_expire
 #undef dout_prefix
 #define dout_prefix *_dout << "mds" << mds->get_nodeid() << ".journal "
 
@@ -63,20 +64,8 @@
 // -----------------------
 // LogSegment
 
-class C_MDL_RetryExpireSegment : public Context {
-public:
-  MDS *mds;
-  LogSegment *ls;
-  C_MDL_RetryExpireSegment(MDS *m, LogSegment *l) : mds(m), ls(l) {}
-  void finish(int r) {
-    ls->try_to_expire(mds);
-  }
-};
-
-C_Gather *LogSegment::try_to_expire(MDS *mds)
+void LogSegment::try_to_expire(MDS *mds, C_GatherBuilder &gather_bld)
 {
-  C_Gather *gather = 0;
-
   set<CDir*> commit;
 
   dout(6) << "LogSegment(" << offset << ").try_to_expire" << dendl;
@@ -101,15 +90,12 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
     dout(20) << " dirty_inode " << **p << dendl;
     assert((*p)->is_auth());
     if ((*p)->is_base()) {
-      if (!gather) gather = new C_Gather;
-      (*p)->store(gather->new_sub());
+      (*p)->store(gather_bld.new_sub());
     } else
       commit.insert((*p)->get_parent_dn()->get_dir());
   }
 
   if (!commit.empty()) {
-    if (!gather) gather = new C_Gather;
-    
     for (set<CDir*>::iterator p = commit.begin();
 	 p != commit.end();
 	 ++p) {
@@ -117,10 +103,10 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
       assert(dir->is_auth());
       if (dir->can_auth_pin()) {
 	dout(15) << "try_to_expire committing " << *dir << dendl;
-	dir->commit(0, gather->new_sub());
+	dir->commit(0, gather_bld.new_sub());
       } else {
 	dout(15) << "try_to_expire waiting for unfreeze on " << *dir << dendl;
-	dir->add_waiter(CDir::WAIT_UNFREEZE, gather->new_sub());
+	dir->add_waiter(CDir::WAIT_UNFREEZE, gather_bld.new_sub());
       }
     }
   }
@@ -130,28 +116,24 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
        p != uncommitted_masters.end();
        p++) {
     dout(10) << "try_to_expire waiting for slaves to ack commit on " << *p << dendl;
-    if (!gather) gather = new C_Gather;
-    mds->mdcache->wait_for_uncommitted_master(*p, gather->new_sub());
+    mds->mdcache->wait_for_uncommitted_master(*p, gather_bld.new_sub());
   }
 
   // nudge scatterlocks
   for (elist<CInode*>::iterator p = dirty_dirfrag_dir.begin(); !p.end(); ++p) {
     CInode *in = *p;
     dout(10) << "try_to_expire waiting for dirlock flush on " << *in << dendl;
-    if (!gather) gather = new C_Gather;
-    mds->locker->scatter_nudge(&in->filelock, gather->new_sub());
+    mds->locker->scatter_nudge(&in->filelock, gather_bld.new_sub());
   }
   for (elist<CInode*>::iterator p = dirty_dirfrag_dirfragtree.begin(); !p.end(); ++p) {
     CInode *in = *p;
     dout(10) << "try_to_expire waiting for dirfragtreelock flush on " << *in << dendl;
-    if (!gather) gather = new C_Gather;
-    mds->locker->scatter_nudge(&in->dirfragtreelock, gather->new_sub());
+    mds->locker->scatter_nudge(&in->dirfragtreelock, gather_bld.new_sub());
   }
   for (elist<CInode*>::iterator p = dirty_dirfrag_nest.begin(); !p.end(); ++p) {
     CInode *in = *p;
     dout(10) << "try_to_expire waiting for nest flush on " << *in << dendl;
-    if (!gather) gather = new C_Gather;
-    mds->locker->scatter_nudge(&in->nestlock, gather->new_sub());
+    mds->locker->scatter_nudge(&in->nestlock, gather_bld.new_sub());
   }
 
   // open files
@@ -194,8 +176,7 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
       }
     }
     if (le) {
-      if (!gather) gather = new C_Gather;
-      mds->mdlog->submit_entry(le, gather->new_sub());
+      mds->mdlog->submit_entry(le, gather_bld.new_sub());
       dout(10) << "try_to_expire waiting for open files to rejournal" << dendl;
     }
   }
@@ -205,8 +186,7 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
     CInode *in = *p;
     dout(10) << "try_to_expire waiting for dir parent pointer update on " << *in << dendl;
     assert(in->state_test(CInode::STATE_DIRTYPARENT));
-    if (!gather) gather = new C_Gather;
-    in->store_parent(gather->new_sub());
+    in->store_parent(gather_bld.new_sub());
   }
 
   // slave updates
@@ -216,8 +196,7 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
     MDSlaveUpdate *su = *p;
     dout(10) << "try_to_expire waiting on slave update " << su << dendl;
     assert(su->waiter == 0);
-    if (!gather) gather = new C_Gather;
-    su->waiter = gather->new_sub();
+    su->waiter = gather_bld.new_sub();
   }
 
   // idalloc
@@ -226,8 +205,7 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
 	      << ", committed is " << mds->inotable->get_committed_version()
 	      << " (" << mds->inotable->get_committing_version() << ")"
 	      << dendl;
-    if (!gather) gather = new C_Gather;
-    mds->inotable->save(gather->new_sub(), inotablev);
+    mds->inotable->save(gather_bld.new_sub(), inotablev);
   }
 
   // sessionmap
@@ -236,8 +214,7 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
 	      << ", committed is " << mds->sessionmap.committed
 	      << " (" << mds->sessionmap.committing << ")"
 	      << dendl;
-    if (!gather) gather = new C_Gather;
-    mds->sessionmap.save(gather->new_sub(), sessionmapv);
+    mds->sessionmap.save(gather_bld.new_sub(), sessionmapv);
   }
 
   // pending commit atids
@@ -248,11 +225,10 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
     for (hash_set<version_t>::iterator q = p->second.begin();
 	 q != p->second.end();
 	 ++q) {
-      if (!gather) gather = new C_Gather;
       dout(10) << "try_to_expire " << get_mdstable_name(p->first) << " transaction " << *q 
 	       << " pending commit (not yet acked), waiting" << dendl;
       assert(!client->has_committed(*q));
-      client->wait_for_ack(*q, gather->new_sub());
+      client->wait_for_ack(*q, gather_bld.new_sub());
     }
   }
   
@@ -264,8 +240,7 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
     if (p->second > server->get_committed_version()) {
       dout(10) << "try_to_expire waiting for " << get_mdstable_name(p->first) 
 	       << " to save, need " << p->second << dendl;
-      if (!gather) gather = new C_Gather;
-      server->save(gather->new_sub());
+      server->save(gather_bld.new_sub());
     }
   }
 
@@ -274,26 +249,23 @@ C_Gather *LogSegment::try_to_expire(MDS *mds)
        p != truncating_inodes.end();
        p++) {
     dout(10) << "try_to_expire waiting for truncate of " << **p << dendl;
-    if (!gather) gather = new C_Gather;
-    (*p)->add_waiter(CInode::WAIT_TRUNC, gather->new_sub());
+    (*p)->add_waiter(CInode::WAIT_TRUNC, gather_bld.new_sub());
   }
   
   // FIXME client requests...?
   // audit handling of anchor transactions?
 
-  if (gather) {
+  if (gather_bld.has_subs()) {
     dout(6) << "LogSegment(" << offset << ").try_to_expire waiting" << dendl;
-    assert(!gather->empty());
     mds->mdlog->flush();
   } else {
     dout(6) << "LogSegment(" << offset << ").try_to_expire success" << dendl;
   }
-  return gather;
 }
 
 
 #undef DOUT_COND
-#define DOUT_COND(l) l<=g_conf.debug_mds || l <= g_conf.debug_mds_log
+#define DOUT_COND(cct, l) l<=cct->_conf->debug_mds || l <= cct->_conf->debug_mds_log
 
 
 // -----------------------
@@ -310,7 +282,7 @@ void EString::replay(MDS *mds)
 // EMetaBlob
 
 EMetaBlob::EMetaBlob(MDLog *mdlog) : root(NULL),
-				     opened_ino(0),
+				     opened_ino(0), renamed_dirino(0),
 				     inotablev(0), sessionmapv(0),
 				     allocated_ino(0),
 				     last_subtree_map(mdlog ? mdlog->get_last_segment_offset() : 0),
@@ -463,6 +435,19 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
     dout(10) << "EMetaBlob.replay " << (isnew ? " added root ":" updated root ") << *in << dendl;    
   }
 
+  CInode *renamed_diri = 0;
+  CDir *olddir = 0;
+  if (renamed_dirino) {
+    renamed_diri = mds->mdcache->get_inode(renamed_dirino);
+    if (renamed_diri)
+      dout(10) << "EMetaBlob.replay renamed inode is " << *renamed_diri << dendl;
+    else
+      dout(10) << "EMetaBlob.replay don't have renamed ino " << renamed_dirino << dendl;
+  }
+
+  // keep track of any inodes we unlink and don't relink elsewhere
+  set<CInode*> unlinked;
+
   // walk through my dirs (in order!)
   for (list<dirfrag_t>::iterator lp = lump_order.begin();
        lp != lump_order.end();
@@ -521,9 +506,10 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
     lump._decode_bits();
 
     // full dentry+inode pairs
-    for (list<fullbit>::iterator p = lump.get_dfull().begin();
-	 p != lump.get_dfull().end();
-	 p++) {
+    for (list<std::tr1::shared_ptr<fullbit> >::iterator pp = lump.get_dfull().begin();
+	 pp != lump.get_dfull().end();
+	 pp++) {
+      std::tr1::shared_ptr<fullbit> p = *pp;
       CDentry *dn = dir->lookup_exact_snap(p->dn, p->dnlast);
       if (!dn) {
 	dn = dir->add_null_dentry(p->dn, p->dnfirst, p->dnlast);
@@ -558,12 +544,15 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
 	    //assert(0); // hrm!  fallout from sloppy unlink?  or?  hmmm FIXME investigate further
 	  }
 	}
+	unlinked.erase(in);
 	dir->link_primary_inode(dn, in);
 	if (p->dirty) in->_mark_dirty(logseg);
 	dout(10) << "EMetaBlob.replay added " << *in << dendl;
       } else {
 	if (dn->get_linkage()->get_inode() != in && in->get_parent_dn()) {
 	  dout(10) << "EMetaBlob.replay unlinking " << *in << dendl;
+	  if (in == renamed_diri)
+	    olddir = in->get_parent_dn()->get_dir();
 	  in->get_parent_dn()->get_dir()->unlink_inode(in->get_parent_dn());
 	}
 	if (in->get_parent_dn() && in->inode.anchored != p->inode.anchored)
@@ -573,6 +562,7 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
 	if (dn->get_linkage()->get_inode() != in) {
 	  if (!dn->get_linkage()->is_null())  // note: might be remote.  as with stray reintegration.
 	    dir->unlink_inode(dn);
+	  unlinked.erase(in);
 	  dir->link_primary_inode(dn, in);
 	  dout(10) << "EMetaBlob.replay linked " << *in << dendl;
 	} else {
@@ -595,6 +585,10 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
       } else {
 	if (!dn->get_linkage()->is_null()) {
 	  dout(10) << "EMetaBlob.replay unlinking " << *dn << dendl;
+	  if (dn->get_linkage()->is_primary())
+	    unlinked.insert(dn->get_linkage()->get_inode());
+	  if (dn->get_linkage()->get_inode() == renamed_diri)
+	    olddir = dir;
 	  dir->unlink_inode(dn);
 	}
 	dir->link_remote_inode(dn, p->ino, p->d_type);
@@ -620,6 +614,10 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
 	dn->first = p->dnfirst;
 	if (!dn->get_linkage()->is_null()) {
 	  dout(10) << "EMetaBlob.replay unlinking " << *dn << dendl;
+	  if (dn->get_linkage()->is_primary())
+	    unlinked.insert(dn->get_linkage()->get_inode());
+	  if (dn->get_linkage()->get_inode() == renamed_diri)
+	    olddir = dir;
 	  dir->unlink_inode(dn);
 	}
 	dn->set_version(p->dnv);
@@ -628,6 +626,46 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
 	assert(dn->last == p->dnlast);
       }
     }
+  }
+
+  if (renamed_dirino) {
+    if (olddir) {
+      assert(renamed_diri);
+      mds->mdcache->adjust_subtree_after_rename(renamed_diri, olddir, false);
+      
+      // see if we can discard the subtree we renamed out of
+      CDir *root = mds->mdcache->get_subtree_root(olddir);
+      if (root->get_dir_auth() == CDIR_AUTH_UNDEF)
+	mds->mdcache->try_trim_non_auth_subtree(root);
+
+    } else {
+      // we imported a diri we haven't seen before
+      assert(!renamed_diri);
+      renamed_diri = mds->mdcache->get_inode(renamed_dirino);
+      assert(renamed_diri);  // it was in the metablob
+    }
+
+    // if we are the srci importer, we'll also have some dirfrags we have to open up...
+    if (renamed_diri->authority() != CDIR_AUTH_UNDEF) {
+      for (list<frag_t>::iterator p = renamed_dir_frags.begin(); p != renamed_dir_frags.end(); ++p) {
+	CDir *dir = renamed_diri->get_dirfrag(*p);
+	if (dir) {
+	  // we already had the inode before, and we already adjusted this subtree accordingly.
+	  dout(10) << " already had+adjusted rename import bound " << *dir << dendl;
+	  assert(olddir); 
+	  continue;
+	}
+	dir = renamed_diri->get_or_open_dirfrag(mds->mdcache, *p);
+	dout(10) << " creating new rename import bound " << *dir << dendl;
+	mds->mdcache->adjust_subtree_auth(dir, CDIR_AUTH_UNDEF, false);
+      }
+    }
+  }
+
+  if (!unlinked.empty()) {
+    dout(10) << " unlinked set contains " << unlinked << dendl;
+    for (set<CInode*>::iterator p = unlinked.begin(); p != unlinked.end(); ++p)
+      mds->mdcache->remove_inode_recursive(*p);
   }
 
   // table client transactions
@@ -726,7 +764,7 @@ void EMetaBlob::replay(MDS *mds, LogSegment *logseg)
     if (ls) {
       CInode *in = mds->mdcache->get_inode(p->first);
       assert(in);
-      ls->truncating_inodes.erase(in);
+      mds->mdcache->remove_recovered_truncate(in, ls);
     }
   }
 
@@ -786,8 +824,8 @@ void ESession::replay(MDS *mds)
     } else {
       session = mds->sessionmap.get_session(client_inst.name);
       if (session->connection == NULL) {
-	mds->sessionmap.remove_session(session);
 	dout(10) << " removed session " << session->inst << dendl;
+	mds->sessionmap.remove_session(session);
       } else {
 	session->clear();    // the client has reconnected; keep the Session, but reset
 	dout(10) << " reset session " << session->inst << " (they reconnected)" << dendl;
@@ -940,12 +978,22 @@ void EUpdate::update_segment()
 void EUpdate::replay(MDS *mds)
 {
   metablob.replay(mds, _segment);
-
+  
   if (had_slaves) {
     dout(10) << "EUpdate.replay " << reqid << " had slaves, expecting a matching ECommitted" << dendl;
     _segment->uncommitted_masters.insert(reqid);
     set<int> slaves;
     mds->mdcache->add_uncommitted_master(reqid, _segment, slaves);
+  }
+  
+  // open client sessions?
+  map<client_t,entity_inst_t> cm;
+  map<client_t, uint64_t> seqm;
+  if (client_map.length()) {
+    bufferlist::iterator blp = client_map.begin();
+    ::decode(cm, blp);
+    mds->server->prepare_force_open_sessions(cm, seqm);
+    mds->server->finish_force_open_sessions(cm, seqm);
   }
 }
 
@@ -1050,9 +1098,95 @@ void ESubtreeMap::replay(MDS *mds)
 {
   if (expire_pos && expire_pos > mds->mdlog->journaler->get_expire_pos())
     mds->mdlog->journaler->set_expire_pos(expire_pos);
+
   // suck up the subtree map?
   if (mds->mdcache->is_subtrees()) {
-    dout(10) << "ESubtreeMap.replay -- ignoring, already have import map" << dendl;
+    dout(10) << "ESubtreeMap.replay -- i already have import map; verifying" << dendl;
+    int errors = 0;
+
+    for (map<dirfrag_t, vector<dirfrag_t> >::iterator p = subtrees.begin();
+	 p != subtrees.end();
+	 ++p) {
+      CDir *dir = mds->mdcache->get_dirfrag(p->first);
+      if (!dir) {
+	mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			  << " subtree root " << p->first << " not in cache";
+	++errors;
+	continue;
+      }
+      
+      if (!mds->mdcache->is_subtree(dir)) {
+	mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			  << " subtree root " << p->first << " not a subtree in cache";
+	++errors;
+	continue;
+      }
+      if (dir->get_dir_auth().first != mds->whoami) {
+	mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			  << " subtree root " << p->first
+			  << " is not mine in cache (it's " << dir->get_dir_auth() << ")";
+	++errors;
+	continue;
+      }
+
+      set<CDir*> bounds;
+      mds->mdcache->get_subtree_bounds(dir, bounds);
+      for (vector<dirfrag_t>::iterator q = p->second.begin(); q != p->second.end(); ++q) {
+	CDir *b = mds->mdcache->get_dirfrag(*q);
+	if (!b) {
+	  mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			    << " subtree " << p->first << " bound " << *q << " not in cache";
+	++errors;
+	  continue;
+	}
+	if (bounds.count(b) == 0) {
+	  mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			    << " subtree " << p->first << " bound " << *q << " not a bound in cache";
+	++errors;
+	  continue;
+	}
+	bounds.erase(b);
+      }
+      for (set<CDir*>::iterator q = bounds.begin(); q != bounds.end(); ++q) {
+	mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			  << " subtree " << p->first << " has extra bound in cache " << (*q)->dirfrag();
+	++errors;
+      }
+      
+      if (ambiguous_subtrees.count(p->first)) {
+	if (!mds->mdcache->have_ambiguous_import(p->first)) {
+	  mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			    << " subtree " << p->first << " is ambiguous but is not in our cache";
+	  ++errors;
+	}
+      } else {
+	if (mds->mdcache->have_ambiguous_import(p->first)) {
+	  mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			    << " subtree " << p->first << " is not ambiguous but is in our cache";
+	  ++errors;
+	}
+      }
+    }
+    
+    list<CDir*> subs;
+    mds->mdcache->list_subtrees(subs);
+    for (list<CDir*>::iterator p = subs.begin(); p != subs.end(); ++p) {
+      CDir *dir = *p;
+      if (dir->get_dir_auth().first != mds->whoami)
+	continue;
+      if (subtrees.count(dir->dirfrag()) == 0) {
+	mds->clog.error() << " replayed ESubtreeMap at " << get_start_off()
+			  << " does not include cache subtree " << dir->dirfrag();
+	++errors;
+      }
+    }
+
+    if (errors) {
+      dout(0) << "journal subtrees: " << subtrees << dendl;
+      dout(0) << "journal ambig_subtrees: " << ambiguous_subtrees << dendl;
+      mds->mdcache->show_subtrees();
+      assert(!g_conf->mds_debug_subtrees || errors == 0);
+    }
     return;
   }
 
@@ -1089,31 +1223,40 @@ void ESubtreeMap::replay(MDS *mds)
 void EFragment::replay(MDS *mds)
 {
   dout(10) << "EFragment.replay " << op_name(op) << " " << ino << " " << basefrag << " by " << bits << dendl;
+
+  list<CDir*> resultfrags;
+  list<Context*> waiters;
+  pair<dirfrag_t,int> desc(dirfrag_t(ino,basefrag), bits);
+
+  // in may be NULL if it wasn't in our cache yet.  if it's a prepare
+  // it will be once we replay the metablob , but first we need to
+  // refragment anything we already have in the cache.
   CInode *in = mds->mdcache->get_inode(ino);
-  if (in) {
-    list<CDir*> resultfrags;
-    list<Context*> waiters;
 
-    pair<dirfrag_t,int> desc(dirfrag_t(ino,basefrag), bits);
-
-    switch (op) {
-    case OP_PREPARE:
-      mds->mdcache->uncommitted_fragments.insert(desc);
-    case OP_ONESHOT:
+  switch (op) {
+  case OP_PREPARE:
+    mds->mdcache->uncommitted_fragments.insert(desc);
+  case OP_ONESHOT:
+    if (in)
       mds->mdcache->adjust_dir_fragments(in, basefrag, bits, resultfrags, waiters, true);
-      break;
+    break;
 
-    case OP_COMMIT:
+  case OP_COMMIT:
+    mds->mdcache->uncommitted_fragments.erase(desc);
+    break;
+
+  case OP_ROLLBACK:
+    if (mds->mdcache->uncommitted_fragments.count(desc)) {
       mds->mdcache->uncommitted_fragments.erase(desc);
-      break;
-
-    case OP_ROLLBACK:
-      mds->mdcache->adjust_dir_fragments(in, basefrag, bits, resultfrags, waiters, true);
-      break;
+      assert(in);
+      mds->mdcache->adjust_dir_fragments(in, basefrag, -bits, resultfrags, waiters, true);
+    } else {
+      dout(10) << " no record of prepare for " << desc << dendl;
     }
+    break;
   }
   metablob.replay(mds, _segment);
-  if (in && g_conf.mds_debug_frag)
+  if (in && g_conf->mds_debug_frag)
     in->verify_dirfrags();
 }
 
@@ -1145,7 +1288,7 @@ void EExport::replay(MDS *mds)
   }
 
   // adjust auth away
-  mds->mdcache->adjust_bounded_subtree_auth(dir, realbounds, pair<int,int>(CDIR_AUTH_UNKNOWN, CDIR_AUTH_UNKNOWN));
+  mds->mdcache->adjust_bounded_subtree_auth(dir, realbounds, CDIR_AUTH_UNDEF);
 
   mds->mdcache->try_trim_non_auth_subtree(dir);
 }
@@ -1203,10 +1346,10 @@ void EImportFinish::replay(MDS *mds)
       CDir *dir = mds->mdcache->get_dirfrag(base);
       vector<dirfrag_t> bounds;
       mds->mdcache->get_ambiguous_import_bounds(base, bounds);
-      mds->mdcache->adjust_bounded_subtree_auth(dir, bounds, pair<int,int>(CDIR_AUTH_UNKNOWN, CDIR_AUTH_UNKNOWN));
-      mds->mdcache->cancel_ambiguous_import(base);
+      mds->mdcache->adjust_bounded_subtree_auth(dir, bounds, CDIR_AUTH_UNDEF);
+      mds->mdcache->cancel_ambiguous_import(dir);
       mds->mdcache->try_trim_non_auth_subtree(dir);
-    }
+   }
   } else {
     dout(10) << "EImportFinish.replay " << base << " success=" << success
 	     << " on subtree not marked as ambiguous" 

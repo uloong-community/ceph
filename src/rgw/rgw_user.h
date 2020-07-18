@@ -14,6 +14,8 @@ using namespace std;
 #define USER_INFO_UID_BUCKET_NAME ".users.uid"
 #define RGW_USER_ANON_ID "anonymous"
 
+#define POOL_INFO_BUCKET_NAME ".pool"
+
 /**
  * A string wrapper that includes encode/decode functions
  * for easily accessing a UID in all forms
@@ -34,6 +36,11 @@ WRITE_CLASS_ENCODER(RGWUID)
  * Get the anonymous (ie, unauthenticated) user info.
  */
 extern void rgw_get_anon_user(RGWUserInfo& info);
+
+/**
+ * verify that user is an actual user, and not the anonymous user
+ */
+extern bool rgw_user_is_authenticated(RGWUserInfo& info);
 /**
  * Save the given user information to storage.
  * Returns: 0 on success, -ERR# on failure.
@@ -62,7 +69,7 @@ extern int rgw_get_user_info_by_access_key(string& access_key, RGWUserInfo& info
 /**
  * Given an RGWUserInfo, deletes the user and its bucket ACLs.
  */
-extern int rgw_delete_user(RGWUserInfo& user);
+extern int rgw_delete_user(RGWUserInfo& user, bool purge_data);
 /**
  * Store a list of the user's buckets, with associated functinos.
  */
@@ -131,6 +138,18 @@ extern int rgw_read_user_buckets(string user_id, RGWUserBuckets& buckets, bool n
 extern int rgw_write_buckets_attr(string user_id, RGWUserBuckets& buckets);
 
 extern int rgw_add_bucket(string user_id, string bucket_name);
-extern int rgw_remove_bucket(string user_id, string bucket_name);
+extern int rgw_remove_bucket(string user_id, string bucket_name, bool purge_data);
+
+
+/*
+ * remove the different indexes
+  */
+extern int rgw_remove_key_index(RGWAccessKey& access_key);
+extern int rgw_remove_uid_index(string& uid);
+extern int rgw_remove_email_index(string& uid, string& email);
+extern int rgw_remove_openstack_name_index(string& uid, string& openstack_name);
+
+extern int rgw_store_pool_info(int pool_id, RGWPoolInfo& pool_info);
+extern int rgw_retrieve_pool_info(int pool_id, RGWPoolInfo& pool_info);
 
 #endif

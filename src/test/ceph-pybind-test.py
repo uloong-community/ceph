@@ -47,15 +47,53 @@ abc_str = foo3_ioctx.read("abc")
 if (abc_str != "abc"):
     raise RuntimeError("error reading object abc: expected value abc, \
 got %s" % abc_str)
+b_str = foo3_ioctx.read("abc", 1, 1)
+if (b_str != "b"):
+    raise RuntimeError("error reading object abc: expected value b, \
+got %s" % b_str)
 # write_full replaces the whole 'def' object
 foo3_ioctx.write_full("def", "d")
 def_str = foo3_ioctx.read("def")
 if (def_str != "d"):
     raise RuntimeError("error reading object def: expected value d, \
 got %s" % def_str)
-
 for obj in foo3_ioctx.list_objects():
     print str(obj)
+
+foo3_ioctx.write_full("ghi", "g\0h\0i")
+ghi_str = foo3_ioctx.read("ghi")
+if (ghi_str != "g\0h\0i"):
+    raise RuntimeError("error reading object ghi: expected value g\\0h\\0\i, \
+got %s" % (ghi_str))
+
+# do some things with extended attributes
+foo3_ioctx.set_xattr("abc", "a", "1")
+foo3_ioctx.set_xattr("def", "b", "2")
+foo3_ioctx.set_xattr("abc", "c", "3")
+ret = foo3_ioctx.get_xattr("abc", "a")
+if (ret != "1"):
+  raise RuntimeError("error: expected object abc to have a=1")
+ret = foo3_ioctx.get_xattr("def", "b")
+if (ret != "2"):
+  raise RuntimeError("error: expected object def to have b=2")
+ret = foo3_ioctx.get_xattr("abc", "c")
+if (ret != "3"):
+  raise RuntimeError("error: expected object abc to have c=3")
+found = {}
+for k,v in foo3_ioctx.get_xattrs("abc"):
+  found[k] = v
+if (len(found) != 2):
+  raise RuntimeError("error: expected two extended attributes on abc")
+if (found["a"] != "1"):
+  raise RuntimeError("error: expected object abc to have a=1")
+if (found["c"] != "3"):
+  raise RuntimeError("error: expected object abc to have c=3")
+
+foo3_ioctx.set_xattr("def", "zeroholder", "a\0b")
+ret = foo3_ioctx.get_xattr("def", "zeroholder")
+if (ret != "a\0b"):
+  raise RuntimeError("error: set_xattr/get_xattr failed with " +
+      "an extended attribute containing NULL")
 
 # create some snapshots and do stuff with them
 print "creating snap bjork"

@@ -26,6 +26,11 @@ struct rgwfs_state {
 
 #define DIR_NAME "/tmp/radosgw"
 
+int RGWFS::initialize(CephContext *cct)
+{
+  return 0;
+}
+
 int RGWFS::list_buckets_init(string& id, RGWAccessHandle *handle)
 {
   DIR *dir = opendir(DIR_NAME);
@@ -84,16 +89,16 @@ int RGWFS::list_buckets_next(string& id, RGWObjEnt& obj, RGWAccessHandle *handle
   }
 }
 
-int RGWFS::obj_stat(string& bucket, string& obj, uint64_t *psize, time_t *pmtime)
+int RGWFS::obj_stat(void *ctx, rgw_obj& obj, uint64_t *psize, time_t *pmtime)
 {
   return -ENOTSUP;
 }
 
 int RGWFS::list_objects(string& id, string& bucket, int max, string& prefix, string& delim,
                        string& marker, vector<RGWObjEnt>& result, map<string, bool>& common_prefixes,
-                       bool get_content_type)
+                       bool get_content_type, string& ns, bool *is_truncated, RGWAccessListFilter *filter)
 {
-  map<string, bool> dir_map;
+  map<string, string> dir_map;
   char path[BUF_SIZE];
 
   snprintf(path, BUF_SIZE, "%s/%s", DIR_NAME, bucket.c_str());
@@ -112,14 +117,25 @@ int RGWFS::list_objects(string& id, string& bucket, int max, string& prefix, str
 
     if (prefix.empty() ||
         (prefix.compare(0, prefix.size(), prefix) == 0)) {
-      dir_map[dirent->d_name] = true;
+
+    string obj = dirent->d_name;
+
+    if (!rgw_obj::translate_raw_obj(obj, ns))
+        continue;
+
+    string key = obj;
+
+    if (filter && !filter->filter(obj, key))
+      continue;
+
+     dir_map[obj] = key;
     }
   }
 
   closedir(dir);
 
 
-  map<string, bool>::iterator iter;
+  map<string, string>::iterator iter;
   if (!marker.empty())
     iter = dir_map.lower_bound(marker);
   else
@@ -148,19 +164,26 @@ int RGWFS::list_objects(string& id, string& bucket, int max, string& prefix, str
     }
     result.push_back(obj);
   }
+  if (is_truncated)
+    *is_truncated = (iter != dir_map.end());
 
-  return i;
+  return result.size();
 }
 
 
-int RGWFS::create_bucket(std::string& id, std::string& bucket, map<std::string, bufferlist>& attrs, uint64_t auid)
+int RGWFS::create_bucket(std::string& id, std::string& bucket, map<std::string, bufferlist>& attrs, bool exclusive, uint64_t auid)
 {
   int len = strlen(DIR_NAME) + 1 + bucket.size() + 1;
   char buf[len];
   snprintf(buf, len, "%s/%s", DIR_NAME, bucket.c_str());
 
-  if (mkdir(buf, 0755) < 0)
-    return -errno;
+  int ret = mkdir(buf, 0755);
+  if (ret < 0)
+    ret = -errno;
+  if (ret == -EEXIST && !exclusive)
+    ret = 0;
+  if (ret < 0)
+    return ret;
 
   map<std::string, bufferlist>::iterator iter;
   for (iter = attrs.begin(); iter != attrs.end(); ++iter) {
@@ -180,15 +203,18 @@ int RGWFS::create_bucket(std::string& id, std::string& bucket, map<std::string, 
   return 0;
 }
 
-int RGWFS::put_obj_meta(std::string& id, std::string& bucket, std::string& obj,
-                  time_t *mtime, map<string, bufferlist>& attrs)
+int RGWFS::put_obj_meta(void *ctx, std::string& id, rgw_obj& obj,
+                  time_t *mtime, map<string, bufferlist>& attrs,
+                  string& category, bool exclusive)
 {
-  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + obj.size() + 1;
+  std::string& bucket = obj.bucket;
+  std::string& oid = obj.object;
+  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + oid.size() + 1;
   char buf[len];
-  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), obj.c_str());
+  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), oid.c_str());
   int fd;
 
-  fd = open(buf, O_CREAT | O_WRONLY, 0755);
+  fd = open(buf, O_CREAT | O_WRONLY | (exclusive ? O_EXCL : 0), 0755);
   if (fd < 0)
     return -errno;
 
@@ -225,12 +251,14 @@ done_err:
   return -errno;
 }
 
-int RGWFS::put_obj_data(std::string& id, std::string& bucket, std::string& obj, const char *data,
-                  off_t ofs, size_t size, time_t *mtime)
+int RGWFS::put_obj_data(void *ctx, std::string& id, rgw_obj& obj, const char *data,
+                  off_t ofs, size_t size)
 {
-  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + obj.size() + 1;
+  std::string& bucket = obj.bucket;
+  std::string& oid = obj.object;
+  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + oid.size() + 1;
   char buf[len];
-  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), obj.c_str());
+  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), oid.c_str());
   int fd;
 
   int open_flags = O_CREAT | O_WRONLY;
@@ -252,14 +280,6 @@ int RGWFS::put_obj_data(std::string& id, std::string& bucket, std::string& obj, 
   if (r < 0)
     goto done_err;
 
-  if (mtime) {
-    struct stat st;
-    r = fstat(fd, &st);
-    if (r < 0)
-      goto done_err;
-    *mtime = st.st_mtime;
-  }
-
   r = close(fd);
   if (r < 0)
     return -errno;
@@ -272,31 +292,32 @@ done_err:
   return r;
 }
 
-int RGWFS::copy_obj(std::string& id, std::string& dest_bucket, std::string& dest_obj,
-               std::string& src_bucket, std::string& src_obj,
+int RGWFS::copy_obj(void *ctx, std::string& id, rgw_obj& dest_obj,
+               rgw_obj& src_obj,
                time_t *mtime,
                const time_t *mod_ptr,
                const time_t *unmod_ptr,
                const char *if_match,
                const char *if_nomatch,
                map<string, bufferlist>& attrs,
+               string& category,
                struct rgw_err *err)
 {
   int ret;
   char *data;
   void *handle;
   off_t ofs = 0, end = -1;
-  size_t total_len;
+  uint64_t total_len, obj_size;
   time_t lastmod;
 
   map<string, bufferlist> attrset;
-  ret = prepare_get_obj(src_bucket, src_obj, 0, &end, &attrset, mod_ptr, unmod_ptr, &lastmod,
-                        if_match, if_nomatch, &total_len, &handle, err);
+  ret = prepare_get_obj(ctx, src_obj, 0, &end, &attrset, mod_ptr, unmod_ptr, &lastmod,
+                        if_match, if_nomatch, &total_len, &obj_size, &handle, err);
   if (ret < 0)
     return ret;
  
   do { 
-    ret = get_obj(&handle, src_bucket, src_obj, &data, ofs, end);
+    ret = get_obj(ctx, &handle, src_obj, &data, ofs, end);
     if (ret < 0)
       return ret;
     ofs += ret;
@@ -308,7 +329,7 @@ int RGWFS::copy_obj(std::string& id, std::string& dest_bucket, std::string& dest
   }
   attrs = attrset;
 
-  ret = put_obj(id, dest_bucket, dest_obj, data, ret, mtime, attrs);
+  ret = put_obj(ctx, id, dest_obj, data, ret, mtime, attrs);
 
   return ret;
 }
@@ -326,11 +347,13 @@ int RGWFS::delete_bucket(std::string& id, std::string& bucket)
 }
 
 
-int RGWFS::delete_obj(std::string& id, std::string& bucket, std::string& obj)
+int RGWFS::delete_obj(void *ctx, std::string& id, rgw_obj& obj, bool sync)
 {
-  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + obj.size() + 1;
+  std::string& bucket = obj.bucket;
+  std::string& oid = obj.object;
+  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + oid.size() + 1;
   char buf[len];
-  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), obj.c_str());
+  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), oid.c_str());
 
   if (unlink(buf) < 0)
     return -errno;
@@ -382,7 +405,7 @@ int RGWFS::get_attr(const char *name, const char *path, char **attr)
     case ERANGE:
       break;
     default:
-      RGW_LOG(20) << "getxattr on " << path << " returned" << -errno << endl;
+      RGW_LOG(20) << "getxattr on " << path << " returned" << -errno << dendl;
       return -errno;
     }
     len *= 2;
@@ -392,15 +415,16 @@ int RGWFS::get_attr(const char *name, const char *path, char **attr)
   return attr_len;
 }
 
-int RGWFS::get_attr(std::string& bucket, std::string& obj,
-                       const char *name, bufferlist& dest)
+int RGWFS::get_attr(void *ctx, rgw_obj& obj, const char *name, bufferlist& dest)
 {
-  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + obj.size() + 1;
+  std::string& bucket = obj.bucket;
+  std::string& oid = obj.object;
+  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + oid.size() + 1;
   char buf[len];
   int r = -EINVAL;
   char *data = NULL;
 
-  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), obj.c_str());
+  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), oid.c_str());
 
   r = get_attr(name, buf, &data);
   if (r < 0)
@@ -412,24 +436,27 @@ done:
   return r;
 }
 
-int RGWFS::set_attr(std::string& bucket, std::string& obj,
+int RGWFS::set_attr(void *ctx, rgw_obj& obj,
                        const char *name, bufferlist& bl)
 {
-  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + obj.size() + 1;
+  std::string& bucket = obj.bucket;
+  std::string& oid = obj.object;
+  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + oid.size() + 1;
   char buf[len];
   int r;
 
-  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), obj.c_str());
+  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), oid.c_str());
 
   r = setxattr(buf, name, bl.c_str(), bl.length(), 0);
 
   int ret = (r < 0 ? -errno : 0);
-  RGW_LOG(20) << "setxattr: path=" << buf << " ret=" << ret << endl;
+  RGW_LOG(20) << "setxattr: path=" << buf << " ret=" << ret << dendl;
 
   return ret;
 }
 
-int RGWFS::prepare_get_obj(std::string& bucket, std::string& obj, 
+int RGWFS::prepare_get_obj(void *ctx,
+            rgw_obj& obj,
             off_t ofs, off_t *end,
             map<string, bufferlist> *attrs,
             const time_t *mod_ptr,
@@ -437,11 +464,14 @@ int RGWFS::prepare_get_obj(std::string& bucket, std::string& obj,
             time_t *lastmod,
             const char *if_match,
             const char *if_nomatch,
-            size_t *total_size,
+            uint64_t *total_size,
+            uint64_t *obj_size,
             void **handle,
             struct rgw_err *err)
 {
-  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + obj.size() + 1;
+  std::string& bucket = obj.bucket;
+  std::string& oid = obj.object;
+  int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + oid.size() + 1;
   char buf[len];
   int fd;
   struct stat st;
@@ -455,7 +485,7 @@ int RGWFS::prepare_get_obj(std::string& bucket, std::string& obj,
   if (!state)
     return -ENOMEM;
 
-  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), obj.c_str());
+  snprintf(buf, len, "%s/%s/%s", DIR_NAME, bucket.c_str(), oid.c_str());
 
   fd = open(buf, O_RDONLY, 0755);
 
@@ -500,7 +530,7 @@ int RGWFS::prepare_get_obj(std::string& bucket, std::string& obj,
  
     r = -ECANCELED;
     if (if_match) {
-      RGW_LOG(10) << "ETag: " << etag << " " << " If-Match: " << if_match << endl;
+      RGW_LOG(10) << "ETag: " << etag << " " << " If-Match: " << if_match << dendl;
       if (strcmp(if_match, etag)) {
         err->http_ret = 412;
         err->s3_code = "PreconditionFailed";
@@ -509,7 +539,7 @@ int RGWFS::prepare_get_obj(std::string& bucket, std::string& obj,
     }
 
     if (if_nomatch) {
-      RGW_LOG(10) << "ETag: " << etag << " " << " If_NoMatch: " << if_nomatch << endl;
+      RGW_LOG(10) << "ETag: " << etag << " " << " If_NoMatch: " << if_nomatch << dendl;
       if (strcmp(if_nomatch, etag) == 0) {
         err->http_ret = 412;
         err->s3_code = "PreconditionFailed";
@@ -520,7 +550,10 @@ int RGWFS::prepare_get_obj(std::string& bucket, std::string& obj,
 
   free(etag);
 
-  *total_size = (max_len > 0 ? max_len : 0);
+  if (total_size)
+    *total_size = (max_len > 0 ? max_len : 0);
+  if (obj_size)
+    *obj_size = size;
   r = 0;
   return r;
 
@@ -531,8 +564,7 @@ done_err:
   return r;
 }
 
-int RGWFS::get_obj(void **handle, std::string& bucket, std::string& obj, 
-            char **data, off_t ofs, off_t end)
+int RGWFS::get_obj(void *ctx, void **handle, rgw_obj& obj, char **data, off_t ofs, off_t end)
 {
   uint64_t len;
   bufferlist bl;
@@ -552,7 +584,7 @@ int RGWFS::get_obj(void **handle, std::string& bucket, std::string& obj,
       pos += r;
     } else {
       if (!r) {
-        RGW_LOG(20) << "pos=" << pos << " r=" << r << " len=" << len << endl;
+        RGW_LOG(20) << "pos=" << pos << " r=" << r << " len=" << len << dendl;
         r = -EIO; /* should not happen as we validated file size earlier */
         break;
       }
@@ -587,8 +619,10 @@ void RGWFS::finish_get_obj(void **handle)
   }
 }
 
-int RGWFS::read(std::string& bucket, std::string& oid, off_t ofs, size_t size, bufferlist& bl)
+int RGWFS::read(void *ctx, rgw_obj& obj, off_t ofs, size_t size, bufferlist& bl)
 {
+  std::string& bucket = obj.bucket;
+  std::string& oid = obj.object;
   int len = strlen(DIR_NAME) + 1 + bucket.size() + 1 + oid.size() + 1;
   char buf[len];
   int fd;

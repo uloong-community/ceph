@@ -28,7 +28,7 @@ using namespace std;
 #include "osd/OSDMap.h"
 #include "mon/MonMap.h"
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
+#include "global/global_init.h"
 
 void usage()
 {
@@ -49,18 +49,21 @@ int main(int argc, const char **argv)
   env_to_vec(args);
   DEFINE_CONF_VARS(usage);
 
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY,
 	      CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);
+  common_init_finish(g_ceph_context);
 
   const char *me = argv[0];
 
   const char *fn = 0;
   bool print = false;
+  bool print_json = false;
+  bool tree = false;
   bool createsimple = false;
   int num_osd = 0, num_dom = 0;
-  int pg_bits = g_conf.osd_pg_bits;
-  int pgp_bits = g_conf.osd_pgp_bits;
-  int lpg_bits = g_conf.osd_lpg_bits;
+  int pg_bits = g_conf->osd_pg_bits;
+  int pgp_bits = g_conf->osd_pgp_bits;
+  int lpg_bits = g_conf->osd_lpg_bits;
   bool clobber = false;
   bool modified = false;
   const char *export_crush = 0;
@@ -75,6 +78,10 @@ int main(int argc, const char **argv)
       usage();
     } else if (CEPH_ARGPARSE_EQ("print", 'p')) {
       CEPH_ARGPARSE_SET_ARG_VAL(&print, OPT_BOOL);
+    } else if (CEPH_ARGPARSE_EQ("dump_json", '\0')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&print_json, OPT_BOOL);
+    } else if (CEPH_ARGPARSE_EQ("tree", '\0')) {
+      CEPH_ARGPARSE_SET_ARG_VAL(&tree, OPT_BOOL);
     } else if (CEPH_ARGPARSE_EQ("createsimple", '\0')) {
       createsimple = true;
       CEPH_ARGPARSE_SET_ARG_VAL(&num_osd, OPT_INT);
@@ -116,7 +123,8 @@ int main(int argc, const char **argv)
   int r = 0;
   struct stat st;
   if (!createsimple && !clobber) {
-    r = bl.read_file(fn);
+    std::string error;
+    r = bl.read_file(fn, &error);
     if (r == 0) {
       try {
 	osdmap.decode(bl);
@@ -127,8 +135,7 @@ int main(int argc, const char **argv)
       }
     }
     else {
-      cerr << me << ": couldn't open " << fn << ": " << cpp_strerror(-r)
-	   << std::endl;
+      cerr << me << ": couldn't open " << fn << ": " << error << std::endl;
       return -1;
     }
   }
@@ -144,21 +151,30 @@ int main(int argc, const char **argv)
     }
     ceph_fsid_t fsid;
     memset(&fsid, 0, sizeof(ceph_fsid_t));
-    osdmap.build_simple(0, fsid, num_osd, num_dom, pg_bits, pgp_bits, lpg_bits);
+    osdmap.build_simple(g_ceph_context, 0, fsid, num_osd, num_dom, pg_bits, pgp_bits, lpg_bits);
     modified = true;
   }
 
   if (import_crush) {
     bufferlist cbl;
-    r = cbl.read_file(import_crush);
+    std::string error;
+    r = cbl.read_file(import_crush, &error);
     if (r) {
-      cerr << me << ": error reading crush map from " << import_crush << std::endl;
+      cerr << me << ": error reading crush map from " << import_crush
+	   << ": " << error << std::endl;
       exit(1);
     }
+
     // validate
     CrushWrapper cw;
     bufferlist::iterator p = cbl.begin();
     cw.decode(p);
+
+    if (cw.get_max_devices() > osdmap.get_max_osd()) {
+      cerr << me << ": crushmap max_devices " << cw.get_max_devices()
+	   << " > osdmap max_osd " << osdmap.get_max_osd() << std::endl;
+      exit(1);
+    }
     
     // apply
     OSDMap::Incremental inc;
@@ -240,7 +256,7 @@ int main(int argc, const char **argv)
     }
   }
 
-  if (!print && !modified && !export_crush && !import_crush && !test_map_pg && !test_map_object) {
+  if (!print && !print_json && !tree && !modified && !export_crush && !import_crush && !test_map_pg && !test_map_object) {
     cerr << me << ": no action specified?" << std::endl;
     usage();
   }
@@ -250,6 +266,10 @@ int main(int argc, const char **argv)
 
   if (print) 
     osdmap.print(cout);
+  if (print_json)
+    osdmap.dump_json(cout);
+  if (tree) 
+    osdmap.print_tree(cout);
 
   if (modified) {
     bl.clear();

@@ -39,6 +39,8 @@
 
 #include "auth/cephx/CephxKeyServer.h"
 
+#include "perfglue/heap_profiler.h"
+
 #include <memory>
 
 class MonitorStore;
@@ -46,9 +48,9 @@ class MonitorStore;
 class PaxosService;
 
 class MMonGetMap;
+class MMonGetVersion;
 class MMonObserve;
 class MMonSubscribe;
-class MClass;
 class MAuthRotating;
 class MRoute;
 class MForward;
@@ -125,7 +127,6 @@ public:
   class MDSMonitor *mdsmon() { return (class MDSMonitor *)paxos_service[PAXOS_MDSMAP]; }
   class MonmapMonitor *monmon() { return (class MonmapMonitor *)paxos_service[PAXOS_MONMAP]; }
   class OSDMonitor *osdmon() { return (class OSDMonitor *)paxos_service[PAXOS_OSDMAP]; }
-  class ClassMonitor *classmon() { return (class ClassMonitor *)paxos_service[PAXOS_CLASS]; }
   class AuthMonitor *authmon() { return (class AuthMonitor *)paxos_service[PAXOS_AUTH]; }
 
   friend class Paxos;
@@ -146,11 +147,11 @@ public:
   
 
   // messages
+  void handle_get_version(MMonGetVersion *m);
   void handle_subscribe(MMonSubscribe *m);
   void handle_mon_get_map(MMonGetMap *m);
   void handle_command(class MMonCommand *m);
   void handle_observe(MMonObserve *m);
-  void handle_class(MClass *m);
   void handle_route(MRoute *m);
 
   void reply_command(MMonCommand *m, int rc, const string &rs, version_t version);
@@ -177,7 +178,6 @@ public:
   void resend_routed_requests();
   void remove_session(MonSession *s);
 
-  void inject_args(const entity_inst_t& inst, string& args);
   void send_command(const entity_inst_t& inst,
 		    const vector<string>& com, version_t version);
 
@@ -215,7 +215,7 @@ public:
   void ms_handle_remote_reset(Connection *con) {}
 
  public:
-  Monitor(string nm, MonitorStore *s, Messenger *m, MonMap *map);
+  Monitor(CephContext *cct_, string nm, MonitorStore *s, Messenger *m, MonMap *map);
   ~Monitor();
 
   void init();

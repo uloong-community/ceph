@@ -7,7 +7,7 @@ AC_PREREQ(2.59)
 # NOTE: This version is _only_ used for naming the tarball.  The
 # VERSION define is not used by the code.  It gets a version string
 # from 'git describe'; see src/ceph_ver.[ch]
-AC_INIT([ceph], [0.27], [ceph-devel@vger.kernel.org])
+AC_INIT([ceph], [0.34], [ceph-devel@vger.kernel.org])
 
 AC_CONFIG_SUBDIRS([src/gtest])
 
@@ -32,6 +32,27 @@ AC_PROG_CXX
 #AC_PROG_RANLIB
 AC_PROG_MAKE_SET
 AC_PROG_LIBTOOL
+
+# Checks for compiler warning types
+
+# AC_CHECK_CC_FLAG(FLAG_TO_TEST, VARIABLE_TO_SET_IF_SUPPORTED)
+# ---------
+AC_DEFUN([AC_CHECK_CC_FLAG],
+[{
+	AC_LANG_PUSH([C])
+	my_cflags_save="$CFLAGS"
+	CFLAGS="$my_cflags_save $1"
+	AC_MSG_CHECKING([whether $CC accepts $1])
+	AC_COMPILE_IFELSE(AC_LANG_PROGRAM(),
+			  [AC_MSG_RESULT([yes]); AC_SUBST([$2], ["$1"])],
+			  [AC_MSG_RESULT([no])]
+			 )
+	CFLAGS="$my_cflags_save"
+	AC_LANG_POP([C])
+}])
+
+AC_CHECK_CC_FLAG([-Wtype-limits], [WARN_TYPE_LIMITS])
+AC_CHECK_CC_FLAG([-Wignored-qualifiers], [WARN_IGNORED_QUALIFIERS])
 
 # Checks for libraries.
 AC_CHECK_LIB([m], [pow], [true], AC_MSG_FAILURE([libm not found]))
@@ -119,6 +140,17 @@ AC_ARG_WITH([debug],
 AM_CONDITIONAL(WITH_DEBUG, test "$with_debug" = "yes")
 
 AC_DEFINE([DEBUG_GATHER], [1], [Define if you want C_Gather debugging])
+
+# code coverage?
+AC_ARG_ENABLE([coverage],
+            [AS_HELP_STRING([--enable-coverage], [enable code coverage tracking])],
+            [],
+            [enable_coverage=no])
+AM_CONDITIONAL(ENABLE_COVERAGE, test "x$enable_coverage" != xno)
+if test "x$enable_coverage" != xno; then
+   AC_DEFINE([ENABLE_COVERAGE], [1], [Define if enabling coverage.])
+fi
+AC_SUBST(GCOV_PREFIX_STRIP, `echo $(pwd)/src | tr -dc / | wc -c`)
 
 # radosgw?
 AC_ARG_WITH([radosgw],
@@ -232,6 +264,9 @@ AC_CHECK_HEADER([boost/spirit/include/classic_core.hpp], [],
     AC_MSG_FAILURE(["Can't find boost spirit headers"]))])
 AM_CONDITIONAL(USE_BOOST_SPIRIT_OLD_HDR, [test "$use_bspirit_old_hdr" = "yes"])
 
+AC_CHECK_HEADER([boost/statechart/state.hpp], [],
+    AC_MSG_FAILURE(["Can't find boost statechart headers; need 1.34 or later"]))
+
 AC_LANG([C])
 
 AC_CHECK_MEMBER([struct fiemap_extent.fe_logical],
@@ -306,6 +341,8 @@ AS_IF([test "x$with_gtk2" != "xno"],
 		])])
 AM_CONDITIONAL(WITH_GTK2, [test "x$have_gtk2" != "xno"])
 
+AM_CONDITIONAL(WITH_BUILD_TESTS, test "$WITH_BUILD_TESTS" = "1")
+
 AM_PATH_PYTHON([2.4],
 	[], [AC_MSG_FAILURE([Failed to find Python 2.4 or newer])])
 
@@ -313,7 +350,5 @@ AC_CONFIG_HEADERS([src/acconfig.h])
 AC_CONFIG_FILES([Makefile
 	src/Makefile
 	man/Makefile
-	qa/Makefile
-	qa/workunits/Makefile
 	ceph.spec])
 AC_OUTPUT

@@ -51,6 +51,15 @@ struct ObjectOperation {
 
   ObjectOperation() : flags(0), priority(0) {}
 
+  size_t size() {
+    return ops.size();
+  }
+
+  void set_last_op_flags(int flags) {
+    assert(!ops.empty());
+    ops.rbegin()->op.flags = flags;
+  }
+
   OSDOp& add_op(int op) {
     int s = ops.size();
     ops.resize(s+1);
@@ -65,12 +74,33 @@ struct ObjectOperation {
     ops[s].op.extent.length = len;
     ops[s].data.claim_append(bl);
   }
+  void add_clone_range(int op, uint64_t off, uint64_t len, const object_t& srcoid, uint64_t srcoff, snapid_t srcsnapid) {
+    int s = ops.size();
+    ops.resize(s+1);
+    ops[s].op.op = op;
+    ops[s].op.clonerange.offset = off;
+    ops[s].op.clonerange.length = len;
+    ops[s].op.clonerange.src_offset = srcoff;
+    ops[s].soid = sobject_t(srcoid, srcsnapid);
+  }
   void add_xattr(int op, const char *name, const bufferlist& data) {
     int s = ops.size();
     ops.resize(s+1);
     ops[s].op.op = op;
     ops[s].op.xattr.name_len = (name ? strlen(name) : 0);
     ops[s].op.xattr.value_len = data.length();
+    if (name)
+      ops[s].data.append(name);
+    ops[s].data.append(data);
+  }
+  void add_xattr_cmp(int op, const char *name, uint8_t cmp_op, uint8_t cmp_mode, const bufferlist& data) {
+    int s = ops.size();
+    ops.resize(s+1);
+    ops[s].op.op = op;
+    ops[s].op.xattr.name_len = (name ? strlen(name) : 0);
+    ops[s].op.xattr.value_len = data.length();
+    ops[s].op.xattr.cmp_op = cmp_op;
+    ops[s].op.xattr.cmp_mode = cmp_mode;
     if (name)
       ops[s].data.append(name);
     ops[s].data.append(data);
@@ -95,19 +125,21 @@ struct ObjectOperation {
     ops[s].op.watch.flag = flag;
     ops[s].data.append(inbl);
   }
-  void add_pgls(int op, uint64_t count, uint64_t cookie) {
+  void add_pgls(int op, uint64_t count, uint64_t cookie, epoch_t start_epoch) {
     int s = ops.size();
     ops.resize(s+1);
     ops[s].op.op = op;
     ops[s].op.pgls.count = count;
     ops[s].op.pgls.cookie = cookie;
+    ops[s].op.pgls.start_epoch = start_epoch;
   }
-  void add_pgls_filter(int op, uint64_t count, bufferlist& filter, uint64_t cookie) {
+  void add_pgls_filter(int op, uint64_t count, bufferlist& filter, uint64_t cookie, epoch_t start_epoch) {
     int s = ops.size();
     ops.resize(s+1);
     ops[s].op.op = op;
     ops[s].op.pgls.count = count;
     ops[s].op.pgls.cookie = cookie;
+    ops[s].op.pgls.start_epoch = start_epoch;
     string cname = "pg";
     string mname = "filter";
     ::encode(cname, ops[s].data);
@@ -118,17 +150,22 @@ struct ObjectOperation {
   // ------
 
   // pg
-  void pg_ls(uint64_t count, bufferlist& filter, uint64_t cookie) {
+  void pg_ls(uint64_t count, bufferlist& filter, uint64_t cookie, epoch_t start_epoch) {
     if (filter.length() == 0)
-      add_pgls(CEPH_OSD_OP_PGLS, count, cookie);
+      add_pgls(CEPH_OSD_OP_PGLS, count, cookie, start_epoch);
     else
-      add_pgls_filter(CEPH_OSD_OP_PGLS_FILTER, count, filter, cookie);
+      add_pgls_filter(CEPH_OSD_OP_PGLS_FILTER, count, filter, cookie, start_epoch);
     flags |= CEPH_OSD_FLAG_PGOP;
   }
 
   void create(bool excl) {
     OSDOp& o = add_op(CEPH_OSD_OP_CREATE);
     o.op.flags = (excl ? CEPH_OSD_OP_FLAG_EXCL : 0);
+  }
+  void create(bool excl, const string& category) {
+    OSDOp& o = add_op(CEPH_OSD_OP_CREATE);
+    o.op.flags = (excl ? CEPH_OSD_OP_FLAG_EXCL : 0);
+    ::encode(category, o.data);
   }
 
   // object data
@@ -166,6 +203,10 @@ struct ObjectOperation {
     add_data(CEPH_OSD_OP_SPARSE_READ, off, len, bl);
   }
 
+  void clone_range(const object_t& src_oid, uint64_t src_offset, uint64_t len, uint64_t dst_offset) {
+    add_clone_range(CEPH_OSD_OP_CLONERANGE, dst_offset, len, src_oid, src_offset, CEPH_NOSNAP);
+  }
+
   // object attrs
   void getxattr(const char *name) {
     bufferlist bl;
@@ -182,6 +223,9 @@ struct ObjectOperation {
     bufferlist bl;
     bl.append(s);
     add_xattr(CEPH_OSD_OP_SETXATTR, name, bl);
+  }
+  void cmpxattr(const char *name, uint8_t cmp_op, uint8_t cmp_mode, const bufferlist& bl) {
+    add_xattr_cmp(CEPH_OSD_OP_CMPXATTR, name, cmp_op, cmp_mode, bl);
   }
   void rmxattr(const char *name) {
     bufferlist bl;
@@ -233,6 +277,29 @@ struct ObjectOperation {
     bufferlist bl;
     add_watch(CEPH_OSD_OP_ASSERT_VER, 0, ver, 0, bl);
   }
+  void assert_src_version(const object_t& srcoid, snapid_t srcsnapid, uint64_t ver) {
+    bufferlist bl;
+    add_watch(CEPH_OSD_OP_ASSERT_SRC_VERSION, 0, ver, 0, bl);
+    ops.rbegin()->soid = sobject_t(srcoid, srcsnapid);
+  }
+
+  void cmpxattr(const char *name, const bufferlist& val,
+		int op, int mode) {
+    add_xattr(CEPH_OSD_OP_CMPXATTR, name, val);
+    OSDOp& o = *ops.rbegin();
+    o.op.xattr.cmp_op = op;
+    o.op.xattr.cmp_mode = mode;
+  }
+  void src_cmpxattr(const object_t& srcoid, snapid_t srcsnapid,
+		    const char *name, const bufferlist& val,
+		    int op, int mode) {
+    add_xattr(CEPH_OSD_OP_SRC_CMPXATTR, name, val);
+    OSDOp& o = *ops.rbegin();
+    o.soid = sobject_t(srcoid, srcsnapid);
+    o.op.xattr.cmp_op = op;
+    o.op.xattr.cmp_mode = mode;
+  }
+
 };
 
 
@@ -244,6 +311,7 @@ class Objecter {
   Messenger *messenger;
   MonClient *monc;
   OSDMap    *osdmap;
+  CephContext *cct;
 
  
  private:
@@ -255,7 +323,7 @@ class Objecter {
   bool keep_balanced_budget;
   bool honor_osdmap_full;
 
-  void maybe_request_map();
+  void maybe_request_map(epoch_t epoch=0);
 
   version_t last_seen_osdmap_version;
   version_t last_seen_pgmap_version;
@@ -310,6 +378,7 @@ public:
     bool paused;
 
     eversion_t *objver;
+    epoch_t *reply_epoch;
 
     utime_t stamp;
 
@@ -320,9 +389,20 @@ public:
       used_replica(false), con(NULL),
       snapid(CEPH_NOSNAP), outbl(0), flags(f), priority(0), onack(ac), oncommit(co), 
       tid(0), attempts(0),
-      paused(false), objver(ov) {
+      paused(false), objver(ov), reply_epoch(NULL) {
       ops.swap(op);
     }
+
+    bool operator<(const Op& other) const {
+      return tid < other.tid;
+    }
+  };
+
+  struct C_Op_Map_Latest : public Context {
+    Objecter *objecter;
+    tid_t tid;
+    C_Op_Map_Latest(Objecter *o, tid_t t) : objecter(o), tid(t) {}
+    void finish(int r);
   };
 
   struct C_Stat : public Context {
@@ -369,6 +449,7 @@ public:
   struct ListContext {
     int current_pg;
     uint64_t cookie;
+    epoch_t current_pg_epoch;
     int starting_pg_num;
     bool at_end;
 
@@ -381,7 +462,7 @@ public:
 
     bufferlist extra_info;
 
-    ListContext() : current_pg(0), cookie(0), starting_pg_num(0),
+    ListContext() : current_pg(0), cookie(0), current_pg_epoch(0), starting_pg_num(0),
 		    at_end(false), pool_id(0),
 		    pool_snap_seq(0), max_entries(0) {}
   };
@@ -391,11 +472,12 @@ public:
     Context *final_finish;
     bufferlist *bl;
     Objecter *objecter;
+    epoch_t epoch;
     C_List(ListContext *lc, Context * finish, bufferlist *b, Objecter *ob) :
-      list_context(lc), final_finish(finish), bl(b), objecter(ob) {}
+      list_context(lc), final_finish(finish), bl(b), objecter(ob), epoch(0) {}
     void finish(int r) {
       if (r >= 0) {
-        objecter->_list_reply(list_context, bl, final_finish);
+        objecter->_list_reply(list_context, bl, final_finish, epoch);
       } else {
         final_finish->finish(r);
         delete final_finish;
@@ -489,6 +571,13 @@ public:
     }
   };
 
+  struct C_Linger_Map_Latest : public Context {
+    Objecter *objecter;
+    uint64_t linger_id;
+    C_Linger_Map_Latest(Objecter *o, uint64_t id) :
+      objecter(o), linger_id(id) {}
+    void finish(int r);
+  };
 
   // -- osd sessions --
   struct OSDSession {
@@ -512,16 +601,31 @@ public:
   map<tid_t,StatfsOp*>      statfs_ops;
   map<tid_t,PoolOp*>        pool_ops;
 
+  // ops waiting for an osdmap with a new pool or confirmation that
+  // the pool does not exist (may be expanded to other uses later)
+  map<uint64_t, LingerOp*>  check_latest_map_lingers;
+  map<tid_t, Op*>           check_latest_map_ops;
+
   map<epoch_t,list< pair<Context*, int> > > waiting_for_map;
 
   void send_op(Op *op);
   bool is_pg_changed(vector<int>& a, vector<int>& b, bool any_change=false);
-  bool recalc_op_target(Op *op);
+  enum recalc_op_target_result {
+    RECALC_OP_TARGET_NO_ACTION = 0,
+    RECALC_OP_TARGET_NEED_RESEND,
+    RECALC_OP_TARGET_POOL_DNE,
+  };
+  int recalc_op_target(Op *op);
   bool recalc_linger_op_target(LingerOp *op);
 
   void send_linger(LingerOp *info);
   void _linger_ack(LingerOp *info, int r);
   void _linger_commit(LingerOp *info, int r);
+
+  void op_check_for_latest_map(Op *op);
+  void op_cancel_map_check(Op *op);
+  void linger_check_for_latest_map(LingerOp *op);
+  void linger_cancel_map_check(LingerOp *op);
 
   void kick_requests(OSDSession *session);
 
@@ -529,7 +633,8 @@ public:
   void reopen_session(OSDSession *session);
   void close_session(OSDSession *session);
   
-  void _list_reply(ListContext *list_context, bufferlist *bl, Context *final_finish);
+  void _list_reply(ListContext *list_context, bufferlist *bl, Context *final_finish,
+		   epoch_t reply_epoch);
 
   void resend_mon_ops();
 
@@ -555,8 +660,9 @@ public:
   Throttle op_throttler;
 
  public:
-  Objecter(Messenger *m, MonClient *mc, OSDMap *om, Mutex& l, SafeTimer& t) : 
-    messenger(m), monc(mc), osdmap(om),
+  Objecter(CephContext *cct_, Messenger *m, MonClient *mc,
+	   OSDMap *om, Mutex& l, SafeTimer& t) : 
+    messenger(m), monc(mc), osdmap(om), cct(cct_),
     last_tid(0), client_inc(-1), max_linger_id(0),
     num_unacked(0), num_uncommitted(0),
     keep_balanced_budget(false), honor_osdmap_full(true),
@@ -564,7 +670,7 @@ public:
     last_seen_pgmap_version(0),
     client_lock(l), timer(t),
     num_homeless_ops(0),
-    op_throttler(g_conf.objecter_inflight_op_bytes)
+    op_throttler(cct->_conf->objecter_inflight_op_bytes)
   { }
   ~Objecter() { }
 
@@ -573,7 +679,7 @@ public:
 
   /**
    * Tell the objecter to throttle outgoing ops according to its
-   * budget (in g_conf). If you do this, ops can block, in
+   * budget (in _conf). If you do this, ops can block, in
    * which case it will unlock client_lock and sleep until
    * incoming messages reduce the used budget low enough for
    * the ops to continue going; then it will lock client_lock again.
@@ -606,7 +712,7 @@ private:
   void set_client_incarnation(int inc) { client_inc = inc; }
 
   void wait_for_new_map(Context *c, epoch_t epoch, int replyCode=0) {
-    maybe_request_map();
+    maybe_request_map(epoch);
     waiting_for_map[epoch].push_back(pair<Context *, int>(c, replyCode));
   }
 
@@ -1038,14 +1144,15 @@ public:
       read_trunc(extents[0].oid, extents[0].oloc, extents[0].offset, extents[0].length,
 	   snap, bl, flags, trunc_size, trunc_seq, onfinish);
     } else {
-      C_Gather *g = new C_Gather;
+      C_GatherBuilder gather(cct);
       vector<bufferlist> resultbl(extents.size());
       int i=0;
       for (vector<ObjectExtent>::iterator p = extents.begin(); p != extents.end(); p++) {
 	read_trunc(p->oid, p->oloc, p->offset, p->length,
-	     snap, &resultbl[i++], flags, trunc_size, trunc_seq, g->new_sub());
+	     snap, &resultbl[i++], flags, trunc_size, trunc_seq, gather.new_sub());
       }
-      g->set_finisher(new C_SGRead(this, extents, resultbl, bl, onfinish));
+      gather.set_finisher(new C_SGRead(this, extents, resultbl, bl, onfinish));
+      gather.activate();
     }
   }
 
@@ -1060,11 +1167,8 @@ public:
       write_trunc(extents[0].oid, extents[0].oloc, extents[0].offset, extents[0].length,
 	    snapc, bl, mtime, flags, trunc_size, trunc_seq, onack, oncommit);
     } else {
-      C_Gather *gack = 0, *gcom = 0;
-      if (onack)
-	gack = new C_Gather(onack);
-      if (oncommit)
-	gcom = new C_Gather(oncommit);
+      C_GatherBuilder gack(cct, onack);
+      C_GatherBuilder gcom(cct, oncommit);
       for (vector<ObjectExtent>::iterator p = extents.begin(); p != extents.end(); p++) {
 	bufferlist cur;
 	for (map<__u32,__u32>::iterator bit = p->buffer_extents.begin();
@@ -1074,9 +1178,11 @@ public:
 	assert(cur.length() == p->length);
 	write_trunc(p->oid, p->oloc, p->offset, p->length, 
 	      snapc, cur, mtime, flags, trunc_size, trunc_seq,
-	      gack ? gack->new_sub():0,
-	      gcom ? gcom->new_sub():0);
+	      onack ? gack.new_sub():0,
+	      oncommit ? gcom.new_sub():0);
       }
+      gack.activate();
+      gcom.activate();
     }
   }
 

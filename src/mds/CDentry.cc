@@ -33,7 +33,7 @@
 
 ostream& CDentry::print_db_line_prefix(ostream& out) 
 {
-  return out << g_clock.now() << " mds" << dir->cache->mds->get_nodeid() << ".cache.den(" << dir->ino() << " " << name << ") ";
+  return out << ceph_clock_now(g_ceph_context) << " mds" << dir->cache->mds->get_nodeid() << ".cache.den(" << dir->ino() << " " << name << ") ";
 }
 
 boost::pool<> CDentry::pool(sizeof(CDentry));
@@ -72,7 +72,7 @@ ostream& operator<<(ostream& out, CDentry& dn)
   if (dn.get_linkage()->is_null()) out << " NULL";
   if (dn.get_linkage()->is_remote()) {
     out << " REMOTE(";
-    switch (dn.get_linkage()->get_remote_d_type() << 12) {
+    switch (DTTOIF(dn.get_linkage()->get_remote_d_type())) {
     case S_IFSOCK: out << "sock"; break;
     case S_IFLNK: out << "lnk"; break;
     case S_IFREG: out << "reg"; break;
@@ -346,6 +346,14 @@ CDentry::linkage_t *CDentry::pop_projected_linkage()
 // ----------------------------
 // auth pins
 
+int CDentry::get_num_dir_auth_pins()
+{
+  assert(!is_projected());
+  if (get_linkage()->is_primary())
+    return auth_pins + get_linkage()->get_inode()->get_num_auth_pins();
+  return auth_pins;
+}
+
 bool CDentry::can_auth_pin()
 {
   assert(dir);
@@ -366,7 +374,7 @@ void CDentry::auth_pin(void *by)
 	   << " now " << auth_pins << "+" << nested_auth_pins
 	   << dendl;
 
-  dir->adjust_nested_auth_pins(1, 1);
+  dir->adjust_nested_auth_pins(1, 1, by);
 }
 
 void CDentry::auth_unpin(void *by)
@@ -386,24 +394,30 @@ void CDentry::auth_unpin(void *by)
 	   << dendl;
   assert(auth_pins >= 0);
 
-  dir->adjust_nested_auth_pins(-1, -1);
+  dir->adjust_nested_auth_pins(-1, -1, by);
 }
 
-void CDentry::adjust_nested_auth_pins(int by, int dirby)
+void CDentry::adjust_nested_auth_pins(int adjustment, int diradj, void *by)
 {
-  nested_auth_pins += by;
+  nested_auth_pins += adjustment;
 
   dout(35) << "adjust_nested_auth_pins by " << by 
-	   << " now " << auth_pins << "+" << nested_auth_pins
+	   << ", change " << adjustment << " yields "
+	   << auth_pins << "+" << nested_auth_pins
 	   << dendl;
   assert(nested_auth_pins >= 0);
 
-  dir->adjust_nested_auth_pins(by, dirby);
+  dir->adjust_nested_auth_pins(adjustment, diradj, by);
 }
 
 bool CDentry::is_frozen()
 {
   return dir->is_frozen();
+}
+
+bool CDentry::is_freezing()
+{
+  return dir->is_freezing();
 }
 
 

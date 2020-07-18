@@ -18,6 +18,8 @@
 #include "../AuthClientHandler.h"
 #include "CephxProtocol.h"
 
+class CephContext;
+
 class CephxClientHandler : public AuthClientHandler {
   bool starting;
   
@@ -28,11 +30,18 @@ class CephxClientHandler : public AuthClientHandler {
   CephXTicketManager tickets;
   
   RotatingKeyRing *rotating_secrets;
+  KeyRing *keyring;
 
 public:
-  CephxClientHandler(RotatingKeyRing *rsecrets) :
-    authorizer(0),
-    rotating_secrets(rsecrets) {
+  CephxClientHandler(CephContext *cct_, RotatingKeyRing *rsecrets) 
+    : AuthClientHandler(cct_),
+      starting(false),
+      server_challenge(0),
+      authorizer(0),
+      tickets(cct_),
+      rotating_secrets(rsecrets),
+      keyring(rsecrets->get_keyring())
+  {
     reset();
   }
 

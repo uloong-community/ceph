@@ -60,6 +60,14 @@ static inline int clog_type_to_syslog_prio(clog_type t)
   }
 }
 
+LogClient::LogClient(CephContext *cct, Messenger *m, MonMap *mm,
+		     MonClient *mc, enum logclient_flag_t flags) :
+    Dispatcher(cct),
+    messenger(m), monmap(mm), monc(mc), is_mon(flags & FLAG_MON),
+    log_lock("LogClient::log_lock"), last_log_sent(0), last_log(0)
+{
+}
+
 LogClientTemp::LogClientTemp(clog_type type_, LogClient &parent_)
   : type(type_), parent(parent_)
 {
@@ -90,72 +98,83 @@ void LogClient::do_log(clog_type type, std::stringstream& ss)
 void LogClient::do_log(clog_type type, const std::string& s)
 {
   Mutex::Locker l(log_lock);
-  dout(0) << "log " << type << " : " << s << dendl;
+  ldout(cct,0) << "log " << type << " : " << s << dendl;
   LogEntry e;
   e.who = messenger->get_myinst();
-  e.stamp = g_clock.now();
+  e.stamp = ceph_clock_now(cct);
   e.seq = ++last_log;
   e.type = type;
   e.msg = s;
-  log_queue.push_back(e);
-  
-  if (is_synchronous)
-    _send_log();
+
+  // log to syslog?
+  if (cct->_conf->clog_to_syslog) {
+    ostringstream oss;
+    oss << e;
+    string str(oss.str());
+    syslog(clog_type_to_syslog_prio(e.type) | LOG_USER, "%s", str.c_str());
+  }
+
+  // log to monitor?
+  if (cct->_conf->clog_to_monitors) {
+    log_queue.push_back(e);
+
+    // if we are a monitor, queue for ourselves, synchronously
+    if (is_mon) {
+      assert(messenger->get_myname().is_mon());
+      ldout(cct,10) << "send_log to self" << dendl;
+      Message *log = _get_mon_log_message();
+      messenger->send_message(log, messenger->get_myinst());
+    }
+  }
 }
 
-void LogClient::send_log()
+void LogClient::reset_session()
 {
   Mutex::Locker l(log_lock);
-  _send_log();
+  last_log_sent = last_log - log_queue.size();
 }
 
-void LogClient::_send_log()
+Message *LogClient::get_mon_log_message()
 {
-  if (g_conf.clog_to_syslog)
-    _send_log_to_syslog();
-  if (g_conf.clog_to_monitors)
-    _send_log_to_monitors();
+  Mutex::Locker l(log_lock);
+  return _get_mon_log_message();
 }
 
-void LogClient::_send_log_to_syslog()
+Message *LogClient::_get_mon_log_message()
 {
-  std::deque<LogEntry>::const_reverse_iterator rbegin = log_queue.rbegin();
-  std::deque<LogEntry>::const_reverse_iterator rend = log_queue.rend();
-  for (std::deque<LogEntry>::const_reverse_iterator a = rbegin; a != rend; ++a) {
-    const LogEntry entry(*a);
-    if (entry.seq < last_syslog)
-      break;
-    ostringstream oss;
-    oss << entry;
-    string str(oss.str());
-    syslog(clog_type_to_syslog_prio(entry.type) | LOG_USER, "%s", str.c_str());
-  }
-  if (rbegin != rend) {
-    const LogEntry entry(*rbegin);
-    last_syslog = entry.seq;
-  }
-}
+   if (log_queue.empty())
+     return NULL;
 
-void LogClient::_send_log_to_monitors()
-{
-  if (log_queue.empty())
-    return;
-  MLog *log = new MLog(monmap->get_fsid(), log_queue);
+  // only send entries that haven't been sent yet during this mon
+  // session!  monclient needs to call reset_session() on mon session
+  // reset for this to work right.
 
-  if (monc) {
-    monc->send_mon_message(log);
-  } else {
-    // if we are a monitor, queue for ourselves
-    assert(messenger->get_myname().is_mon());
-    dout(10) << "send_log to self" << dendl;
-    messenger->send_message(log, messenger->get_myinst());
+  if (last_log_sent == last_log)
+    return NULL;
+
+  unsigned i = last_log - last_log_sent;
+  ldout(cct,10) << " log_queue is " << log_queue.size() << " last_log " << last_log << " sent " << last_log_sent
+	   << " i " << i << dendl;
+  std::deque<LogEntry> o(i);
+  std::deque<LogEntry>::reverse_iterator p = log_queue.rbegin();
+  while (i > 0) {
+    i--;
+    o[i] = *p++;
+    ldout(cct,10) << " will send " << o[i] << dendl;
   }
+
+  last_log_sent = last_log;
+  
+  MLog *log = new MLog(monmap->get_fsid());
+  log->entries.swap(o);
+
+  return log;
 }
 
 void LogClient::handle_log_ack(MLogAck *m)
 {
   Mutex::Locker l(log_lock);
-  dout(10) << "handle_log_ack " << *m << dendl;
+  ldout(cct,10) << "handle_log_ack " << *m << dendl;
 
   version_t last = m->last;
 
@@ -164,7 +183,7 @@ void LogClient::handle_log_ack(MLogAck *m)
     const LogEntry &entry(*q);
     if (entry.seq > last)
       break;
-    dout(10) << " logged " << entry << dendl;
+    ldout(cct,10) << " logged " << entry << dendl;
     q = log_queue.erase(q);
   }
   m->put();
@@ -172,7 +191,7 @@ void LogClient::handle_log_ack(MLogAck *m)
 
 bool LogClient::ms_dispatch(Message *m)
 {
-  dout(20) << "dispatch " << m << dendl;
+  ldout(cct,20) << "dispatch " << m << dendl;
 
   switch (m->get_type()) {
   case MSG_LOGACK:
@@ -180,13 +199,4 @@ bool LogClient::ms_dispatch(Message *m)
     return true;
   }
   return false;
-}
-
-
-void LogClient::ms_handle_connect(Connection *con)
-{
-  if (con->get_peer_type() == CEPH_ENTITY_TYPE_MON) {
-    dout(10) << "ms_handle_connect on mon " << con->get_peer_addr() << ", resending pending log events" << dendl;
-    send_log();
-  }
 }

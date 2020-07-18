@@ -91,6 +91,7 @@ class interval_set {
 
     protected:
         typename map<T,T>::iterator _iter;
+    friend class interval_set<T>;
   };
 
   class const_iterator : public std::iterator <std::forward_iterator_tag, T>
@@ -365,6 +366,11 @@ class interval_set {
     other._size = t;
   }    
   
+  void erase(iterator &i) {
+    _size -= i.get_len();
+    m.erase(i._iter);
+  }
+
   void erase(T val) {
     erase(val, 1);
   }
@@ -421,9 +427,9 @@ class interval_set {
       if (pb->first + pb->second <= pa->first) 
         { pb++;  continue; }
       T start = MAX(pa->first, pb->first);
-      T end = MIN(pa->first+pa->second, pb->first+pb->second);
-      assert(end > start);
-      insert(start, end-start);
+      T en = MIN(pa->first+pa->second, pb->first+pb->second);
+      assert(en > start);
+      insert(start, en-start);
       if (pa->first+pa->second > pb->first+pb->second)
         pb++;
       else

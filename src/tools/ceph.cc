@@ -14,7 +14,7 @@
  */
 
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
+#include "global/global_init.h"
 #include "common/errno.h"
 #include "common/safe_io.h"
 #include "common/config.h"
@@ -52,14 +52,15 @@ static void usage()
 
 static void parse_cmd_args(const vector<const char*> &args,
 		const char **in_file, const char ** out_file,
-		ceph_tool_mode_t *mode, vector<const char*> *nargs)
+		ceph_tool_mode_t *mode, vector<const char*> *nargs,
+		bool *concise)
 {
   DEFINE_CONF_VARS(usage);
   FOR_EACH_ARG(args) {
     if (CEPH_ARGPARSE_EQ("in_file", 'i')) {
       CEPH_ARGPARSE_SET_ARG_VAL(in_file, OPT_STR);
     } else if (CEPH_ARGPARSE_EQ("concise", '\0')) {
-      g.concise = true;
+      *concise = true;
     } else if (CEPH_ARGPARSE_EQ("out_file", 'o')) {
       CEPH_ARGPARSE_SET_ARG_VAL(out_file, OPT_STR);
     } else if (CEPH_ARGPARSE_EQ("status", 's')) {
@@ -68,6 +69,10 @@ static void parse_cmd_args(const vector<const char*> &args,
       *mode = CEPH_TOOL_MODE_OBSERVER;
     } else if (CEPH_ARGPARSE_EQ("help", 'h')) {
       usage();
+    } else if (strcmp(args[i], "--") == 0) {
+      for (++i; i < args.size(); i++)
+	nargs->push_back(args[i]);
+      break;
     } else if (args[i][0] == '-' && nargs->empty()) {
       derr << "unrecognized option " << args[i] << dendl;
       usage();
@@ -115,8 +120,8 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
-  keyring_init(&g_conf);
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  common_init_finish(g_ceph_context);
 
   vec_to_argv(args, argc, argv);
 
@@ -126,7 +131,8 @@ int main(int argc, const char **argv)
   vector<const char*> nargs;
 
   // parse user input
-  parse_cmd_args(args, &in_file, &out_file, &mode, &nargs);
+  bool concise = false;
+  parse_cmd_args(args, &in_file, &out_file, &mode, &nargs, &concise);
 
   bufferlist indata;
 
@@ -137,7 +143,8 @@ int main(int argc, const char **argv)
     }
   }
 
-  if (ceph_tool_common_init(mode)) {
+  CephToolCtx *ctx = ceph_tool_common_init(mode, concise);
+  if (!ctx) {
     derr << "ceph_tool_common_init failed." << dendl;
     return 1;
   }
@@ -148,24 +155,32 @@ int main(int argc, const char **argv)
   switch (mode) {
     case CEPH_TOOL_MODE_ONE_SHOT_OBSERVER: // fall through
     case CEPH_TOOL_MODE_OBSERVER: {
-      g.lock.Lock();
-      send_observe_requests();
-      g.lock.Unlock();
+      ctx->lock.Lock();
+      send_observe_requests(ctx);
+      ctx->lock.Unlock();
       break;
     }
 
     case CEPH_TOOL_MODE_CLI_INPUT: {
-      vector<string> cmd;
-      for (unsigned int i = 0; i < nargs.size(); ++i) {
-	cmd.push_back(string(nargs[i]));
-      }
-      if (cmd.empty()) {
-	if (ceph_tool_do_cli())
+      if (nargs.empty()) {
+	if (ceph_tool_do_cli(ctx))
 	  ret = 1;
       }
       else {
-	if (ceph_tool_cli_input(cmd, out_file, indata))
-	  ret = 1;
+	while (!nargs.empty()) {
+	  vector<string> cmd;
+	  for (vector<const char*>::iterator n = nargs.begin();
+	       n != nargs.end(); ) {
+	    std::string np(*n);
+	    n = nargs.erase(n);
+	    if (np == ";")
+	      break;
+	    cmd.push_back(np);
+	  }
+
+	  if (ceph_tool_cli_input(ctx, cmd, out_file, indata))
+	    ret = 1;
+	}
       }
       if (ceph_tool_messenger_shutdown())
 	ret = 1;
@@ -179,7 +194,7 @@ int main(int argc, const char **argv)
     }
   }
 
-  if (ceph_tool_common_shutdown())
+  if (ceph_tool_common_shutdown(ctx))
     ret = 1;
   return ret;
 }

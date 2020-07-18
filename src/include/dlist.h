@@ -26,6 +26,7 @@ public:
     ~item() { 
       assert(!is_on_list());
     }
+
     // no copying!
     item(const item& other);
     const item& operator= (const item& right);
@@ -65,6 +66,9 @@ private:
   item _head;
 
 public:
+  dlist(const dlist& other);
+  const dlist& operator=(const dlist& other);
+
   dlist() : _head(NULL) {}
   ~dlist() { 
     assert(_head.empty());
@@ -79,15 +83,15 @@ public:
       remove(front());
   }
 
-  void push_front(item *item) {
-    if (!item->empty()) 
-      item->remove_myself();
-    _head.insert_after(item);
+  void push_front(item *i) {
+    if (!i->empty()) 
+      i->remove_myself();
+    _head.insert_after(i);
   }
-  void push_back(item *item) {
-    if (!item->empty()) 
-      item->remove_myself();
-    _head.insert_before(item);
+  void push_back(item *i) {
+    if (!i->empty()) 
+      i->remove_myself();
+    _head.insert_before(i);
   }
 
   T front() { return (T)_head._next->_item; }

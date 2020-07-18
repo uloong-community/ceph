@@ -15,6 +15,7 @@
 #include "auth/Auth.h"
 #include "common/ceph_argparse.h"
 #include "common/common_init.h"
+#include "global/global_init.h"
 #include "common/ConfUtils.h"
 #include "common/version.h"
 #include "common/config.h"
@@ -219,39 +220,11 @@ bool parse_ip_port_vec(const char *s, vector<entity_addr_t>& vec)
   return true;
 }
 
-void parse_config_option_string(std::string& s)
-{
-  char b[s.length()+1];
-  strcpy(b, s.c_str());
-  std::vector<const char*> nargs;
-  char *p = b;
-  while (*p) {
-    nargs.push_back(p);
-    while (*p && *p != ' ') p++;
-    if (!*p)
-      break;
-    *p++ = 0;
-    while (*p && *p == ' ') p++;
-  }
-  g_conf.parse_argv(nargs);
-}
-
 // The defaults for CephInitParameters
-CephInitParameters::CephInitParameters(uint32_t module_type, const char *conf_file_)
-  : conf_file(conf_file_)
+CephInitParameters::CephInitParameters(uint32_t module_type_)
+  : module_type(module_type_)
 {
-  const char *c = getenv("CEPH_CONF");
-  if (c)
-    conf_file = c;
   name.set(module_type, "admin");
-}
-
-std::list<std::string> CephInitParameters::
-get_conf_files() const
-{
-  std::list<std::string> ret;
-  get_str_list(conf_file, ret);
-  return ret;
 }
 
 static void dashes_to_underscores(const char *input, char *output)
@@ -267,10 +240,14 @@ static void dashes_to_underscores(const char *input, char *output)
   if (*o++ == '\0')
     return;
   for (; ((c = *i)); ++i) {
-     if (c == '-')
-       *o++ = '_';
-     else
-       *o++ = c;
+    if (c == '=') {
+      strcpy(o, i);
+      return;
+    }
+    if (c == '-')
+      *o++ = '_';
+    else
+      *o++ = c;
   }
   *o++ = '\0';
 }
@@ -290,7 +267,9 @@ bool ceph_argparse_flag(std::vector<const char*> &args,
     a = va_arg(ap, char*);
     if (a == NULL)
       return false;
-    if (strcmp(a, first) == 0) {
+    char a2[strlen(a)+1];
+    dashes_to_underscores(a, a2);
+    if (strcmp(a2, first) == 0) {
       i = args.erase(i);
       return true;
     }
@@ -315,7 +294,9 @@ bool ceph_argparse_witharg(std::vector<const char*> &args,
     if (a == NULL)
       return false;
     strlen_a = strlen(a);
-    if (strncmp(a, first, strlen(a)) == 0) {
+    char a2[strlen_a+1];
+    dashes_to_underscores(a, a2);
+    if (strncmp(a2, first, strlen(a2)) == 0) {
       if (first[strlen_a] == '=') {
 	*ret = first + strlen_a + 1;
 	i = args.erase(i);
@@ -337,11 +318,10 @@ bool ceph_argparse_witharg(std::vector<const char*> &args,
 }
 
 CephInitParameters ceph_argparse_early_args
-	  (std::vector<const char*>& args, uint32_t module_type, int flags)
+	  (std::vector<const char*>& args, uint32_t module_type, int flags,
+	   std::string *conf_file_list)
 {
-  const char *conf = (flags & CINIT_FLAG_NO_DEFAULT_CONFIG_FILE) ?
-    "" : CEPH_CONF_FILE_DEFAULT;
-  CephInitParameters iparams(module_type, conf);
+  CephInitParameters iparams(module_type);
   std::string val;
   for (std::vector<const char*>::iterator i = args.begin(); i != args.end(); ) {
     if (strcmp(*i, "--") == 0)
@@ -351,7 +331,7 @@ CephInitParameters ceph_argparse_early_args
       _exit(0);
     }
     else if (ceph_argparse_witharg(args, i, &val, "--conf", "-c", (char*)NULL)) {
-      iparams.conf_file = val;
+      *conf_file_list = val;
     }
     else if ((module_type != CEPH_ENTITY_TYPE_CLIENT) &&
 	     (ceph_argparse_witharg(args, i, &val, "-i", (char*)NULL))) {
@@ -380,10 +360,10 @@ static void generic_usage(bool is_server)
 {
   cout << "\
 --conf/-c        Read configuration from the given configuration file\n\
--D               Run in the foreground.\n\
--f               Run in foreground. Show all log messages on stderr.\n\
---id             set ID\n\
---name           set ID.TYPE\n\
+-d               Run in foreground, log to stderr.\n\
+-f               Run in foreground, log to usual location.\n\
+--id/-i          set ID portion of my name\n\
+--name/-n        set name (TYPE.ID)\n\
 --version        show version and quit\n\
 " << std::endl;
 

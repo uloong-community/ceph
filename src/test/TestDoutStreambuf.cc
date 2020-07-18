@@ -20,10 +20,13 @@
  */
 #include "common/DoutStreambuf.h"
 #include "common/ceph_argparse.h"
-#include "common/common_init.h"
 #include "common/config.h"
+#include "common/debug.h"
+#include "global/global_context.h"
+#include "global/global_init.h"
 
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <syslog.h>
@@ -36,13 +39,18 @@ int main(int argc, const char **argv)
   argv_to_vec(argc, argv, args);
   env_to_vec(args);
 
-  common_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  global_init(args, CEPH_ENTITY_TYPE_CLIENT, CODE_ENVIRONMENT_UTILITY, 0);
+  common_init_finish(g_ceph_context);
 
   DoutStreambuf<char> *dos = new DoutStreambuf<char>();
 
   {
+    std::set <std::string> changed;
+    for (const char** t = dos->get_tracked_conf_keys(); *t; ++t) {
+      changed.insert(*t);
+    }
     DoutLocker _dout_locker;
-    dos->read_global_config();
+    dos->handle_conf_change(g_conf, changed);
   }
   derr << "using configuration: " << dos->config_to_str() << dendl;
 

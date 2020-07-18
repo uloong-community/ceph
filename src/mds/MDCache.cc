@@ -36,7 +36,7 @@
 #include "msg/Message.h"
 #include "msg/Messenger.h"
 
-#include "common/ProfLogger.h"
+#include "common/perf_counters.h"
 #include "common/MemoryModel.h"
 #include "osdc/Journaler.h"
 #include "osdc/Filer.h"
@@ -85,6 +85,7 @@
 #include "common/Timer.h"
 
 #include <errno.h>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -97,8 +98,8 @@ extern struct ceph_file_layout g_default_file_layout;
 
 #define DOUT_SUBSYS mds
 #undef dout_prefix
-#define dout_prefix _prefix(mds)
-static ostream& _prefix(MDS *mds) {
+#define dout_prefix _prefix(_dout, mds)
+static ostream& _prefix(std::ostream *_dout, MDS *mds) {
   return *_dout << "mds" << mds->get_nodeid() << ".cache ";
 }
 
@@ -127,6 +128,7 @@ MDCache::MDCache(MDS *m)
   root = NULL;
   myin = NULL;
 
+  stray_index = 0;
   for (int i = 0; i < NUM_STRAY; ++i) {
     strays[i] = NULL;
   }
@@ -134,9 +136,9 @@ MDCache::MDCache(MDS *m)
   num_inodes_with_caps = 0;
   num_caps = 0;
 
-  max_dir_commit_size = g_conf.mds_dir_max_commit_size ?
-                        (g_conf.mds_dir_max_commit_size << 20) :
-                        (0.9 *(g_conf.osd_max_write_size << 20));
+  max_dir_commit_size = g_conf->mds_dir_max_commit_size ?
+                        (g_conf->mds_dir_max_commit_size << 20) :
+                        (0.9 *(g_conf->osd_max_write_size << 20));
 
   discover_last_tid = 0;
   find_ino_peer_last_tid = 0;
@@ -148,10 +150,10 @@ MDCache::MDCache(MDS *m)
   client_lease_durations[2] = 300.0;
 
   opening_root = open = false;
-  lru.lru_set_max(g_conf.mds_cache_size);
-  lru.lru_set_midpoint(g_conf.mds_cache_mid);
+  lru.lru_set_max(g_conf->mds_cache_size);
+  lru.lru_set_midpoint(g_conf->mds_cache_mid);
 
-  decayrate.set_halflife(g_conf.mds_decay_halflife);
+  decayrate.set_halflife(g_conf->mds_decay_halflife);
 
   did_shutdown_log_cap = false;
 }
@@ -166,7 +168,7 @@ MDCache::~MDCache()
 
 void MDCache::log_stat()
 {
-  mds->logger->set(l_mds_imax, g_conf.mds_cache_size);
+  mds->logger->set(l_mds_imax, g_conf->mds_cache_size);
   mds->logger->set(l_mds_i, lru.lru_get_size());
   mds->logger->set(l_mds_ipin, lru.lru_get_num_pinned());
   mds->logger->set(l_mds_itop, lru.lru_get_top());
@@ -229,9 +231,9 @@ void MDCache::remove_inode(CInode *o)
   if (o->is_dirty())
     o->mark_clean();
 
-  o->filelock.clear_dirty();
-  o->nestlock.clear_dirty();
-  o->dirfragtreelock.clear_dirty();
+  o->filelock.remove_dirty();
+  o->nestlock.remove_dirty();
+  o->dirfragtreelock.remove_dirty();
 
   o->item_open_file.remove_myself();
 
@@ -277,14 +279,14 @@ CInode *MDCache::create_system_inode(inodeno_t ino, int mode)
   in->inode.mode = 0500 | mode;
   in->inode.size = 0;
   in->inode.ctime = 
-    in->inode.mtime = g_clock.now();
+    in->inode.mtime = ceph_clock_now(g_ceph_context);
   in->inode.nlink = 1;
   in->inode.truncate_size = -1ull;
 
   memset(&in->inode.dir_layout, 0, sizeof(in->inode.dir_layout));
   if (in->inode.is_dir()) {
     memset(&in->inode.layout, 0, sizeof(in->inode.layout));
-    in->inode.dir_layout.dl_dir_hash = g_conf.mds_default_dir_hash;
+    in->inode.dir_layout.dl_dir_hash = g_conf->mds_default_dir_hash;
     ++in->inode.rstat.rsubdirs;
   } else {
     in->inode.layout = default_file_layout;
@@ -601,8 +603,23 @@ void MDCache::populate_mydir()
     if (!strays[i]->state_test(CInode::STATE_STRAYPINNED)) {
       strays[i]->get(CInode::PIN_STRAY);
       strays[i]->state_set(CInode::STATE_STRAYPINNED);
+      strays[i]->get_stickydirs();
     }
     dout(20) << " stray num " << i << " is " << *strays[i] << dendl;
+
+    // open all frags
+    list<frag_t> ls;
+    strays[i]->dirfragtree.get_leaves(ls);
+    for (list<frag_t>::iterator p = ls.begin(); p != ls.end(); ++p) {
+      frag_t fg = *p;
+      CDir *dir = strays[i]->get_dirfrag(fg);
+      if (!dir)
+	dir = strays[i]->get_or_open_dirfrag(this, fg);
+      if (!dir->is_complete()) {
+	dir->fetch(new C_MDS_RetryOpenRoot(this));
+	return;
+      }
+    }
   }
 
   // open or create journal file
@@ -630,13 +647,12 @@ CDentry *MDCache::get_or_create_stray_dentry(CInode *in)
 {
   string straydname;
   in->name_stray_dentry(straydname);
-  
-  assert(get_stray());
 
-  frag_t fg = get_stray()->pick_dirfrag(straydname);
-
-  CDir *straydir = get_stray()->get_or_open_dirfrag(this, fg);
-  
+  CInode *strayi = get_stray();
+  assert(strayi);
+  frag_t fg = strayi->pick_dirfrag(straydname);
+  CDir *straydir = strayi->get_dirfrag(fg);
+  assert(straydir);
   CDentry *straydn = straydir->lookup(straydname);
   if (!straydn) {
     straydn = straydir->add_null_dentry(straydname);
@@ -743,7 +759,7 @@ void MDCache::adjust_subtree_auth(CDir *dir, pair<int,int> auth, bool do_eval)
 
     // adjust recursive pop counters
     if (dir->is_auth()) {
-      utime_t now = g_clock.now();
+      utime_t now = ceph_clock_now(g_ceph_context);
       CDir *p = dir->get_parent_dir();
       while (p) {
 	p->pop_auth_subtree.sub(now, decayrate, dir->pop_auth_subtree);
@@ -821,7 +837,7 @@ void MDCache::try_subtree_merge_at(CDir *dir, bool do_eval)
 
     // adjust popularity?
     if (dir->is_auth()) {
-      utime_t now = g_clock.now();
+      utime_t now = ceph_clock_now(g_ceph_context);
       CDir *p = dir->get_parent_dir();
       while (p) {
 	p->pop_auth_subtree.add(now, decayrate, dir->pop_auth_subtree);
@@ -1209,12 +1225,32 @@ void MDCache::verify_subtree_bounds(CDir *dir, const list<dirfrag_t>& bounds)
   assert(failed == 0);
 }
 
+void MDCache::project_subtree_rename(CInode *diri, CDir *olddir, CDir *newdir)
+{
+  dout(10) << "project_subtree_rename " << *diri << " from " << *olddir
+	   << " to " << *newdir << dendl;
+  projected_subtree_renames[diri].push_back(pair<CDir*,CDir*>(olddir, newdir));
+}
+
 void MDCache::adjust_subtree_after_rename(CInode *diri, CDir *olddir,
-                                          bool imported)
+                                          bool pop, bool imported)
 {
   dout(10) << "adjust_subtree_after_rename " << *diri << " from " << *olddir << dendl;
 
   //show_subtrees();
+
+  CDir *newdir = diri->get_parent_dir();
+
+  if (pop) {
+    map<CInode*,list<pair<CDir*,CDir*> > >::iterator p = projected_subtree_renames.find(diri);
+    assert(p != projected_subtree_renames.end());
+    assert(!p->second.empty());
+    assert(p->second.front().first == olddir);
+    assert(p->second.front().second == newdir);
+    p->second.pop_front();
+    if (p->second.empty())
+      projected_subtree_renames.erase(p);
+  }
 
   // adjust subtree
   list<CDir*> dfls;
@@ -1225,7 +1261,7 @@ void MDCache::adjust_subtree_after_rename(CInode *diri, CDir *olddir,
     dout(10) << "dirfrag " << *dir << dendl;
     CDir *oldparent = get_subtree_root(olddir);
     dout(10) << " old parent " << *oldparent << dendl;
-    CDir *newparent = get_subtree_root(diri->get_parent_dir());
+    CDir *newparent = get_subtree_root(newdir);
     dout(10) << " new parent " << *newparent << dendl;
 
     if (oldparent == newparent) {
@@ -1240,6 +1276,7 @@ void MDCache::adjust_subtree_after_rename(CInode *diri, CDir *olddir,
       subtrees[oldparent].erase(dir);
       assert(subtrees.count(newparent));
       subtrees[newparent].insert(dir);
+      try_subtree_merge_at(dir, !imported);
     } else {
       // mid-subtree.
 
@@ -1263,18 +1300,10 @@ void MDCache::adjust_subtree_after_rename(CInode *diri, CDir *olddir,
       }	   
 
       // did auth change?
-      if (oldparent->authority() != newparent->authority()) 
-	adjust_subtree_auth(dir, oldparent->authority());  // caller is responsible for *diri.
-    }
-  }
-
-  for (list<CDir*>::iterator p = dfls.begin(); p != dfls.end(); ++p) {
-    CDir *dir = *p;
-
-    // un-force dir to subtree root
-    if (dir->dir_auth == pair<int,int>(dir->dir_auth.first, dir->dir_auth.first)) {
-      adjust_subtree_auth(dir, dir->dir_auth.first);
-      try_subtree_merge_at(dir, !imported);
+      if (oldparent->authority() != newparent->authority()) {
+	adjust_subtree_auth(dir, oldparent->authority(), !imported);  // caller is responsible for *diri.
+	try_subtree_merge_at(dir, !imported);
+      }
     }
   }
 
@@ -1408,7 +1437,7 @@ CInode *MDCache::cow_inode(CInode *in, snapid_t last)
     Capability *cap = p->second;
     int issued = cap->issued();
     if ((issued & CEPH_CAP_ANY_WR) &&
-	cap->client_follows <= oldin->first) {
+	cap->client_follows < last) {
       // note in oldin
       for (int i = 0; i < num_cinode_locks; i++) {
 	if (issued & cinode_lock_info[i].wr_caps) {
@@ -1448,6 +1477,7 @@ void MDCache::journal_cow_dentry(Mutation *mut, EMetaBlob *metablob, CDentry *dn
     return;
   }
   dout(10) << "journal_cow_dentry follows " << follows << " on " << *dn << dendl;
+  assert(dn->is_auth());
 
   // nothing to cow on a null dentry, fix caller
   if (!dnl)
@@ -1507,10 +1537,7 @@ void MDCache::journal_cow_dentry(Mutation *mut, EMetaBlob *metablob, CDentry *dn
       CDentry *olddn = dn->dir->add_primary_dentry(dn->name, oldin, oldfirst, follows);
       oldin->inode.version = olddn->pre_dirty();
       dout(10) << " olddn " << *olddn << dendl;
-      bufferlist snapbl;
-      if (dnl->get_inode()->projected_nodes.back()->snapnode)
-        dnl->get_inode()->projected_nodes.back()->snapnode->encode(snapbl);
-      metablob->add_primary_dentry(olddn, true, 0, 0, (snapbl.length() ? &snapbl : NULL));
+      metablob->add_primary_dentry(olddn, true, 0);
       mut->add_cow_dentry(olddn);
     } else {
       assert(dnl->is_remote());
@@ -1759,7 +1786,7 @@ void MDCache::project_rstat_frag_to_inode(nest_info_t& rstat, nest_info_t& accou
     dout(20) << "        result [" << first << "," << last << "] " << pi->rstat << dendl;
 
     if (pi->rstat.rbytes < 0)
-      assert(!"negative rstat rbytes" == g_conf.mds_verify_scatter);
+      assert(!"negative rstat rbytes" == g_conf->mds_verify_scatter);
 
     last = first-1;
   }
@@ -1811,7 +1838,7 @@ void MDCache::predirty_journal_parents(Mutation *mut, EMetaBlob *blob,
 
   // declare now?
   if (mut->now == utime_t())
-    mut->now = g_clock.real_now();
+    mut->now = ceph_clock_now(g_ceph_context);
 
   if (in->is_base())
     return;
@@ -1834,8 +1861,6 @@ void MDCache::predirty_journal_parents(Mutation *mut, EMetaBlob *blob,
     blob->add_dir_context(parent);
     return;
   }
-
-  inode_t *curi = in->get_projected_inode();
 
   // build list of inodes to wrlock, dirty, and update
   list<CInode*> lsi;
@@ -1931,12 +1956,12 @@ void MDCache::predirty_journal_parents(Mutation *mut, EMetaBlob *blob,
 
     // delay propagating until later?
     if (!stop && !first &&
-	g_conf.mds_dirstat_min_interval > 0) {
+	g_conf->mds_dirstat_min_interval > 0) {
       if (pin->last_dirstat_prop.sec() > 0) {
 	double since_last_prop = mut->now - pin->last_dirstat_prop;
-	if (since_last_prop < g_conf.mds_dirstat_min_interval) {
+	if (since_last_prop < g_conf->mds_dirstat_min_interval) {
 	  dout(10) << "predirty_journal_parents last prop " << since_last_prop
-		   << " < " << g_conf.mds_dirstat_min_interval
+		   << " < " << g_conf->mds_dirstat_min_interval
 		   << ", stopping" << dendl;
 	  stop = true;
 	} else {
@@ -1996,7 +2021,7 @@ void MDCache::predirty_journal_parents(Mutation *mut, EMetaBlob *blob,
       dout(20) << "predirty_journal_parents     gives " << pi->dirstat << " on " << *pin << dendl;
 
       if (pi->dirstat.size() < 0)
-	assert(!"negative dirstat size" == g_conf.mds_verify_scatter);
+	assert(!"negative dirstat size" == g_conf->mds_verify_scatter);
       if (parent->get_frag() == frag_t()) { // i.e., we are the only frag
 	if (pi->dirstat.size() != pf->fragstat.size()) {
 	  mds->clog.error() << "unmatched fragstat size on single dirfrag "
@@ -2006,7 +2031,7 @@ void MDCache::predirty_journal_parents(Mutation *mut, EMetaBlob *blob,
 	  // trust the dirfrag for now
 	  pi->dirstat = pf->fragstat;
 
-	  assert(!"unmatched fragstat size" == g_conf.mds_verify_scatter);
+	  assert(!"unmatched fragstat size" == g_conf->mds_verify_scatter);
 	}
       }
     }
@@ -2053,7 +2078,7 @@ void MDCache::predirty_journal_parents(Mutation *mut, EMetaBlob *blob,
 	  // trust the dirfrag for now
 	  pi->rstat = pf->rstat;
 
-	  assert(!"unmatched rstat rbytes" == g_conf.mds_verify_scatter);
+	  assert(!"unmatched rstat rbytes" == g_conf->mds_verify_scatter);
 	}
       }
     }
@@ -2061,7 +2086,6 @@ void MDCache::predirty_journal_parents(Mutation *mut, EMetaBlob *blob,
     parent->check_rstats();
     // next parent!
     cur = pin;
-    curi = pi;
     parent = parentdn->get_dir();
     linkunlink = 0;
     do_parent_mtime = false;
@@ -2163,7 +2187,7 @@ void MDCache::_logged_slave_commit(int from, metareqid_t reqid)
   dout(10) << "_logged_slave_commit from mds" << from << " " << reqid << dendl;
   
   // send a message
-  MMDSSlaveRequest *req = new MMDSSlaveRequest(reqid, MMDSSlaveRequest::OP_COMMITTED);
+  MMDSSlaveRequest *req = new MMDSSlaveRequest(reqid, 0, MMDSSlaveRequest::OP_COMMITTED);
   mds->send_message_mds(req, from);
 }
 
@@ -2175,16 +2199,35 @@ void MDCache::_logged_slave_commit(int from, metareqid_t reqid)
 // ====================================================================
 // import map, recovery
 
+void MDCache::_move_subtree_map_bound(dirfrag_t df, dirfrag_t oldparent, dirfrag_t newparent,
+				      map<dirfrag_t,vector<dirfrag_t> >& subtrees)
+{
+  if (subtrees.count(oldparent)) {
+      vector<dirfrag_t>& v = subtrees[oldparent];
+      dout(10) << " removing " << df << " from " << oldparent << " bounds " << v << dendl;
+      for (vector<dirfrag_t>::iterator it = v.begin(); it != v.end(); ++it)
+	if (*it == df) {
+	  v.erase(it);
+	  break;
+	}
+    }
+  if (subtrees.count(newparent)) {
+    vector<dirfrag_t>& v = subtrees[newparent];
+    dout(10) << " adding " << df << " to " << newparent << " bounds " << v << dendl;
+    v.push_back(df);
+  }
+}
 
 ESubtreeMap *MDCache::create_subtree_map() 
 {
   dout(10) << "create_subtree_map " << num_subtrees() << " subtrees, " 
 	   << num_subtrees_fullauth() << " fullauth"
 	   << dendl;
-  
+
+  show_subtrees();
+
   ESubtreeMap *le = new ESubtreeMap();
   mds->mdlog->start_entry(le);
-
   
   CDir *mydir = 0;
   if (myin) {
@@ -2209,8 +2252,8 @@ ESubtreeMap *MDCache::create_subtree_map()
     if (dir->get_dir_auth().first != mds->whoami)
       continue;
 
-    if (dir->is_ambiguous_dir_auth() &&
-	migrator->is_importing(dir->dirfrag())) {
+    if (migrator->is_ambiguous_import(dir->dirfrag()) ||
+	my_ambiguous_imports.count(dir->dirfrag())) {
       dout(15) << " ambig subtree " << *dir << dendl;
       le->ambiguous_subtrees.insert(dir->dirfrag());
     } else {
@@ -2235,6 +2278,90 @@ ESubtreeMap *MDCache::create_subtree_map()
       le->metablob.add_dir(bound, false);
     }
   }
+
+  // apply projected renames
+  for (map<CInode*,list<pair<CDir*,CDir*> > >::iterator p = projected_subtree_renames.begin();
+       p != projected_subtree_renames.end();
+       ++p) {
+    for (list<pair<CDir*,CDir*> >::iterator q = p->second.begin(); q != p->second.end(); ++q) {
+      CInode *diri = p->first;
+      CDir *olddir = q->first;
+      CDir *newdir = q->second;
+      dout(10) << " adjusting for projected rename of " << *diri << " to " << *newdir << dendl;
+
+      list<CDir*> dfls;
+      diri->get_dirfrags(dfls);
+      for (list<CDir*>::iterator p = dfls.begin(); p != dfls.end(); ++p) {
+	CDir *dir = *p;
+	dout(10) << "dirfrag " << dir->dirfrag() << " " << *dir << dendl;
+	CDir *oldparent = get_projected_subtree_root(olddir);
+	dout(10) << " old parent " << oldparent->dirfrag() << " " << *oldparent << dendl;
+	CDir *newparent = get_projected_subtree_root(newdir);
+	dout(10) << " new parent " << newparent->dirfrag() << " " << *newparent << dendl;
+
+	if (oldparent == newparent) {
+	  dout(10) << "parent unchanged for " << dir->dirfrag() << " at "
+		   << oldparent->dirfrag() << dendl;
+	  continue;
+	}
+
+	if (dir->is_subtree_root()) {
+	  // children are fine.  change parent.
+	  _move_subtree_map_bound(dir->dirfrag(), oldparent->dirfrag(), newparent->dirfrag(),
+				  le->subtrees);
+	} else {
+	  // mid-subtree.
+
+	  if (oldparent->get_dir_auth() != newparent->get_dir_auth()) {
+	    dout(10) << " creating subtree for " << dir->dirfrag() << dendl;
+	    // if oldparent is auth, subtree is mine; include it.
+	    if (oldparent->get_dir_auth().first == mds->whoami)
+	      le->subtrees[dir->dirfrag()].clear();
+	    // if newparent is auth, subtree is a new bound
+	    if (le->subtrees.count(newparent->dirfrag()))
+	      le->subtrees[newparent->dirfrag()].push_back(dir->dirfrag());  // newparent is auth; new bound
+	    newparent = dir;
+	}
+	  
+	  // see if any old bounds move to the new parent.
+	  for (set<CDir*>::iterator p = subtrees[oldparent].begin();
+	       p != subtrees[oldparent].end();
+	       ++p) {
+	    CDir *bound = *p;
+	    if (dir->contains(bound->get_parent_dir()))
+	      _move_subtree_map_bound(bound->dirfrag(), oldparent->dirfrag(), newparent->dirfrag(),
+				      le->subtrees);
+	  }
+	}
+      }
+    }
+  }
+
+  // simplify the journaled map.  our in memory map may have more
+  // subtrees than needed due to migrations that are just getting
+  // started or just completing.  but on replay, the "live" map will
+  // be simple and we can do a straight comparison.
+  for (map<dirfrag_t, vector<dirfrag_t> >::iterator p = le->subtrees.begin(); p != le->subtrees.end(); ++p) {
+    if (le->ambiguous_subtrees.count(p->first))
+      continue;
+    unsigned i = 0;
+    while (i < p->second.size()) {
+      dirfrag_t b = p->second[i];
+      if (le->subtrees.count(b) &&
+	  le->ambiguous_subtrees.count(b) == 0) {
+	vector<dirfrag_t>& bb = le->subtrees[b];
+	dout(10) << "simplify: " << p->first << " swallowing " << b << " with bounds " << bb << dendl;
+	for (vector<dirfrag_t>::iterator r = bb.begin(); r != bb.end(); ++r)
+	  p->second.push_back(*r);
+	le->subtrees.erase(b);
+	p->second.erase(p->second.begin() + i);
+      } else {
+	++i;
+      }
+    }
+  }
+  dout(15) << " subtrees " << le->subtrees << dendl;
+  dout(15) << " ambiguous_subtrees " << le->ambiguous_subtrees << dendl;
 
   if (mydir) {
     // include my dir
@@ -2340,10 +2467,8 @@ void MDCache::send_resolve_now(int who)
     if (mds->is_resolve() && my_ambiguous_imports.count(dir->dirfrag()))
       continue;  // we'll add it below
     
-    if (migrator->is_importing(dir->dirfrag())) {
+    if (migrator->is_ambiguous_import(dir->dirfrag())) {
       // ambiguous (mid-import)
-      //  NOTE: because we are first authority, import state is at least IMPORT_LOGGINSTART.
-      assert(migrator->get_import_state(dir->dirfrag()) >= Migrator::IMPORT_LOGGINGSTART);
       set<CDir*> bounds;
       get_subtree_bounds(dir, bounds);
       vector<dirfrag_t> dfls;
@@ -2561,6 +2686,12 @@ void MDCache::handle_resolve(MMDSResolve *m)
   dout(7) << "handle_resolve from " << m->get_source() << dendl;
   int from = m->get_source().num();
 
+  if (mds->get_state() < MDSMap::STATE_RESOLVE) {
+    // wait until we reach the resolve stage!
+    m->put();
+    return;
+  }
+
   // ambiguous slave requests?
   if (!m->slave_requests.empty()) {
     MMDSResolveAck *ack = new MMDSResolveAck;
@@ -2737,12 +2868,19 @@ void MDCache::handle_resolve_ack(MMDSResolveAck *ack)
 
       // perform rollback (and journal a rollback entry)
       // note: this will hold up the resolve a bit, until the rollback entries journal.
-      if (uncommitted_slave_updates[from][*p]->origop == ESlaveUpdate::LINK)
+      switch (uncommitted_slave_updates[from][*p]->origop) {
+      case ESlaveUpdate::LINK:
 	mds->server->do_link_rollback(uncommitted_slave_updates[from][*p]->rollback, from, 0);
-      else if (uncommitted_slave_updates[from][*p]->origop == ESlaveUpdate::RENAME)  
-	mds->server->do_rename_rollback(uncommitted_slave_updates[from][*p]->rollback, from, 0);    
-      else
+	break;
+      case ESlaveUpdate::RENAME:
+	mds->server->do_rename_rollback(uncommitted_slave_updates[from][*p]->rollback, from, 0);
+	break;
+      case ESlaveUpdate::RMDIR:
+	mds->server->do_rmdir_rollback(uncommitted_slave_updates[from][*p]->rollback, from, 0);
+	break;
+      default:
 	assert(0);
+      }
 
       delete uncommitted_slave_updates[from][*p];
       uncommitted_slave_updates[from].erase(*p);
@@ -2814,7 +2952,16 @@ void MDCache::disambiguate_imports()
     
     if (dir->authority() != me_ambig) {
       dout(10) << "ambiguous import auth known, must not be me " << *dir << dendl;
-      cancel_ambiguous_import(q->first);
+      cancel_ambiguous_import(dir);
+
+      // subtree may have been swallowed by another node claiming dir
+      // as their own.
+      CDir *root = get_subtree_root(dir);
+      if (root != dir)
+	dout(10) << "  subtree root is " << *root << dendl;
+      assert(root->dir_auth.first != mds->whoami);  // no us!
+      try_trim_non_auth_subtree(root);
+
       mds->mdlog->start_submit_entry(new EImportFinish(dir, false));
     } else {
       dout(10) << "ambiguous import auth unclaimed, must be me " << *dir << dendl;
@@ -2866,11 +3013,13 @@ void MDCache::add_ambiguous_import(CDir *base, const set<CDir*>& bounds)
   add_ambiguous_import(base->dirfrag(), binos);
 }
 
-void MDCache::cancel_ambiguous_import(dirfrag_t df)
+void MDCache::cancel_ambiguous_import(CDir *dir)
 {
+  dirfrag_t df = dir->dirfrag();
   assert(my_ambiguous_imports.count(df));
   dout(10) << "cancel_ambiguous_import " << df
 	   << " bounds " << my_ambiguous_imports[df]
+	   << " " << *dir
 	   << dendl;
   my_ambiguous_imports.erase(df);
 }
@@ -3010,9 +3159,9 @@ void MDCache::recalc_auth_bits()
 	      dnl->get_inode()->mark_clean();
 	    // avoid touching scatterlocks for our subtree roots!
 	    if (subtree_inodes.count(dnl->get_inode()) == 0) {
-	      dnl->get_inode()->filelock.clear_dirty();
-	      dnl->get_inode()->nestlock.clear_dirty();
-	      dnl->get_inode()->dirfragtreelock.clear_dirty();
+	      dnl->get_inode()->filelock.remove_dirty();
+	      dnl->get_inode()->nestlock.remove_dirty();
+	      dnl->get_inode()->dirfragtreelock.remove_dirty();
 	    }
 	  }
 
@@ -3192,9 +3341,9 @@ void MDCache::rejoin_send_rejoins()
 	  MDSCacheObjectInfo i;
 	  (*q)->set_object_info(i);
 	  if (i.ino)
-	    rejoin->add_inode_authpin(vinodeno_t(i.ino, i.snapid), p->second->reqid);
+	    rejoin->add_inode_authpin(vinodeno_t(i.ino, i.snapid), p->second->reqid, p->second->attempt);
 	  else
-	    rejoin->add_dentry_authpin(i.dirfrag, i.dname, i.snapid, p->second->reqid);
+	    rejoin->add_dentry_authpin(i.dirfrag, i.dname, i.snapid, p->second->reqid, p->second->attempt);
 	}
       }
       // xlocks
@@ -3210,9 +3359,11 @@ void MDCache::rejoin_send_rejoins()
 	  MDSCacheObjectInfo i;
 	  (*q)->get_parent()->set_object_info(i);
 	  if (i.ino)
-	    rejoin->add_inode_xlock(vinodeno_t(i.ino, i.snapid), (*q)->get_type(), p->second->reqid);
+	    rejoin->add_inode_xlock(vinodeno_t(i.ino, i.snapid), (*q)->get_type(),
+				    p->second->reqid, p->second->attempt);
 	  else
-	    rejoin->add_dentry_xlock(i.dirfrag, i.dname, i.snapid, p->second->reqid);
+	    rejoin->add_dentry_xlock(i.dirfrag, i.dname, i.snapid,
+				     p->second->reqid, p->second->attempt);
 	}
       }
     }
@@ -3575,6 +3726,14 @@ void MDCache::handle_cache_rejoin_weak(MMDSCacheRejoin *weak)
   }
 }
 
+class C_MDC_RejoinGatherFinish : public Context {
+  MDCache *cache;
+public:
+  C_MDC_RejoinGatherFinish(MDCache *c) : cache(c) {}
+  void finish(int r) {
+    cache->rejoin_gather_finish();
+  }
+};
 
 /**
  * parallel_fetch -- make a pass at fetching a bunch of paths in parallel
@@ -3582,15 +3741,14 @@ void MDCache::handle_cache_rejoin_weak(MMDSCacheRejoin *weak)
  * @pathmap - map of inodeno to full pathnames.  we remove items from this map 
  *            as we discover we have them.
  *
- * returns a C_Gather* if there is work to do.  caller is responsible for setting
- * the C_Gather completer.
+ *	      returns true if there is work to do, false otherwise.
  */
 
-C_Gather *MDCache::parallel_fetch(map<inodeno_t,filepath>& pathmap, set<inodeno_t>& missing)
+bool MDCache::parallel_fetch(map<inodeno_t,filepath>& pathmap, set<inodeno_t>& missing)
 {
   dout(10) << "parallel_fetch on " << pathmap.size() << " paths" << dendl;
 
-  C_Gather *gather = new C_Gather;
+  C_GatherBuilder gather_bld(g_ceph_context, new C_MDC_RejoinGatherFinish(this));
 
   // scan list
   set<CDir*> fetch_queue;
@@ -3606,16 +3764,16 @@ C_Gather *MDCache::parallel_fetch(map<inodeno_t,filepath>& pathmap, set<inodeno_
 
     // traverse
     dout(17) << " missing " << p->first << " at " << p->second << dendl;
-    if (parallel_fetch_traverse_dir(p->first, p->second, fetch_queue, missing, gather))
+    if (parallel_fetch_traverse_dir(p->first, p->second, fetch_queue,
+				    missing, gather_bld))
       pathmap.erase(p++);
     else
       p++;
   }
 
-  if (pathmap.empty() && gather->empty()) {
+  if (pathmap.empty() && (!gather_bld.has_subs())) {
     dout(10) << "parallel_fetch done" << dendl;
     assert(fetch_queue.empty());
-    delete gather;
     return false;
   }
 
@@ -3624,15 +3782,20 @@ C_Gather *MDCache::parallel_fetch(map<inodeno_t,filepath>& pathmap, set<inodeno_
        p != fetch_queue.end();
        ++p) {
     dout(10) << "parallel_fetch fetching " << **p << dendl;
-    (*p)->fetch(gather->new_sub());
+    (*p)->fetch(gather_bld.new_sub());
   }
   
-  return gather;
+  if (gather_bld.get()) {
+    gather_bld.activate();
+    return true;
+  }
+  return false;
 }
 
 // true if we're done with this path
 bool MDCache::parallel_fetch_traverse_dir(inodeno_t ino, filepath& path,
-					  set<CDir*>& fetch_queue, set<inodeno_t>& missing, C_Gather *gather)
+					  set<CDir*>& fetch_queue, set<inodeno_t>& missing,
+					  C_GatherBuilder &gather_bld)
 {
   CInode *cur = get_inode(path.get_ino());
   if (!cur) {
@@ -3675,7 +3838,7 @@ bool MDCache::parallel_fetch_traverse_dir(inodeno_t ino, filepath& path,
 	dn->link_remote(dnl, cur);
       } else {
 	// open remote ino
-	open_remote_ino(dnl->get_remote_ino(), gather->new_sub());
+	open_remote_ino(dnl->get_remote_ino(), gather_bld.new_sub());
 	return false;
       }
     }
@@ -3877,24 +4040,24 @@ void MDCache::handle_cache_rejoin_strong(MMDSCacheRejoin *strong)
       // dn auth_pin?
       if (strong->authpinned_dentries.count(p->first) &&
 	  strong->authpinned_dentries[p->first].count(q->first)) {
-	metareqid_t ri = strong->authpinned_dentries[p->first][q->first];
-	dout(10) << " dn authpin by " << ri << " on " << *dn << dendl;
+	MMDSCacheRejoin::slave_reqid r = strong->authpinned_dentries[p->first][q->first];
+	dout(10) << " dn authpin by " << r << " on " << *dn << dendl;
 	
 	// get/create slave mdrequest
 	MDRequest *mdr;
-	if (have_request(ri))
-	  mdr = request_get(ri);
+	if (have_request(r.reqid))
+	  mdr = request_get(r.reqid);
 	else
-	  mdr = request_start_slave(ri, from);
+	  mdr = request_start_slave(r.reqid, r.attempt, from);
 	mdr->auth_pin(dn);
       }
 
       // dn xlock?
       if (strong->xlocked_dentries.count(p->first) &&
 	  strong->xlocked_dentries[p->first].count(q->first)) {
-	metareqid_t ri = strong->xlocked_dentries[p->first][q->first];
-	dout(10) << " dn xlock by " << ri << " on " << *dn << dendl;
-	MDRequest *mdr = request_get(ri);  // should have this from auth_pin above.
+	MMDSCacheRejoin::slave_reqid r = strong->xlocked_dentries[p->first][q->first];
+	dout(10) << " dn xlock by " << r << " on " << *dn << dendl;
+	MDRequest *mdr = request_get(r.reqid);  // should have this from auth_pin above.
 	assert(mdr->is_auth_pinned(dn));
 	dn->lock.set_state(LOCK_LOCK);
 	dn->lock.get_xlock(mdr, mdr->get_client());
@@ -3930,26 +4093,26 @@ void MDCache::handle_cache_rejoin_strong(MMDSCacheRejoin *strong)
 	  
 	  // auth pin?
 	  if (strong->authpinned_inodes.count(in->vino())) {
-	    metareqid_t ri = strong->authpinned_inodes[in->vino()];
-	    dout(10) << " inode authpin by " << ri << " on " << *in << dendl;
+	    MMDSCacheRejoin::slave_reqid r = strong->authpinned_inodes[in->vino()];
+	    dout(10) << " inode authpin by " << r << " on " << *in << dendl;
 	    
 	    // get/create slave mdrequest
 	    MDRequest *mdr;
-	    if (have_request(ri))
-	      mdr = request_get(ri);
+	    if (have_request(r.reqid))
+	      mdr = request_get(r.reqid);
 	    else
-	      mdr = request_start_slave(ri, from);
+	      mdr = request_start_slave(r.reqid, r.attempt, from);
 	    mdr->auth_pin(in);
 	  }
 	  
 	  // xlock(s)?
 	  if (strong->xlocked_inodes.count(in->vino())) {
-	    for (map<int,metareqid_t>::iterator r = strong->xlocked_inodes[in->vino()].begin();
+	    for (map<int,MMDSCacheRejoin::slave_reqid>::iterator r = strong->xlocked_inodes[in->vino()].begin();
 		 r != strong->xlocked_inodes[in->vino()].end();
 		 ++r) {
 	      SimpleLock *lock = in->get_lock(r->first);
 	      dout(10) << " inode xlock by " << r->second << " on " << *lock << " on " << *in << dendl;
-	      MDRequest *mdr = request_get(r->second);  // should have this from auth_pin above.
+	      MDRequest *mdr = request_get(r->second.reqid);  // should have this from auth_pin above.
 	      assert(mdr->is_auth_pinned(in));
 	      lock->set_state(LOCK_LOCK);
 	      if (lock == &in->filelock)
@@ -4260,17 +4423,6 @@ void MDCache::rejoin_trim_undef_inodes()
   assert(rejoin_undef_inodes.empty());
 }
 
-class C_MDC_RejoinGatherFinish : public Context {
-  MDCache *cache;
-public:
-  C_MDC_RejoinGatherFinish(MDCache *c) : cache(c) {}
-  void finish(int r) {
-    cache->rejoin_gather_finish();
-  }
-};
-
-
-
 void MDCache::rejoin_gather_finish() 
 {
   dout(10) << "rejoin_gather_finish" << dendl;
@@ -4282,9 +4434,7 @@ void MDCache::rejoin_gather_finish()
   //  do this before ack, since some inodes we may have already gotten
   //  from surviving MDSs.
   if (!cap_import_paths.empty()) {
-    C_Gather *gather = parallel_fetch(cap_import_paths, cap_imports_missing);
-    if (gather) {
-      gather->set_finisher(new C_MDC_RejoinGatherFinish(this));
+    if (parallel_fetch(cap_import_paths, cap_imports_missing)) {
       return;
     }
   }
@@ -4586,13 +4736,13 @@ void MDCache::open_snap_parents()
   dout(10) << "open_snap_parents" << dendl;
   
   map<client_t,MClientSnap*> splits;
-  C_Gather *gather = new C_Gather;
+  C_GatherBuilder gather(g_ceph_context);
 
   map<CInode*,map<client_t,set<inodeno_t> > >::iterator p = missing_snap_parents.begin();
   while (p != missing_snap_parents.end()) {
     CInode *in = p->first;
     assert(in->snaprealm);
-    if (in->snaprealm->open_parents(gather->new_sub())) {
+    if (in->snaprealm->open_parents(gather.new_sub())) {
       dout(10) << " past parents now open on " << *in << dendl;
       
       // include in a (now safe) snap split?
@@ -4601,7 +4751,7 @@ void MDCache::open_snap_parents()
 	   q++)
 	for (set<inodeno_t>::iterator r = q->second.begin();
 	     r != q->second.end();
-	     r++)
+	     r++) 
 	  prepare_realm_split(in->snaprealm, q->first, *r, splits);
 
       missing_snap_parents.erase(p++);
@@ -4625,9 +4775,11 @@ void MDCache::open_snap_parents()
 
   send_snaps(splits);
 
-  if (gather->get_num_remaining()) {
-    dout(10) << "open_snap_parents - waiting for " << gather->get_num_remaining() << dendl;
-    gather->set_finisher(new C_MDC_OpenSnapParents(this));
+  if (gather.has_subs()) {
+    dout(10) << "open_snap_parents - waiting for "
+	     << gather.num_subs_remaining() << dendl;
+    gather.set_finisher(new C_MDC_OpenSnapParents(this));
+    gather.activate();
   } else {
     assert(missing_snap_parents.empty());
     assert(reconnected_snaprealms.empty());
@@ -4650,23 +4802,21 @@ void MDCache::open_undef_dirfrags()
 {
   dout(10) << "open_undef_dirfrags " << rejoin_undef_dirfrags.size() << " dirfrags" << dendl;
   
-  C_Gather *gather = 0;
+  C_GatherBuilder gather(g_ceph_context);
   for (set<CDir*>::iterator p = rejoin_undef_dirfrags.begin();
        p != rejoin_undef_dirfrags.end();
        p++) {
     CDir *dir = *p;
-    if (!gather)
-      gather = new C_Gather(new C_MDC_OpenUndefDirfragsFinish(this));
-    dir->fetch(gather->new_sub());
+    dir->fetch(gather.new_sub());
   }
 
-  if (rejoin_undef_dirfrags.empty()) {
-    assert(!gather);
-
+  if (gather.has_subs()) {
+    gather.set_finisher(new C_MDC_OpenUndefDirfragsFinish(this));
+    gather.activate();
+  }
+  else {
     start_files_to_recover(rejoin_recover_q, rejoin_check_q);
-   
     mds->queue_waiters(rejoin_waiters);
-
     mds->rejoin_done();
   }
 }
@@ -4989,11 +5139,14 @@ void MDCache::do_file_recover()
     } else {
       dout(10) << "do_file_recover skipping " << in->inode.size
 	       << " " << *in << dendl;
-      in->state_clear(CInode::STATE_NEEDSRECOVER);
+      in->state_clear(CInode::STATE_RECOVERING);
       in->auth_unpin(this);
-      if (in->filelock.is_stable())
-	mds->locker->eval(&in->filelock);
-      else
+      if (in->filelock.is_stable()) {
+	bool need_issue = false;
+	mds->locker->eval(&in->filelock, &need_issue);
+	if (in->is_head() && need_issue)
+	  mds->locker->issue_caps(in);
+      } else
 	mds->locker->eval_gather(&in->filelock);
     }
   }
@@ -5003,6 +5156,13 @@ void MDCache::_recovered(CInode *in, int r, uint64_t size, utime_t mtime)
 {
   dout(10) << "_recovered r=" << r << " size=" << in->inode.size << " mtime=" << in->inode.mtime
 	   << " for " << *in << dendl;
+
+  if (r != 0) {
+    dout(0) << "recovery error! " << r << dendl;
+    if (r == -EBLACKLISTED)
+      mds->suicide();
+    assert(0);
+  }
 
   file_recovering.erase(in);
   in->state_clear(CInode::STATE_RECOVERING);
@@ -5027,7 +5187,7 @@ void MDCache::purge_prealloc_ino(inodeno_t ino, Context *fin)
 
   dout(10) << "purge_prealloc_ino " << ino << " oid " << oid << dendl;
   SnapContext snapc;
-  mds->objecter->remove(oid, oloc, snapc, g_clock.now(), 0, 0, fin);
+  mds->objecter->remove(oid, oloc, snapc, ceph_clock_now(g_ceph_context), 0, 0, fin);
 }  
 
 
@@ -5049,7 +5209,8 @@ void MDCache::truncate_inode(CInode *in, LogSegment *ls)
 	   << dendl;
 
   ls->truncating_inodes.insert(in);
-  
+  in->get(CInode::PIN_TRUNCATING);
+
   _truncate_inode(in, ls);
 }
 
@@ -5071,7 +5232,6 @@ void MDCache::_truncate_inode(CInode *in, LogSegment *ls)
 	   << pi->truncate_from << " -> " << pi->truncate_size
 	   << " on " << *in << dendl;
 
-  in->get(CInode::PIN_TRUNCATING);
   in->auth_pin(this);
 
   SnapRealm *realm = in->find_snaprealm();
@@ -5104,8 +5264,10 @@ struct C_MDC_TruncateLogged : public Context {
 void MDCache::truncate_inode_finish(CInode *in, LogSegment *ls)
 {
   dout(10) << "truncate_inode_finish " << *in << dendl;
-
-  ls->truncating_inodes.erase(in);
+  
+  set<CInode*>::iterator p = ls->truncating_inodes.find(in);
+  assert(p != ls->truncating_inodes.end());
+  ls->truncating_inodes.erase(p);
 
   // update
   inode_t *pi = in->project_inode();
@@ -5150,7 +5312,19 @@ void MDCache::truncate_inode_logged(CInode *in, Mutation *mut)
 
 void MDCache::add_recovered_truncate(CInode *in, LogSegment *ls)
 {
+  dout(20) << "add_recovered_truncate " << *in << " in " << ls << " offset " << ls->offset << dendl;
   ls->truncating_inodes.insert(in);
+  in->get(CInode::PIN_TRUNCATING);
+}
+
+void MDCache::remove_recovered_truncate(CInode *in, LogSegment *ls)
+{
+  dout(20) << "remove_recovered_truncate " << *in << " in " << ls << " offset " << ls->offset << dendl;
+  // if we have the logseg the truncate started in, it must be in our list.
+  set<CInode*>::iterator p = ls->truncating_inodes.find(in);
+  assert(p != ls->truncating_inodes.end());
+  ls->truncating_inodes.erase(p);
+  in->put(CInode::PIN_TRUNCATING);
 }
 
 void MDCache::start_recovered_truncates()
@@ -5185,7 +5359,7 @@ bool MDCache::trim(int max)
 {
   // trim LRU
   if (max < 0) {
-    max = g_conf.mds_cache_size;
+    max = g_conf->mds_cache_size;
     if (!max) return false;
   }
   dout(7) << "trim max=" << max << "  cur=" << lru.lru_get_size() << dendl;
@@ -5404,7 +5578,7 @@ void MDCache::trim_inode(CDentry *dn, CInode *in, CDir *con, map<int, MCacheExpi
       mds->logger->inc("outt");
     else {
       mds->logger->inc("outut");
-      mds->logger->favg("oututl", g_clock.now() - in->hack_load_stamp);
+      mds->logger->fset("oututl", ceph_clock_now(g_ceph_context) - in->hack_load_stamp);
     }
   }
   */
@@ -5480,7 +5654,9 @@ void MDCache::trim_non_auth()
 	in->get_dirfrags(ls);
 	for (list<CDir*>::iterator p = ls.begin(); p != ls.end(); ++p) {
 	  CDir *subdir = *p;
-	  warn_str_dirs << subdir->get_inode()->get_parent_dn()->get_name() << "\n";
+	  filepath fp;
+	  subdir->get_inode()->make_path(fp);
+	  warn_str_dirs << fp << "\n";
 	  if (subdir->is_subtree_root()) 
 	    remove_subtree(subdir);
 	  in->close_dirfrag(subdir->dirfrag().frag);
@@ -5523,8 +5699,9 @@ void MDCache::trim_non_auth()
 	     ++p) {
 	  dout(0) << " ... " << **p << dendl;
 	  CInode *diri = (*p)->get_inode();
-	  if (!diri->is_base())
-	    warn_str_dirs << diri->get_parent_dn()->get_name() << "\n";
+	  filepath fp;
+	  diri->make_path(fp);
+	  warn_str_dirs << fp << "\n";
 	  assert((*p)->get_num_ref() == 1);  // SUBTREE
 	  remove_subtree((*p));
 	  in->close_dirfrag((*p)->dirfrag().frag);
@@ -5687,28 +5864,33 @@ void MDCache::handle_cache_expire(MCacheExpire *m)
        ++p) {
     // check container?
     if (p->first.ino > 0) {
-      CInode *coni = get_inode(p->first.ino);
-      assert(coni);  // we had better have this.
-      CDir *con = coni->get_approx_dirfrag(p->first.frag);
-      assert(con);
+      CInode *expired_inode = get_inode(p->first.ino);
+      assert(expired_inode);  // we had better have this.
+      CDir *parent_dir = expired_inode->get_approx_dirfrag(p->first.frag);
+      assert(parent_dir);
       
-      if (!con->is_auth() ||
-	  (con->is_auth() && con->is_exporting() &&
-	   migrator->get_export_state(con) == Migrator::EXPORT_WARNING &&
-	   migrator->export_has_warned(con,from))) {
+      if (!parent_dir->is_auth() ||
+	  (parent_dir->is_auth() && parent_dir->is_exporting() &&
+	   // this person has acked that we're exporting
+	   migrator->get_export_state(parent_dir) == Migrator::EXPORT_WARNING &&
+	   migrator->export_has_warned(parent_dir,from))) {
 	// not auth.
-	dout(7) << "delaying nonauth|warned expires for " << *con << dendl;
-	assert(con->is_frozen_tree_root());
+	dout(7) << "delaying nonauth|warned expires for " << *parent_dir << dendl;
+	assert(parent_dir->is_frozen_tree_root());
 	
-	// make a message container
-	if (delayed_expire[con].count(from) == 0) 
-	  delayed_expire[con][from] = new MCacheExpire(from);
+	// make a message parent_dirtainer
+	if (delayed_expire[parent_dir].count(from) == 0)
+	  delayed_expire[parent_dir][from] = new MCacheExpire(from);
 	
 	// merge these expires into it
-	delayed_expire[con][from]->add_realm(p->first, p->second);
+	delayed_expire[parent_dir][from]->add_realm(p->first, p->second);
 	continue;
       }
-      dout(7) << "expires for " << *con << dendl;
+      assert(!(parent_dir->is_auth() && parent_dir->is_exporting()) ||
+             (migrator->get_export_state(parent_dir) == Migrator::EXPORT_WARNING &&
+                 !migrator->export_has_warned(parent_dir, from)));
+
+      dout(7) << "expires for " << *parent_dir << dendl;
     } else {
       dout(7) << "containerless expires (root, stray inodes)" << dendl;
     }
@@ -5880,7 +6062,7 @@ void MDCache::dentry_remove_replica(CDentry *dn, int from)
 
 void MDCache::trim_client_leases()
 {
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(g_ceph_context);
   
   dout(10) << "trim_client_leases" << dendl;
 
@@ -5905,7 +6087,7 @@ void MDCache::trim_client_leases()
 
 void MDCache::check_memory_usage()
 {
-  static MemoryModel mm;
+  static MemoryModel mm(g_ceph_context);
   static MemoryModel::snap last;
   mm.sample(&last);
   static MemoryModel::snap baseline = last;
@@ -5922,7 +6104,7 @@ void MDCache::check_memory_usage()
 	   << ", malloc " << last.malloc << " mmap " << last.mmap
 	   << ", baseline " << baseline.get_heap()
 	   << ", buffers " << (buffer::get_total_alloc() >> 10)
-	   << ", max " << g_conf.mds_mem_max
+	   << ", max " << g_conf->mds_mem_max
 	   << ", " << num_inodes_with_caps << " / " << inode_map.size() << " inodes have caps"
 	   << ", " << num_caps << " caps, " << caps_per_inode << " caps per inode"
 	   << dendl;
@@ -5932,14 +6114,14 @@ void MDCache::check_memory_usage()
   mds->mlogger->set(l_mdm_malloc, last.malloc);
 
   /*int size = last.get_total();
-  if (size > g_conf.mds_mem_max * .9) {
-    float ratio = (float)g_conf.mds_mem_max * .9 / (float)size;
+  if (size > g_conf->mds_mem_max * .9) {
+    float ratio = (float)g_conf->mds_mem_max * .9 / (float)size;
     if (ratio < 1.0)
       mds->server->recall_client_state(ratio);
   } else 
     */
-  if (num_inodes_with_caps > g_conf.mds_cache_size) {
-    float ratio = (float)g_conf.mds_cache_size * .9 / (float)num_inodes_with_caps;
+  if (num_inodes_with_caps > g_conf->mds_cache_size) {
+    float ratio = (float)g_conf->mds_cache_size * .9 / (float)num_inodes_with_caps;
     if (ratio < 1.0)
       mds->server->recall_client_state(ratio);
   }
@@ -5962,14 +6144,14 @@ public:
 
 void MDCache::shutdown_check()
 {
-  dout(0) << "shutdown_check at " << g_clock.now() << dendl;
+  dout(0) << "shutdown_check at " << ceph_clock_now(g_ceph_context) << dendl;
 
   // cache
-  int o = g_conf.debug_mds;
-  g_conf.debug_mds = 10;
+  int o = g_conf->debug_mds;
+  g_conf->debug_mds = 10;
   show_cache();
-  g_conf.debug_mds = o;
-  mds->timer.add_event_after(g_conf.mds_shutdown_check, new C_MDC_ShutdownCheck(this));
+  g_conf->debug_mds = o;
+  mds->timer.add_event_after(g_conf->mds_shutdown_check, new C_MDC_ShutdownCheck(this));
 
   // this
   dout(0) << "lru size now " << lru.lru_get_size() << dendl;
@@ -5987,10 +6169,10 @@ void MDCache::shutdown_start()
 {
   dout(2) << "shutdown_start" << dendl;
 
-  if (g_conf.mds_shutdown_check)
-    mds->timer.add_event_after(g_conf.mds_shutdown_check, new C_MDC_ShutdownCheck(this));
+  if (g_conf->mds_shutdown_check)
+    mds->timer.add_event_after(g_conf->mds_shutdown_check, new C_MDC_ShutdownCheck(this));
 
-  //  g_conf.debug_mds = 10;
+  //  g_conf->debug_mds = 10;
 }
 
 
@@ -6029,14 +6211,13 @@ bool MDCache::shutdown_pass()
   }
   
   // drop our reference to our stray dir inode
-  static bool did_stray_put = false;
-  if (!did_stray_put) {
-    for (int i = 0; i < NUM_STRAY; ++i) {
-      if (strays[i]) {
-	strays[i]->put(CInode::PIN_STRAY);
-      }
+  for (int i = 0; i < NUM_STRAY; ++i) {
+    if (strays[i] &&
+	strays[i]->state_test(CInode::STATE_STRAYPINNED)) {
+      strays[i]->state_clear(CInode::STATE_STRAYPINNED);
+      strays[i]->put(CInode::PIN_STRAY);
+      strays[i]->put_stickydirs();
     }
-    did_stray_put = true;
   }
 
   // trim cache
@@ -6501,6 +6682,12 @@ int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // wh
       return 1;
     }
     
+    // can we conclude ENOENT?
+    if (dnl && dnl->is_null() && dn->lock.can_read(client)) {
+      dout(12) << "traverse: miss on null+readable dentry " << path[depth] << " " << *dn << dendl;
+      return -ENOENT;
+    }
+
     if (dnl && !dnl->is_null()) {
       CInode *in = dnl->get_inode();
       
@@ -6583,8 +6770,7 @@ int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // wh
 	    dout(20) << " didn't traverse full path; not returning pdnvec" << dendl;
 	    dn = NULL;
 	  } else if (dn) {
-	    dout(20) << " had null " << *dn << dendl;
-	    assert(dnl->is_null());
+	    assert(0); // should have fallen out in ->is_null() check above
 	  } else if (curdir->is_frozen()) {
 	    dout(20) << " not adding null to frozen dir " << dendl;
 	  } else if (snapid < CEPH_MAXSNAP) {
@@ -6675,6 +6861,13 @@ int MDCache::path_traverse(MDRequest *mdr, Message *req, Context *fin,     // wh
   return 0;
 }
 
+/**
+ * Find out if the MDS is auth for a given path.
+ *
+ * Returns true if:
+ * 1) The full path DNE and we are auth for the deepest existing piece
+ * 2) We are auth for the inode linked to by the last dentry.
+ */
 bool MDCache::path_is_mine(filepath& path)
 {
   dout(15) << "path_is_mine " << path.get_ino() << " " << path << dendl;
@@ -6693,7 +6886,8 @@ bool MDCache::path_is_mine(filepath& path)
     CDentry::linkage_t *dnl = dn->get_linkage();
     if (!dn || dnl->is_null())
       return dir->is_auth();
-    assert(dnl->is_primary());
+    if (!dnl->is_primary())
+      return false;
     cur = dnl->get_inode();
   }
 
@@ -7201,15 +7395,15 @@ MDRequest *MDCache::request_start(MClientRequest *req)
   }
 
   // register new client request
-  MDRequest *mdr = new MDRequest(req->get_reqid(), req);
+  MDRequest *mdr = new MDRequest(req->get_reqid(), req->get_num_fwd(), req);
   active_requests[req->get_reqid()] = mdr;
   dout(7) << "request_start " << *mdr << dendl;
   return mdr;
 }
 
-MDRequest *MDCache::request_start_slave(metareqid_t ri, int by)
+MDRequest *MDCache::request_start_slave(metareqid_t ri, __u32 attempt, int by)
 {
-  MDRequest *mdr = new MDRequest(ri, by);
+  MDRequest *mdr = new MDRequest(ri, attempt, by);
   assert(active_requests.count(mdr->reqid) == 0);
   active_requests[mdr->reqid] = mdr;
   dout(7) << "request_start_slave " << *mdr << " by mds" << by << dendl;
@@ -7295,7 +7489,8 @@ void MDCache::request_drop_foreign_locks(MDRequest *mdr)
   for (set<int>::iterator p = mdr->more()->slaves.begin();
        p != mdr->more()->slaves.end();
        ++p) {
-    MMDSSlaveRequest *r = new MMDSSlaveRequest(mdr->reqid, MMDSSlaveRequest::OP_FINISH);
+    MMDSSlaveRequest *r = new MMDSSlaveRequest(mdr->reqid, mdr->attempt,
+					       MMDSSlaveRequest::OP_FINISH);
     mds->send_message_mds(r, *p);
   }
 
@@ -7314,6 +7509,15 @@ void MDCache::request_drop_foreign_locks(MDRequest *mdr)
       mdr->locks.erase(*p);
       mdr->xlocks.erase(p++);
     }
+  }
+
+  map<SimpleLock*, int>::iterator q = mdr->remote_wrlocks.begin();
+  while (q != mdr->remote_wrlocks.end()) {
+    dout(10) << "request_drop_foreign_locks forgetting remote_wrlock " << *q->first
+	     << " on mds" << q->second
+	     << " on " << *(q->first)->get_parent() << dendl;
+    mdr->locks.erase(q->first);
+    mdr->remote_wrlocks.erase(q++);
   }
 
   mdr->more()->slaves.clear(); /* we no longer have requests out to them, and
@@ -7336,7 +7540,6 @@ void MDCache::request_drop_locks(MDRequest *mdr)
 void MDCache::request_cleanup(MDRequest *mdr)
 {
   dout(15) << "request_cleanup " << *mdr << dendl;
-  metareqid_t ri = mdr->reqid;
 
   request_drop_locks(mdr);
 
@@ -7616,14 +7819,13 @@ void MDCache::snaprealm_create(MDRequest *mdr, CInode *in)
   snapid_t seq;
   ::decode(seq, p);
 
-  SnapRealm t(this, in);
-  t.srnode.created = seq;
-  bufferlist snapbl;
-  ::encode(t, snapbl);
+  sr_t *newsnap = in->project_snaprealm(seq);
+  newsnap->seq = seq;
+  newsnap->last_created = seq;
   
   predirty_journal_parents(mut, &le->metablob, in, 0, PREDIRTY_PRIMARY);
   journal_cow_inode(mut, &le->metablob, in);
-  le->metablob.add_primary_dentry(in->get_projected_parent_dn(), true, in, 0, &snapbl);
+  le->metablob.add_primary_dentry(in->get_projected_parent_dn(), true, in);
 
   mds->mdlog->submit_entry(le, new C_MDC_snaprealm_create_finish(this, mdr, mut, in));
   mds->mdlog->flush();
@@ -7662,10 +7864,10 @@ void MDCache::do_realm_invalidate_and_update_notify(CInode *in, int snapop, bool
     dout(10) << " realm " << *realm << " on " << *realm->inode << dendl;
     realm->invalidate_cached_snaps();
 
-    for (map<client_t, xlist<Capability*> >::iterator p = realm->client_caps.begin();
+    for (map<client_t, xlist<Capability*>* >::iterator p = realm->client_caps.begin();
 	 p != realm->client_caps.end();
 	 p++) {
-      assert(!p->second.empty());
+      assert(!p->second->empty());
       if (!nosend && updates.count(p->first) == 0) {
 	MClientSnap *update = new MClientSnap(snapop);
 	update->head.split = in->ino();
@@ -7709,6 +7911,7 @@ void MDCache::_snaprealm_create_finish(MDRequest *mdr, Mutation *mut, CInode *in
   ::decode(seq, p);
 
   in->open_snaprealm();
+  in->snaprealm->open = true;
   in->snaprealm->srnode.seq = seq;
   in->snaprealm->srnode.created = seq;
   in->snaprealm->srnode.current_parent_since = seq;
@@ -7872,7 +8075,7 @@ public:
   C_MDC_PurgeStrayPurged(MDCache *c, CDentry *d) : 
     cache(c), dn(d) { }
   void finish(int r) {
-    cache->_purge_stray_purged(dn);
+    cache->_purge_stray_purged(dn, r);
   }
 };
 
@@ -7921,7 +8124,7 @@ void MDCache::purge_stray(CDentry *dn)
       uint64_t num = (to + period - 1) / period;
       dout(10) << "purge_stray 0~" << to << " objects 0~" << num << " snapc " << snapc << " on " << *in << dendl;
       mds->filer->purge_range(in->inode.ino, &in->inode.layout, *snapc,
-			      0, num, g_clock.now(), 0,
+			      0, num, ceph_clock_now(g_ceph_context), 0,
 			      new C_MDC_PurgeStrayPurged(this, dn));
     } else {
       dout(10) << "purge_stray 0 objects snapc " << snapc << " on " << *in << dendl;
@@ -7957,8 +8160,9 @@ public:
   }
 };
 
-void MDCache::_purge_stray_purged(CDentry *dn)
+void MDCache::_purge_stray_purged(CDentry *dn, int r)
 {
+  assert (r == 0 || r == -ENOENT);
   CInode *in = dn->get_projected_linkage()->get_inode();
   dout(10) << "_purge_stray_purged " << *dn << " " << *in << dendl;
 
@@ -8458,6 +8662,9 @@ void MDCache::handle_discover(MDiscover *dis)
     // add dir
     if (reply->is_empty() && !dis->wants_base_dir()) {
       dout(7) << "handle_discover not adding unwanted base dir " << *curdir << dendl;
+      // make sure the base frag is correct, though, in there was a refragment since the
+      // original request was sent.
+      reply->set_base_dir_frag(curdir->get_frag());
     } else {
       assert(!curdir->is_ambiguous_auth()); // would be frozen.
       if (!reply->trace.length())
@@ -8499,7 +8706,7 @@ void MDCache::handle_discover(MDiscover *dis)
       // don't have wanted ino in this dir?
       if (dis->get_want_ino()) {
 	// set error flag in reply
-	dout(7) << "ino " << dis->get_want_ino() << " in this dir, flagging error in "
+	dout(7) << "no ino " << dis->get_want_ino() << " in this dir, flagging error in "
 		<< *curdir << dendl;
 	reply->set_flag_error_ino();
 	break;
@@ -8745,7 +8952,7 @@ void MDCache::handle_discover_reply(MDiscoverReply *m)
   }
 
   // waiters
-  finish_contexts(error, -ENOENT);  // finish errors directly
+  finish_contexts(g_ceph_context, error, -ENOENT);  // finish errors directly
   mds->queue_waiters(finished);
 
   // done
@@ -8777,7 +8984,7 @@ CDir *MDCache::add_replica_dir(bufferlist::iterator& p, CInode *diri, int from,
     if (!diri->dirfragtree.is_leaf(df.frag)) {
       dout(7) << "add_replica_dir forcing frag " << df.frag << " to leaf in the fragtree "
 	      << diri->dirfragtree << dendl;
-      diri->dirfragtree.force_to_leaf(df.frag);
+      diri->dirfragtree.force_to_leaf(g_ceph_context, df.frag);
     }
 
     // add replica.
@@ -9052,13 +9259,17 @@ void MDCache::handle_dentry_link(MDentryLink *m)
 
 // UNLINK
 
-void MDCache::send_dentry_unlink(CDentry *dn, CDentry *straydn)
+void MDCache::send_dentry_unlink(CDentry *dn, CDentry *straydn, MDRequest *mdr)
 {
   dout(10) << "send_dentry_unlink " << *dn << dendl;
   // share unlink news with replicas
   for (map<int,int>::iterator it = dn->replicas_begin();
        it != dn->replicas_end();
        it++) {
+    // don't tell (rmdir) witnesses; they already know
+    if (mdr && mdr->more()->witnessed.count(it->first))
+      continue;
+
     MDentryUnlink *unlink = new MDentryUnlink(dn->get_dir()->dirfrag(), dn->name);
     if (straydn)
       replicate_stray(straydn, it->first, unlink->straybl);
@@ -9101,7 +9312,7 @@ void MDCache::handle_dentry_unlink(MDentryUnlink *m)
 
 	// update subtree map?
 	if (in->is_dir()) 
-	  adjust_subtree_after_rename(in, dir);
+	  adjust_subtree_after_rename(in, dir, false);
 
 	// send caps to auth (if we're not already)
 	if (in->is_any_caps() &&
@@ -9217,7 +9428,7 @@ void MDCache::adjust_dir_fragments(CInode *diri,
   // adjust fragtree
   // yuck.  we may have discovered the inode while it was being fragmented.
   if (!diri->dirfragtree.is_leaf(basefrag))
-    diri->dirfragtree.force_to_leaf(basefrag);
+    diri->dirfragtree.force_to_leaf(g_ceph_context, basefrag);
 
   if (bits > 0)
     diri->dirfragtree.split(basefrag, bits);
@@ -9396,8 +9607,10 @@ void MDCache::split_dir(CDir *dir, int bits)
     return;
   }
 
-  C_Gather *gather = new C_Gather(new C_MDC_FragmentFrozen(this, dirs, dir->get_frag(), bits));
+  C_GatherBuilder gather(g_ceph_context, 
+	  new C_MDC_FragmentFrozen(this, dirs, dir->get_frag(), bits));
   fragment_freeze_dirs(dirs, gather);
+  gather.activate();
 
   // initial mark+complete pass
   fragment_mark_and_complete(dirs);
@@ -9430,14 +9643,16 @@ void MDCache::merge_dir(CInode *diri, frag_t frag)
   int bits = first->get_frag().bits() - frag.bits();
   dout(10) << " we are merginb by " << bits << " bits" << dendl;
 
-  C_Gather *gather = new C_Gather(new C_MDC_FragmentFrozen(this, dirs, frag, bits));
+  C_GatherBuilder gather(g_ceph_context,
+	  new C_MDC_FragmentFrozen(this, dirs, frag, bits));
   fragment_freeze_dirs(dirs, gather);
+  gather.activate();
 
   // initial mark+complete pass
   fragment_mark_and_complete(dirs);
 }
 
-void MDCache::fragment_freeze_dirs(list<CDir*>& dirs, C_Gather *gather)
+void MDCache::fragment_freeze_dirs(list<CDir*>& dirs, C_GatherBuilder &gather)
 {
   for (list<CDir*>::iterator p = dirs.begin(); p != dirs.end(); p++) {
     CDir *dir = *p;
@@ -9445,7 +9660,7 @@ void MDCache::fragment_freeze_dirs(list<CDir*>& dirs, C_Gather *gather)
     dir->state_set(CDir::STATE_FRAGMENTING);
     dir->freeze_dir();
     assert(dir->is_freezing_dir());
-    dir->add_waiter(CDir::WAIT_FROZEN, gather->new_sub());
+    dir->add_waiter(CDir::WAIT_FROZEN, gather.new_sub());
   }
 }
 
@@ -9464,18 +9679,16 @@ void MDCache::fragment_mark_and_complete(list<CDir*>& dirs)
   CInode *diri = dirs.front()->get_inode();
   dout(10) << "fragment_mark_and_complete " << dirs << " on " << *diri << dendl;
 
-  C_Gather *gather = 0;
+  C_GatherBuilder gather(g_ceph_context);
   
   for (list<CDir*>::iterator p = dirs.begin();
        p != dirs.end();
        ++p) {
     CDir *dir = *p;
-    
+
     if (!dir->is_complete()) {
       dout(15) << " fetching incomplete " << *dir << dendl;
-      if (!gather)
-	gather = new C_Gather(new C_MDC_FragmentMarking(this, dirs));
-      dir->fetch(gather->new_sub(), 
+      dir->fetch(gather.new_sub(),
 		 true);  // ignore authpinnability
     } 
     else if (!dir->state_test(CDir::STATE_DNPINNEDFRAG)) {
@@ -9483,8 +9696,10 @@ void MDCache::fragment_mark_and_complete(list<CDir*>& dirs)
       for (CDir::map_t::iterator p = dir->items.begin();
 	   p != dir->items.end();
 	   ++p) {
-	p->second->get(CDentry::PIN_FRAGMENTING);
-	p->second->state_set(CDentry::STATE_FRAGMENTING);
+	CDentry *dn = p->second;
+	dn->get(CDentry::PIN_FRAGMENTING);
+	assert(!dn->state_test(CDentry::STATE_FRAGMENTING));
+	dn->state_set(CDentry::STATE_FRAGMENTING);
       }
       dir->state_set(CDir::STATE_DNPINNEDFRAG);
       dir->auth_unpin(dir);
@@ -9492,6 +9707,10 @@ void MDCache::fragment_mark_and_complete(list<CDir*>& dirs)
     else {
       dout(15) << " already marked " << *dir << dendl;
     }
+  }
+  if (gather.has_subs()) {
+    gather.set_finisher(new C_MDC_FragmentMarking(this, dirs));
+    gather.activate();
   }
 
   // flush log so that request auth_pins are retired
@@ -9514,8 +9733,10 @@ void MDCache::fragment_unmark_unfreeze_dirs(list<CDir*>& dirs)
     for (CDir::map_t::iterator p = dir->items.begin();
 	 p != dir->items.end();
 	 ++p) {
-      p->second->state_clear(CDentry::STATE_FRAGMENTING);
-      p->second->put(CDentry::PIN_FRAGMENTING);
+      CDentry *dn = p->second;
+      assert(dn->state_test(CDentry::STATE_FRAGMENTING));
+      dn->state_clear(CDentry::STATE_FRAGMENTING);
+      dn->put(CDentry::PIN_FRAGMENTING);
     }
 
     dir->unfreeze_dir();
@@ -9565,7 +9786,7 @@ void MDCache::fragment_frozen(list<CDir*>& dirs, frag_t basefrag, int bits)
   list<CDir*> resultfrags;
   list<Context*> waiters;
   adjust_dir_fragments(diri, dirs, basefrag, bits, resultfrags, waiters, false);
-  if (g_conf.mds_debug_frag)
+  if (g_conf->mds_debug_frag)
     diri->verify_dirfrags();
   mds->queue_waiters(waiters);
 
@@ -9596,7 +9817,9 @@ void MDCache::fragment_frozen(list<CDir*>& dirs, frag_t basefrag, int bits)
   */
 
   // freeze, journal, and store resulting frags
-  C_Gather *gather = new C_Gather(new C_MDC_FragmentLoggedAndStored(this, mut, resultfrags, basefrag, bits));
+  C_GatherBuilder gather(g_ceph_context,
+		      new C_MDC_FragmentLoggedAndStored(this, mut,
+				  resultfrags, basefrag, bits));
 
   for (list<CDir*>::iterator p = resultfrags.begin();
        p != resultfrags.end();
@@ -9607,12 +9830,12 @@ void MDCache::fragment_frozen(list<CDir*>& dirs, frag_t basefrag, int bits)
 
     // freeze and store them too
     dir->state_set(CDir::STATE_FRAGMENTING);
-    dir->commit(0, gather->new_sub(), true);  // ignore authpinnability
-    dir->_freeze_dir();
+    dir->commit(0, gather.new_sub(), true);  // ignore authpinnability
   }
 
-  mds->mdlog->submit_entry(le, gather->new_sub());
+  mds->mdlog->submit_entry(le, gather.new_sub());
   mds->mdlog->flush();
+  gather.activate();
 }
 
 void MDCache::fragment_logged_and_stored(Mutation *mut, list<CDir*>& resultfrags, frag_t basefrag, int bits)
@@ -9632,6 +9855,8 @@ void MDCache::fragment_logged_and_stored(Mutation *mut, list<CDir*>& resultfrags
   for (map<int,int>::iterator p = first->replica_map.begin();
        p != first->replica_map.end();
        p++) {
+    if (mds->mdsmap->get_state(p->first) <= MDSMap::STATE_REJOIN)
+      continue;
     MMDSFragmentNotify *notify = new MMDSFragmentNotify(diri->ino(), basefrag, bits);
 
     /*
@@ -9649,9 +9874,10 @@ void MDCache::fragment_logged_and_stored(Mutation *mut, list<CDir*>& resultfrags
   delete mut;
 
   // drop dft wrlock
-  mds->locker->wrlock_finish(&diri->dirfragtreelock, NULL);
-  mds->locker->wrlock_finish(&diri->nestlock, NULL);
-  mds->locker->wrlock_finish(&diri->filelock, NULL);
+  bool need_issue = false;
+  mds->locker->wrlock_finish(&diri->dirfragtreelock, NULL, &need_issue);
+  mds->locker->wrlock_finish(&diri->nestlock, NULL, &need_issue);
+  mds->locker->wrlock_finish(&diri->filelock, NULL, &need_issue);
 
   // unfreeze resulting frags
   for (list<CDir*>::iterator p = resultfrags.begin();
@@ -9667,12 +9893,16 @@ void MDCache::fragment_logged_and_stored(Mutation *mut, list<CDir*>& resultfrags
 	 p != dir->items.end();
 	 ++p) { 
       CDentry *dn = p->second;
-      if (dn->state_test(CDentry::STATE_FRAGMENTING)) 
-	dn->put(CDentry::PIN_FRAGMENTING);
+      assert(dn->state_test(CDentry::STATE_FRAGMENTING));
+      dn->state_clear(CDentry::STATE_FRAGMENTING);
+      dn->put(CDentry::PIN_FRAGMENTING);
     }
 
     dir->unfreeze_dir();
   }
+
+  if (need_issue)
+    mds->locker->issue_caps(diri);
 }
 
 
@@ -9681,15 +9911,30 @@ void MDCache::handle_fragment_notify(MMDSFragmentNotify *notify)
 {
   dout(10) << "handle_fragment_notify " << *notify << " from " << notify->get_source() << dendl;
 
+  if (mds->get_state() < MDSMap::STATE_REJOIN) {
+    notify->put();
+    return;
+  }
+
   CInode *diri = get_inode(notify->get_ino());
   if (diri) {
-    list<Context*> waiters;
+    frag_t base = notify->get_basefrag();
+    int bits = notify->get_bits();
+
+    if ((bits < 0 && diri->dirfragtree.is_leaf(base)) ||
+	(bits > 0 && !diri->dirfragtree.is_leaf(base))) {
+      dout(10) << " dft " << diri->dirfragtree << " state doesn't match " << base << " by " << bits
+	       << ", must have found out during resolve/rejoin?  ignoring. " << *diri << dendl;
+      notify->put();
+      return;
+    }
 
     // refragment
+    list<Context*> waiters;
     list<CDir*> resultfrags;
-    adjust_dir_fragments(diri, notify->get_basefrag(), notify->get_bits(), 
+    adjust_dir_fragments(diri, base, bits, 
 			 resultfrags, waiters, false);
-    if (g_conf.mds_debug_frag)
+    if (g_conf->mds_debug_frag)
       diri->verify_dirfrags();
     
     /*
@@ -9718,10 +9963,10 @@ void MDCache::rollback_uncommitted_fragments()
     list<CDir*> resultfrags;
     list<Context*> waiters;
     adjust_dir_fragments(diri, p->first.frag, -p->second, resultfrags, waiters, true);
-    if (g_conf.mds_debug_frag)
+    if (g_conf->mds_debug_frag)
       diri->verify_dirfrags();
 
-    EFragment *le = new EFragment(mds->mdlog, EFragment::OP_ROLLBACK, diri->ino(), p->first.frag, -p->second);
+    EFragment *le = new EFragment(mds->mdlog, EFragment::OP_ROLLBACK, diri->ino(), p->first.frag, p->second);
     mds->mdlog->start_submit_entry(le);
   }
   uncommitted_fragments.clear();
@@ -9736,7 +9981,7 @@ void MDCache::show_subtrees(int dbl)
 {
   //dout(10) << "show_subtrees" << dendl;
 
-  if (dbl > g_conf.debug && dbl > g_conf.debug_mds) 
+  if (dbl > g_conf->debug && dbl > g_conf->debug_mds) 
     return;  // i won't print anything.
 
   if (subtrees.empty()) {

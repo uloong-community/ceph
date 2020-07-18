@@ -88,8 +88,8 @@ public:
   bool may_exec() { assert(rmw_flags); return rmw_flags & (CEPH_OSD_FLAG_EXEC | CEPH_OSD_FLAG_EXEC_PUBLIC); }
   bool require_exec_caps() { assert(rmw_flags); return rmw_flags & CEPH_OSD_FLAG_EXEC; }
 
-  void set_peer_stat(const osd_peer_stat_t& stat) {
-    peer_stat = stat;
+  void set_peer_stat(const osd_peer_stat_t& st) {
+    peer_stat = st;
     flags |= CEPH_OSD_FLAG_PEERSTAT;
   }
   const osd_peer_stat_t& get_peer_stat() {
@@ -170,11 +170,16 @@ public:
   }
 
   // marshalling
-  virtual void encode_payload() {
+  virtual void encode_payload(CephContext *cct) {
 
     for (unsigned i = 0; i < ops.size(); i++) {
-      ops[i].op.payload_len = ops[i].data.length();
-      data.append(ops[i].data);
+      if (ceph_osd_op_type_multi(ops[i].op.op)) {
+	::encode(ops[i].soid, data);
+      }
+      if (ops[i].data.length()) {
+	ops[i].op.payload_len = ops[i].data.length();
+	data.append(ops[i].data);
+      }
     }
 
     if (!connection->has_feature(CEPH_FEATURE_OBJECTLOCATOR)) {
@@ -255,7 +260,7 @@ struct ceph_osd_request_head {
     }
   }
 
-  virtual void decode_payload() {
+  virtual void decode_payload(CephContext *cct) {
     bufferlist::iterator p = payload.begin();
 
     if (header.version < 2) {
@@ -318,10 +323,14 @@ struct ceph_osd_request_head {
 	::decode(peer_stat, p);
     }
 
-    unsigned off = 0;
+    bufferlist::iterator datap = data.begin();
     for (unsigned i = 0; i < ops.size(); i++) {
-      ops[i].data.substr_of(data, off, ops[i].op.payload_len);
-      off += ops[i].op.payload_len;
+      if (ceph_osd_op_type_multi(ops[i].op.op)) {
+	::decode(ops[i].soid, datap);
+      }
+      if (ops[i].op.payload_len) {
+	datap.copy(ops[i].op.payload_len, ops[i].data);
+      }
     }
   }
 
@@ -349,6 +358,16 @@ struct ceph_osd_request_head {
     if (is_retry_attempt()) out << " RETRY";
     if (get_snap_seq())
       out << " snapc " << get_snap_seq() << "=" << snaps;
+    if (get_flags() & CEPH_OSD_FLAG_ORDERSNAP)
+      out << " ordersnap";
+    if (get_flags() & CEPH_OSD_FLAG_BALANCE_READS)
+      out << " balance_reads";
+    if (get_flags() & CEPH_OSD_FLAG_PARALLELEXEC)
+      out << " parallelexec";
+    if (get_flags() & CEPH_OSD_FLAG_LOCALIZE_READS)
+      out << " localize_reads";
+    if (get_flags() & CEPH_OSD_FLAG_RWORDERED)
+      out << " rwordered";
     out << ")";
   }
 };

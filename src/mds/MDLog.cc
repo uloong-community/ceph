@@ -20,8 +20,7 @@
 #include "osdc/Journaler.h"
 
 #include "common/entity_name.h"
-#include "common/ProfLogType.h"
-#include "common/ProfLogger.h"
+#include "common/perf_counters.h"
 
 #include "events/ESubtreeMap.h"
 
@@ -29,57 +28,50 @@
 
 #define DOUT_SUBSYS mds
 #undef DOUT_COND
-#define DOUT_COND(l) l<=g_conf.debug_mds || l <= g_conf.debug_mds_log
+#define DOUT_COND(cct, l) l<=cct->_conf->debug_mds || l <= cct->_conf->debug_mds_log
 #undef dout_prefix
 #define dout_prefix *_dout << "mds" << mds->get_nodeid() << ".log "
 
 // cons/des
-
-ProfLogType mdlog_logtype(l_mdl_first, l_mdl_last);
-
-
 MDLog::~MDLog()
 {
   if (journaler) { delete journaler; journaler = 0; }
   if (logger) {
-    logger_remove(logger);
+    g_ceph_context->GetPerfCountersCollection()->logger_remove(logger);
     delete logger;
     logger = 0;
   }
 }
 
 
-void MDLog::open_logger()
+void MDLog::create_logger()
 {
-  static bool didit = false;
-  if (!didit) {
-    didit = true;
-    mdlog_logtype.add_inc(l_mdl_evadd, "evadd");
-    mdlog_logtype.add_inc(l_mdl_evex, "evex");
-    mdlog_logtype.add_inc(l_mdl_evtrm, "evtrm");
-    mdlog_logtype.add_set(l_mdl_ev, "ev");
-    mdlog_logtype.add_set(l_mdl_evexg, "evexg");
-    mdlog_logtype.add_set(l_mdl_evexd, "evexd");
+  char name[80];
+  snprintf(name, sizeof(name), "mds.%s.log", g_conf->name.get_id().c_str());
+  PerfCountersBuilder plb(g_ceph_context, name, l_mdl_first, l_mdl_last);
 
-    mdlog_logtype.add_inc(l_mdl_segadd, "segadd");
-    mdlog_logtype.add_inc(l_mdl_segex, "segex");
-    mdlog_logtype.add_inc(l_mdl_segtrm, "segtrm");    
-    mdlog_logtype.add_set(l_mdl_seg, "seg");
-    mdlog_logtype.add_set(l_mdl_segexg, "segexg");
-    mdlog_logtype.add_set(l_mdl_segexd, "segexd");
+  plb.add_u64_counter(l_mdl_evadd, "evadd");
+  plb.add_u64_counter(l_mdl_evex, "evex");
+  plb.add_u64_counter(l_mdl_evtrm, "evtrm");
+  plb.add_u64(l_mdl_ev, "ev");
+  plb.add_u64(l_mdl_evexg, "evexg");
+  plb.add_u64(l_mdl_evexd, "evexd");
 
-    mdlog_logtype.add_set(l_mdl_expos, "expos");
-    mdlog_logtype.add_set(l_mdl_wrpos, "wrpos");
-    mdlog_logtype.add_set(l_mdl_rdpos, "rdpos");
-    mdlog_logtype.add_avg(l_mdl_jlat, "jlat");
-    mdlog_logtype.validate();
-  }
+  plb.add_u64_counter(l_mdl_segadd, "segadd");
+  plb.add_u64_counter(l_mdl_segex, "segex");
+  plb.add_u64_counter(l_mdl_segtrm, "segtrm");
+  plb.add_u64(l_mdl_seg, "seg");
+  plb.add_u64(l_mdl_segexg, "segexg");
+  plb.add_u64(l_mdl_segexd, "segexd");
+
+  plb.add_u64(l_mdl_expos, "expos");
+  plb.add_u64(l_mdl_wrpos, "wrpos");
+  plb.add_u64(l_mdl_rdpos, "rdpos");
+  plb.add_u64(l_mdl_jlat, "jlat");
 
   // logger
-  char name[80];
-  snprintf(name, sizeof(name), "mds.%s.log", g_conf.name.get_id().c_str());
-  logger = new ProfLogger(name, &mdlog_logtype);
-  logger_add(logger);
+  logger = plb.create_perf_counters();
+  g_ceph_context->GetPerfCountersCollection()->logger_add(logger);
 }
 
 void MDLog::init_journaler()
@@ -92,6 +84,7 @@ void MDLog::init_journaler()
   journaler = new Journaler(ino, mds->mdsmap->get_metadata_pg_pool(), CEPH_FS_ONDISK_MAGIC, mds->objecter, 
 			    logger, l_mdl_jlat,
 			    &mds->timer);
+  assert(journaler->is_readonly());
 }
 
 void MDLog::write_head(Context *c) 
@@ -120,8 +113,9 @@ void MDLog::create(Context *c)
 {
   dout(5) << "create empty log" << dendl;
   init_journaler();
+  journaler->set_writeable();
   journaler->create(&mds->mdcache->default_log_layout);
-  write_head(c);
+  journaler->write_head(c);
 
   logger->set(l_mdl_expos, journaler->get_expire_pos());
   logger->set(l_mdl_wrpos, journaler->get_write_pos());
@@ -149,13 +143,20 @@ void MDLog::append()
 
 // -------------------------------------------------
 
+void MDLog::start_entry(LogEvent *e)
+{
+  assert(cur_event == NULL);
+  cur_event = e;
+  e->set_start_off(get_write_pos());
+}
+
 void MDLog::submit_entry(LogEvent *le, Context *c) 
 {
   assert(!mds->is_any_replay());
   assert(le == cur_event);
   cur_event = NULL;
 
-  if (!g_conf.mds_log) {
+  if (!g_conf->mds_log) {
     // hack: log is disabled.
     if (c) {
       c->finish(0);
@@ -170,7 +171,7 @@ void MDLog::submit_entry(LogEvent *le, Context *c)
   le->_segment->num_events++;
   le->update_segment();
 
-  le->set_stamp(g_clock.now());
+  le->set_stamp(ceph_clock_now(g_ceph_context));
   
   num_events++;
   assert(!capped);
@@ -189,8 +190,6 @@ void MDLog::submit_entry(LogEvent *le, Context *c)
 
   le->_segment->end = journaler->get_write_pos();
 
-  delete le;
-
   if (logger) {
     logger->inc(l_mdl_evadd);
     logger->set(l_mdl_ev, num_events);
@@ -207,18 +206,28 @@ void MDLog::submit_entry(LogEvent *le, Context *c)
   uint64_t last_seg = get_last_segment_offset();
   uint64_t period = journaler->get_layout_period();
   if (!segments.empty() && 
-      !writing_subtree_map &&
       (journaler->get_write_pos()/period != last_seg/period &&
        journaler->get_write_pos() - last_seg > period/2)) {
     dout(10) << "submit_entry also starting new segment: last = " << last_seg
 	     << ", cur pos = " << journaler->get_write_pos() << dendl;
     start_new_segment();
+  } else if (g_conf->mds_debug_subtrees &&
+	     le->get_type() != EVENT_SUBTREEMAP_TEST &&
+	     le->get_type() != EVENT_SUBTREEMAP) {
+    // debug: journal this every time to catch subtree replay bugs.
+    // use a different event id so it doesn't get interpreted as a
+    // LogSegment boundary on replay.
+    LogEvent *le = mds->mdcache->create_subtree_map();
+    le->set_type(EVENT_SUBTREEMAP_TEST);
+    submit_entry(le);
   }
+
+  delete le;
 }
 
 void MDLog::wait_for_safe(Context *c)
 {
-  if (g_conf.mds_log) {
+  if (g_conf->mds_log) {
     // wait
     journaler->wait_for_flush(c);
   } else {
@@ -248,14 +257,11 @@ void MDLog::cap()
 void MDLog::start_new_segment(Context *onsync)
 {
   dout(7) << "start_new_segment at " << journaler->get_write_pos() << dendl;
-  assert(!writing_subtree_map);
 
   segments[journaler->get_write_pos()] = new LogSegment(journaler->get_write_pos());
 
-  writing_subtree_map = true;
-
   ESubtreeMap *le = mds->mdcache->create_subtree_map();
-  submit_entry(le, new C_MDL_WroteSubtreeMap(this, mds->mdlog->get_write_pos()));
+  submit_entry(le);
   if (onsync) {
     wait_for_safe(onsync);  
     flush();
@@ -270,24 +276,10 @@ void MDLog::start_new_segment(Context *onsync)
   mds->mdcache->advance_stray();
 }
 
-void MDLog::_logged_subtree_map(uint64_t off)
-{
-  dout(10) << "_logged_subtree_map at " << off << dendl;
-  writing_subtree_map = false;
-
-  /*
-  list<Context*> ls;
-  take_subtree_map_expire_waiters(ls);
-  mds->queue_waiters(ls);
-  */
-}
-
-
-
 void MDLog::trim(int m)
 {
-  int max_segments = g_conf.mds_log_max_segments;
-  int max_events = g_conf.mds_log_max_events;
+  int max_segments = g_conf->mds_log_max_segments;
+  int max_events = g_conf->mds_log_max_events;
   if (m >= 0)
     max_events = m;
 
@@ -299,32 +291,31 @@ void MDLog::trim(int m)
 	   << ", " << expired_segments.size() << " (" << expired_events << ") expired"
 	   << dendl;
 
-  if (segments.empty()) return;
+  if (segments.empty())
+    return;
 
   // hack: only trim for a few seconds at a time
-  utime_t stop = g_clock.now();
+  utime_t stop = ceph_clock_now(g_ceph_context);
   stop += 2.0;
 
   map<uint64_t,LogSegment*>::iterator p = segments.begin();
-  int left = num_events;
   while (p != segments.end() && 
-	 ((max_events >= 0 && left-expiring_events-expired_events > max_events) ||
-	  (max_segments >= 0 && (int)(segments.size()-expiring_segments.size()-expired_segments.size()) > max_segments))) {
-
-    if (stop < g_clock.now())
+	 ((max_events >= 0 &&
+	   num_events - expiring_events - expired_events > max_events) ||
+	  (max_segments >= 0 &&
+	   segments.size() - expiring_segments.size() - expired_segments.size() > (unsigned)max_segments))) {
+    
+    if (stop < ceph_clock_now(g_ceph_context))
       break;
 
-    if ((int)expiring_segments.size() >= g_conf.mds_log_max_expiring)
+    if ((int)expiring_segments.size() >= g_conf->mds_log_max_expiring)
       break;
 
     // look at first segment
     LogSegment *ls = p->second;
     assert(ls);
-
     p++;
     
-    left -= ls->num_events;
-
     if (expiring_segments.count(ls)) {
       dout(5) << "trim already expiring segment " << ls->offset << ", " << ls->num_events << " events" << dendl;
     } else if (expired_segments.count(ls)) {
@@ -333,18 +324,23 @@ void MDLog::trim(int m)
       try_expire(ls);
     }
   }
+
+  // discard expired segments
+  _trim_expired_segments();
 }
 
 
 void MDLog::try_expire(LogSegment *ls)
 {
-  C_Gather *exp = ls->try_to_expire(mds);
-  if (exp) {
+  C_GatherBuilder gather_bld(g_ceph_context);
+  ls->try_to_expire(mds, gather_bld);
+  if (gather_bld.has_subs()) {
     assert(expiring_segments.count(ls) == 0);
     expiring_segments.insert(ls);
     expiring_events += ls->num_events;
     dout(5) << "try_expire expiring segment " << ls->offset << dendl;
-    exp->set_finisher(new C_MaybeExpiredSegment(this, ls));
+    gather_bld.set_finisher(new C_MaybeExpiredSegment(this, ls));
+    gather_bld.activate();
   } else {
     dout(10) << "try_expire expired segment " << ls->offset << dendl;
     _expired(ls);
@@ -363,6 +359,39 @@ void MDLog::_maybe_expired(LogSegment *ls)
   try_expire(ls);
 }
 
+void MDLog::_trim_expired_segments()
+{
+  // trim expired segments?
+  bool trimmed = false;
+  while (!segments.empty()) {
+    LogSegment *ls = segments.begin()->second;
+    if (!expired_segments.count(ls)) {
+      dout(10) << "_trim_expired_segments waiting for " << ls->offset << " to expire" << dendl;
+      break;
+    }
+    
+    dout(10) << "_trim_expired_segments trimming expired " << ls->offset << dendl;
+    expired_events -= ls->num_events;
+    expired_segments.erase(ls);
+    num_events -= ls->num_events;
+      
+    // this was the oldest segment, adjust expire pos
+    if (journaler->get_expire_pos() < ls->offset)
+      journaler->set_expire_pos(ls->offset);
+    
+    logger->set(l_mdl_expos, ls->offset);
+    logger->inc(l_mdl_segtrm);
+    logger->inc(l_mdl_evtrm, ls->num_events);
+    
+    segments.erase(ls->offset);
+    delete ls;
+    trimmed = true;
+  }
+  
+  if (trimmed)
+    journaler->write_head(0);
+}
+
 void MDLog::_expired(LogSegment *ls)
 {
   dout(5) << "_expired segment " << ls->offset << " " << ls->num_events << " events" << dendl;
@@ -379,29 +408,6 @@ void MDLog::_expired(LogSegment *ls)
     
     logger->inc(l_mdl_evex, ls->num_events);
     logger->inc(l_mdl_segex);
-    
-    // trim expired segments?
-    while (!segments.empty()) {
-      ls = segments.begin()->second;
-      if (!expired_segments.count(ls)) {
-	dout(10) << "_expired  waiting for " << ls->offset << " to expire first" << dendl;
-	break;
-      }
-      
-      expired_events -= ls->num_events;
-      expired_segments.erase(ls);
-      num_events -= ls->num_events;
-      
-      journaler->set_expire_pos(ls->offset);  // this was the oldest segment, adjust expire pos
-      journaler->write_head(0);
-      
-      logger->set(l_mdl_expos, ls->offset);
-      logger->inc(l_mdl_segtrm);
-      logger->inc(l_mdl_evtrm, ls->num_events);
-      
-      segments.erase(ls->offset);
-      delete ls;
-    }
   }
 
   logger->set(l_mdl_ev, num_events);
@@ -415,6 +421,7 @@ void MDLog::_expired(LogSegment *ls)
 void MDLog::replay(Context *c)
 {
   assert(journaler->is_active());
+  assert(journaler->is_readonly());
 
   // empty?
   if (journaler->get_read_pos() == journaler->get_write_pos()) {
@@ -438,6 +445,7 @@ void MDLog::replay(Context *c)
   already_replayed = true;
 
   replay_thread.create();
+  replay_thread.detach();
 }
 
 class C_MDL_Replay : public Context {
@@ -446,14 +454,6 @@ public:
   C_MDL_Replay(MDLog *l) : mdlog(l) {}
   void finish(int r) { 
     mdlog->replay_cond.Signal();
-  }
-};
-
-struct C_MDL_ReplayTruncated : public Context {
-  MDLog *mdl;
-  C_MDL_ReplayTruncated(MDLog *l) : mdl(l) {}
-  void finish(int r) {
-    mdl->_replay_truncated();
   }
 };
 
@@ -493,11 +493,18 @@ void MDLog::_replay_thread()
           Mutex mylock("MDLog::_replay_thread lock");
           Cond cond;
           bool done = false;
-          journaler->reread_head(new C_SafeCond(&mylock, &cond, &done));
+          int err = 0;
+          journaler->reread_head(new C_SafeCond(&mylock, &cond, &done, &err));
           mds->mds_lock.Unlock();
           while (!done)
             cond.Wait(mylock);
+          if (err) { // well, crap
+            dout(0) << "got error while reading head: " << strerror(err)
+                    << dendl;
+            mds->suicide();
+          }
           mds->mds_lock.Lock();
+	  standby_trim_segments();
           if (journaler->get_read_pos() < journaler->get_expire_pos()) {
             dout(0) << "expire_pos is higher than read_pos, returning EAGAIN" << dendl;
             r = -EAGAIN;
@@ -530,9 +537,10 @@ void MDLog::_replay_thread()
       bl.hexdump(*_dout);
       *_dout << dendl;
 
-      assert(!!"corrupt log event" == g_conf.mds_log_skip_corrupt_events);
+      assert(!!"corrupt log event" == g_conf->mds_log_skip_corrupt_events);
       continue;
     }
+    le->set_start_off(pos);
 
     // new segment?
     if (le->get_type() == EVENT_SUBTREEMAP ||
@@ -571,29 +579,40 @@ void MDLog::_replay_thread()
 	     << " events" << dendl;
 
     logger->set(l_mdl_expos, journaler->get_expire_pos());
-
-    dout(10) << "_replay - truncating at " << journaler->get_write_pos() << dendl;
-    Context *c = new C_MDL_ReplayTruncated(this);
-    if (journaler->truncate_tail_junk(c)) {
-      delete c;
-      
-      dout(10) << "_replay_thread nothing to truncate, kicking waiters" << dendl;
-      finish_contexts(waitfor_replay, 0);  
-    }
-  } else {
-    dout(10) << "_replay_thread kicking waiters" << dendl;
-    finish_contexts(waitfor_replay, r);  
   }
+
+  dout(10) << "_replay_thread kicking waiters" << dendl;
+  finish_contexts(g_ceph_context, waitfor_replay, 0);  
 
   dout(10) << "_replay_thread finish" << dendl;
   mds->mds_lock.Unlock();
 }
 
-
-void MDLog::_replay_truncated()
+void MDLog::standby_trim_segments()
 {
-  dout(10) << "_replay_truncated" << dendl;
-  finish_contexts(waitfor_replay, 0);  
+  dout(10) << "standby_trim_segments" << dendl;
+  uint64_t expire_pos = journaler->get_expire_pos();
+  dout(10) << " expire_pos=" << expire_pos << dendl;
+  LogSegment *seg = NULL;
+  bool removed_segment = false;
+  while ((seg = get_oldest_segment())->end <= expire_pos) {
+    dout(10) << " removing segment " << seg->offset << dendl;
+    seg->dirty_dirfrags.clear_list();
+    seg->new_dirfrags.clear_list();
+    seg->dirty_inodes.clear_list();
+    seg->dirty_dentries.clear_list();
+    seg->open_files.clear_list();
+    seg->renamed_files.clear_list();
+    seg->dirty_dirfrag_dir.clear_list();
+    seg->dirty_dirfrag_nest.clear_list();
+    seg->dirty_dirfrag_dirfragtree.clear_list();
+    remove_oldest_segment();
+    removed_segment = true;
+  }
+
+  if (removed_segment) {
+    dout(20) << " calling mdcache->trim!" << dendl;
+    mds->mdcache->trim(-1);
+  } else
+    dout(20) << " removed no segments!" << dendl;
 }
-
-

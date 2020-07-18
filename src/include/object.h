@@ -35,7 +35,7 @@ using namespace __gnu_cxx;
  * nasty warning message in the (unlikely) event that you are not using one of
  * those filesystems, and your filesystem can't handle the full 255 characters.
  */
-#define MAX_CEPH_OBJECT_NAME_LEN 255
+#define MAX_CEPH_OBJECT_NAME_LEN 4096
 
 struct object_t {
   string name;
@@ -151,6 +151,13 @@ struct object_locator_t {
   }
 };
 WRITE_CLASS_ENCODER(object_locator_t)
+
+inline bool operator==(const object_locator_t& l, const object_locator_t& r) {
+  return l.pool == r.pool && l.preferred == r.preferred && l.key == r.key;
+}
+inline bool operator!=(const object_locator_t& l, const object_locator_t& r) {
+  return !(l == r);
+}
 
 inline ostream& operator<<(ostream& out, const object_locator_t& loc)
 {

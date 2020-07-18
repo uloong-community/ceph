@@ -22,8 +22,8 @@
  * client-facing protocol.
  */
 #define CEPH_OSD_PROTOCOL     8 /* cluster internal */
-#define CEPH_MDS_PROTOCOL    13 /* cluster internal */
-#define CEPH_MON_PROTOCOL     5 /* cluster internal */
+#define CEPH_MDS_PROTOCOL    14 /* cluster internal */
+#define CEPH_MON_PROTOCOL     7 /* cluster internal */
 #define CEPH_OSDC_PROTOCOL   24 /* server/client */
 #define CEPH_MDSC_PROTOCOL   32 /* server/client */
 #define CEPH_MONC_PROTOCOL   15 /* server/client */
@@ -116,6 +116,8 @@ struct ceph_dir_layout {
 #define CEPH_MSG_MON_SUBSCRIBE_ACK      16
 #define CEPH_MSG_AUTH			17
 #define CEPH_MSG_AUTH_REPLY		18
+#define CEPH_MSG_MON_GET_VERSION        19
+#define CEPH_MSG_MON_GET_VERSION_REPLY  20
 
 /* client <-> mds */
 #define CEPH_MSG_MDS_MAP                21
@@ -393,6 +395,7 @@ union ceph_mds_request_args {
 		__le32 object_size;
 		__le32 file_replication;
 		__le32 preferred;
+		__le64 old_size;             /* if O_TRUNC */
 	} __attribute__ ((packed)) open;
 	struct {
 		__le32 flags;

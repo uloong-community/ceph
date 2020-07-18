@@ -64,13 +64,13 @@ struct SnapTestGenerator : public TestOpGenerator
 	   << context.current_snap << std::endl;
       return new WriteOp(&context, oid, stats);
     } else if ((switchval < 45) && !context.snaps.empty()) {
-      int snap = *(rand_choose(context.snaps));
+      int snap = rand_choose(context.snaps)->first;
       string oid = *(rand_choose(context.oid_not_in_use));
       cout << "RollingBack " << oid << " to " << snap << std::endl;
       nextop = new ReadOp(&context, oid, stats);
       return new RollbackOp(&context, oid, snap);
     } else if ((switchval < 47) && !context.snaps.empty()) {
-      int snap = *(rand_choose(context.snaps));
+      int snap = rand_choose(context.snaps)->first;
       cout << "RemovingSnap " << snap << std::endl;
       return new SnapRemoveOp(&context, snap, stats);
     } else {
@@ -85,6 +85,7 @@ int main(int argc, char **argv)
   int ops = 1000;
   int objects = 50;
   int max_in_flight = 16;
+  int size = 400000;
   if (argc > 1) {
     ops = atoi(argv[1]);
   }
@@ -97,6 +98,10 @@ int main(int argc, char **argv)
     max_in_flight = atoi(argv[3]);
   }
 
+  if (argc > 4) {
+    size = atoi(argv[4]);
+  }
+
   if (max_in_flight > objects) {
     cerr << "Error: max_in_flight must be greater than the number of objects" 
 	 << std::endl;
@@ -106,8 +111,9 @@ int main(int argc, char **argv)
   char *id = getenv("CEPH_CLIENT_ID");
   if (id) cerr << "Client id is: " << id << std::endl;
 		
-  string pool_name = "casdata";
-  RadosTestContext context(pool_name, max_in_flight, id);
+  string pool_name = "data";
+  VarLenGenerator cont_gen(size);
+  RadosTestContext context(pool_name, max_in_flight, cont_gen, id);
 
   TestOpStat stats;
   SnapTestGenerator gen = SnapTestGenerator(ops, objects, &stats);

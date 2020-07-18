@@ -16,6 +16,10 @@
 
 #include "include/types.h"
 
+#include <string>
+
+class CephContext;
+
 /*
  * match encoding of struct ceph_secret
  */
@@ -47,10 +51,11 @@ public:
 
   int get_type() const { return type; }
   utime_t get_created() const { return created; }
-  void print(ostream& out) const;
+  void print(std::ostream& out) const;
 
-  int set_secret(int type, bufferptr& s);
+  int set_secret(CephContext *cct, int type, bufferptr& s);
   bufferptr& get_secret() { return secret; }
+  const bufferptr& get_secret() const { return secret; }
 
   void encode_base64(string& s) const {
     bufferlist bl;
@@ -70,11 +75,11 @@ public:
   }
 
   // --
-  int create(int type);
-  int encrypt(const bufferlist& in, bufferlist& out);
-  int decrypt(const bufferlist& in, bufferlist& out);
+  int create(CephContext *cct, int type);
+  void encrypt(const bufferlist& in, bufferlist& out, std::string &error) const;
+  void decrypt(const bufferlist& in, bufferlist& out, std::string &error) const;
 
-  void to_str(string& s);
+  void to_str(std::string& s) const;
 };
 WRITE_CLASS_ENCODER(CryptoKey);
 
@@ -89,24 +94,20 @@ static inline ostream& operator<<(ostream& out, const CryptoKey& k)
  * Driver for a particular algorithm
  *
  * To use these functions, you need to call ceph::crypto::init(), see
- * common/ceph_crypto.h. common_init already does this for you.
+ * common/ceph_crypto.h. common_init_finish does this for you.
  */
 class CryptoHandler {
 public:
   virtual ~CryptoHandler() {}
   virtual int create(bufferptr& secret) = 0;
   virtual int validate_secret(bufferptr& secret) = 0;
-  virtual int encrypt(bufferptr& secret, const bufferlist& in, bufferlist& out) = 0;
-  virtual int decrypt(bufferptr& secret, const bufferlist& in, bufferlist& out) = 0;
+  virtual void encrypt(const bufferptr& secret, const bufferlist& in,
+		      bufferlist& out, std::string &error) const = 0;
+  virtual void decrypt(const bufferptr& secret, const bufferlist& in,
+		      bufferlist& out, std::string &error) const = 0;
 };
 
-
-class CryptoManager {
-public:
-  CryptoHandler *get_crypto(int type);
-};
-
-extern CryptoManager ceph_crypto_mgr;
+extern CryptoHandler *get_crypto_handler(int type);
 
 extern int get_random_bytes(char *buf, int len);
 

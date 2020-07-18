@@ -11,13 +11,13 @@
  * 
  */
 
+#include "PG.h"
 #include "ReplicatedPG.h"
 #include "OSD.h"
 #include "PGLS.h"
 
-#include "common/arch.h"
 #include "common/errno.h"
-#include "common/ProfLogger.h"
+#include "common/perf_counters.h"
 
 #include "messages/MOSDOp.h"
 #include "messages/MOSDOpReply.h"
@@ -41,8 +41,8 @@
 #define DOUT_SUBSYS osd
 #define DOUT_PREFIX_ARGS this, osd->whoami, osd->osdmap
 #undef dout_prefix
-#define dout_prefix _prefix(this, osd->whoami, osd->osdmap)
-static ostream& _prefix(PG *pg, int whoami, OSDMap *osdmap) {
+#define dout_prefix _prefix(_dout, this, osd->whoami, osd->osdmap)
+static ostream& _prefix(std::ostream *_dout, PG *pg, int whoami, OSDMap *osdmap) {
   return *_dout << "osd" << whoami
 		<< " " << (osdmap ? osdmap->get_epoch():0) << " " << *pg << " ";
 }
@@ -257,14 +257,49 @@ void ReplicatedPG::do_pg_op(MOSDOp *op)
         dout(10) << " pgls pg=" << op->get_pg() << " != " << info.pgid << dendl;
 	result = 0; // hmm?
       } else {
-        dout(10) << " pgls pg=" << op->get_pg() << dendl;
+        dout(10) << " pgls pg=" << op->get_pg() << " count " << p->op.pgls.count << dendl;
 	// read into a buffer
+        vector<sobject_t> sentries;
         PGLSResponse response;
         response.handle = (collection_list_handle_t)(uint64_t)(p->op.pgls.cookie);
-        vector<sobject_t> sentries;
-	result = osd->store->collection_list_partial(coll, snapid,
-						     sentries, p->op.pgls.count,
-	                                             &response.handle);
+
+	// reset cookie?
+	if (p->op.pgls.start_epoch &&
+	    p->op.pgls.start_epoch < info.history.same_primary_since) {
+	  dout(10) << " pgls sequence started epoch " << p->op.pgls.start_epoch
+		   << " < same_primary_since " << info.history.same_primary_since
+		   << ", resetting cookie" << dendl;
+	  response.handle = 0;
+	}
+
+	uint64_t high_bit = 1ull << 63;
+	if ((response.handle & high_bit) == 0) {
+	  // it's an offset into the missing set
+	  version_t v = response.handle;
+	  dout(10) << " handle low/missing " << v << dendl;
+	  map<version_t, sobject_t>::iterator mp = missing.rmissing.lower_bound(v);
+	  result = 0;
+	  while (sentries.size() < p->op.pgls.count) {
+	    if (mp == missing.rmissing.end()) {
+	      dout(10) << " handle finished low/missing, moving to high/ondisk" << dendl;
+	      response.handle = high_bit;
+	      break;
+	    }
+	    sentries.push_back(mp->second);
+	    response.handle = mp->first + 1;
+	  }
+	}
+	if (sentries.size() < p->op.pgls.count &&
+	    (response.handle & high_bit)) {
+	  // it's a readdir cookie
+	  response.handle &= high_bit - 1ull;
+	  dout(10) << " handle high/missing " << response.handle << dendl;
+	  result = osd->store->collection_list_partial(coll, snapid,
+						       sentries, p->op.pgls.count - sentries.size(),
+						       &response.handle);
+	  response.handle |= high_bit;
+	}
+
 	if (result == 0) {
           vector<sobject_t>::iterator iter;
           for (iter = sentries.begin(); iter != sentries.end(); ++iter) {
@@ -330,7 +365,7 @@ void ReplicatedPG::calc_trim_to()
 {
   if (!is_degraded() && !is_scrubbing() &&
       (is_clean() ||
-       log.head.version - log.tail.version > info.stats.num_objects)) {
+       log.head.version - log.tail.version > (unsigned)info.stats.stats.sum.num_objects)) {
     if (min_last_complete_ondisk != eversion_t() &&
 	min_last_complete_ondisk != pg_trim_to) {
       dout(10) << "calc_trim_to " << pg_trim_to << " -> " << min_last_complete_ondisk << dendl;
@@ -341,6 +376,12 @@ void ReplicatedPG::calc_trim_to()
     // don't trim
     pg_trim_to = eversion_t();
   }
+}
+
+ReplicatedPG::ReplicatedPG(OSD *o, PGPool *_pool, pg_t p, const sobject_t& oid, const sobject_t& ioid) : 
+  PG(o, _pool, p, oid, ioid), snap_trimmer_machine(this)
+{ 
+  snap_trimmer_machine.initiate();
 }
 
 /** do_op - do an op
@@ -383,6 +424,17 @@ void ReplicatedPG::do_op(MOSDOp *op)
     osd->reply_op_error(op, r);
     return;
   }
+  
+  // make sure locator is consistent
+  if (op->get_object_locator() != obc->obs.oi.oloc) {
+    dout(10) << " provided locator " << op->get_object_locator() 
+	     << " != object's " << obc->obs.oi.oloc
+	     << " on " << obc->obs.oi.soid << dendl;
+    osd->clog.warn() << "bad locator " << op->get_object_locator() 
+		     << " on object " << obc->obs.oi.oloc
+		     << " loc " << op->get_object_locator() 
+		     << " op " << *op << "\n";
+  }
 
   if ((op->may_read()) && (obc->obs.oi.lost)) {
     // This object is lost. Reading from it returns an error.
@@ -397,7 +449,8 @@ void ReplicatedPG::do_op(MOSDOp *op)
   bool ok;
   dout(10) << "do_op mode is " << mode << dendl;
   assert(!mode.wake);   // we should never have woken waiters here.
-  if (op->may_read() && op->may_write())
+  if ((op->may_read() && op->may_write()) ||
+      (op->get_flags() & CEPH_OSD_FLAG_RWORDERED))
     ok = mode.try_rmw(client);
   else if (op->may_write())
     ok = mode.try_write(client);
@@ -419,11 +472,53 @@ void ReplicatedPG::do_op(MOSDOp *op)
 
   dout(10) << "do_op mode now " << mode << dendl;
 
+  // src_oids
+  map<sobject_t,ObjectContext*> src_obc;
+  for (vector<OSDOp>::iterator p = op->ops.begin(); p != op->ops.end(); p++) {
+    OSDOp& osd_op = *p;
+    if (osd_op.soid.oid.name.length()) {
+      if (!src_obc.count(osd_op.soid)) {
+	ObjectContext *sobc;
+	snapid_t ssnapid;
+	int r = find_object_context(osd_op.soid.oid, op->get_object_locator(), osd_op.soid.snap,
+				    &sobc, false, &ssnapid);
+	if (r == -EAGAIN) {
+	  // missing the specific snap we need; requeue and wait.
+	  sobject_t soid(osd_op.soid.oid, ssnapid);
+	  wait_for_missing_object(soid, op);
+	} else if (r) {
+	  osd->reply_op_error(op, r);
+	} else if (is_degraded_object(sobc->obs.oi.soid)) { 
+	  wait_for_degraded_object(sobc->obs.oi.soid, op);
+	} else if (sobc->obs.oi.oloc.key != obc->obs.oi.oloc.key &&
+		   sobc->obs.oi.oloc.key != obc->obs.oi.soid.oid.name &&
+		   sobc->obs.oi.soid.oid.name != obc->obs.oi.oloc.key) {
+	  dout(1) << " src_oid " << osd_op.soid << " oloc " << sobc->obs.oi.oloc << " != "
+		  << op->get_oid() << " oloc " << obc->obs.oi.oloc << dendl;
+	  osd->reply_op_error(op, -EINVAL);
+	} else {
+	  src_obc[osd_op.soid] = sobc;
+	  continue;
+	}
+	// Error cleanup below
+      } else {
+	continue;
+      }
+      // Error cleanup below
+    } else {
+      continue;
+    }
+    put_object_contexts(src_obc);
+    put_object_context(obc);
+    return;
+  }
+
   const sobject_t& soid = obc->obs.oi.soid;
   OpContext *ctx = new OpContext(op, op->get_reqid(), op->ops,
-				 &obc->obs, this);
-  bool noop = false;
+				 &obc->obs, obc->ssc, 
+				 this);
   ctx->obc = obc;
+  ctx->src_obc = src_obc;
 
   if (op->may_write()) {
     // snap
@@ -436,12 +531,13 @@ void ReplicatedPG::do_op(MOSDOp *op)
       ctx->snapc.snaps = op->get_snaps();
     }
     if ((op->get_flags() & CEPH_OSD_FLAG_ORDERSNAP) &&
-	ctx->snapc.seq < obc->obs.ssc->snapset.seq) {
+	ctx->snapc.seq < obc->ssc->snapset.seq) {
       dout(10) << " ORDERSNAP flag set and snapc seq " << ctx->snapc.seq
-	       << " < snapset seq " << obc->obs.ssc->snapset.seq
+	       << " < snapset seq " << obc->ssc->snapset.seq
 	       << " on " << soid << dendl;
       delete ctx;
       put_object_context(obc);
+      put_object_contexts(src_obc);
       osd->reply_op_error(op, -EOLDSNAPC);
       return;
     }
@@ -451,6 +547,7 @@ void ReplicatedPG::do_op(MOSDOp *op)
       dout(3) << "do_op dup " << ctx->reqid << " was " << oldv << dendl;
       delete ctx;
       put_object_context(obc);
+      put_object_contexts(src_obc);
       if (oldv <= last_update_ondisk) {
 	osd->reply_op_error(op, 0);
       } else {
@@ -462,19 +559,18 @@ void ReplicatedPG::do_op(MOSDOp *op)
 
     // version
     ctx->at_version = log.head;
-    if (!noop) {
-      ctx->at_version.epoch = osd->osdmap->get_epoch();
-      ctx->at_version.version++;
-      assert(ctx->at_version > info.last_update);
-      assert(ctx->at_version > log.head);
-    }
+
+    ctx->at_version.epoch = osd->osdmap->get_epoch();
+    ctx->at_version.version++;
+    assert(ctx->at_version > info.last_update);
+    assert(ctx->at_version > log.head);
 
     ctx->mtime = op->get_mtime();
     
     dout(10) << "do_op " << soid << " " << ctx->ops
 	     << " ov " << obc->obs.oi.version << " av " << ctx->at_version 
 	     << " snapc " << ctx->snapc
-	     << " snapset " << obc->obs.ssc->snapset
+	     << " snapset " << obc->ssc->snapset
 	     << dendl;  
   } else {
     dout(10) << "do_op " << soid << " " << ctx->ops
@@ -483,7 +579,7 @@ void ReplicatedPG::do_op(MOSDOp *op)
   }
 
   // note my stats
-  utime_t now = g_clock.now();
+  utime_t now = ceph_clock_now(g_ceph_context);
 
   // note some basic context for op replication that prepare_transaction may clobber
   eversion_t old_last_update = log.head;
@@ -492,103 +588,143 @@ void ReplicatedPG::do_op(MOSDOp *op)
   eversion_t old_version = obc->obs.oi.version;
 
   // we are acker.
-  if (!noop) {
-
-    if (op->may_read()) {
-      dout(10) << " taking ondisk_read_lock" << dendl;
-      obc->ondisk_read_lock();
-    }
-    int result = prepare_transaction(ctx);
-    if (op->may_read()) {
-      dout(10) << " dropping ondisk_read_lock" << dendl;
-      obc->ondisk_read_unlock();
-    }
-
-    if (result == -EAGAIN) // must have referenced non-existent class
-      return;
-
-    // prepare the reply
-    ctx->reply = new MOSDOpReply(op, 0, osd->osdmap->get_epoch(), 0); 
-    ctx->reply->set_data(ctx->outdata);
-    ctx->reply->get_header().data_off = ctx->data_off;
-    ctx->reply->set_result(result);
-
-    if (result >= 0)
-      ctx->reply->set_version(ctx->reply_version);
-
-    // read or error?
-    if (ctx->op_t.empty() || result < 0) {
-      log_op_stats(ctx);
-
-      MOSDOpReply *reply = ctx->reply;
-      ctx->reply = NULL;
-      reply->add_flags(CEPH_OSD_FLAG_ACK | CEPH_OSD_FLAG_ONDISK);
-      osd->client_messenger->send_message(reply, op->get_connection());
-      op->put();
-      delete ctx;
-      put_object_context(obc);
-      return;
-    }
-
-    assert(op->may_write());
-
-    // trim log?
-    calc_trim_to();
-
-    log_op(ctx->log, pg_trim_to, ctx->local_t);
+  if (op->may_read()) {
+    dout(10) << " taking ondisk_read_lock" << dendl;
+    obc->ondisk_read_lock();
   }
+  int result = prepare_transaction(ctx);
+  if (op->may_read()) {
+    dout(10) << " dropping ondisk_read_lock" << dendl;
+    obc->ondisk_read_unlock();
+  }
+
+  if (result == -EAGAIN) {
+    // clean up after the ctx
+    delete ctx;
+    put_object_context(obc);
+    put_object_contexts(src_obc);
+    return;
+  }
+
+  // prepare the reply
+  ctx->reply = new MOSDOpReply(op, 0, osd->osdmap->get_epoch(), 0); 
+  ctx->reply->set_data(ctx->outdata);
+  ctx->reply->get_header().data_off = ctx->data_off;
+  ctx->reply->set_result(result);
+
+  if (result >= 0)
+    ctx->reply->set_version(ctx->reply_version);
+
+  // read or error?
+  if (ctx->op_t.empty() || result < 0) {
+    log_op_stats(ctx);
+    
+    MOSDOpReply *reply = ctx->reply;
+    ctx->reply = NULL;
+    reply->add_flags(CEPH_OSD_FLAG_ACK | CEPH_OSD_FLAG_ONDISK);
+    osd->client_messenger->send_message(reply, op->get_connection());
+    op->put();
+    delete ctx;
+    put_object_context(obc);
+    put_object_contexts(src_obc);
+    return;
+  }
+
+  assert(op->may_write());
+
+  // trim log?
+  calc_trim_to();
+
+  log_op(ctx->log, pg_trim_to, ctx->local_t);
   
   // continuing on to write path, make sure object context is registered
   assert(obc->registered);
 
   // issue replica writes
   tid_t rep_tid = osd->get_tid();
-  RepGather *repop = new_repop(ctx, obc, noop, rep_tid);
+  RepGather *repop = new_repop(ctx, obc, rep_tid);  // new repop claims our obc, src_obc refs
   // note: repop now owns ctx AND ctx->op
 
   issue_repop(repop, now, old_last_update, old_exists, old_size, old_version);
 
   eval_repop(repop);
   repop->put();
-
-  // drop my obc reference.
-  put_object_context(obc);
 }
 
 
 void ReplicatedPG::log_op_stats(OpContext *ctx)
 {
+  MOSDOp *op = (MOSDOp*)ctx->op;
+
+  utime_t now = ceph_clock_now(g_ceph_context);
+  utime_t latency = now;
+  latency -= ctx->op->get_recv_stamp();
+
+  utime_t rlatency;
+  if (ctx->readable_stamp != utime_t()) {
+    rlatency = ctx->readable_stamp;
+    rlatency -= ctx->op->get_recv_stamp();
+  }
+
+  uint64_t inb = ctx->bytes_written;
+  uint64_t outb = ctx->bytes_read;
+
   osd->logger->inc(l_osd_op);
 
-  if (ctx->op_t.empty()) {
-    osd->logger->inc(l_osd_c_rd);
-    osd->logger->inc(l_osd_c_rdb, ctx->outdata.length());
+  osd->logger->inc(l_osd_op_outb, outb);
+  osd->logger->inc(l_osd_op_inb, inb);
+  osd->logger->fset(l_osd_op_lat, latency);
 
-    utime_t now = g_clock.now();
-    utime_t diff = now;
-    diff -= ctx->op->get_recv_stamp();
-    //dout(20) <<  "do_op " << ctx->reqid << " total op latency " << diff << dendl;
-    Mutex::Locker lock(osd->peer_stat_lock);
-    osd->stat_rd_ops_in_queue--;
-    osd->read_latency_calc.add(diff);
-	
-    /*
-    if (is_primary() &&
-	g_conf.osd_balance_reads)
-      stat_object_temp_rd[soid].hit(now, osd->decayrate);  // hit temp.
-    */
-  } else {
-    osd->logger->inc(l_osd_c_wr);
-    osd->logger->inc(l_osd_c_wrb, ctx->bytes_written);
-  }
+  if (op->may_read() && op->may_write()) {
+    osd->logger->inc(l_osd_op_rw);
+    osd->logger->inc(l_osd_op_rw_inb, inb);
+    osd->logger->inc(l_osd_op_rw_outb, outb);
+    osd->logger->fset(l_osd_op_rw_rlat, rlatency);
+    osd->logger->fset(l_osd_op_rw_lat, latency);
+  } else if (op->may_read()) {
+    osd->logger->inc(l_osd_op_r);
+    osd->logger->inc(l_osd_op_r_outb, outb);
+    osd->logger->fset(l_osd_op_r_lat, latency);
+  } else if (op->may_write()) {
+    osd->logger->inc(l_osd_op_w);
+    osd->logger->inc(l_osd_op_w_inb, inb);
+    osd->logger->fset(l_osd_op_w_rlat, rlatency);
+    osd->logger->fset(l_osd_op_w_lat, latency);
+  } else
+    assert(0);
+
+  dout(15) << "log_op_stats " << *op
+	   << " inb " << inb
+	   << " outb " << outb
+	   << " rlat " << rlatency
+	   << " lat " << latency << dendl;
 }
+
+void ReplicatedPG::log_subop_stats(MOSDSubOp *op, int tag_inb, int tag_lat)
+{
+  utime_t now = ceph_clock_now(g_ceph_context);
+  utime_t latency = now;
+  latency -= op->get_recv_stamp();
+
+  uint64_t inb = op->get_data().length();
+
+  osd->logger->inc(l_osd_sop);
+
+  osd->logger->inc(l_osd_sop_inb, inb);
+  osd->logger->fset(l_osd_sop_lat, latency);
+
+  if (tag_inb)
+    osd->logger->inc(tag_inb, inb);
+  osd->logger->fset(tag_lat, latency);
+
+  dout(15) << "log_subop_stats " << *op << " inb " << inb << " latency " << latency << dendl;
+}
+
 
 
 void ReplicatedPG::do_sub_op(MOSDSubOp *op)
 {
   dout(15) << "do_sub_op " << *op << dendl;
-
-  osd->logger->inc(l_osd_subop);
 
   if (op->ops.size() >= 1) {
     OSDOp& first = op->ops[0];
@@ -636,16 +772,14 @@ void ReplicatedPG::do_sub_op_reply(MOSDSubOpReply *r)
   sub_op_modify_reply(r);
 }
 
-
-bool ReplicatedPG::snap_trimmer()
+/* Returns head of snap_trimq as snap_to_trim and the relevant objects as 
+ * obs_to_trim */
+bool ReplicatedPG::get_obs_to_trim(snapid_t &snap_to_trim,
+				   coll_t &col_to_trim,
+				   vector<sobject_t> &obs_to_trim)
 {
-  lock();
-  if (!(is_primary() && is_clean() && is_active() && !finalizing_scrub)) {
-    unlock();
-    return true;
-  }
-
-  dout(10) << "snap_trimmer start, purged_snaps " << info.purged_snaps << dendl;
+  assert_locked();
+  obs_to_trim.clear();
 
   interval_set<snapid_t> s;
   s.intersection_of(snap_trimq, info.purged_snaps);
@@ -655,245 +789,215 @@ bool ReplicatedPG::snap_trimmer()
     snap_trimq.subtract(s);
   }
 
+  dout(10) << "get_obs_to_trim , purged_snaps " << info.purged_snaps << dendl;
 
-  epoch_t current_set_started = info.history.last_epoch_started;
+  if (snap_trimq.size() == 0) return false;
 
-  while (snap_trimq.size() &&
-	 current_set_started == info.history.last_epoch_started &&
-	 is_active()) {
+  snap_to_trim = snap_trimq.range_start();
+  col_to_trim = coll_t(info.pgid, snap_to_trim);
 
-    snapid_t sn = snap_trimq.range_start();
-    coll_t c(info.pgid, sn);
-    if (!snap_collections.contains(sn)) {
-      // adjust pg info
-      info.purged_snaps.insert(sn);
-      snap_trimq.erase(sn);
-      dout(10) << "purged_snaps now " << info.purged_snaps << ", snap_trimq now " << snap_trimq << dendl;
-      continue;
+  if (!snap_collections.contains(snap_to_trim)) {
+    return true;
+  }
+
+  osd->store->collection_list(col_to_trim, obs_to_trim);
+
+  return true;
+}
+
+ReplicatedPG::RepGather *ReplicatedPG::trim_object(const sobject_t &coid,
+						   const snapid_t &sn)
+{
+  // load clone info
+  bufferlist bl;
+  ObjectContext *obc = 0;
+  int r = find_object_context(coid.oid, OLOC_BLANK, sn, &obc, false, NULL);
+  if (r == -ENOENT || coid.snap != obc->obs.oi.soid.snap) {
+    if (obc) put_object_context(obc);
+    return 0;
+  }
+  assert(r == 0);
+  assert(obc->registered);
+  object_info_t &coi = obc->obs.oi;
+  vector<snapid_t>& snaps = coi.snaps;
+
+  // get snap set context
+  if (!obc->ssc)
+    obc->ssc = get_snapset_context(coid.oid, false);
+  SnapSetContext *ssc = obc->ssc;
+  assert(ssc);
+  SnapSet& snapset = ssc->snapset;
+
+  dout(10) << coid << " snaps " << snaps << " old snapset " << snapset << dendl;
+  assert(snapset.seq);
+
+  vector<OSDOp> ops;
+  tid_t rep_tid = osd->get_tid();
+  osd_reqid_t reqid(osd->cluster_messenger->get_myname(), 0, rep_tid);
+  OpContext *ctx = new OpContext(NULL, reqid, ops, &obc->obs, ssc, this);
+  ctx->mtime = ceph_clock_now(g_ceph_context);
+
+  ctx->at_version.epoch = osd->osdmap->get_epoch();
+  ctx->at_version.version = log.head.version + 1;
+
+
+  RepGather *repop = new_repop(ctx, obc, rep_tid);
+
+  ObjectStore::Transaction *t = &ctx->op_t;
+    
+  // trim clone's snaps
+  vector<snapid_t> newsnaps;
+  for (unsigned i=0; i<snaps.size(); i++)
+    if (!pool->info.is_removed_snap(snaps[i]))
+      newsnaps.push_back(snaps[i]);
+
+  if (newsnaps.empty()) {
+    // remove clone
+    dout(10) << coid << " snaps " << snaps << " -> " << newsnaps << " ... deleting" << dendl;
+    t->remove(coll, coid);
+    t->collection_remove(coll_t(info.pgid, snaps[0]), coid);
+    if (snaps.size() > 1)
+      t->collection_remove(coll_t(info.pgid, snaps[snaps.size()-1]), coid);
+
+    // ...from snapset
+    snapid_t last = coid.snap;
+    vector<snapid_t>::iterator p;
+    for (p = snapset.clones.begin(); p != snapset.clones.end(); p++)
+      if (*p == last)
+	break;
+    object_stat_sum_t delta;
+    if (p != snapset.clones.begin()) {
+      // not the oldest... merge overlap into next older clone
+      vector<snapid_t>::iterator n = p - 1;
+      interval_set<uint64_t> keep;
+      keep.union_of(snapset.clone_overlap[*n], snapset.clone_overlap[*p]);
+      add_interval_usage(keep, delta);  // not deallocated
+      snapset.clone_overlap[*n].intersection_of(snapset.clone_overlap[*p]);
+    } else {
+      add_interval_usage(snapset.clone_overlap[last], delta);  // not deallocated
     }
-    vector<sobject_t> ls;
-    osd->store->collection_list(c, ls);
+    delta.num_objects--;
+    delta.num_object_clones--;
+    delta.num_bytes -= snapset.clone_size[last];
+    delta.num_kb -= SHIFT_ROUND_UP(snapset.clone_size[last], 10);
+    info.stats.stats.add(delta, obc->obs.oi.category);
 
-    dout(10) << "snap_trimmer collection " << c << " has " << ls.size() << " items" << dendl;
+    snapset.clones.erase(p);
+    snapset.clone_overlap.erase(last);
+    snapset.clone_size.erase(last);
+	
+    ctx->log.push_back(Log::Entry(Log::Entry::DELETE, coid, ctx->at_version, ctx->obs->oi.version,
+				  osd_reqid_t(), ctx->mtime));
+    ctx->at_version.version++;
+  } else {
+    // save adjusted snaps for this object
+    dout(10) << coid << " snaps " << snaps << " -> " << newsnaps << dendl;
+    coi.snaps.swap(newsnaps);
+    vector<snapid_t>& oldsnaps = newsnaps;
+    coi.prior_version = coi.version;
+    coi.version = ctx->at_version;
+    bl.clear();
+    ::encode(coi, bl);
+    t->setattr(coll, coid, OI_ATTR, bl);
 
-    for (vector<sobject_t>::iterator p = ls.begin(); p != ls.end(); p++) {
-      const sobject_t& coid = *p;
+    if (oldsnaps[0] != snaps[0]) {
+      t->collection_remove(coll_t(info.pgid, oldsnaps[0]), coid);
+      if (oldsnaps.size() > 1 && oldsnaps[snaps.size() - 1] != snaps[0])
+	t->collection_add(coll_t(info.pgid, snaps[0]), coll, coid);
+    }
+    if (oldsnaps.size() > 1 && oldsnaps[oldsnaps.size()-1] != snaps[snaps.size()-1]) {
+      t->collection_remove(coll_t(info.pgid, oldsnaps[oldsnaps.size()-1]), coid);
+      if (snaps.size() > 1)
+	t->collection_add(coll_t(info.pgid, snaps[snaps.size()-1]), coll, coid);
+    }	      
 
-      entity_inst_t nobody;
-      if (!mode.try_write(nobody)) {
-	dout(10) << " can't write, waiting" << dendl;
+    ctx->log.push_back(Log::Entry(Log::Entry::MODIFY, coid, coi.version, coi.prior_version,
+				  osd_reqid_t(), ctx->mtime));
+    ::encode(coi, ctx->log.back().snaps);
+    ctx->at_version.version++;
+  }
+
+  // save head snapset
+  dout(10) << coid << " new snapset " << snapset << dendl;
+
+  sobject_t snapoid(coid.oid, snapset.head_exists ? CEPH_NOSNAP:CEPH_SNAPDIR);
+  ctx->snapset_obc = get_object_context(snapoid, coi.oloc, false);
+  assert(ctx->snapset_obc->registered);
+  if (snapset.clones.empty() && !snapset.head_exists) {
+    dout(10) << coid << " removing " << snapoid << dendl;
+    ctx->log.push_back(Log::Entry(Log::Entry::DELETE, snapoid, ctx->at_version, 
+				  ctx->snapset_obc->obs.oi.version, osd_reqid_t(), ctx->mtime));
+    ctx->snapset_obc->obs.exists = false;
+
+    t->remove(coll, snapoid);
+  } else {
+    dout(10) << coid << " updating snapset on " << snapoid << dendl;
+    ctx->log.push_back(Log::Entry(Log::Entry::MODIFY, snapoid, ctx->at_version, 
+				  ctx->snapset_obc->obs.oi.version, osd_reqid_t(), ctx->mtime));
+
+    ctx->snapset_obc->obs.oi.prior_version = ctx->snapset_obc->obs.oi.version;
+    ctx->snapset_obc->obs.oi.version = ctx->at_version;
+
+    bl.clear();
+    ::encode(snapset, bl);
+    t->setattr(coll, snapoid, SS_ATTR, bl);
+
+    bl.clear();
+    ::encode(ctx->snapset_obc->obs.oi, bl);
+    t->setattr(coll, snapoid, OI_ATTR, bl);
+  }
+
+  return repop;
+}
+
+bool ReplicatedPG::snap_trimmer()
+{
+  lock();
+  dout(10) << "snap_trimmer entry" << dendl;
+  if (is_primary()) {
+    entity_inst_t nobody;
+    if (!mode.try_write(nobody)) {
+      dout(10) << " can't write, requeueing" << dendl;
+      queue_snap_trim();
+      unlock();
+      return true;
+      /*
 	Cond cond;
 	list<Cond*>::iterator q = mode.waiting_cond.insert(mode.waiting_cond.end(), &cond);
 	while (!mode.try_write(nobody))
-	  cond.Wait(_lock);
+	cond.Wait(_lock);
 	mode.waiting_cond.erase(q);
 	dout(10) << " done waiting" << dendl;
 	if (!(current_set_started == info.history.last_epoch_started &&
-	      is_active())) {
-	  break;
-	}
-      }
-
-      // load clone info
-      bufferlist bl;
-      ObjectContext *obc;
-      int r = find_object_context(coid.oid, OLOC_BLANK, sn, &obc, false, NULL);
-      assert(r == 0);
-      assert(obc->registered);
-      object_info_t &coi = obc->obs.oi;
-      vector<snapid_t>& snaps = coi.snaps;
-
-      // get snap set context
-      if (!obc->obs.ssc)
-	obc->obs.ssc = get_snapset_context(coid.oid, false);
-      SnapSetContext *ssc = obc->obs.ssc;
-      assert(ssc);
-      SnapSet& snapset = ssc->snapset;
-
-      dout(10) << coid << " snaps " << snaps << " old snapset " << snapset << dendl;
-      assert(snapset.seq);
-
-      vector<OSDOp> ops;
-      tid_t rep_tid = osd->get_tid();
-      osd_reqid_t reqid(osd->cluster_messenger->get_myname(), 0, rep_tid);
-      OpContext *ctx = new OpContext(NULL, reqid, ops, &obc->obs, this);
-      ctx->mtime = g_clock.now();
-
-      ctx->at_version.epoch = osd->osdmap->get_epoch();
-      ctx->at_version.version = log.head.version + 1;
-
-      eversion_t old_last_update = log.head;
-      bool old_exists = obc->obs.exists;
-      uint64_t old_size = obc->obs.oi.size;
-      eversion_t old_version = obc->obs.oi.version;
-
-      RepGather *repop = new_repop(ctx, obc, false, rep_tid);
-
-      ObjectStore::Transaction *t = &ctx->op_t;
-    
-      // trim clone's snaps
-      vector<snapid_t> newsnaps;
-      for (unsigned i=0; i<snaps.size(); i++)
-	if (!pool->info.is_removed_snap(snaps[i]))
-	  newsnaps.push_back(snaps[i]);
-
-      if (newsnaps.empty()) {
-	// remove clone
-	dout(10) << coid << " snaps " << snaps << " -> " << newsnaps << " ... deleting" << dendl;
-	t->remove(coll, coid);
-	t->collection_remove(coll_t(info.pgid, snaps[0]), coid);
-	if (snaps.size() > 1)
-	  t->collection_remove(coll_t(info.pgid, snaps[snaps.size()-1]), coid);
-
-	// ...from snapset
-	snapid_t last = coid.snap;
-	vector<snapid_t>::iterator p;
-	for (p = snapset.clones.begin(); p != snapset.clones.end(); p++)
-	  if (*p == last)
-	    break;
-	if (p != snapset.clones.begin()) {
-	  // not the oldest... merge overlap into next older clone
-	  vector<snapid_t>::iterator n = p - 1;
-	  interval_set<uint64_t> keep;
-	  keep.union_of(snapset.clone_overlap[*n], snapset.clone_overlap[*p]);
-	  add_interval_usage(keep, info.stats);  // not deallocated
- 	  snapset.clone_overlap[*n].intersection_of(snapset.clone_overlap[*p]);
-	} else {
-	  add_interval_usage(snapset.clone_overlap[last], info.stats);  // not deallocated
-	}
-	info.stats.num_objects--;
-	info.stats.num_object_clones--;
-	info.stats.num_bytes -= snapset.clone_size[last];
-	info.stats.num_kb -= SHIFT_ROUND_UP(snapset.clone_size[last], 10);
-	snapset.clones.erase(p);
-	snapset.clone_overlap.erase(last);
-	snapset.clone_size.erase(last);
-	
-	ctx->log.push_back(Log::Entry(Log::Entry::DELETE, coid, ctx->at_version, ctx->obs->oi.version,
-				      osd_reqid_t(), ctx->mtime));
-	ctx->at_version.version++;
-      } else {
-	// save adjusted snaps for this object
-	dout(10) << coid << " snaps " << snaps << " -> " << newsnaps << dendl;
-	coi.snaps.swap(newsnaps);
-	vector<snapid_t>& oldsnaps = newsnaps;
-	coi.prior_version = coi.version;
-	coi.version = ctx->at_version;
-	bl.clear();
-	::encode(coi, bl);
-	t->setattr(coll, coid, OI_ATTR, bl);
-
-	if (oldsnaps[0] != snaps[0]) {
-	  t->collection_remove(coll_t(info.pgid, oldsnaps[0]), coid);
-	  if (oldsnaps.size() > 1 && oldsnaps[snaps.size() - 1] != snaps[0])
-	    t->collection_add(coll_t(info.pgid, snaps[0]), coll, coid);
-	}
-	if (oldsnaps.size() > 1 && oldsnaps[oldsnaps.size()-1] != snaps[snaps.size()-1]) {
-	  t->collection_remove(coll_t(info.pgid, oldsnaps[oldsnaps.size()-1]), coid);
-	  if (snaps.size() > 1)
-	    t->collection_add(coll_t(info.pgid, snaps[snaps.size()-1]), coll, coid);
-	}	      
-
-	ctx->log.push_back(Log::Entry(Log::Entry::MODIFY, coid, coi.version, coi.prior_version,
-				      osd_reqid_t(), ctx->mtime));
-	ctx->at_version.version++;
-      }
-
-      // save head snapset
-      dout(10) << coid << " new snapset " << snapset << dendl;
-
-      sobject_t snapoid(coid.oid, snapset.head_exists ? CEPH_NOSNAP:CEPH_SNAPDIR);
-      ctx->snapset_obc = get_object_context(snapoid, coi.oloc, false);
-      assert(ctx->snapset_obc->registered);
-      if (snapset.clones.empty() && !snapset.head_exists) {
-	dout(10) << coid << " removing " << snapoid << dendl;
-	ctx->log.push_back(Log::Entry(Log::Entry::DELETE, snapoid, ctx->at_version, 
-				      ctx->snapset_obc->obs.oi.version, osd_reqid_t(), ctx->mtime));
-	ctx->snapset_obc->obs.exists = false;
-
-	t->remove(coll, snapoid);
-      } else {
-	dout(10) << coid << " updating snapset on " << snapoid << dendl;
-	ctx->log.push_back(Log::Entry(Log::Entry::MODIFY, snapoid, ctx->at_version, 
-				      ctx->snapset_obc->obs.oi.version, osd_reqid_t(), ctx->mtime));
-
-	ctx->snapset_obc->obs.oi.prior_version = ctx->snapset_obc->obs.oi.version;
-	ctx->snapset_obc->obs.oi.version = ctx->at_version;
-
-	bl.clear();
-	::encode(snapset, bl);
-	t->setattr(coll, snapoid, SS_ATTR, bl);
-
-	bl.clear();
-	::encode(ctx->snapset_obc->obs.oi, bl);
-	t->setattr(coll, snapoid, OI_ATTR, bl);
-      }
-
-      log_op(ctx->log, eversion_t(), ctx->local_t);
-
-      issue_repop(repop, ctx->mtime, old_last_update, old_exists, old_size, old_version);
-
-      eval_repop(repop);
-      repop->put();
-      put_object_context(obc);
-
-      //int tr = osd->store->queue_transaction(&osr, t);
-      //assert(tr == 0);
-
-      // give other threads a chance at this pg
-      unlock();
-      lock();
-
-      if (finalizing_scrub) {
-	unlock();
-	return true;
-      }
-
-      if (!(current_set_started == info.history.last_epoch_started &&
-	    is_active())) {
+	is_active())) {
 	break;
-      }
+	}
+      */
     }
 
-    // adjust pg info
-    info.purged_snaps.insert(sn);
-    snap_trimq.erase(sn);
-    dout(10) << "purged_snaps now " << info.purged_snaps << ", snap_trimq now " << snap_trimq << dendl;
- 
-    // remove snap collection
-    ObjectStore::Transaction *t = new ObjectStore::Transaction;
-    dout(10) << "removing snap " << sn << " collection " << c << dendl;
-    snap_collections.erase(sn);
-    write_info(*t);
-    t->remove_collection(c);
-    int tr = osd->store->queue_transaction(&osr, t);
-    assert(tr == 0);
-
- 
-    unlock();
-    osd->map_lock.get_read();
-    lock();
-    share_pg_info();
-    unlock();
-    osd->map_lock.put_read();
-
-    // flush, to make sure the collection adjustments we just made are
-    // reflected when we scan the next collection set.
-    osd->store->flush();
-    lock();
-
-    if (finalizing_scrub) {
-      return true;
+    if (!finalizing_scrub) {
+      dout(10) << "snap_trimmer posting" << dendl;
+      snap_trimmer_machine.process_event(SnapTrim());
     }
-  }  
 
-  // done
-  dout(10) << "snap_trimmer done" << dendl;
-
-  ObjectStore::Transaction *t = new ObjectStore::Transaction;
-  write_info(*t);
-  int tr = osd->store->queue_transaction(&osr, t);
-  assert(tr == 0);
+    if (snap_trimmer_machine.need_share_pg_info) {
+      dout(10) << "snap_trimmer share_pg_info" << dendl;
+      snap_trimmer_machine.need_share_pg_info = false;
+      unlock();
+      osd->map_lock.get_read();
+      lock();
+      share_pg_info();
+      osd->map_lock.put_read();
+    }
+  } else if (is_active() && 
+	     last_complete_ondisk.epoch > info.history.last_epoch_started) {
+    // replica collection trimming
+    snap_trimmer_machine.process_event(SnapTrim());
+  }
+  if (snap_trimmer_machine.requeue) {
+    dout(10) << "snap_trimmer requeue" << dendl;
+    queue_snap_trim();
+  }
   unlock();
   return true;
 }
@@ -905,6 +1009,8 @@ int ReplicatedPG::do_xattr_cmp_u64(int op, __u64 v1, bufferlist& xattr)
     v2 = atoll(xattr.c_str());
   else
     v2 = 0;
+
+  dout(20) << "do_xattr_cmp_u64 '" << v1 << "' vs '" << v2 << "' op " << op << dendl;
 
   switch (op) {
   case CEPH_OSD_CMPXATTR_OP_EQ:
@@ -928,10 +1034,14 @@ int ReplicatedPG::do_xattr_cmp_str(int op, string& v1s, bufferlist& xattr)
 {
   const char *v1, *v2;
   v1 = v1s.data();
-  if (xattr.length())
-    v2 = xattr.c_str();
-  else
+  string v2s;
+  if (xattr.length()) {
+    v2s = string(xattr.c_str(), xattr.length());
+    v2 = v2s.c_str();
+  } else
     v2 = "";
+
+  dout(20) << "do_xattr_cmp_str '" << v1s << "' vs '" << v2 << "' op " << op << dendl;
 
   switch (op) {
   case CEPH_OSD_CMPXATTR_OP_EQ:
@@ -969,34 +1079,37 @@ void ReplicatedPG::dump_watchers(ObjectContext *obc)
   }
 }
 
-void ReplicatedPG::do_complete_notify(Watch::Notification *notif, ObjectContext *obc)
+void ReplicatedPG::remove_watcher(ObjectContext *obc, entity_name_t entity)
 {
-  osd->complete_notify((void *)notif, obc);
+  dout(10) << "remove_watcher " << *obc << " " << entity << dendl;
+  map<entity_name_t, OSD::Session *>::iterator iter = obc->watchers.find(entity);
+  assert(iter != obc->watchers.end());
+  OSD::Session *session = iter->second;
+  dout(10) << "remove_watcher removing session " << session << dendl;
+  obc->watchers.erase(iter);
+  session->watches.erase(obc);
+  put_object_context(obc);
+  session->put();
 }
 
-int ReplicatedPG::prepare_call(MOSDOp *osd_op, ceph_osd_op& op,
-			       string& cname, string& mname,
-			       bufferlist::iterator& bp,
-			       ClassHandler::ClassMethod **pmethod)
+void ReplicatedPG::remove_watchers()
 {
-  int result;
+  assert_locked();
 
-  ClassHandler::ClassData *cls;
-  ClassVersion version;
-  version.set_arch(get_arch());
-  result = osd->get_class(cname, version, info.pgid, osd_op, &cls);
-  if (result) {
-    dout(10) << "call class " << cname << " does not exist" << dendl;
-    return result;
+  dout(10) << "remove_watchers" << dendl;
+
+  osd->watch_lock.Lock();
+  for (map<sobject_t, ObjectContext*>::iterator iter = object_contexts.begin();
+       iter != object_contexts.end();
+       ++iter) {
+    ObjectContext *obc = iter->second;
+    for (map<entity_name_t, OSD::Session *>::iterator witer = obc->watchers.begin();
+	 witer != obc->watchers.end();
+	 ++witer) {
+      remove_watcher(obc, witer->first);
+    }
   }
-  bufferlist outdata;
-  ClassHandler::ClassMethod *method = cls->get_method(mname.c_str());
-  if (!method) {
-    dout(10) << "call method " << cname << "." << mname << " does not exist" << dendl;
-    return -EINVAL;
-  }
-  *pmethod = method;
-  return 0;
+  osd->watch_lock.Unlock();
 }
 
 // ========================================================================
@@ -1006,8 +1119,11 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 			     bufferlist& odata)
 {
   int result = 0;
-  SnapSetContext *ssc = ctx->obs->ssc;
-  object_info_t& oi = ctx->obs->oi;
+  SnapSetContext *ssc = ctx->obc->ssc;
+  ObjectState& obs = ctx->new_obs;
+  object_info_t& oi = obs.oi;
+
+  bool maybe_created = false;
 
   const sobject_t& soid = oi.soid;
 
@@ -1021,41 +1137,27 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 
     dout(10) << "do_osd_op  " << osd_op << dendl;
 
-    // modify?
-    bool is_modify;
-    string cname, mname;
     bufferlist::iterator bp = osd_op.data.begin();
+
+    // user-visible modifcation?
     switch (op.op) {
-    case CEPH_OSD_OP_CALL:
-      bp.copy(op.cls.class_len, cname);
-      bp.copy(op.cls.method_len, mname);
-      is_modify = osd->class_handler->get_method_flags(cname, mname) & CLS_METHOD_WR;
+      // non user-visible modifications
+    case CEPH_OSD_OP_WATCH:
       break;
-
     default:
-      is_modify = (op.op & CEPH_OSD_OP_MODE_WR);
-      break;
+      if (op.op & CEPH_OSD_OP_MODE_WR)
+	ctx->user_modify = true;
     }
 
-    ctx->reply_version = oi.user_version;
-    // make writeable (i.e., clone if necessary)
-    if (is_modify) {
-      if (!ctx->snapc.is_valid())
-        return -EINVAL;
-      make_writeable(ctx);
-
-      if (op.op != CEPH_OSD_OP_WATCH) {
-        /* update the user_version for any modify ops, except for the watch op */
-        oi.user_version = ctx->at_version;
-        ctx->reply_version = oi.user_version;
-      }
+    ObjectContext *src_obc = 0;
+    if (ceph_osd_op_type_multi(op.op)) {
+      src_obc = ctx->src_obc[osd_op.soid];
+      assert(src_obc);
     }
-
-    dout(0) << "oi.user_version=" << oi.user_version << " is_modify=" << is_modify << dendl;
 
     // munge ZERO -> TRUNCATE?  (don't munge to DELETE or we risk hosing attributes)
     if (op.op == CEPH_OSD_OP_ZERO &&
-	ctx->obs->exists &&
+	obs.exists &&
 	op.extent.offset + op.extent.length >= oi.size) {
       dout(10) << " munging ZERO " << op.extent.offset << "~" << op.extent.length
 	       << " -> TRUNCATE " << op.extent.offset << " (old size is " << oi.size << ")" << dendl;
@@ -1080,8 +1182,8 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	  result = r;
 	  op.extent.length = 0;
 	}
-	info.stats.num_rd_kb += SHIFT_ROUND_UP(op.extent.length, 10);
-	info.stats.num_rd++;
+	ctx->delta_stats.num_rd_kb += SHIFT_ROUND_UP(op.extent.length, 10);
+	ctx->delta_stats.num_rd++;
 	dout(10) << " read got " << r << " / " << op.extent.length << " bytes from obj " << soid << dendl;
 
 	__u32 seq = oi.truncate_seq;
@@ -1119,8 +1221,8 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	odata.claim(bl);
 	if (r < 0)
 	  result = r;
-	info.stats.num_rd_kb += SHIFT_ROUND_UP(op.extent.length, 10);
-	info.stats.num_rd++;
+	ctx->delta_stats.num_rd_kb += SHIFT_ROUND_UP(op.extent.length, 10);
+	ctx->delta_stats.num_rd++;
 	dout(10) << " map_extents done on object " << soid << dendl;
       }
       break;
@@ -1141,10 +1243,10 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	  result = r;
           break;
 	}
-        map<off_t, size_t> m;
+        map<uint64_t, uint64_t> m;
         bufferlist::iterator iter = bl.begin();
         ::decode(m, iter);
-        map<off_t, size_t>::iterator miter;
+        map<uint64_t, uint64_t>::iterator miter;
         bufferlist data_bl;
         for (miter = m.begin(); miter != m.end(); ++miter) {
           bufferlist tmpbl;
@@ -1169,8 +1271,8 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
         ::encode(m, odata);
         ::encode(data_bl, odata);
 
-	info.stats.num_rd_kb += SHIFT_ROUND_UP(op.extent.length, 10);
-	info.stats.num_rd++;
+	ctx->delta_stats.num_rd_kb += SHIFT_ROUND_UP(op.extent.length, 10);
+	ctx->delta_stats.num_rd++;
 
 	dout(10) << " sparse_read got " << total_read << " bytes from object " << soid << dendl;
       }
@@ -1178,29 +1280,40 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 
     case CEPH_OSD_OP_CALL:
       {
+	string cname, mname;
+	bp.copy(op.cls.class_len, cname);
+	bp.copy(op.cls.method_len, mname);
+
 	bufferlist indata;
 	bp.copy(op.cls.indata_len, indata);
 
-	ClassHandler::ClassMethod *method;
-        result = prepare_call((MOSDOp *)ctx->op, op, cname, mname, bp, &method);
-        if (result == -EAGAIN)
-          return result;
+	ClassHandler::ClassData *cls;
+	int result = osd->class_handler->open_class(cname, &cls);
+	assert(result == 0);
 
-        if (!result) {
-	  bufferlist outdata;
-
-          dout(10) << "call method " << cname << "." << mname << dendl;
-	  result = method->exec((cls_method_context_t)&ctx, indata, outdata);
-	  dout(10) << "method called response length=" << outdata.length() << dendl;
-	  op.extent.length = outdata.length();
-	  odata.claim_append(outdata);
+	ClassHandler::ClassMethod *method = cls->get_method(mname.c_str());
+	if (!method) {
+	  dout(10) << "call method " << cname << "." << mname << " does not exist" << dendl;
+	  result = -EINVAL;
+	  break;
 	}
+
+	int flags = method->get_flags();
+	if (flags & CLS_METHOD_WR)
+	  ctx->user_modify = true;
+
+	bufferlist outdata;
+	dout(10) << "call method " << cname << "." << mname << dendl;
+	result = method->exec((cls_method_context_t)&ctx, indata, outdata);
+	dout(10) << "method called response length=" << outdata.length() << dendl;
+	op.extent.length = outdata.length();
+	odata.claim_append(outdata);
       }
       break;
 
     case CEPH_OSD_OP_STAT:
       {
-	if (ctx->obs->exists) {
+	if (obs.exists) {
 	  ::encode(oi.size, odata);
 	  ::encode(oi.mtime, odata);
 	  dout(10) << "stat oi has " << oi.size << " " << oi.mtime << dendl;
@@ -1220,7 +1333,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
           }
         }
 
-	info.stats.num_rd++;
+	ctx->delta_stats.num_rd++;
       }
       break;
 
@@ -1235,7 +1348,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	  result = 0;
 	} else
 	  result = r;
-	info.stats.num_rd++;
+	ctx->delta_stats.num_rd++;
       }
       break;
 
@@ -1258,6 +1371,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
       break;
       
     case CEPH_OSD_OP_CMPXATTR:
+    case CEPH_OSD_OP_SRC_CMPXATTR:
       {
 	string aname;
 	bp.copy(op.xattr.name_len, aname);
@@ -1265,7 +1379,10 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	name[op.xattr.name_len + 1] = 0;
 	
 	bufferlist xattr;
-	result = osd->store->getattr(coll, soid, name.c_str(), xattr);
+	if (op.op == CEPH_OSD_OP_CMPXATTR)
+	  result = osd->store->getattr(coll, soid, name.c_str(), xattr);
+	else
+	  result = osd->store->getattr(coll, src_obc->obs.oi.soid, name.c_str(), xattr);
 	if (result < 0 && result != -EEXIST && result !=-ENODATA)
 	  break;
 	
@@ -1292,6 +1409,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	  break;
 
 	default:
+	  dout(10) << "bad cmp mode " << (int)op.xattr.cmp_mode << dendl;
 	  result = -EINVAL;
 	}
 
@@ -1306,7 +1424,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	}
 
 	dout(10) << "comparison returned true" << dendl;
-	info.stats.num_rd++;
+	ctx->delta_stats.num_rd++;
       }
       break;
 
@@ -1322,100 +1440,61 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	break;
       }
 
+    case CEPH_OSD_OP_ASSERT_SRC_VERSION:
+      {
+	uint64_t ver = op.watch.ver;
+	if (!ver)
+	  result = -EINVAL;
+        else if (ver < src_obc->obs.oi.user_version.version)
+	  result = -ERANGE;
+	else if (ver > src_obc->obs.oi.user_version.version)
+	  result = -EOVERFLOW;
+	break;
+      }
+
    case CEPH_OSD_OP_NOTIFY:
       {
 	uint32_t ver;
 	uint32_t timeout;
+        bufferlist bl;
 
 	try {
           ::decode(ver, bp);
 	  ::decode(timeout, bp);
+          ::decode(bl, bp);
 	} catch (const buffer::error &e) {
 	  timeout = 0;
 	}
-	if (!timeout || timeout > (uint32_t)g_conf.osd_max_notify_timeout)
-		timeout = g_conf.osd_max_notify_timeout;
-	dout(0) << "CEPH_OSD_OP_NOTIFY" << dendl;
-        ObjectContext *obc = ctx->obc;
-	dout(0) << "ctx->obc=" << (void *)obc << dendl;
+	if (!timeout || timeout > (uint32_t)g_conf->osd_max_notify_timeout)
+	  timeout = g_conf->osd_max_notify_timeout;
 
-	OSD::Session *session = (OSD::Session *)ctx->op->get_connection()->get_priv();
-	// give the session reference to notif.
-	Watch::Notification *notif = new Watch::Notification(ctx->reqid.name, session, op.watch.cookie);
-	notif->pgid = osd->osdmap->object_locator_to_pg(soid.oid, obc->obs.oi.oloc);
-
-	osd->watch_lock.Lock();
-	osd->watch->add_notification(notif);
-
-	// connected
-	for (map<entity_name_t, OSD::Session*>::iterator p = obc->watchers.begin();
-	     p != obc->watchers.end();
-	     p++) {
-	  entity_name_t name = p->first;
-	  OSD::Session *s = p->second;
-	  watch_info_t& w = obc->obs.oi.watchers[p->first];
-
-	  notif->add_watcher(name, Watch::WATCHER_NOTIFIED); // adding before send_message to avoid race
-	  s->add_notif(notif, name);
-
-	  MWatchNotify *notify_msg = new MWatchNotify(w.cookie, oi.user_version.version, notif->id, WATCH_NOTIFY);
-	  osd->client_messenger->send_message(notify_msg, s->con);
-	}
-
-	// unconnected
-	utime_t now = g_clock.now();
-	for (map<entity_name_t, utime_t>::iterator p = obc->unconnected_watchers.begin();
-	     p != obc->unconnected_watchers.end();
-	     p++) {
-	  entity_name_t name = p->first;
-          utime_t expire = p->second;
-          if (now < expire)
-	    notif->add_watcher(name, Watch::WATCHER_PENDING); /* FIXME: should we remove expired unconnected? probably yes */
-	}
-
-	notif->reply = new MWatchNotify(op.watch.cookie, oi.user_version.version, notif->id, WATCH_NOTIFY_COMPLETE);
-	if (notif->watchers.empty()) {
-          do_complete_notify(notif, obc);
-	} else {
-	  obc->notifs[notif] = true;
-          obc->ref++;
-          notif->obc = obc;
-	  notif->timeout = new Watch::C_NotifyTimeout(osd, notif);
-	  osd->watch_timer.add_event_after(timeout, notif->timeout);
-	}
-	osd->watch_lock.Unlock();
+	notify_info_t n;
+	n.timeout = timeout;
+	n.cookie = op.watch.cookie;
+        n.bl = bl;
+	ctx->notifies.push_back(n);
       }
       break;
 
     case CEPH_OSD_OP_NOTIFY_ACK:
       {
-        ObjectContext *obc = ctx->obc;
-	entity_name_t source = ctx->op->get_source();
-	dout(0) << "CEPH_OSD_OP_NOTIFY_ACK" << dendl;
-	dout(0) << "ctx->obc=" << (void *)obc << dendl;
-
 	osd->watch_lock.Lock();
-        map<entity_name_t, watch_info_t>::iterator oi_iter = oi.watchers.find(source);
-	if (oi_iter == oi.watchers.end()) {
-	  dout(0) << "couldn't find watcher" << dendl;
-	  break;
-	}
-
+	entity_name_t source = ctx->op->get_source();
+	map<entity_name_t, watch_info_t>::iterator oi_iter = oi.watchers.find(source);
 	Watch::Notification *notif = osd->watch->get_notif(op.watch.cookie);
-	if (!notif) {
-          osd->watch_lock.Unlock();
+	if (oi_iter != oi.watchers.end() && notif) {
+	  ctx->notify_acks.push_back(op.watch.cookie);
+	} else {
+	  if (!notif)
+	    dout(10) << " no pending notify for cookie " << op.watch.cookie << dendl;
+	  else
+	    dout(10) << " not registered as a watcher" << dendl;
 	  result = -EINVAL;
-	  break;
 	}
-
-	OSD::Session *session = (OSD::Session *)ctx->op->get_connection()->get_priv();
-        session->del_notif(notif);
-	session->put();
-
-        osd->ack_notification(source, notif, obc);
 	osd->watch_lock.Unlock();
       }
       break;
+
 
       // --- WRITES ---
 
@@ -1446,24 +1525,9 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
         } else {
           t.touch(coll, soid);
         }
-	if (ssc->snapset.clones.size()) {
-	  snapid_t newest = *ssc->snapset.clones.rbegin();
-	  interval_set<uint64_t> ch;
-	  if (op.extent.length)
-	    ch.insert(op.extent.offset, op.extent.length);
-	  ch.intersection_of(ssc->snapset.clone_overlap[newest]);
-	  ssc->snapset.clone_overlap[newest].subtract(ch);
-	  add_interval_usage(ch, info.stats);
-	}
-	if (op.extent.length && (op.extent.offset + op.extent.length > oi.size)) {
-	  uint64_t new_size = op.extent.offset + op.extent.length;
-	  info.stats.num_bytes += new_size - oi.size;
-	  info.stats.num_kb += SHIFT_ROUND_UP(new_size, 10) - SHIFT_ROUND_UP(oi.size, 10);
-	  oi.size = new_size;
-	}
-	info.stats.num_wr++;
-	info.stats.num_wr_kb += SHIFT_ROUND_UP(op.extent.length, 10);
-	ssc->snapset.head_exists = true;
+	write_update_size_and_usage(ctx->delta_stats, oi, ssc->snapset, ctx->modified_ranges,
+				    op.extent.offset, op.extent.length, true);
+	maybe_created = true;
       }
       break;
       
@@ -1471,50 +1535,45 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
       { // write full object
 	bufferlist nbl;
 	bp.copy(op.extent.length, nbl);
-	if (ctx->obs->exists)
+	if (obs.exists)
 	  t.truncate(coll, soid, 0);
+	else
+	  maybe_created = true;
 	t.write(coll, soid, op.extent.offset, op.extent.length, nbl);
-	if (ssc->snapset.clones.size()) {
-	  snapid_t newest = *ssc->snapset.clones.rbegin();
-
-	  // Replace clone_overlap[newest] with an empty interval set since there
-	  // should no longer be any overlap
-	  ssc->snapset.clone_overlap.erase(newest);
-	  ssc->snapset.clone_overlap[newest];
+	if (ssc->snapset.clones.size() && oi.size > 0) {
+	  interval_set<uint64_t> ch;
+	  ch.insert(0, oi.size);
+	  ctx->modified_ranges.union_of(ch);
 	  oi.size = 0;
 	}
 	if (op.extent.length != oi.size) {
-	  info.stats.num_bytes -= oi.size;
-	  info.stats.num_kb -= SHIFT_ROUND_UP(oi.size, 10);
-	  info.stats.num_bytes += op.extent.length;
-	  info.stats.num_kb += SHIFT_ROUND_UP(op.extent.length, 10);
+	  ctx->delta_stats.num_bytes -= oi.size;
+	  ctx->delta_stats.num_kb -= SHIFT_ROUND_UP(oi.size, 10);
+	  ctx->delta_stats.num_bytes += op.extent.length;
+	  ctx->delta_stats.num_kb += SHIFT_ROUND_UP(op.extent.length, 10);
 	  oi.size = op.extent.length;
 	}
-	info.stats.num_wr++;
-	info.stats.num_wr_kb += SHIFT_ROUND_UP(op.extent.length, 10);
-	ssc->snapset.head_exists = true;
+	ctx->delta_stats.num_wr++;
+	ctx->delta_stats.num_wr_kb += SHIFT_ROUND_UP(op.extent.length, 10);
       }
       break;
 
     case CEPH_OSD_OP_ROLLBACK :
-      _rollback_to(ctx, op);
+      result = _rollback_to(ctx, op);
       break;
 
     case CEPH_OSD_OP_ZERO:
       { // zero
 	assert(op.extent.length);
-	if (ctx->obs->exists) {
+	if (obs.exists) {
 	  t.zero(coll, soid, op.extent.offset, op.extent.length);
 	  if (ssc->snapset.clones.size()) {
-	    snapid_t newest = *ssc->snapset.clones.rbegin();
 	    interval_set<uint64_t> ch;
 	    ch.insert(op.extent.offset, op.extent.length);
-	    ch.intersection_of(ssc->snapset.clone_overlap[newest]);
-	    ssc->snapset.clone_overlap[newest].subtract(ch);
-	    add_interval_usage(ch, info.stats);
+	    ctx->modified_ranges.union_of(ch);
+	    add_interval_usage(ch, ctx->delta_stats);
 	  }
-	  info.stats.num_wr++;
-	  ssc->snapset.head_exists = true;
+	  ctx->delta_stats.num_wr++;
 	} else {
 	  // no-op
 	}
@@ -1523,12 +1582,25 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
     case CEPH_OSD_OP_CREATE:
       { // zero
         int flags = le32_to_cpu(op.flags);
-	if (ctx->obs->exists && (flags & CEPH_OSD_OP_FLAG_EXCL))
+	if (obs.exists && (flags & CEPH_OSD_OP_FLAG_EXCL))
           result = -EEXIST; /* this is an exclusive create */
         else {
           t.touch(coll, soid);
-          ssc->snapset.head_exists = true;
+          maybe_created = true;
         }
+	if (osd_op.data.length()) {
+	  bufferlist::iterator p = osd_op.data.begin();
+	  string category;
+	  ::decode(category, p);
+          if (category.size()) {
+	    if (obs.exists) {
+	      if (obs.oi.category != category)
+	        result = -EEXIST;
+	    } else {
+	      obs.oi.category = category;
+	    }
+          }
+	}
       }
       break;
       
@@ -1538,7 +1610,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 
     case CEPH_OSD_OP_TRUNCATE:
       { // truncate
-	if (!ctx->obs->exists) {
+	if (!obs.exists) {
 	  dout(10) << " object dne, truncate is a no-op" << dendl;
 	  break;
 	}
@@ -1562,30 +1634,52 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	  interval_set<uint64_t> trim;
 	  if (oi.size > op.extent.offset) {
 	    trim.insert(op.extent.offset, oi.size-op.extent.offset);
+	    ctx->modified_ranges.union_of(trim);
 	    trim.intersection_of(ssc->snapset.clone_overlap[newest]);
-	    add_interval_usage(trim, info.stats);
+	    add_interval_usage(trim, ctx->delta_stats);
 	  }
-	  interval_set<uint64_t> keep;
-	  if (op.extent.offset)
-	    keep.insert(0, op.extent.offset);
-	  ssc->snapset.clone_overlap[newest].intersection_of(keep);
 	}
 	if (op.extent.offset != oi.size) {
-	  info.stats.num_bytes -= oi.size;
-	  info.stats.num_kb -= SHIFT_ROUND_UP(oi.size, 10);
-	  info.stats.num_bytes += op.extent.offset;
-	  info.stats.num_kb += SHIFT_ROUND_UP(op.extent.offset, 10);
+	  ctx->delta_stats.num_bytes -= oi.size;
+	  ctx->delta_stats.num_kb -= SHIFT_ROUND_UP(oi.size, 10);
+	  ctx->delta_stats.num_bytes += op.extent.offset;
+	  ctx->delta_stats.num_kb += SHIFT_ROUND_UP(op.extent.offset, 10);
 	  oi.size = op.extent.offset;
 	}
-	info.stats.num_wr++;
-	// do no set head_exists, or we will break above DELETE -> TRUNCATE munging.
+	ctx->delta_stats.num_wr++;
+	// do no set exists, or we will break above DELETE -> TRUNCATE munging.
       }
       break;
     
     case CEPH_OSD_OP_DELETE:
-      _delete_head(ctx);
+      if (!obs.exists) {
+	result = -ENOENT;
+      } else {
+	_delete_head(ctx);
+      }
       break;
 
+    case CEPH_OSD_OP_CLONERANGE:
+      {
+	if (!obs.exists) {
+	  t.touch(coll, obs.oi.soid);
+	  maybe_created = true;
+	}
+	if (op.clonerange.src_offset + op.clonerange.length > src_obc->obs.oi.size) {
+	  dout(10) << " clonerange source " << osd_op.soid << " "
+		   << op.clonerange.src_offset << "~" << op.clonerange.length
+		   << " extends past size " << src_obc->obs.oi.size << dendl;
+	  result = -EINVAL;
+	  break;
+	}
+	t.clone_range(coll, osd_op.soid, obs.oi.soid,
+		      op.clonerange.src_offset, op.clonerange.length, op.clonerange.offset);
+
+	write_update_size_and_usage(ctx->delta_stats, oi, ssc->snapset, ctx->modified_ranges,
+				    op.clonerange.offset, op.clonerange.length, false);
+      }
+      break;
+      
     case CEPH_OSD_OP_WATCH:
       {
         uint64_t cookie = op.watch.cookie;
@@ -1596,55 +1690,18 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	dout(0) << "watch: ctx->obc=" << (void *)obc << " cookie=" << cookie
 		<< " oi.version=" << oi.version.version << " ctx->at_version=" << ctx->at_version << dendl;
 	dout(0) << "watch: oi.user_version=" << oi.user_version.version << dendl;
-	OSD::Session *session = (OSD::Session *)ctx->op->get_connection()->get_priv();
 
-	osd->watch_lock.Lock();
-	map<entity_name_t, OSD::Session *>::iterator iter = obc->watchers.find(entity);
 	watch_info_t w = {cookie, 30};  // FIXME: where does the timeout come from?
 	if (do_watch) {
 	  if (oi.watchers.count(entity) && oi.watchers[entity] == w) {
-	    dout(10) << " found existing watch " << w << " by " << entity << " session " << session << dendl;
+	    dout(10) << " found existing watch " << w << " by " << entity << dendl;
 	  } else {
-	    dout(10) << " registered new watch " << w << " by " << entity << " session " << session << dendl;
+	    dout(10) << " registered new watch " << w << " by " << entity << dendl;
 	    oi.watchers[entity] = w;
 	    t.nop();  // make sure update the object_info on disk!
 	  }
-
-	  if (iter == obc->watchers.end()) {
-	    dout(10) << " connected to watch " << w << " by " << entity << " session " << session << dendl;
-	    obc->watchers[entity] = session;
-	    session->get();
-	    session->watches[obc] = osd->osdmap->object_locator_to_pg(soid.oid, obc->obs.oi.oloc);
-	    obc->ref++;
-	  } else if (iter->second == session) {
-	    // already there
-	    dout(10) << " already connected to watch " << w << " by " << entity
-		     << " session " << session << dendl;
-	  } else {
-	    // weird: same entity, different session.
-	    dout(10) << " reconnected (with different session!) watch " << w << " by " << entity
-		     << " session " << session << " (was " << iter->second << ")" << dendl;
-	    iter->second->watches.erase(obc);
-	    iter->second->put();
-	    iter->second = session;
-	    session->get();
-	    session->watches[obc] = osd->osdmap->object_locator_to_pg(soid.oid, obc->obs.oi.oloc);
-	  }
-          map<entity_name_t, utime_t>::iterator un_iter = obc->unconnected_watchers.find(entity);
-          if (un_iter != obc->unconnected_watchers.end())
-            obc->unconnected_watchers.erase(un_iter);
-
-	  map<Watch::Notification *, bool>::iterator niter;
-          for (niter = obc->notifs.begin(); niter != obc->notifs.end(); ++niter) {
-            Watch::Notification *notif = niter->first;
-            map<entity_name_t, Watch::WatcherState>::iterator iter = notif->watchers.find(entity);
-            if (iter != notif->watchers.end()) {
-            /* there is a pending notification for this watcher, we should resend it anyway
-               even if we already sent it as it might not have received it */
-              MWatchNotify *notify_msg = new MWatchNotify(w.cookie, oi.user_version.version, notif->id, WATCH_NOTIFY);
-              osd->client_messenger->send_message(notify_msg, session->con);
-            }
-          }
+	  ctx->watch_connect = true;
+	  ctx->watch_info = w;
 	  assert(obc->registered);
         } else {
 	  map<entity_name_t, watch_info_t>::iterator oi_iter = oi.watchers.find(entity);
@@ -1653,28 +1710,15 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
             oi.watchers.erase(entity);
 	    t.nop();  // update oi on disk
 
-	    if (iter != obc->watchers.end()) {
-	      dout(10) << " disconnected session " << iter->second << dendl;
-	      obc->watchers.erase(iter);
-	      session->watches.erase(obc);
-	      put_object_context(obc);
-	      iter->second->put();
-	    } else {
-	      assert(obc->unconnected_watchers.count(entity));
-	      obc->unconnected_watchers.erase(entity);
-	    }
+	    ctx->watch_disconnect = true;
 
 	    // FIXME: trigger notifies?
 
 	  } else {
 	    dout(10) << " can't remove: no watch by " << entity << dendl;
-	    assert(iter == obc->watchers.end());
 	  }
         }
 	dump_watchers(obc);
-	osd->watch_lock.Unlock();
-
-	session->put();
       }
       break;
 
@@ -1683,18 +1727,17 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
       
     case CEPH_OSD_OP_SETXATTR:
       {
-	if (!ctx->obs->exists)
+	if (!obs.exists) {
 	  t.touch(coll, soid);
+	  maybe_created = true;
+	}
 	string aname;
 	bp.copy(op.xattr.name_len, aname);
 	string name = "_" + aname;
 	bufferlist bl;
 	bp.copy(op.xattr.value_len, bl);
-	if (!ctx->obs->exists)  // create object if it doesn't yet exist.
-	  t.touch(coll, soid);
 	t.setattr(coll, soid, name, bl);
-	ssc->snapset.head_exists = true;
- 	info.stats.num_wr++;
+ 	ctx->delta_stats.num_wr++;
       }
       break;
 
@@ -1704,7 +1747,7 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	bp.copy(op.xattr.name_len, aname);
 	string name = "_" + aname;
 	t.rmattr(coll, soid, name);
- 	info.stats.num_wr++;
+ 	ctx->delta_stats.num_wr++;
       }
       break;
     
@@ -1788,7 +1831,6 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 
 	bufferlist::iterator ip = ibl.begin();
 	bufferlist obl;
-	bool changed = false;
 
 	dout(30) << "the update command is: \n";
 	osd_op.data.hexdump(*_dout);
@@ -1819,7 +1861,6 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 		bufferlist data;
 		::decode(data, bp);
 		m[key] = data;
-		changed = true;
 	      }
 	      break;
 	      
@@ -1831,7 +1872,6 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 		if (m.count(key))
 		  return -EEXIST;
 		m[key] = data;
-		changed = true;
 	      }
 	      break;
 
@@ -1839,14 +1879,12 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	      ::decode(key, bp);
 	      if (m.count(key)) {
 		m.erase(key);
-		changed = true;
 	      }
 	      break;
 	      
 	    case CEPH_OSD_TMAP_HDR: // update header
 	      {
 		::decode(header, bp);
-		changed = true;
 	      }
 	      break;
 	      
@@ -1871,7 +1909,6 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	  if (!bp.end() && *bp == CEPH_OSD_TMAP_HDR) {
 	    ++bp;
 	    ::decode(header, bp);
-	    changed = true;
 	    dout(10) << "tmapup new header " << header.length() << dendl;
 	  }
 	  
@@ -1940,7 +1977,6 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 	    } else if (op == CEPH_OSD_TMAP_RM) {
 	      // do nothing.
 	    }
-	    changed = true;
 	  }
 
 	  // copy remaining
@@ -1996,14 +2032,15 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
       result = -EOPNOTSUPP;
     }
 
-    if ((is_modify) &&
-	!ctx->obs->exists && ssc->snapset.head_exists) {
-      dout(20) << " num_objects " << info.stats.num_objects << " -> " << (info.stats.num_objects+1) << dendl;
-      info.stats.num_objects++;
-      ctx->obs->exists = true;
+    if (!obs.exists && maybe_created) {
+      ctx->delta_stats.num_objects++;
+      obs.exists = true;
     }
 
-    if (result)
+    if (result < 0 && (op.flags & CEPH_OSD_OP_FLAG_FAILOK))
+      result = 0;
+
+    if (result < 0)
       break;
   }
   return result;
@@ -2011,45 +2048,49 @@ int ReplicatedPG::do_osd_ops(OpContext *ctx, vector<OSDOp>& ops,
 
 inline void ReplicatedPG::_delete_head(OpContext *ctx)
 {
-  SnapSetContext *ssc = ctx->obs->ssc;
-  object_info_t& oi = ctx->obs->oi;
+  SnapSet& snapset = ctx->new_snapset;
+  ObjectState& obs = ctx->new_obs;
+  object_info_t& oi = obs.oi;
   const sobject_t& soid = oi.soid;
   ObjectStore::Transaction& t = ctx->op_t;
 
-  if (ctx->obs->exists)
+  if (obs.exists)
     t.remove(coll, soid);
-  if (ssc->snapset.clones.size()) {
-    snapid_t newest = *ssc->snapset.clones.rbegin();
-    add_interval_usage(ssc->snapset.clone_overlap[newest], info.stats);
+  if (snapset.clones.size()) {
+    snapid_t newest = *snapset.clones.rbegin();
+    add_interval_usage(snapset.clone_overlap[newest], ctx->delta_stats);
 
-    // Replace clone_overlap[newest] with an empty interval set since there
-    // should no longer be any overlap
-    ssc->snapset.clone_overlap.erase(newest);  // ok, redundant.
-    ssc->snapset.clone_overlap[newest];
+    if (oi.size > 0) {
+      interval_set<uint64_t> ch;
+      ch.insert(0, oi.size);
+      ctx->modified_ranges.union_of(ch);
+    }
   }
-  if (ctx->obs->exists) {
-    info.stats.num_objects--;
-    info.stats.num_bytes -= oi.size;
-    info.stats.num_kb -= SHIFT_ROUND_UP(oi.size, 10);
+  if (obs.exists) {
+    ctx->delta_stats.num_objects--;
+    ctx->delta_stats.num_bytes -= oi.size;
+    ctx->delta_stats.num_kb -= SHIFT_ROUND_UP(oi.size, 10);
     oi.size = 0;
-    ssc->snapset.head_exists = false;
-    ctx->obs->exists = false;
+    snapset.head_exists = false;
+    obs.exists = false;
   }      
-  info.stats.num_wr++;
+  ctx->delta_stats.num_wr++;
 }
 
-void ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
+int ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
 {
-  SnapSetContext *ssc = ctx->obs->ssc;
-  object_info_t& oi = ctx->obs->oi;
+  SnapSet& snapset = ctx->new_snapset;
+  ObjectState& obs = ctx->new_obs;
+  object_info_t& oi = obs.oi;
   const sobject_t& soid = oi.soid;
   ObjectStore::Transaction& t = ctx->op_t;
   snapid_t snapid = (uint64_t)op.snap.snapid;
+  snapid_t cloneid = 0;
 
   dout(10) << "_rollback_to " << soid << " snapid " << snapid << dendl;
 
   ObjectContext *rollback_to;
-  int ret = find_object_context(soid.oid, oi.oloc, snapid, &rollback_to, false);
+  int ret = find_object_context(soid.oid, oi.oloc, snapid, &rollback_to, false, &cloneid);
   if (ret) {
     if (-ENOENT == ret) {
       // there's no snapshot here, or there's no object.
@@ -2061,15 +2102,25 @@ void ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
       /* a different problem, like degraded pool
        * with not-yet-restored object. We shouldn't have been able
        * to get here; recovery should have completed first! */
-      assert(0);
+      sobject_t rollback_target(soid.oid, cloneid);
+      assert(is_missing_object(rollback_target));
+      dout(20) << "_rollback_to attempted to roll back to a missing object " 
+	       << rollback_target << " (requested snapid: ) " << snapid << dendl;
+      wait_for_missing_object(rollback_target, ctx->op);
     } else {
       // ummm....huh? It *can't* return anything else at time of writing.
       assert(0);
     }
   } else { //we got our context, let's use it to do the rollback!
     sobject_t& rollback_to_sobject = rollback_to->obs.oi.soid;
-    if (ctx->clone_obc && *ctx->clone_obc->obs.oi.snaps.rbegin() <= snapid) {
-      //just cloned the rollback target, we don't need to do anything!
+    if (is_degraded_object(rollback_to_sobject)) {
+      dout(20) << "_rollback_to attempted to roll back to a degraded object " 
+	       << rollback_to_sobject << " (requested snapid: ) " << snapid << dendl;
+      wait_for_degraded_object(rollback_to_sobject, ctx->op);
+      ret = -EAGAIN;
+    } else if (rollback_to->obs.oi.soid.snap == CEPH_NOSNAP) {
+      // rolling back to the head; we just need to clone it.
+      ctx->modify = true;
     } else {
       /* 1) Delete current head
        * 2) Clone correct snapshot into head
@@ -2077,9 +2128,9 @@ void ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
        *    forward from rollback snapshot */
       dout(10) << "_rollback_to deleting " << soid.oid
 	       << " and rolling back to old snap" << dendl;
-      
-      _delete_head(ctx);
-      ctx->obs->exists = true; //we're about to recreate it
+
+      if (obs.exists)
+	t.remove(coll, soid);
       
       map<string, bufferptr> attrs;
       t.clone(coll,
@@ -2088,26 +2139,40 @@ void ReplicatedPG::_rollback_to(OpContext *ctx, ceph_osd_op& op)
 			   rollback_to_sobject, attrs, false);
       osd->filter_xattrs(attrs);
       t.setattrs(coll, soid, attrs);
-      ssc->snapset.head_exists = true;
-
-      // Adjust the cached objectcontext
-      ObjectContext *clone_context = get_object_context(rollback_to_sobject,
-							oi.oloc,
-							false);
-      assert(clone_context);
-      ctx->obs->oi.size = clone_context->obs.oi.size;
+      snapset.head_exists = true;
 
       map<snapid_t, interval_set<uint64_t> >::iterator iter =
-	ssc->snapset.clone_overlap.lower_bound(snapid);
+	snapset.clone_overlap.lower_bound(snapid);
       interval_set<uint64_t> overlaps = iter->second;
-      assert(iter != ssc->snapset.clone_overlap.end());
+      assert(iter != snapset.clone_overlap.end());
       for ( ;
-	    iter != ssc->snapset.clone_overlap.end();
+	    iter != snapset.clone_overlap.end();
 	    ++iter)
 	overlaps.intersection_of(iter->second);
-      ssc->snapset.clone_overlap[*ssc->snapset.clones.rbegin()] = overlaps;
+
+      if (obs.oi.size > 0) {
+	interval_set<uint64_t> modified;
+	modified.insert(0, obs.oi.size);
+	overlaps.intersection_of(modified);
+	modified.subtract(overlaps);
+	ctx->modified_ranges.union_of(modified);
+      }
+
+      // Adjust the cached objectcontext
+      if (!obs.exists) {
+	obs.exists = true; //we're about to recreate it
+	ctx->delta_stats.num_objects++;
+      }
+      ctx->delta_stats.num_bytes -= obs.oi.size;
+      ctx->delta_stats.num_bytes -= SHIFT_ROUND_UP(obs.oi.size, 10);
+      ctx->delta_stats.num_bytes += rollback_to->obs.oi.size;
+      ctx->delta_stats.num_bytes += SHIFT_ROUND_UP(rollback_to->obs.oi.size, 10);
+      obs.oi.size = rollback_to->obs.oi.size;
+      snapset.head_exists = true;
     }
+    put_object_context(rollback_to);
   }
+  return ret;
 }
 
 void ReplicatedPG::_make_clone(ObjectStore::Transaction& t,
@@ -2128,40 +2193,42 @@ void ReplicatedPG::_make_clone(ObjectStore::Transaction& t,
 
 void ReplicatedPG::make_writeable(OpContext *ctx)
 {
-  SnapSetContext *ssc = ctx->obs->ssc;
-  object_info_t& oi = ctx->obs->oi;
-  const sobject_t& soid = oi.soid;
+  const sobject_t& soid = ctx->obs->oi.soid;
   SnapContext& snapc = ctx->snapc;
-  ObjectStore::Transaction& t = ctx->op_t;
+  /*
+  ObjectState& obs = ctx->new_obs;
+  object_info_t& oi = obs.oi;
+  */
+  ObjectStore::Transaction t;
 
   // clone?
   assert(soid.snap == CEPH_NOSNAP);
-  dout(20) << "make_writeable " << soid << " snapset=" << ssc->snapset
+  dout(20) << "make_writeable " << soid << " snapset=" << ctx->snapset
 	   << "  snapc=" << snapc << dendl;;
   
   // use newer snapc?
-  if (ssc->snapset.seq > snapc.seq) {
-    snapc.seq = ssc->snapset.seq;
-    snapc.snaps = ssc->snapset.snaps;
+  if (ctx->new_snapset.seq > snapc.seq) {
+    snapc.seq = ctx->new_snapset.seq;
+    snapc.snaps = ctx->new_snapset.snaps;
     dout(10) << " using newer snapc " << snapc << dendl;
   }
   
-  if (ssc->snapset.head_exists &&           // head exists
-      snapc.snaps.size() &&            // there are snaps
-      snapc.snaps[0] > ssc->snapset.seq) {  // existing object is old
+  if (ctx->obs->exists &&               // head exist(ed)
+      snapc.snaps.size() &&                 // there are snaps
+      snapc.snaps[0] > ctx->new_snapset.seq) {  // existing object is old
     // clone
     sobject_t coid = soid;
     coid.snap = snapc.seq;
     
     unsigned l;
-    for (l=1; l<snapc.snaps.size() && snapc.snaps[l] > ssc->snapset.seq; l++) ;
+    for (l=1; l<snapc.snaps.size() && snapc.snaps[l] > ctx->new_snapset.seq; l++) ;
     
     vector<snapid_t> snaps(l);
     for (unsigned i=0; i<l; i++)
       snaps[i] = snapc.snaps[i];
     
     // prepare clone
-    object_info_t static_snap_oi(coid, oi.oloc);
+    object_info_t static_snap_oi(coid, ctx->obs->oi.oloc);
     object_info_t *snap_oi;
     if (is_primary()) {
       ctx->clone_obc = new ObjectContext(static_snap_oi, true, NULL);
@@ -2172,8 +2239,8 @@ void ReplicatedPG::make_writeable(OpContext *ctx)
       snap_oi = &static_snap_oi;
     }
     snap_oi->version = ctx->at_version;
-    snap_oi->prior_version = oi.version;
-    snap_oi->copy_user_bits(oi);
+    snap_oi->prior_version = ctx->obs->oi.version;
+    snap_oi->copy_user_bits(ctx->obs->oi);
     snap_oi->snaps = snaps;
     _make_clone(t, soid, coid, snap_oi);
     
@@ -2185,40 +2252,207 @@ void ReplicatedPG::make_writeable(OpContext *ctx)
       t.collection_add(lc, coll, coid);
     }
     
-    info.stats.num_objects++;
-    info.stats.num_object_clones++;
-    ssc->snapset.clones.push_back(coid.snap);
-    ssc->snapset.clone_size[coid.snap] = ctx->obs->oi.size;
+    ctx->delta_stats.num_objects++;
+    ctx->delta_stats.num_object_clones++;
+    ctx->new_snapset.clones.push_back(coid.snap);
+    ctx->new_snapset.clone_size[coid.snap] = ctx->obs->oi.size;
 
     // clone_overlap should contain an entry for each clone 
     // (an empty interval_set if there is no overlap)
-    ssc->snapset.clone_overlap[coid.snap];
+    ctx->new_snapset.clone_overlap[coid.snap];
     if (ctx->obs->oi.size)
-      ssc->snapset.clone_overlap[coid.snap].insert(0, ctx->obs->oi.size);
+      ctx->new_snapset.clone_overlap[coid.snap].insert(0, ctx->obs->oi.size);
     
     // log clone
-    dout(10) << " cloning v " << oi.version
+    dout(10) << " cloning v " << ctx->obs->oi.version
 	     << " to " << coid << " v " << ctx->at_version
 	     << " snaps=" << snaps << dendl;
     ctx->log.push_back(Log::Entry(PG::Log::Entry::CLONE, coid, ctx->at_version,
-				  oi.version, ctx->reqid, oi.mtime));
+				  ctx->obs->oi.version, ctx->reqid, ctx->new_obs.oi.mtime));
     ::encode(snaps, ctx->log.back().snaps);
 
     ctx->at_version.version++;
   }
+
+  // update most recent clone_overlap
+  if (ctx->new_snapset.clones.size() > 0) {
+    interval_set<uint64_t> &newest_overlap = ctx->new_snapset.clone_overlap.rbegin()->second;
+    ctx->modified_ranges.intersection_of(newest_overlap);
+    newest_overlap.subtract(ctx->modified_ranges);
+  }
   
+  // prepend transaction to op_t
+  t.append(ctx->op_t);
+  t.swap(ctx->op_t);
+
   // update snapset with latest snap context
-  ssc->snapset.seq = snapc.seq;
-  ssc->snapset.snaps = snapc.snaps;
-  dout(20) << "make_writeable " << soid << " done, snapset=" << ssc->snapset << dendl;
+  ctx->new_snapset.seq = snapc.seq;
+  ctx->new_snapset.snaps = snapc.snaps;
+  ctx->new_snapset.head_exists = ctx->new_obs.exists;
+  dout(20) << "make_writeable " << soid << " done, snapset=" << ctx->new_snapset << dendl;
 }
 
 
-void ReplicatedPG::add_interval_usage(interval_set<uint64_t>& s, pg_stat_t& stats)
+void ReplicatedPG::write_update_size_and_usage(object_stat_sum_t& delta_stats, object_info_t& oi,
+					       SnapSet& ss, interval_set<uint64_t>& modified,
+					       uint64_t offset, uint64_t length, bool count_bytes)
+{
+  if (ss.clones.size()) {
+    interval_set<uint64_t> ch;
+    if (length)
+      ch.insert(offset, length);
+    modified.union_of(ch);
+    add_interval_usage(ch, delta_stats);
+  }
+  if (length && (offset + length > oi.size)) {
+    uint64_t new_size = offset + length;
+    delta_stats.num_bytes += new_size - oi.size;
+    delta_stats.num_kb += SHIFT_ROUND_UP(new_size, 10) - SHIFT_ROUND_UP(oi.size, 10);
+    oi.size = new_size;
+  }
+  delta_stats.num_wr++;
+  if (count_bytes)
+    delta_stats.num_wr_kb += SHIFT_ROUND_UP(length, 10);
+}
+
+void ReplicatedPG::add_interval_usage(interval_set<uint64_t>& s, object_stat_sum_t& delta_stats)
 {
   for (interval_set<uint64_t>::const_iterator p = s.begin(); p != s.end(); ++p) {
-    stats.num_bytes += p.get_len();
-    stats.num_kb += SHIFT_ROUND_UP(p.get_start() + p.get_len(), 10) - (p.get_start() >> 10);
+    delta_stats.num_bytes += p.get_len();
+    delta_stats.num_kb += SHIFT_ROUND_UP(p.get_start() + p.get_len(), 10) - (p.get_start() >> 10);
+  }
+}
+
+void ReplicatedPG::do_osd_op_effects(OpContext *ctx)
+{
+  if (ctx->watch_connect || ctx->watch_disconnect ||
+      !ctx->notifies.empty() || !ctx->notify_acks.empty()) {
+    OSD::Session *session = (OSD::Session *)ctx->op->get_connection()->get_priv();
+    ObjectContext *obc = ctx->obc;
+    object_info_t& oi = ctx->new_obs.oi;
+    sobject_t& soid = oi.soid;
+    entity_name_t entity = ctx->reqid.name;
+
+    dout(10) << "do_osd_op_effects applying watch/notify effects on session " << session << dendl;
+
+    osd->watch_lock.Lock();
+    
+    map<entity_name_t, OSD::Session *>::iterator iter = obc->watchers.find(entity);
+    if (ctx->watch_connect) {
+      watch_info_t w = ctx->watch_info;
+
+      if (iter == obc->watchers.end()) {
+	dout(10) << " connected to " << w << " by " << entity << " session " << session << dendl;
+	obc->watchers[entity] = session;
+	session->get();
+	session->watches[obc] = osd->osdmap->object_locator_to_pg(soid.oid, obc->obs.oi.oloc);
+	obc->ref++;
+      } else if (iter->second == session) {
+	// already there
+	dout(10) << " already connected to " << w << " by " << entity
+		 << " session " << session << dendl;
+      } else {
+	// weird: same entity, different session.
+	dout(10) << " reconnected (with different session!) watch " << w << " by " << entity
+		 << " session " << session << " (was " << iter->second << ")" << dendl;
+	iter->second->watches.erase(obc);
+	iter->second->put();
+	iter->second = session;
+	session->get();
+	session->watches[obc] = osd->osdmap->object_locator_to_pg(soid.oid, obc->obs.oi.oloc);
+      }
+      map<entity_name_t, utime_t>::iterator un_iter = obc->unconnected_watchers.find(entity);
+      if (un_iter != obc->unconnected_watchers.end())
+	obc->unconnected_watchers.erase(un_iter);
+      
+      map<Watch::Notification *, bool>::iterator niter;
+      for (niter = obc->notifs.begin(); niter != obc->notifs.end(); ++niter) {
+	Watch::Notification *notif = niter->first;
+	map<entity_name_t, Watch::WatcherState>::iterator iter = notif->watchers.find(entity);
+	if (iter != notif->watchers.end()) {
+	  /* there is a pending notification for this watcher, we should resend it anyway
+	     even if we already sent it as it might not have received it */
+	  MWatchNotify *notify_msg = new MWatchNotify(w.cookie, oi.user_version.version, notif->id, WATCH_NOTIFY, notif->bl);
+	  osd->client_messenger->send_message(notify_msg, session->con);
+	}
+      }
+    }
+    
+    if (ctx->watch_disconnect) {
+      if (iter != obc->watchers.end()) {
+	remove_watcher(obc, entity);
+      } else {
+	assert(obc->unconnected_watchers.count(entity));
+	obc->unconnected_watchers.erase(entity);
+      }
+    }
+
+    for (list<notify_info_t>::iterator p = ctx->notifies.begin();
+	 p != ctx->notifies.end();
+	 ++p) {
+
+      dout(10) << " " << *p << dendl;
+
+      Watch::Notification *notif = new Watch::Notification(ctx->reqid.name, session, p->cookie, p->bl);
+      session->get();  // notif got a reference
+      notif->pgid = osd->osdmap->object_locator_to_pg(soid.oid, obc->obs.oi.oloc);
+
+      osd->watch->add_notification(notif);
+
+      // connected
+      for (map<entity_name_t, OSD::Session*>::iterator q = obc->watchers.begin();
+	   q != obc->watchers.end();
+	   q++) {
+	entity_name_t name = q->first;
+	OSD::Session *s = q->second;
+	watch_info_t& w = obc->obs.oi.watchers[q->first];
+
+	notif->add_watcher(name, Watch::WATCHER_NOTIFIED); // adding before send_message to avoid race
+	s->add_notif(notif, name);
+
+	MWatchNotify *notify_msg = new MWatchNotify(w.cookie, oi.user_version.version, notif->id, WATCH_NOTIFY, notif->bl);
+	osd->client_messenger->send_message(notify_msg, s->con);
+      }
+
+      // unconnected
+      utime_t now = ceph_clock_now(g_ceph_context);
+      for (map<entity_name_t, utime_t>::iterator q = obc->unconnected_watchers.begin();
+	   q != obc->unconnected_watchers.end();
+	   q++) {
+	entity_name_t name = q->first;
+	utime_t expire = q->second;
+	if (now < expire)
+	  notif->add_watcher(name, Watch::WATCHER_PENDING); /* FIXME: should we remove expired unconnected? probably yes */
+      }
+
+      notif->reply = new MWatchNotify(p->cookie, oi.user_version.version, notif->id, WATCH_NOTIFY_COMPLETE, notif->bl);
+      if (notif->watchers.empty()) {
+	osd->complete_notify(notif, obc);
+      } else {
+	obc->notifs[notif] = true;
+	obc->ref++;
+	notif->obc = obc;
+	notif->timeout = new Watch::C_NotifyTimeout(osd, notif);
+	osd->watch_timer.add_event_after(p->timeout, notif->timeout);
+      }
+    }
+
+    for (list<uint64_t>::iterator p = ctx->notify_acks.begin(); p != ctx->notify_acks.end(); ++p) {
+      uint64_t cookie = *p;
+      
+      dout(10) << " notify_ack " << cookie << dendl;
+      map<entity_name_t, watch_info_t>::iterator oi_iter = oi.watchers.find(entity);
+      assert(oi_iter != oi.watchers.end());
+
+      Watch::Notification *notif = osd->watch->get_notif(cookie);
+      assert(notif);
+
+      session->del_notif(notif);
+      osd->ack_notification(entity, notif, obc);
+    }
+
+    osd->watch_lock.Unlock();
+    session->put();
   }
 }
 
@@ -2227,59 +2461,87 @@ int ReplicatedPG::prepare_transaction(OpContext *ctx)
 {
   assert(!ctx->ops.empty());
   
-  object_info_t *poi = &ctx->obs->oi;
-
-  const sobject_t& soid = poi->soid;
+  const sobject_t& soid = ctx->obs->oi.soid;
 
   // we'll need this to log
-  eversion_t old_version = poi->version;
+  eversion_t old_version = ctx->obs->oi.version;
 
   bool head_existed = ctx->obs->exists;
 
   // prepare the actual mutation
   int result = do_osd_ops(ctx, ctx->ops, ctx->outdata);
-  if (result < 0 || ctx->op_t.empty())
-    return result;  // error, or read op.
+  if (result < 0)
+    return result;
+
+  // finish side-effects
+  if (result == 0)
+    do_osd_op_effects(ctx);
+
+  ctx->bytes_read = ctx->outdata.length();
+
+  // read-op?  done?
+  if (ctx->op_t.empty() && !ctx->modify) {
+    ctx->reply_version = ctx->obs->oi.user_version;
+    return result;
+  }
+
+
+  // there was a modification!
+
+  // valid snap context?
+  if (!ctx->snapc.is_valid()) {
+    dout(10) << " invalid snapc " << ctx->snapc << dendl;
+    return -EINVAL;
+  }
+
+  make_writeable(ctx);
+
+  if (ctx->user_modify) {
+    /* update the user_version for any modify ops, except for the watch op */
+    ctx->new_obs.oi.user_version = ctx->at_version;
+  }
+  
+  ctx->reply_version = ctx->new_obs.oi.user_version;
 
   ctx->bytes_written = ctx->op_t.get_encoded_bytes();
 
   // finish and log the op.
-  poi->version = ctx->at_version;
-  
+  ctx->new_obs.oi.version = ctx->at_version;
+ 
   bufferlist bss;
-  ::encode(ctx->obs->ssc->snapset, bss);
-  assert(ctx->obs->exists == ctx->obs->ssc->snapset.head_exists);
+  ::encode(ctx->new_snapset, bss);
+  assert(ctx->new_obs.exists == ctx->new_snapset.head_exists);
 
   // append to log
   int logopcode = Log::Entry::MODIFY;
-  if (!ctx->obs->exists)
+  if (!ctx->new_obs.exists)
     logopcode = Log::Entry::DELETE;
   ctx->log.push_back(Log::Entry(logopcode, soid, ctx->at_version, old_version,
 				ctx->reqid, ctx->mtime));
 
-  if (ctx->obs->exists) {
-    poi->version = ctx->at_version;
-    poi->prior_version = old_version;
-    poi->last_reqid = ctx->reqid;
+  if (ctx->new_obs.exists) {
+    ctx->new_obs.oi.version = ctx->at_version;
+    ctx->new_obs.oi.prior_version = old_version;
+    ctx->new_obs.oi.last_reqid = ctx->reqid;
     if (ctx->mtime != utime_t()) {
-      poi->mtime = ctx->mtime;
-      dout(10) << " set mtime to " << poi->mtime << dendl;
+      ctx->new_obs.oi.mtime = ctx->mtime;
+      dout(10) << " set mtime to " << ctx->new_obs.oi.mtime << dendl;
     } else {
-      dout(10) << " mtime unchanged at " << poi->mtime << dendl;
+      dout(10) << " mtime unchanged at " << ctx->new_obs.oi.mtime << dendl;
     }
 
-    bufferlist bv(sizeof(*poi));
-    ::encode(*poi, bv);
+    bufferlist bv(sizeof(ctx->new_obs.oi));
+    ::encode(ctx->new_obs.oi, bv);
     ctx->op_t.setattr(coll, soid, OI_ATTR, bv);
 
-    dout(10) << " final snapset " << ctx->obs->ssc->snapset
+    dout(10) << " final snapset " << ctx->new_snapset
 	     << " in " << soid << dendl;
     ctx->op_t.setattr(coll, soid, SS_ATTR, bss);   
     if (!head_existed) {
       // if we logically recreated the head, remove old _snapdir object
       sobject_t snapoid(soid.oid, CEPH_SNAPDIR);
 
-      ctx->snapset_obc = get_object_context(snapoid, poi->oloc, false);
+      ctx->snapset_obc = get_object_context(snapoid, ctx->new_obs.oi.oloc, false);
       if (ctx->snapset_obc && ctx->snapset_obc->obs.exists) {
 	ctx->op_t.remove(coll, snapoid);
 	dout(10) << " removing old " << snapoid << dendl;
@@ -2292,28 +2554,33 @@ int ReplicatedPG::prepare_transaction(OpContext *ctx)
 	assert(ctx->snapset_obc->registered);
       }
     }
-  } else if (ctx->obs->ssc->snapset.clones.size()) {
+  } else if (ctx->new_snapset.clones.size()) {
     // save snapset on _snap
     sobject_t snapoid(soid.oid, CEPH_SNAPDIR);
-    dout(10) << " final snapset " << ctx->obs->ssc->snapset
+    dout(10) << " final snapset " << ctx->new_snapset
 	     << " in " << snapoid << dendl;
     ctx->at_version.version++;
     ctx->log.push_back(Log::Entry(Log::Entry::MODIFY, snapoid, ctx->at_version, old_version,
 				  osd_reqid_t(), ctx->mtime));
 
-    ctx->snapset_obc = get_object_context(snapoid, poi->oloc, true);
+    ctx->snapset_obc = get_object_context(snapoid, ctx->new_obs.oi.oloc, true);
     ctx->snapset_obc->obs.exists = true;
     ctx->snapset_obc->obs.oi.version = ctx->at_version;
     ctx->snapset_obc->obs.oi.last_reqid = ctx->reqid;
     ctx->snapset_obc->obs.oi.mtime = ctx->mtime;
     assert(ctx->snapset_obc->registered);
 
-    bufferlist bv(sizeof(*poi));
+    bufferlist bv(sizeof(ctx->new_obs.oi));
     ::encode(ctx->snapset_obc->obs.oi, bv);
     ctx->op_t.touch(coll, snapoid);
     ctx->op_t.setattr(coll, snapoid, OI_ATTR, bv);
     ctx->op_t.setattr(coll, snapoid, SS_ATTR, bss);
   }
+
+  // apply new object state.
+  ctx->obc->obs = ctx->new_obs;
+  ctx->obc->ssc->snapset = ctx->new_snapset;
+  info.stats.stats.add(ctx->delta_stats, ctx->obc->obs.oi.category);
 
   return result;
 }
@@ -2435,6 +2702,7 @@ void ReplicatedPG::op_applied(RepGather *repop)
   dout(10) << "op_applied mode now " << mode << " (finish_write)" << dendl;
 
   put_object_context(repop->obc);
+  put_object_contexts(repop->src_obc);
   repop->obc = 0;
 
   last_update_applied = repop->v;
@@ -2516,7 +2784,7 @@ void ReplicatedPG::eval_repop(RepGather *repop)
 	else
 	  reply = new MOSDOpReply(op, 0, osd->osdmap->get_epoch(), 0);
 	reply->add_flags(CEPH_OSD_FLAG_ACK | CEPH_OSD_FLAG_ONDISK);
-	dout(0) << " sending commit on " << *repop << " " << reply << dendl;
+	dout(10) << " sending commit on " << *repop << " " << reply << dendl;
 	assert(entity_name_t::TYPE_OSD != op->get_connection()->peer_type);
 	osd->client_messenger->send_message(reply, op->get_connection());
 	repop->sent_disk = true;
@@ -2537,17 +2805,24 @@ void ReplicatedPG::eval_repop(RepGather *repop)
 	osd->cluster_messenger->send_message(reply, op->get_connection());
 	repop->sent_ack = true;
       }
-      
-      utime_t now = g_clock.now();
-      now -= repop->start;
-      osd->logger->finc(l_osd_rlsum, now);
-      osd->logger->inc(l_osd_rlnum, 1);
+
+      // note the write is now readable (for rlatency calc).  note
+      // that this will only be defined if the write is readable
+      // _prior_ to being committed; it will not get set with
+      // writeahead journaling, for instance.
+      if (repop->ctx->readable_stamp == utime_t())
+	repop->ctx->readable_stamp = ceph_clock_now(g_ceph_context);
     }
   }
 
   // done.
   if (repop->waitfor_ack.empty() && repop->waitfor_disk.empty()) {
     calc_min_last_complete_ondisk();
+
+    // kick snap_trimmer if necessary
+    if (repop->queue_snap_trimmer) {
+      queue_snap_trim();
+    }
 
     dout(10) << " removing " << *repop << dendl;
     assert(!repop_queue.empty());
@@ -2582,7 +2857,7 @@ void ReplicatedPG::issue_repop(RepGather *repop, utime_t now,
     
     // forward the write/update/whatever
     MOSDSubOp *wr = new MOSDSubOp(repop->ctx->reqid, info.pgid, soid,
-				  repop->noop, acks_wanted,
+				  false, acks_wanted,
 				  osd->osdmap->get_epoch(), 
 				  repop->rep_tid, repop->ctx->at_version);
 
@@ -2594,7 +2869,7 @@ void ReplicatedPG::issue_repop(RepGather *repop, utime_t now,
       wr->old_exists = old_exists;
       wr->old_size = old_size;
       wr->old_version = old_version;
-      wr->snapset = repop->obc->obs.ssc->snapset;
+      wr->snapset = repop->obc->ssc->snapset;
       wr->snapc = repop->ctx->snapc;
       wr->set_data(repop->ctx->op->get_data());   // _copy_ bufferlist
     } else {
@@ -2605,33 +2880,28 @@ void ReplicatedPG::issue_repop(RepGather *repop, utime_t now,
     }
     
     wr->pg_trim_to = pg_trim_to;
-    wr->peer_stat = osd->get_my_stat_for(now, peer);
-    osd->cluster_messenger->
-      send_message(wr, osd->osdmap->get_cluster_inst(peer));
+    osd->cluster_messenger->send_message(wr, osd->osdmap->get_cluster_inst(peer));
 
     // keep peer_info up to date
-    if (!repop->noop) {
-      Info &in = peer_info[peer];
+    Info &in = peer_info[peer];
+    in.last_update = ctx->at_version;
+    if (in.last_complete == old_last_update)
       in.last_update = ctx->at_version;
-      if (in.last_complete == old_last_update)
-	in.last_update = ctx->at_version;
-    }
   }
 }
 
 ReplicatedPG::RepGather *ReplicatedPG::new_repop(OpContext *ctx, ObjectContext *obc,
-						 bool noop, tid_t rep_tid)
+						 tid_t rep_tid)
 {
   if (ctx->op)
     dout(10) << "new_repop rep_tid " << rep_tid << " on " << *ctx->op << dendl;
   else
     dout(10) << "new_repop rep_tid " << rep_tid << " (no op)" << dendl;
 
-  RepGather *repop = new RepGather(ctx, obc, noop, rep_tid, info.last_complete);
+  RepGather *repop = new RepGather(ctx, obc, rep_tid, info.last_complete);
 
   dout(10) << "new_repop mode was " << mode << dendl;
   mode.write_start();
-  obc->get();  // we take a ref
   dout(10) << "new_repop mode now " << mode << " (start_write)" << dendl;
 
   // initialize gather sets
@@ -2641,14 +2911,14 @@ ReplicatedPG::RepGather *ReplicatedPG::new_repop(OpContext *ctx, ObjectContext *
     repop->waitfor_disk.insert(osd);
   }
 
-  repop->start = g_clock.now();
+  repop->start = ceph_clock_now(g_ceph_context);
 
   repop_queue.push_back(&repop->queue_item);
   repop_map[repop->rep_tid] = repop;
   repop->get();
 
   if (osd->logger)
-    osd->logger->set(l_osd_opwip, repop_map.size());
+    osd->logger->set(l_osd_op_wip, repop_map.size());
 
   return repop;
 }
@@ -2659,7 +2929,7 @@ void ReplicatedPG::remove_repop(RepGather *repop)
   repop->put();
 
   if (osd->logger)
-    osd->logger->set(l_osd_opwip, repop_map.size());
+    osd->logger->set(l_osd_op_wip, repop_map.size());
 }
 
 void ReplicatedPG::repop_ack(RepGather *repop, int result, int ack_type,
@@ -2731,6 +3001,13 @@ ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const sobject_t& s
     }
     else {
       object_info_t oi(bv);
+
+      // if the on-disk oloc is bad/undefined, set up the pool value
+      if (oi.oloc.get_pool() < 0) {
+	oi.oloc.pool = info.pgid.pool();
+	oi.oloc.preferred = info.pgid.preferred();
+      }
+
       SnapSetContext *ssc = NULL;
       if (can_create)
 	ssc = get_snapset_context(soid.oid, true);
@@ -2738,8 +3015,8 @@ ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const sobject_t& s
     }
     register_object_context(obc);
 
-    if (can_create && !obc->obs.ssc)
-      obc->obs.ssc = get_snapset_context(soid.oid, true);
+    if (can_create && !obc->ssc)
+      obc->ssc = get_snapset_context(soid.oid, true);
 
     if (r >= 0) {
       obc->obs.oi.decode(bv);
@@ -2747,7 +3024,7 @@ ReplicatedPG::ObjectContext *ReplicatedPG::get_object_context(const sobject_t& s
 
       if (!obc->obs.oi.watchers.empty()) {
 	// populate unconnected_watchers
-	utime_t now = g_clock.now();
+	utime_t now = ceph_clock_now(g_ceph_context);
 	for (map<entity_name_t, watch_info_t>::iterator p = obc->obs.oi.watchers.begin();
 	     p != obc->obs.oi.watchers.end();
 	     p++) {
@@ -2782,8 +3059,8 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
     dout(10) << "find_object_context " << oid << " @" << snapid << dendl;
     *pobc = obc;
 
-    if (can_create && !obc->obs.ssc)
-      obc->obs.ssc = get_snapset_context(oid, true);
+    if (can_create && !obc->ssc)
+      obc->ssc = get_snapset_context(oid, true);
 
     return 0;
   }
@@ -2804,10 +3081,10 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
 	       << " want " << snapid << " > snapset seq " << ssc->snapset.seq
 	       << " -- HIT " << obc->obs
 	       << dendl;
-      if (!obc->obs.ssc)
-	obc->obs.ssc = ssc;
+      if (!obc->ssc)
+	obc->ssc = ssc;
       else {
-	assert(ssc == obc->obs.ssc);
+	assert(ssc == obc->ssc);
 	put_snapset_context(ssc);
       }
       *pobc = obc;
@@ -2827,7 +3104,7 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
 	 ssc->snapset.clones[k] < snapid)
     k++;
   if (k == ssc->snapset.clones.size()) {
-    dout(10) << "get_object_context  no clones with last >= snapid " << snapid << " -- DNE" << dendl;
+    dout(10) << "find_object_context  no clones with last >= snapid " << snapid << " -- DNE" << dendl;
     put_snapset_context(ssc);
     return -ENOENT;
   }
@@ -2837,7 +3114,7 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
   ssc = 0;
 
   if (missing.is_missing(soid)) {
-    dout(20) << "get_object_context  " << soid << " missing, try again later" << dendl;
+    dout(20) << "find_object_context  " << soid << " missing, try again later" << dendl;
     if (psnapid)
       *psnapid = soid.snap;
     return -EAGAIN;
@@ -2846,16 +3123,16 @@ int ReplicatedPG::find_object_context(const object_t& oid, const object_locator_
   ObjectContext *obc = get_object_context(soid, oloc, false);
 
   // clone
-  dout(20) << "get_object_context  " << soid << " snaps " << obc->obs.oi.snaps << dendl;
+  dout(20) << "find_object_context  " << soid << " snaps " << obc->obs.oi.snaps << dendl;
   snapid_t first = obc->obs.oi.snaps[obc->obs.oi.snaps.size()-1];
   snapid_t last = obc->obs.oi.snaps[0];
   if (first <= snapid) {
-    dout(20) << "get_object_context  " << soid << " [" << first << "," << last
+    dout(20) << "find_object_context  " << soid << " [" << first << "," << last
 	     << "] contains " << snapid << " -- HIT " << obc->obs << dendl;
     *pobc = obc;
     return 0;
   } else {
-    dout(20) << "get_object_context  " << soid << " [" << first << "," << last
+    dout(20) << "find_object_context  " << soid << " [" << first << "," << last
 	     << "] does not contain " << snapid << " -- DNE" << dendl;
     put_object_context(obc);
     return -ENOENT;
@@ -2876,8 +3153,8 @@ void ReplicatedPG::put_object_context(ObjectContext *obc)
 
   --obc->ref;
   if (obc->ref == 0) {
-    if (obc->obs.ssc)
-      put_snapset_context(obc->obs.ssc);
+    if (obc->ssc)
+      put_snapset_context(obc->ssc);
 
     if (obc->registered)
       object_contexts.erase(obc->obs.oi.soid);
@@ -2888,6 +3165,12 @@ void ReplicatedPG::put_object_context(ObjectContext *obc)
   }
 }
 
+void ReplicatedPG::put_object_contexts(map<sobject_t,ObjectContext*>& obcv)
+{
+  for (map<sobject_t,ObjectContext*>::iterator p = obcv.begin(); p != obcv.end(); ++p)
+    put_object_context(p->second);
+  obcv.clear();
+}
 
 ReplicatedPG::SnapSetContext *ReplicatedPG::get_snapset_context(const object_t& oid, bool can_create)
 {
@@ -2960,10 +3243,6 @@ void ReplicatedPG::sub_op_modify(MOSDSubOp *op)
   assert(is_active());
   assert(is_replica());
   
-  // note peer's stat
-  int fromosd = op->get_source().num();
-  osd->take_peer_stat(fromosd, op->peer_stat);
-
   // we better not be missing this.
   assert(!missing.is_missing(soid));
 
@@ -2988,6 +3267,7 @@ void ReplicatedPG::sub_op_modify(MOSDSubOp *op)
       ::decode(log, p);
       
       info.stats = op->pg_stats;
+      update_snap_collections(log);
       log_op(log, op->pg_trim_to, rm->localt);
 
       rm->tls.push_back(&rm->opt);
@@ -3004,17 +3284,17 @@ void ReplicatedPG::sub_op_modify(MOSDSubOp *op)
       oi.lost = false; // I guess?
       oi.version = op->old_version;
       oi.size = op->old_size;
-      ObjectState obs(oi, op->old_exists, NULL);
+      ObjectState obs(oi, op->old_exists);
+      SnapSetContext ssc(op->poid.oid);
       
-      rm->ctx = new OpContext(op, op->reqid, op->ops, &obs, this);
+      rm->ctx = new OpContext(op, op->reqid, op->ops, &obs, &ssc, this);
       
       rm->ctx->mtime = op->mtime;
       rm->ctx->at_version = op->version;
       rm->ctx->snapc = op->snapc;
 
-      SnapSetContext ssc(op->poid.oid);
       ssc.snapset = op->snapset;
-      rm->ctx->obs->ssc = &ssc;
+      rm->ctx->obc->ssc = &ssc;
       
       prepare_transaction(rm->ctx);
       log_op(rm->ctx->log, op->pg_trim_to, rm->ctx->local_t);
@@ -3051,10 +3331,8 @@ void ReplicatedPG::sub_op_modify_applied(RepModify *rm)
   if (!rm->committed) {
     // send ack to acker only if we haven't sent a commit already
     MOSDSubOpReply *ack = new MOSDSubOpReply(rm->op, 0, osd->osdmap->get_epoch(), CEPH_OSD_FLAG_ACK);
-    ack->set_peer_stat(osd->get_my_stat_for(g_clock.now(), rm->ackerosd));
     ack->set_priority(CEPH_MSG_PRIO_HIGH); // this better match commit priority!
-    osd->cluster_messenger->
-      send_message(ack, osd->osdmap->get_cluster_inst(rm->ackerosd));
+    osd->cluster_messenger->send_message(ack, osd->osdmap->get_cluster_inst(rm->ackerosd));
   }
 
   rm->applied = true;
@@ -3086,17 +3364,14 @@ void ReplicatedPG::sub_op_modify_commit(RepModify *rm)
            << ", sending commit to osd" << rm->ackerosd
            << dendl;
 
-  osd->logger->inc(l_osd_r_wr);
-  osd->logger->inc(l_osd_r_wrb, rm->bytes_written);
+  log_subop_stats(rm->op, l_osd_sop_w_inb, l_osd_sop_w_lat);
 
   if (osd->osdmap->is_up(rm->ackerosd)) {
     last_complete_ondisk = rm->last_complete;
     MOSDSubOpReply *commit = new MOSDSubOpReply(rm->op, 0, osd->osdmap->get_epoch(), CEPH_OSD_FLAG_ONDISK);
     commit->set_last_complete_ondisk(rm->last_complete);
     commit->set_priority(CEPH_MSG_PRIO_HIGH); // this better match ack priority!
-    commit->set_peer_stat(osd->get_my_stat_for(g_clock.now(), rm->ackerosd));
-    osd->cluster_messenger->
-      send_message(commit, osd->osdmap->get_cluster_inst(rm->ackerosd));
+    osd->cluster_messenger->send_message(commit, osd->osdmap->get_cluster_inst(rm->ackerosd));
   }
   
   rm->committed = true;
@@ -3116,8 +3391,6 @@ void ReplicatedPG::sub_op_modify_reply(MOSDSubOpReply *r)
   // must be replication.
   tid_t rep_tid = r->get_tid();
   int fromosd = r->get_source().num();
-  
-  osd->take_peer_stat(fromosd, r->get_peer_stat());
   
   if (repop_map.count(rep_tid)) {
     // oh, good.
@@ -3338,7 +3611,7 @@ int ReplicatedPG::pull(const sobject_t& soid)
 
   // only pull so much at a time
   interval_set<uint64_t> pullsub;
-  pullsub.span_of(data_subset, 0, g_conf.osd_recovery_max_chunk);
+  pullsub.span_of(data_subset, 0, g_conf->osd_recovery_max_chunk);
 
   // take note
   assert(pulling.count(soid) == 0);
@@ -3374,11 +3647,14 @@ void ReplicatedPG::send_pull_op(const sobject_t& soid, eversion_t v, bool first,
   subop->ops[0].op.op = CEPH_OSD_OP_PULL;
   subop->data_subset = data_subset;
   subop->first = first;
+
   // do not include clone_subsets in pull request; we will recalculate this
   // when the object is pushed back.
   //subop->clone_subsets.swap(clone_subsets);
-  osd->cluster_messenger->
-    send_message(subop, osd->osdmap->get_cluster_inst(fromosd));
+
+  osd->cluster_messenger->send_message(subop, osd->osdmap->get_cluster_inst(fromosd));
+
+  osd->logger->inc(l_osd_pull);
 }
 
 
@@ -3473,7 +3749,7 @@ void ReplicatedPG::push_start(const sobject_t& soid, int peer,
   pi->data_subset = data_subset;
   pi->clone_subsets = clone_subsets;
 
-  pi->data_subset_pushing.span_of(pi->data_subset, 0, g_conf.osd_recovery_max_chunk);
+  pi->data_subset_pushing.span_of(pi->data_subset, 0, g_conf->osd_recovery_max_chunk);
   bool complete = pi->data_subset_pushing == pi->data_subset;
 
   dout(10) << "push_start " << soid << " size " << size << " data " << data_subset
@@ -3529,8 +3805,8 @@ int ReplicatedPG::send_push_op(const sobject_t& soid, eversion_t version, int pe
           << " to osd" << peer
           << dendl;
 
-  osd->logger->inc(l_osd_r_push);
-  osd->logger->inc(l_osd_r_pushb, bl.length());
+  osd->logger->inc(l_osd_push);
+  osd->logger->inc(l_osd_push_outb, bl.length());
   
   // send
   osd_reqid_t rid;  // useless?
@@ -3591,7 +3867,7 @@ void ReplicatedPG::sub_op_push_reply(MOSDSubOpReply *reply)
     if (!complete) {
       // push more
       uint64_t from = pi->data_subset_pushing.range_end();
-      pi->data_subset_pushing.span_of(pi->data_subset, from, g_conf.osd_recovery_max_chunk);
+      pi->data_subset_pushing.span_of(pi->data_subset, from, g_conf->osd_recovery_max_chunk);
       dout(10) << " pushing more, " << pi->data_subset_pushing << " of " << pi->data_subset << dendl;
       complete = pi->data_subset.range_end() == pi->data_subset_pushing.range_end();
       send_push_op(soid, pi->version, peer, pi->size, false, complete,
@@ -3630,7 +3906,6 @@ void ReplicatedPG::sub_op_push_reply(MOSDSubOpReply *reply)
 void ReplicatedPG::sub_op_pull(MOSDSubOp *op)
 {
   const sobject_t soid = op->poid;
-  const eversion_t v = op->version;
 
   dout(7) << "op_pull " << soid << " v " << op->version
           << " from " << op->get_source()
@@ -3660,29 +3935,18 @@ void ReplicatedPG::sub_op_pull(MOSDSubOp *op)
     if (r < 0)
       send_push_op_blank(soid, op->get_source().num());
   }
+
+  log_subop_stats(op, 0, l_osd_sop_pull_lat);
+
   op->put();
 }
 
 
-struct C_OSD_Commit : public Context {
-  ReplicatedPG *pg;
-  epoch_t same_since;
-  eversion_t last_complete;
-  C_OSD_Commit(ReplicatedPG *p, epoch_t ss, eversion_t lc) : pg(p), same_since(ss), last_complete(lc) {
-    pg->get();
-  }
-  void finish(int r) {
-    pg->lock();
-    pg->_committed(same_since, last_complete);
-    pg->unlock();
-    pg->put();
-  }
-};
-
-void ReplicatedPG::_committed(epoch_t same_since, eversion_t last_complete)
+void ReplicatedPG::_committed_pushed_object(MOSDSubOp *op, epoch_t same_since, eversion_t last_complete)
 {
+  lock();
   if (same_since == info.history.same_acting_since) {
-    dout(10) << "_committed last_complete " << last_complete << " now ondisk" << dendl;
+    dout(10) << "_committed_pushed_object last_complete " << last_complete << " now ondisk" << dendl;
     last_complete_ondisk = last_complete;
 
     if (last_complete_ondisk == info.last_update) {
@@ -3692,6 +3956,9 @@ void ReplicatedPG::_committed(epoch_t same_since, eversion_t last_complete)
 	  send_message(new MOSDPGTrim(osd->osdmap->get_epoch(), info.pgid,
 				      last_complete_ondisk),
 		       osd->osdmap->get_cluster_inst(get_primary()));
+
+	// adjust local snaps!
+	adjust_local_snaps();
       } else if (is_primary()) {
 	// we are the primary.  tell replicas to trim?
 	if (calc_min_last_complete_ondisk())
@@ -3700,13 +3967,18 @@ void ReplicatedPG::_committed(epoch_t same_since, eversion_t last_complete)
     }
 
   } else {
-    dout(10) << "_committed pg has changed, not touching last_complete_ondisk" << dendl;
+    dout(10) << "_committed_pushed_object pg has changed, not touching last_complete_ondisk" << dendl;
   }
+
+  log_subop_stats(op, l_osd_sop_push_inb, l_osd_sop_push_lat);
+
+  unlock();
+  put();
 }
 
-void ReplicatedPG::_wrote_pushed_object(ObjectStore::Transaction *t, ObjectContext *obc)
+void ReplicatedPG::_applied_pushed_object(ObjectStore::Transaction *t, ObjectContext *obc)
 {
-  dout(10) << "_wrote_pushed_object " << *obc << dendl;
+  dout(10) << "_applied_pushed_object " << *obc << dendl;
   lock();
   put_object_context(obc);
   unlock();
@@ -3789,6 +4061,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
 
       interval_set<uint64_t> data_needed;
       calc_clone_subsets(ssc->snapset, soid, missing, data_needed, clone_subsets);
+      pi->data_subset = data_needed;
       put_snapset_context(ssc);
 
       interval_set<uint64_t> overlap;
@@ -3800,13 +4073,15 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
       // did we get more data than we need?
       if (!data_subset.subset_of(data_needed)) {
 	interval_set<uint64_t> extra = data_subset;
-	extra.subtract(data_needed);
+	interval_set<uint64_t> usable;
+	usable.intersection_of(extra, data_needed);
+	extra.subtract(usable);
 	dout(10) << " we got some extra: " << extra << dendl;
 
 	bufferlist result;
 	int off = 0;
-	for (interval_set<uint64_t>::const_iterator p = data_subset.begin();
-	     p != data_subset.end();
+	for (interval_set<uint64_t>::const_iterator p = usable.begin();
+	     p != usable.end();
 	     ++p) {
 	  interval_set<uint64_t> x;
 	  x.insert(p.get_start(), p.get_len());
@@ -3824,6 +4099,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
 	  off += p.get_len();
 	}
 	data.claim(result);
+	data_subset.intersection_of(data_needed);
 	dout(20) << " new data len is " << data.length() << dendl;
       }
 
@@ -3895,7 +4171,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
 	dout(15) << " clone_range " << p->first << " "
 		 << q.get_start() << "~" << q.get_len() << dendl;
 	t->clone_range(coll, p->first, soid,
-		       q.get_start(), q.get_len());
+		       q.get_start(), q.get_len(), q.get_start());
       }
     }
 
@@ -3952,13 +4228,13 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
       obc->obs.oi.decode(oibl);
       
       // suck in snapset context?
-      SnapSetContext *ssc = obc->obs.ssc;
+      SnapSetContext *ssc = obc->ssc;
       if (ssbl.length()) {
 	bufferlist::iterator sp = ssbl.begin();
 	ssc->snapset.decode(sp);
       }
 
-      onreadable = new C_OSD_WrotePushedObject(this, t, obc);
+      onreadable = new C_OSD_AppliedPushedObject(this, t, obc);
       onreadable_sync = new C_OSD_OndiskWriteUnlock(obc);
     } else {
       onreadable = new ObjectStore::C_DeleteTransaction(t);
@@ -3971,13 +4247,10 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
   // apply to disk!
   int r = osd->store->queue_transaction(&osr, t,
 					onreadable,
-					new C_OSD_Commit(this, info.history.same_acting_since,
-							 info.last_complete),
+					new C_OSD_CommittedPushedObject(this, op, info.history.same_acting_since,
+									info.last_complete),
 					onreadable_sync);
   assert(r == 0);
-
-  osd->logger->inc(l_osd_r_push);
-  osd->logger->inc(l_osd_r_pushb, data.length());
 
   if (is_primary()) {
     assert(pi);
@@ -3991,7 +4264,7 @@ void ReplicatedPG::sub_op_push(MOSDSubOp *op)
       update_stats();
     } else {
       // pull more
-      pi->data_subset_pulling.span_of(pi->data_subset, data_subset.range_end(), g_conf.osd_recovery_max_chunk);
+      pi->data_subset_pulling.span_of(pi->data_subset, data_subset.range_end(), g_conf->osd_recovery_max_chunk);
       dout(10) << " pulling more, " << pi->data_subset_pulling << " of " << pi->data_subset << dendl;
       send_pull_op(soid, v, false, pi->data_subset_pulling, pi->from);
     }
@@ -4102,6 +4375,7 @@ void ReplicatedPG::on_shutdown()
 {
   dout(10) << "on_shutdown" << dendl;
   apply_and_flush_repops(false);
+  remove_watchers();
 }
 
 void ReplicatedPG::on_change()
@@ -4128,6 +4402,9 @@ void ReplicatedPG::on_change()
   pushing.clear();
   pulling.clear();
   pull_from_peer.clear();
+
+  // clear snap_trimmer state
+  snap_trimmer_machine.process_event(Reset());
 }
 
 void ReplicatedPG::on_role_change()
@@ -4175,7 +4452,7 @@ void ReplicatedPG::check_recovery_op_pulls(const OSDMap *osdmap)
       pulling.erase(*i);
       finish_recovery_op(*i);
     }
-    log.last_requested = eversion_t();
+    log.last_requested = 0;
     pull_from_peer.erase(j++);
   }
 }
@@ -4213,7 +4490,7 @@ int ReplicatedPG::start_recovery_ops(int max)
     dout(10) << __func__ << ": all OSDs in the PG are up-to-date!" << dendl;
     log.reset_recovery_pointers();
     ObjectStore::Transaction *t = new ObjectStore::Transaction;
-    C_Contexts *fin = new C_Contexts;
+    C_Contexts *fin = new C_Contexts(g_ceph_context);
     finish_recovery(*t, fin->contexts);
     int tr = osd->store->queue_transaction(&osr, t, new ObjectStore::C_DeleteTransaction(t), fin);
     assert(tr == 0);
@@ -4243,10 +4520,10 @@ int ReplicatedPG::recover_primary(int max)
   int started = 0;
   int skipped = 0;
 
-  map<eversion_t, sobject_t>::iterator p = missing.rmissing.lower_bound(log.last_requested);
+  map<version_t, sobject_t>::iterator p = missing.rmissing.lower_bound(log.last_requested);
   while (p != missing.rmissing.end()) {
     sobject_t soid;
-    eversion_t v = p->first;
+    version_t v = p->first;
 
     if (log.objects.count(p->second)) {
       latest = log.objects[p->second];
@@ -4295,7 +4572,9 @@ int ReplicatedPG::recover_primary(int max)
 	    object_info_t oi(headobc->obs.oi);
 	    oi.version = latest->version;
 	    oi.prior_version = latest->prior_version;
-	    ::decode(oi.snaps, latest->snaps);
+	    bufferlist::iterator i = latest->snaps.begin();
+	    ::decode(oi.snaps, i);
+	    assert(oi.snaps.size() > 0);
 	    oi.copy_user_bits(headobc->obs.oi);
 	    _make_clone(*t, head, soid, &oi);
 
@@ -4400,15 +4679,16 @@ int ReplicatedPG::recover_replicas(int max)
 
     // oldest first!
     const Missing &m(pm->second);
-    for (map<eversion_t, sobject_t>::const_iterator p = m.rmissing.begin();
+    for (map<version_t, sobject_t>::const_iterator p = m.rmissing.begin();
 	   p != m.rmissing.end() && started < max;
 	   ++p) {
       const sobject_t soid(p->second);
-      eversion_t v = p->first;
+
       if (pushing.count(soid)) {
 	dout(10) << __func__ << ": already pushing " << soid << dendl;
 	continue;
       }
+
       if (missing.is_missing(soid)) {
 	if (missing_loc.find(soid) == missing_loc.end())
 	  dout(10) << __func__ << ": " << soid << " still unfound" << dendl;
@@ -4418,7 +4698,8 @@ int ReplicatedPG::recover_replicas(int max)
       }
 
       dout(10) << __func__ << ": recover_object_replicas(" << soid << ")" << dendl;
-      started += recover_object_replicas(soid, v);
+      map<sobject_t,Missing::item>::const_iterator p = m.missing.find(soid);
+      started += recover_object_replicas(soid, p->second.need);
     }
   }
 
@@ -4466,8 +4747,7 @@ void ReplicatedPG::clean_up_local(ObjectStore::Transaction& t)
       if (i->snap == CEPH_NOSNAP)
 	s.insert(*i);
 
-    if (s.size() != info.stats.num_objects)
-      dout(10) << " WARNING: " << s.size() << " != num_objects " << info.stats.num_objects << dendl;
+    dout(10) << " " << s.size() << " local objects" << dendl;
 
     set<sobject_t> did;
     for (list<Log::Entry>::reverse_iterator p = log.log.rbegin();
@@ -4502,7 +4782,8 @@ void ReplicatedPG::clean_up_local(ObjectStore::Transaction& t)
     for (list<Log::Entry>::reverse_iterator p = log.log.rbegin();
          p != log.log.rend();
          p++) {
-      if (did.count(p->soid)) continue;
+      if (did.count(p->soid))
+	continue;
       did.insert(p->soid);
 
       if (p->is_delete()) {
@@ -4536,7 +4817,7 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
   SnapSet snapset;
   vector<snapid_t>::reverse_iterator curclone;
 
-  pg_stat_t stat;
+  object_stat_collection_t cstat;
 
   bufferlist last_data;
 
@@ -4544,6 +4825,7 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
        p != scrubmap.objects.rend(); 
        p++) {
     const sobject_t& soid = p->first;
+    object_stat_sum_t stat;
     stat.num_objects++;
 
     // new snapset?
@@ -4561,8 +4843,7 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
 
       // did we finish the last oid?
       if (head != sobject_t()) {
-	dout(0) << " missing clone(s) for " << head << dendl;
-	assert(head == sobject_t());  // we had better be done
+	osd->clog.error() << "Missing clone(s) for " << head << "\n";
 	errors++;
       }
       
@@ -4637,41 +4918,40 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
     } else {
       // it's unversioned.
     }
+
+    string cat; // fixme
+    cstat.add(stat, cat);
   }  
   
   dout(10) << mode << " got "
-	   << stat.num_objects << "/" << info.stats.num_objects << " objects, "
-	   << stat.num_object_clones << "/" << info.stats.num_object_clones << " clones, "
-	   << stat.num_bytes << "/" << info.stats.num_bytes << " bytes, "
-	   << stat.num_kb << "/" << info.stats.num_kb << " kb."
+	   << cstat.sum.num_objects << "/" << info.stats.stats.sum.num_objects << " objects, "
+	   << cstat.sum.num_object_clones << "/" << info.stats.stats.sum.num_object_clones << " clones, "
+	   << cstat.sum.num_bytes << "/" << info.stats.stats.sum.num_bytes << " bytes, "
+	   << cstat.sum.num_kb << "/" << info.stats.stats.sum.num_kb << " kb."
 	   << dendl;
 
-  if (stat.num_objects != info.stats.num_objects ||
-      stat.num_object_clones != info.stats.num_object_clones ||
-      stat.num_bytes != info.stats.num_bytes ||
-      stat.num_kb != info.stats.num_kb) {
+  if (cstat.sum.num_objects != info.stats.stats.sum.num_objects ||
+      cstat.sum.num_object_clones != info.stats.stats.sum.num_object_clones ||
+      cstat.sum.num_bytes != info.stats.stats.sum.num_bytes ||
+      cstat.sum.num_kb != info.stats.stats.sum.num_kb) {
     osd->clog.error() << info.pgid << " " << mode
        << " stat mismatch, got "
-       << stat.num_objects << "/" << info.stats.num_objects << " objects, "
-       << stat.num_object_clones << "/" << info.stats.num_object_clones << " clones, "
-       << stat.num_bytes << "/" << info.stats.num_bytes << " bytes, "
-       << stat.num_kb << "/" << info.stats.num_kb << " kb.\n";
+       << cstat.sum.num_objects << "/" << info.stats.stats.sum.num_objects << " objects, "
+       << cstat.sum.num_object_clones << "/" << info.stats.stats.sum.num_object_clones << " clones, "
+       << cstat.sum.num_bytes << "/" << info.stats.stats.sum.num_bytes << " bytes, "
+       << cstat.sum.num_kb << "/" << info.stats.stats.sum.num_kb << " kb.\n";
     errors++;
 
     if (repair) {
       fixed++;
-      info.stats.num_objects = stat.num_objects;
-      info.stats.num_object_clones = stat.num_object_clones;
-      info.stats.num_bytes = stat.num_bytes;
-      info.stats.num_kb = stat.num_kb;
+      info.stats.stats = cstat;
       update_stats();
 
       // tell replicas
       for (unsigned i=1; i<acting.size(); i++) {
 	MOSDPGInfo *m = new MOSDPGInfo(osd->osdmap->get_epoch());
 	m->pg_info.push_back(info);
-	osd->cluster_messenger->
-	  send_message(m, osd->osdmap->get_cluster_inst(acting[i]));
+	osd->cluster_messenger->send_message(m, osd->osdmap->get_cluster_inst(acting[i]));
       }
     }
   }
@@ -4679,3 +4959,246 @@ int ReplicatedPG::_scrub(ScrubMap& scrubmap, int& errors, int& fixed)
   dout(10) << "_scrub (" << mode << ") finish" << dendl;
   return errors;
 }
+
+/*---SnapTrimmer Logging---*/
+#undef dout_prefix
+#define dout_prefix *_dout << pg->gen_prefix() 
+
+void ReplicatedPG::SnapTrimmer::log_enter(const char *state_name)
+{
+  dout(20) << "enter " << state_name << dendl;
+}
+
+void ReplicatedPG::SnapTrimmer::log_exit(const char *state_name, utime_t enter_time)
+{
+  dout(20) << "exit " << state_name << dendl;
+}
+
+/*---SnapTrimmer states---*/
+#undef dout_prefix
+#define dout_prefix (*_dout << context< SnapTrimmer >().pg->gen_prefix() \
+		     << "SnapTrimmer state<" << get_state_name() << ">: ")
+
+/* NotTrimming */
+ReplicatedPG::NotTrimming::NotTrimming(my_context ctx) : my_base(ctx)
+{
+  state_name = "NotTrimming";
+  context< SnapTrimmer >().requeue = false;
+  context< SnapTrimmer >().log_enter(state_name);
+}
+
+void ReplicatedPG::NotTrimming::exit()
+{
+  context< SnapTrimmer >().requeue = true;
+  context< SnapTrimmer >().log_exit(state_name, enter_time);
+}
+
+boost::statechart::result ReplicatedPG::NotTrimming::react(const SnapTrim&)
+{
+  ReplicatedPG *pg = context< SnapTrimmer >().pg;
+  dout(10) << "NotTrimming react" << dendl;
+
+  // Replica trimming
+  if (pg->is_replica() && pg->is_active() &&
+      pg->last_complete_ondisk.epoch >= pg->info.history.last_epoch_started) {
+    return transit<RepColTrim>();
+  } else if (!pg->is_primary() || !pg->is_active() || !pg->is_clean()) {
+    dout(10) << "NotTrimming not primary, active, clean" << dendl;
+    return discard_event();
+  } else if (pg->finalizing_scrub) {
+    dout(10) << "NotTrimming finalizing scrub" << dendl;
+    pg->queue_snap_trim();
+    return discard_event();
+  }
+
+  // Primary trimming
+  vector<sobject_t> &obs_to_trim = context<SnapTrimmer>().obs_to_trim;
+  snapid_t &snap_to_trim = context<SnapTrimmer>().snap_to_trim;
+  coll_t &col_to_trim = context<SnapTrimmer>().col_to_trim;
+  if (!pg->get_obs_to_trim(snap_to_trim,
+			   col_to_trim,
+			   obs_to_trim)) {
+    // Nothing to trim
+    dout(10) << "NotTrimming: nothing to trim" << dendl;
+    return discard_event();
+  }
+
+  if (obs_to_trim.empty()) {
+    // Nothing to actually trim, just update info and try again
+    pg->info.purged_snaps.insert(snap_to_trim);
+    pg->snap_trimq.erase(snap_to_trim);
+    dout(10) << "NotTrimming: obs_to_trim empty!" << dendl;
+    dout(10) << "purged_snaps now " << pg->info.purged_snaps << ", snap_trimq now " 
+	     << pg->snap_trimq << dendl;
+    ObjectStore::Transaction *t = new ObjectStore::Transaction;
+    t->remove_collection(col_to_trim);
+    int r = pg->osd->store->queue_transaction(NULL, t, new ObjectStore::C_DeleteTransaction(t));
+    assert(r == 0);
+    post_event(SnapTrim());
+    return discard_event();
+  } else {
+    // Actually have things to trim!
+    dout(10) << "NotTrimming: something to trim!" << dendl;
+    return transit< TrimmingObjects >();
+  }
+}
+
+/* RepColTrim */
+ReplicatedPG::RepColTrim::RepColTrim(my_context ctx) : my_base(ctx)
+{
+  state_name = "RepColTrim";
+  context< SnapTrimmer >().log_enter(state_name);
+}
+
+void ReplicatedPG::RepColTrim::exit()
+{
+  context< SnapTrimmer >().log_exit(state_name, enter_time);
+}
+
+boost::statechart::result ReplicatedPG::RepColTrim::react(const SnapTrim&)
+{
+  dout(10) << "RepColTrim react" << dendl;
+  ReplicatedPG *pg = context< SnapTrimmer >().pg;
+
+  if (to_trim.empty()) {
+    to_trim.intersection_of(pg->info.purged_snaps, pg->snap_collections);
+    if (to_trim.empty()) {
+      return transit<NotTrimming>();
+    }
+  }
+
+  snapid_t snap_to_trim(to_trim.range_start());
+  coll_t col_to_trim(pg->info.pgid, snap_to_trim);
+  to_trim.erase(snap_to_trim);
+  
+  vector<sobject_t> obs_to_trim;
+  pg->osd->store->collection_list(col_to_trim, obs_to_trim);
+  ObjectStore::Transaction *t = new ObjectStore::Transaction;
+  for (vector<sobject_t>::iterator i = obs_to_trim.begin();
+       i != obs_to_trim.end();
+       ++i) {
+    t->collection_remove(col_to_trim, *i);
+  }
+  t->remove_collection(col_to_trim);
+  int r = pg->osd->store->queue_transaction(NULL, t, new ObjectStore::C_DeleteTransaction(t));
+  assert(r == 0);
+  pg->snap_collections.erase(snap_to_trim);
+  return discard_event();
+}
+
+/* TrimmingObjects */
+ReplicatedPG::TrimmingObjects::TrimmingObjects(my_context ctx) : my_base(ctx)
+{
+  state_name = "Trimming/TrimmingObjects";
+  position = context<SnapTrimmer>().obs_to_trim.begin();
+  assert(position != context<SnapTrimmer>().obs_to_trim.end()); // Would not have transitioned if coll empty
+  context< SnapTrimmer >().log_enter(state_name);
+}
+
+void ReplicatedPG::TrimmingObjects::exit()
+{
+  context< SnapTrimmer >().log_exit(state_name, enter_time);
+}
+
+boost::statechart::result ReplicatedPG::TrimmingObjects::react(const SnapTrim&)
+{
+  dout(10) << "TrimmingObjects react" << dendl;
+  ReplicatedPG *pg = context< SnapTrimmer >().pg;
+  vector<sobject_t> &obs_to_trim = context<SnapTrimmer>().obs_to_trim;
+  snapid_t &snap_to_trim = context<SnapTrimmer>().snap_to_trim;
+  set<RepGather *> &repops = context<SnapTrimmer>().repops;
+
+  // Done, 
+  if (position == obs_to_trim.end()) {
+    post_event(SnapTrim());
+    return transit< WaitingOnReplicas >();
+  }
+
+  dout(10) << "TrimmingObjects react trimming " << *position << dendl;
+  RepGather *repop = pg->trim_object(*position, snap_to_trim);
+
+  if (repop) {
+    repop->queue_snap_trimmer = true;
+    eversion_t old_last_update = pg->log.head;
+    bool old_exists = repop->obc->obs.exists;
+    uint64_t old_size = repop->obc->obs.oi.size;
+    eversion_t old_version = repop->obc->obs.oi.version;
+    
+    pg->log_op(repop->ctx->log, eversion_t(), repop->ctx->local_t);
+    pg->issue_repop(repop, repop->ctx->mtime, old_last_update, old_exists, old_size, old_version);
+    pg->eval_repop(repop);
+    
+    repops.insert(repop);
+    ++position;
+  } else {
+    // object has already been trimmed, this is an extra
+    coll_t col_to_trim(pg->info.pgid, snap_to_trim);
+    ObjectStore::Transaction *t = new ObjectStore::Transaction;
+    t->collection_remove(col_to_trim, *position);
+    int r = pg->osd->store->queue_transaction(NULL, t, new ObjectStore::C_DeleteTransaction(t));
+    assert(r == 0);
+  }
+  return discard_event();
+}
+/* WaitingOnReplicasObjects */
+ReplicatedPG::WaitingOnReplicas::WaitingOnReplicas(my_context ctx) : my_base(ctx)
+{
+  state_name = "Trimming/WaitingOnReplicas";
+  context< SnapTrimmer >().log_enter(state_name);
+  context< SnapTrimmer >().requeue = false;
+}
+
+void ReplicatedPG::WaitingOnReplicas::exit()
+{
+  context< SnapTrimmer >().log_exit(state_name, enter_time);
+
+  // Clean up repops in case of reset
+  set<RepGather *> &repops = context<SnapTrimmer>().repops;
+  for (set<RepGather *>::iterator i = repops.begin();
+       i != repops.end();
+       repops.erase(i++)) {
+    (*i)->put();
+  }
+}
+
+boost::statechart::result ReplicatedPG::WaitingOnReplicas::react(const SnapTrim&)
+{
+  // Have all the repops applied?
+  dout(10) << "Waiting on Replicas react" << dendl;
+  ReplicatedPG *pg = context< SnapTrimmer >().pg;
+  set<RepGather *> &repops = context<SnapTrimmer>().repops;
+  for (set<RepGather *>::iterator i = repops.begin();
+       i != repops.end();
+       repops.erase(i++)) {
+    if (!(*i)->applied || !(*i)->waitfor_ack.empty()) {
+      return discard_event();
+    } else {
+      (*i)->put();
+    }
+  }
+
+  // All applied, now to update and share info
+  snapid_t &sn = context<SnapTrimmer>().snap_to_trim;
+  coll_t &c = context<SnapTrimmer>().col_to_trim;
+
+  pg->info.purged_snaps.insert(sn);
+  pg->snap_trimq.erase(sn);
+  dout(10) << "purged_snaps now " << pg->info.purged_snaps << ", snap_trimq now " 
+	   << pg->snap_trimq << dendl;
+  
+  // remove snap collection
+  ObjectStore::Transaction *t = new ObjectStore::Transaction;
+  dout(10) << "removing snap " << sn << " collection " << c << dendl;
+  pg->snap_collections.erase(sn);
+  pg->write_info(*t);
+  t->remove_collection(c);
+  int tr = pg->osd->store->queue_transaction(&pg->osr, t);
+  assert(tr == 0);
+
+  context<SnapTrimmer>().need_share_pg_info = true;
+
+  // Back to the start
+  post_event(SnapTrim());
+  return transit< NotTrimming >();
+}
+

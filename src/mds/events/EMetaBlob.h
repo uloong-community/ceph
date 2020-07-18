@@ -22,6 +22,7 @@
 #include "../CDentry.h"
 
 #include "include/triple.h"
+#include "include/interval_set.h"
 
 class MDS;
 class MDLog;
@@ -69,6 +70,9 @@ public:
     struct default_file_layout *dir_layout;
 
     bufferlist _enc;
+
+    fullbit(const fullbit& o);
+    const fullbit& operator=(const fullbit& o);
 
     fullbit(const string& d, snapid_t df, snapid_t dl, 
 	    version_t v, inode_t& i, fragtree_t &dft, 
@@ -272,7 +276,7 @@ public:
   private:
     mutable bufferlist dnbl;
     bool dn_decoded;
-    list<fullbit>   dfull;
+    list<std::tr1::shared_ptr<fullbit> >   dfull;
     list<remotebit> dremote;
     list<nullbit>   dnull;
 
@@ -286,7 +290,7 @@ public:
     bool is_new() { return state & STATE_NEW; }
     void mark_new() { state |= STATE_NEW; }
 
-    list<fullbit>   &get_dfull()   { return dfull; }
+    list<std::tr1::shared_ptr<fullbit> >   &get_dfull()   { return dfull; }
     list<remotebit> &get_dremote() { return dremote; }
     list<nullbit>   &get_dnull()   { return dnull; }
 
@@ -296,8 +300,8 @@ public:
 	  << " num " << nfull << "/" << nremote << "/" << nnull
 	  << std::endl;
       _decode_bits();
-      for (list<fullbit>::iterator p = dfull.begin(); p != dfull.end(); ++p)
-	p->print(out);
+      for (list<std::tr1::shared_ptr<fullbit> >::iterator p = dfull.begin(); p != dfull.end(); ++p)
+	(*p)->print(out);
       for (list<remotebit>::iterator p = dremote.begin(); p != dremote.end(); ++p)
 	p->print(out);
       for (list<nullbit>::iterator p = dnull.begin(); p != dnull.end(); ++p)
@@ -352,6 +356,10 @@ private:
   list<pair<__u8,version_t> > table_tids;  // tableclient transactions
 
   inodeno_t opened_ino;
+public:
+  inodeno_t renamed_dirino;
+  list<frag_t> renamed_dir_frags;
+private:
   
   // ino (pre)allocation.  may involve both inotable AND session state.
   version_t inotablev, sessionmapv;
@@ -371,7 +379,7 @@ private:
 
  public:
   void encode(bufferlist& bl) const {
-    __u8 struct_v = 2;
+    __u8 struct_v = 3;
     ::encode(struct_v, bl);
     ::encode(lump_order, bl);
     ::encode(lump_map, bl);
@@ -391,6 +399,8 @@ private:
     ::encode(truncate_finish, bl);
     ::encode(destroyed_inodes, bl);
     ::encode(client_reqs, bl);
+    ::encode(renamed_dirino, bl);
+    ::encode(renamed_dir_frags, bl);
   } 
   void decode(bufferlist::iterator &bl) {
     __u8 struct_v;
@@ -414,15 +424,19 @@ private:
     ::decode(truncate_start, bl);
     ::decode(truncate_finish, bl);
     ::decode(destroyed_inodes, bl);
-    if (struct_v >= 2) 
+    if (struct_v >= 2) {
       ::decode(client_reqs, bl);
-    else {
+    } else {
       list<metareqid_t> r;
       ::decode(r, bl);
       while (!r.empty()) {
 	client_reqs.push_back(pair<metareqid_t,uint64_t>(r.front(), 0));
 	r.pop_front();
       }
+    }
+    if (struct_v >= 3) {
+      ::decode(renamed_dirino, bl);
+      ::decode(renamed_dir_frags, bl);
     }
   }
 
@@ -517,15 +531,11 @@ private:
   }
 
   // return remote pointer to to-be-journaled inode
-  inode_t *add_primary_dentry(CDentry *dn, bool dirty, 
-			      CInode *in=0, fragtree_t *pdft=0, bufferlist *psnapbl=0,
-			      map<string,bufferptr> *px=0) {
+  inode_t *add_primary_dentry(CDentry *dn, bool dirty, CInode *in=0) {
     return add_primary_dentry(add_dir(dn->get_dir(), false),
-                              dn, dirty, in, pdft, psnapbl, px);
+                              dn, dirty, in);
   }
-  inode_t *add_primary_dentry(dirlump& lump, CDentry *dn, bool dirty, 
-			      CInode *in=0, fragtree_t *pdft=0, bufferlist *psnapbl=0,
-			      map<string,bufferptr> *px=0) {
+  inode_t *add_primary_dentry(dirlump& lump, CDentry *dn, bool dirty, CInode *in=0) {
     if (!in) 
       in = dn->get_projected_linkage()->get_inode();
 
@@ -540,27 +550,22 @@ private:
                            in->get_projected_node()->dir_layout :
                            in->default_layout);
 
-    if (!pdft)
-      pdft = &in->dirfragtree;
-    if (!px)
-      px = &in->xattrs;
-
     bufferlist snapbl;
-    if (psnapbl)
-      snapbl = *psnapbl;
-    else
-      in->encode_snap_blob(snapbl);
+    sr_t *sr = in->get_projected_srnode();
+    if (sr)
+      sr->encode(snapbl);
 
     lump.nfull++;
-    lump.get_dfull().push_back(fullbit(dn->get_name(), 
-				       dn->first, dn->last,
-				       dn->get_projected_version(), 
-				       *pi, *pdft, *px,
-				       in->symlink, snapbl,
-				       dirty, default_layout));
+    lump.get_dfull().push_back(std::tr1::shared_ptr<fullbit>(new fullbit(dn->get_name(), 
+									 dn->first, dn->last,
+									 dn->get_projected_version(), 
+									 *pi, in->dirfragtree,
+									 *in->get_projected_xattrs(),
+									 in->symlink, snapbl,
+									 dirty, default_layout)));
     if (pi)
-      lump.get_dfull().back().inode = *pi;
-    return &lump.get_dfull().back().inode;
+      lump.get_dfull().back()->inode = *pi;
+    return &lump.get_dfull().back()->inode;
   }
 
   // convenience: primary or remote?  figure it out.
