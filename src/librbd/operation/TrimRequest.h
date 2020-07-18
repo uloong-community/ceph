@@ -24,7 +24,11 @@ public:
                            prog_ctx);
   }
 
-  virtual void send();
+  TrimRequest(ImageCtxT &image_ctx, Context *on_finish,
+	      uint64_t original_size, uint64_t new_size,
+	      ProgressContext &prog_ctx);
+
+  void send() override;
 
 protected:
   /**
@@ -74,9 +78,9 @@ protected:
     STATE_FINISHED
   };
 
-  virtual bool should_complete(int r);
+  bool should_complete(int r) override;
 
-  State m_state;
+  State m_state = STATE_PRE_TRIM;
 
 private:
   uint64_t m_delete_start;
@@ -85,10 +89,6 @@ private:
   uint64_t m_delete_off;
   uint64_t m_new_size;
   ProgressContext &m_prog_ctx;
-
-  TrimRequest(ImageCtxT &image_ctx, Context *on_finish,
-	      uint64_t original_size, uint64_t new_size,
-	      ProgressContext &prog_ctx);
 
   void send_pre_trim();
   void send_copyup_objects();

@@ -4,12 +4,11 @@
 #include "rocksdb/env.h"
 #include "rocksdb/thread_status.h"
 #include "kv/RocksDBStore.h"
-#include "test/unit.h"
 #include <iostream>
 
 using namespace std;
 
-const string dir("store_test_temp_dir");
+const string dir("rocksdb.test_temp_dir");
 
 TEST(RocksDBOption, simple) {
   rocksdb::Options options;

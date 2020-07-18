@@ -126,21 +126,22 @@ public:
 private:
   struct DetainedBlockExtent : public boost::intrusive::list_base_hook<>,
                                public boost::intrusive::set_base_hook<> {
-    DetainedBlockExtent() {
-    }
-    DetainedBlockExtent(const BlockExtent &block_extent)
-      : block_extent(block_extent) {
-    }
-
     BlockExtent block_extent;
     BlockOperations block_operations;
   };
 
+  struct DetainedBlockExtentKey {
+    typedef BlockExtent type;
+    const BlockExtent &operator()(const DetainedBlockExtent &value) {
+      return value.block_extent;
+    }
+  };
+
   struct DetainedBlockExtentCompare {
-    bool operator()(const DetainedBlockExtent &lhs,
-                    const DetainedBlockExtent &rhs) const {
+    bool operator()(const BlockExtent &lhs,
+                    const BlockExtent &rhs) const {
       // check for range overlap (lhs < rhs)
-      if (lhs.block_extent.block_end <= rhs.block_extent.block_start) {
+      if (lhs.block_end <= rhs.block_start) {
         return true;
       }
       return false;
@@ -151,7 +152,8 @@ private:
   typedef boost::intrusive::list<DetainedBlockExtent> DetainedBlockExtents;
   typedef boost::intrusive::set<
     DetainedBlockExtent,
-    boost::intrusive::compare<DetainedBlockExtentCompare> >
+    boost::intrusive::compare<DetainedBlockExtentCompare>,
+    boost::intrusive::key_of_value<DetainedBlockExtentKey> >
       BlockExtentToDetainedBlockExtents;
 
   CephContext *m_cct;

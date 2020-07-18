@@ -58,9 +58,12 @@ void UpdateRequest<I>::update_object_map() {
                                 m_update_end_object_no, m_new_state,
                                 m_current_state);
 
-  auto rados_completion = librbd::util::create_rados_safe_callback<
+  auto rados_completion = librbd::util::create_rados_callback<
     UpdateRequest<I>, &UpdateRequest<I>::handle_update_object_map>(this);
-  int r = m_image_ctx.md_ctx.aio_operate(oid, rados_completion, &op);
+  std::vector<librados::snap_t> snaps;
+  int r = m_image_ctx.md_ctx.aio_operate(
+    oid, rados_completion, &op, 0, snaps,
+    (m_trace.valid() ? m_trace.get_info() : nullptr));
   assert(r == 0);
   rados_completion->release();
 }

@@ -2,6 +2,8 @@ overrides:
   ceph:
     log-whitelist:
       - reached quota
+      - \(POOL_APP_NOT_ENABLED\)
+      - \(PG_AVAILABILITY\)
     crush_tunables: hammer
     conf:
       client:

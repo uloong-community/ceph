@@ -8,7 +8,7 @@ io_workload:
         client.0:
           clone: true
           type: block
-          num_rbd: 2
+          disks: 3
           time_wait: 120
           test: http://git.ceph.com/?p={repo};a=blob_plain;hb={branch};f=qa/run_xfstests_qemu.sh
 exclude_arch: armv7l

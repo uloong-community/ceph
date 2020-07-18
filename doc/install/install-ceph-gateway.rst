@@ -10,8 +10,9 @@ simplifies the Ceph Object Gateway installation and configuration.
           Ceph storage cluster, and the gateway host should have access to the 
           public network.
 
-.. note:: As of version 10.2.6, the Ceph Object Gateway **does** support SSL.
-          See `Using SSL with Civetweb`_ for information on how to set that up.
+.. note:: In version 0.80, the Ceph Object Gateway does not support SSL. You
+          may setup a reverse proxy server with SSL to dispatch HTTPS requests 
+          as HTTP requests to CivetWeb.
 
 Execute the Pre-Installation Procedure
 --------------------------------------
@@ -76,11 +77,14 @@ If you execute ``purge``, you must re-install Ceph.
 Change the Default Port
 -----------------------
 
-Civetweb runs on port ``7480`` by default. To change the default port (e.g,. to
+Civetweb runs on port ``7480`` by default. To change the default port (e.g., to
 port ``80``), modify your Ceph configuration file in the working directory of
 your administration server. Add a section entitled
 ``[client.rgw.<gateway-node>]``, replacing ``<gateway-node>`` with the short
 node name of your Ceph Object Gateway node (i.e., ``hostname -s``).
+
+.. note:: As of version 11.0.1, the Ceph Object Gateway **does** support SSL.
+	See `Using SSL with Civetweb`_ for information on how to set that up.
 
 For example, if your node name is ``gateway-node1``, add a section like this
 after the ``[global]`` section::
@@ -92,7 +96,7 @@ after the ``[global]`` section::
           the ``rgw_frontends`` key/value pair. The ``[client.rgw.gateway-node1]``
           heading identifies this portion of the Ceph configuration file as 
           configuring a Ceph Storage Cluster client where the client type is a Ceph
-          Object Gateway (i.e., ``rgw``), and the name of the instance is )
+          Object Gateway (i.e., ``rgw``), and the name of the instance is
           ``gateway-node1``.
 
 Push the updated configuration file to your Ceph Object Gateway node
@@ -107,7 +111,7 @@ Gateway::
 
 Finally, check to ensure that the port you selected is open on the node's
 firewall (e.g., port ``80``). If it is not open, add the port and reload the
-firewall configuration. If you use the ``firewald``, daemon execute::
+firewall configuration. If you use the ``firewalld`` daemon, execute::
 
   sudo firewall-cmd --list-all
   sudo firewall-cmd --zone=public --add-port 80/tcp --permanent
@@ -155,18 +159,26 @@ CA or intermediate certificates be supplied in one file.  Each of these
 items must be in `pem` form.  Because the combined file contains the
 secret key, it should be protected from unauthorized access.
 
-To configure ssl operation, append ``s`` to the port number.  Currently
-it is not possible to configure the radosgw to listen on both
-http and https, you must pick only one.  So::
+To configure ssl operation, append ``s`` to the port number. For eg::
 
  [client.rgw.gateway-node1]
  rgw_frontends = civetweb port=443s ssl_certificate=/etc/ceph/private/keyandcert.pem
 
+.. versionadded :: Luminous
+
+Furthermore, civetweb can be made to bind to multiple ports, by separating them
+with ``+`` in the configuration. This allows for use cases where both ssl and
+non-ssl connections are hosted by a single rgw instance. For eg::
+
+ [client.rgw.gateway-node1]
+ rgw_frontends = civetweb port=80+443s ssl_certificate=/etc/ceph/private/keyandcert.pem
+
+
 Migrating from Apache to Civetweb
 ---------------------------------
 
-If you're running the Ceph Object Gateway on Apache and FastCGI with Ceph
-Storage v0.80 or above, you're already running Civetweb--it starts with the
+If you are running the Ceph Object Gateway on Apache and FastCGI with Ceph
+Storage v0.80 or above, you are already running Civetweb--it starts with the
 ``ceph-radosgw`` daemon and it's running on port 7480 by default so that it
 doesn't conflict with your Apache and FastCGI installation and other commonly
 used web service ports. Migrating to use Civetweb basically involves removing
@@ -184,7 +196,7 @@ directory, you will want to maintain those paths in your Ceph configuration
 file if you used something other than default paths.
 
 A typical Ceph Object Gateway configuration file for an Apache-based deployment
-looks something similar as the following::
+looks something similar as the following:
 
 On Red Hat Enterprise Linux::
 
@@ -258,7 +270,7 @@ configuration file, restart your gateway. On Red Hat Enteprise Linux execute::
 
 On Ubuntu execute::
 
- sudo service radosgw restart id=rgw.<short-hostname>sudo service radosgw restart id=rgw.<short-hostname>
+ sudo service radosgw restart id=rgw.<short-hostname>
 
 For federated configurations, each zone may have a different ``index_pool``
 setting for failover. To make the value consistent for a zonegroup's zones, you
@@ -279,7 +291,7 @@ For example::
    radosgw-admin period update --commit
 
 .. note:: Mapping the index pool (for each zone, if applicable) to a CRUSH
-          ruleset of SSD-based OSDs may also help with bucket index performance.
+          rule of SSD-based OSDs may also help with bucket index performance.
 
 Add Wildcard to DNS
 -------------------
@@ -317,7 +329,7 @@ For ``bind``, add a wildcard to the DNS record. For example::
  *       IN      CNAME   @
 
 Restart your DNS server and ping your server with a subdomain to ensure that
-your ``ceph-radosgw`` daemon can process the subdomain requests::
+your DNS configuration works as expected::
 
  ping mybucket.{hostname}
 
@@ -513,7 +525,7 @@ You need to write and run a Python test script for verifying S3 access. The S3
 access test script will connect to the ``radosgw``, create a new bucket and
 list all buckets. The values for ``aws_access_key_id`` and
 ``aws_secret_access_key`` are taken from the values of ``access_key`` and
-``secret_key`` returned by the ``radosgw_admin`` command.
+``secret_key`` returned by the ``radosgw-admin`` command.
 
 Execute the following steps:
 
@@ -527,27 +539,27 @@ Execute the following steps:
 
 #. Add the following contents to the file::
 
-    import boto
     import boto.s3.connection
 
     access_key = 'I0PJDPCIYZ665MW88W9R'
     secret_key = 'dxaXZ8U90SXydYzyS5ivamEP20hkLSUViiaR+ZDA'
     conn = boto.connect_s3(
-            aws_access_key_id = access_key,
-            aws_secret_access_key = secret_key,
-            host = '{hostname}', port = {port},
-            is_secure=False, calling_format = boto.s3.connection.OrdinaryCallingFormat(),
-            )
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            host='{hostname}', port={port},
+            is_secure=False, calling_format=boto.s3.connection.OrdinaryCallingFormat(),
+           )
 
     bucket = conn.create_bucket('my-new-bucket')
-        for bucket in conn.get_all_buckets():
-                print "{name} {created}".format(
-                        name = bucket.name,
-                        created = bucket.creation_date,
-     )
+    for bucket in conn.get_all_buckets():
+        print "{name} {created}".format(
+            name=bucket.name,
+            created=bucket.creation_date,
+        )
+
 
    Replace ``{hostname}`` with the hostname of the host where you have
-   configured the gateway service i.e, the ``gateway host``. Replace {port}
+   configured the gateway service i.e., the ``gateway host``. Replace ``{port}``
    with the port number you are using with Civetweb.
 
 #. Run the script::
