@@ -1,0 +1,2 @@
+  * d/p/fix-crash-in-committed-osd-maps.patch: Fix ceph-osd crash
+    when processing osd map updates (LP: #1891567).
