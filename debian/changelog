@@ -1,3 +1,10 @@
+ceph (15.2.3-0ubuntu0.20.04.2) focal; urgency=medium
+
+  * d/p/fix-crash-in-committed-osd-maps.patch: Fix ceph-osd crash
+    when processing osd map updates (LP: #1891567).
+
+ -- Corey Bryant <corey.bryant@canonical.com>  Fri, 14 Aug 2020 11:46:05 -0400
+
 ceph (15.2.3-0ubuntu0.20.04.1) focal; urgency=medium
 
   * New upstream point release (LP: #1880084).
