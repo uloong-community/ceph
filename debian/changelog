@@ -1,3 +1,10 @@
+ceph (15.2.3-0ubuntu2) groovy; urgency=medium
+
+  * d/p/fix-crash-in-committed-osd-maps.patch: Fix ceph-osd crash
+    when processing osd map updates (LP: #1891567).
+
+ -- Corey Bryant <corey.bryant@canonical.com>  Fri, 14 Aug 2020 11:30:12 -0400
+
 ceph (15.2.3-0ubuntu1) groovy; urgency=medium
 
   [ Chris MacNaughton ]
