@@ -1,0 +1,121 @@
+Description: octopus: osd: fix crash in _committed_osd_maps if incremental
+  osdmap crc fails
+Author: Yuri Weinstein <yuriw@redhat.com>
+Origin: https://github.com/ceph/ceph/commit/889c5a2ae9e8875ceca2a4e458d4711c7462202d
+
+diff --git a/qa/standalone/osd/bad-inc-map.sh b/qa/standalone/osd/bad-inc-map.sh
+new file mode 100755
+index 0000000000..cc3cf27cc1
+--- /dev/null
++++ b/qa/standalone/osd/bad-inc-map.sh
+@@ -0,0 +1,62 @@
++#!/usr/bin/env bash
++
++source $CEPH_ROOT/qa/standalone/ceph-helpers.sh
++
++mon_port=$(get_unused_port)
++
++function run() {
++    local dir=$1
++    shift
++
++    export CEPH_MON="127.0.0.1:$mon_port"
++    export CEPH_ARGS
++    CEPH_ARGS+="--fsid=$(uuidgen) --auth-supported=none "
++    CEPH_ARGS+="--mon-host=$CEPH_MON "
++    set -e
++
++    local funcs=${@:-$(set | sed -n -e 's/^\(TEST_[0-9a-z_]*\) .*/\1/p')}
++    for func in $funcs ; do
++        setup $dir || return 1
++	$func $dir || return 1
++        teardown $dir || return 1
++    done
++}
++
++function TEST_bad_inc_map() {
++    local dir=$1
++
++    run_mon $dir a
++    run_mgr $dir x
++    run_osd $dir 0
++    run_osd $dir 1
++    run_osd $dir 2
++
++    ceph config set osd.2 osd_inject_bad_map_crc_probability 1
++
++    # osd map churn
++    create_pool foo 8
++    ceph osd pool set foo min_size 1
++    ceph osd pool set foo min_size 2
++
++    sleep 5
++
++    # make sure all the OSDs are still up
++    TIMEOUT=10 wait_for_osd up 0
++    TIMEOUT=10 wait_for_osd up 1
++    TIMEOUT=10 wait_for_osd up 2
++
++    # check for the signature in the log
++    grep "injecting map crc failure" $dir/osd.2.log || return 1
++    grep "bailing because last" $dir/osd.2.log || return 1
++
++    echo success
++
++    delete_pool foo
++    kill_daemons $dir || return 1
++}
++
++main bad-inc-map "$@"
++
++# Local Variables:
++# compile-command: "make -j4 && ../qa/run-standalone.sh bad-inc-map.sh"
++# End:
+diff --git a/qa/suites/rados/thrash/crc-failures/bad_map_crc_failure.yaml b/qa/suites/rados/thrash/crc-failures/bad_map_crc_failure.yaml
+new file mode 100644
+index 0000000000..1e04fb369c
+--- /dev/null
++++ b/qa/suites/rados/thrash/crc-failures/bad_map_crc_failure.yaml
+@@ -0,0 +1,7 @@
++overrides:
++  ceph:
++    conf:
++      osd:
++        osd inject bad map crc probability: 0.1
++    log-whitelist:
++      - failed to encode map
+diff --git a/qa/suites/rados/thrash/crc-failures/default.yaml b/qa/suites/rados/thrash/crc-failures/default.yaml
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/src/osd/OSD.cc b/src/osd/OSD.cc
+index 670b1bfffc..374495125e 100644
+--- a/src/osd/OSD.cc
++++ b/src/osd/OSD.cc
+@@ -7934,6 +7934,13 @@ void OSD::handle_osd_map(MOSDMap *m)
+ 	delete o;
+ 	request_full_map(e, last);
+ 	last = e - 1;
++
++	// don't continue committing if we failed to enc the first inc map
++	if (last < start) {
++	  dout(10) << __func__ << " bailing because last < start (" << last << "<" << start << ")" << dendl;
++	  m->put();
++	  return;
++	}
+ 	break;
+       }
+       got_full_map(e);
+@@ -8066,10 +8073,12 @@ void OSD::_committed_osd_maps(epoch_t first, epoch_t last, MOSDMap *m)
+   }
+   map_lock.lock();
+ 
++  ceph_assert(first <= last);
++
+   bool do_shutdown = false;
+   bool do_restart = false;
+   bool network_error = false;
+-  OSDMapRef osdmap;
++  OSDMapRef osdmap = get_osdmap();
+ 
+   // advance through the new maps
+   for (epoch_t cur = first; cur <= last; cur++) {
