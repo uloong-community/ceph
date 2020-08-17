@@ -13,7 +13,6 @@ Vcs-Browser: https://salsa.debian.org/ceph-team/ceph
 Build-Depends:
  clang [armhf mipsel armel m68k sh4],
  cmake,
- cython,
  cython3,
  debhelper (>= 10~),
  default-jdk,
