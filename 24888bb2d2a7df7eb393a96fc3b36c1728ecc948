@@ -1,0 +1,2 @@
+  * d/p/bug1868364.patch: fix rgw unable to abort multipart upload after
+    the bucket got resharded (LP: #1868364).
