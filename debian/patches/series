@@ -21,3 +21,7 @@ start-ceph-all-after-network.patch
 CVE-2018-14662.patch
 CVE-2018-16846-pre1.patch
 CVE-2018-16846.patch
+CVE-2020-1760-1.patch
+CVE-2020-1760-2.patch
+CVE-2020-1760-3.patch
+CVE-2020-10753.patch
