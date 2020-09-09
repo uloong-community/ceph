@@ -18,3 +18,8 @@ CVE-2020-1700.patch
 # RocksDB concurrency revert
 bug1871820.patch
 bug1868364.patch
+CVE-2020-1760-1.patch
+CVE-2020-1760-2.patch
+CVE-2020-1760-3.patch
+CVE-2020-10753.patch
+CVE-2020-12059.patch
