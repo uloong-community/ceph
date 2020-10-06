@@ -28,8 +28,8 @@ Build-Depends:
  libblkid-dev (>= 2.17),
  libboost-atomic-dev (>= 1.71.0),
  libboost-chrono-dev (>= 1.71.0),
- libboost-context-dev (>= 1.71.0) [!s390x !mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32],
- libboost-coroutine-dev (>= 1.71.0) [!s390x !mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32],
+ libboost-context-dev (>= 1.71.0) [!mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32],
+ libboost-coroutine-dev (>= 1.71.0) [!mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32],
  libboost-date-time-dev (>= 1.71.0),
  libboost-iostreams-dev (>= 1.71.0),
  libboost-program-options-dev (>= 1.71.0),
@@ -111,16 +111,6 @@ Depends:
  ${shlibs:Depends},
 Pre-Depends:
  ${misc:Pre-Depends},
-Breaks:
- ceph (<< 10.2.2-0ubuntu2~),
- ceph-common (<< 9.2.0-0~),
- ceph-test (<< 12.2.8+dfsg1-1~),
- python-ceph (<< 0.94.1-1~),
-Replaces:
- ceph (<< 12.2.8+dfsg1-1~),
- ceph-common (<< 9.2.0-0~),
- ceph-test (<< 12.2.8+dfsg1-1~),
- python-ceph (<< 0.94.1-1~),
 Recommends:
  ceph-mds (= ${binary:Version}),
  chrony | time-daemon | ntp,
@@ -154,23 +144,9 @@ Depends:
 Conflicts:
  ceph-client-tools,
 Breaks:
- ceph (<< 9.2.0-0~),
- ceph-base (<< 12.2.10+dfsg1-1~),
- ceph-fs-common (<< 12.2.10+dfsg1-1~),
  ceph-mds (<< 14.2.5-3~),
- ceph-test (<< 9.2.0-0~),
- librbd1 (<< 0.94.1-1~),
- python-ceph (<< 0.94.1-1~),
- radosgw (<< 12.0.3-0~),
 Replaces:
- ceph (<< 9.2.0-0~),
- ceph-client-tools,
- ceph-fs-common (<< 12.2.8+dfsg1-1~),
  ceph-mds (<< 14.2.5-3~),
- ceph-test (<< 9.2.0-1~),
- librbd1 (<< 0.94.1-1~),
- python-ceph (<< 0.94.1-1~),
- radosgw (<< 12.0.3-0~),
 Suggests:
  ceph,
  ceph-mds,
@@ -744,10 +720,6 @@ Section: python
 Depends:
  ${misc:Depends},
  ${python3:Depends},
-Breaks:
- ceph-common (<< 14.2.1-0~),
-Replaces:
- ceph-common (<< 14.2.1-0~),
 Description: Python 3 utility libraries for Ceph CLI
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,

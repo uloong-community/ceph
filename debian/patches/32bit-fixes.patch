@@ -24,7 +24,7 @@ Forwarded: no
      logger->set(l_pq_executing_high_water, files_high_water);
      return;
    }
-@@ -651,7 +653,8 @@ void PurgeQueue::_execute_item_complete(
+@@ -657,7 +659,8 @@ void PurgeQueue::_execute_item_complete(
  
    in_flight.erase(iter);
    logger->set(l_pq_executing, in_flight.size());
