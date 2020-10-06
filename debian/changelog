@@ -1,3 +1,22 @@
+ceph (15.2.5-0ubuntu1) groovy; urgency=medium
+
+  [ Corey Bryant ]
+  * d/control: Remove Breaks/Replaces that are older than Focal (LP: #1878419).
+  * d/p/enable-strsignal.patch: Enable HAVE_REENTRANT_STRSIGNAL for groovy
+    to fix FTBFS with glibc 2.32.
+  * d/p/rules: Enable RelWithDebInfo (LP: #1894453).
+
+  [ James Page ]
+  * New upstream point release (LP: #1898200).
+  * d/p/fix-crash-in-committed-osd-maps.patch: Drop, included upstream.
+  * d/p/*: Refresh.
+  * d/libcephfs-dev.install: Drop ceph_statx.h.
+
+  [ Dimitri John Ledkov ]
+  * d/rules,control: Enable boost context usage on s390x (LP: #1694926).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 06 Oct 2020 12:01:52 +0100
+
 ceph (15.2.3-0ubuntu3) groovy; urgency=medium
 
   * d/control: Drop BD on obsolete cython (LP: #1891820).
