@@ -1,3 +1,12 @@
+ceph (15.2.5-0ubuntu1.1) groovy-security; urgency=medium
+
+  * Add back missing header file
+    - ceph_statx.h actually got renamed to ceph_ll_client.h, so add it
+      back to debian/libcephfs-devel.install to fix FTBFS in other
+      packages.
+
+ -- Marc Deslauriers <marc.deslauriers@ubuntu.com>  Fri, 16 Oct 2020 14:02:11 -0400
+
 ceph (15.2.5-0ubuntu1) groovy; urgency=medium
 
   [ Corey Bryant ]
