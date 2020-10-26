@@ -1,3 +1,9 @@
+ceph (12.2.13-0ubuntu0.18.04.5) bionic; urgency=medium
+
+  * d/p/rules: Enable RelWithDebInfo (LP: #1894453).
+
+ -- Corey Bryant <corey.bryant@canonical.com>  Mon, 26 Oct 2020 09:17:19 -0400
+
 ceph (12.2.13-0ubuntu0.18.04.4) bionic-security; urgency=medium
 
   * SECURITY UPDATE: XSS attacks
