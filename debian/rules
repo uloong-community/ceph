@@ -28,6 +28,9 @@ extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON
 extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_LTTNG=OFF -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
+ifneq ($(DEB_HOST_ARCH), armhf)
+extraopts += -DCMAKE_BUILD_TYPE=RelWithDebInfo
+endif
 
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
