@@ -1,3 +1,9 @@
+ceph (15.2.5-0ubuntu2) hirsute; urgency=medium
+
+  * Also install ceph_ll_client.h needed by libcephfs.h header file
+
+ -- Gianfranco Costamagna <locutusofborg@debian.org>  Sun, 01 Nov 2020 09:51:15 +0100
+
 ceph (15.2.5-0ubuntu1) groovy; urgency=medium
 
   [ Corey Bryant ]
