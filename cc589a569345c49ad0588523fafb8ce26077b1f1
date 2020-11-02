@@ -1,0 +1,4 @@
+  * Add back missing header file
+    - ceph_statx.h actually got renamed to ceph_ll_client.h, so add it
+      back to debian/libcephfs-devel.install to fix FTBFS in other
+      packages.
