@@ -1,4 +1,3 @@
-fix-crash-in-committed-osd-maps.patch
 update-java-source-target-flags.patch
 disable-crypto.patch
 # Ubuntu: civetweb max connections

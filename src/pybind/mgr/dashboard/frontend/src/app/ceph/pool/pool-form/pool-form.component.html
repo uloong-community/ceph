@@ -110,9 +110,9 @@
                     *ngIf="form.showError('pgNum', formDir, '34')"
                     i18n>Your cluster can't handle this many PGs. Please recalculate the PG amount needed.</span>
               <span class="form-text text-muted">
-                <a i18n
-                   target="_blank"
-                   href="http://ceph.com/pgcalc">Calculation help</a>
+                <cd-doc section="pgs"
+                        docText="Calculation help"
+                        i18n-docText></cd-doc>
               </span>
               <span class="form-text text-muted"
                     *ngIf="externalPgChange"
@@ -145,7 +145,7 @@
               <span class="invalid-feedback"
                     *ngIf="form.showError('size', formDir)"
                     i18n>The size specified is out of range. A value from
-                {{ getMinSize() }} to {{ getMaxSize() }} is valid.</span>
+                {{ getMinSize() }} to {{ getMaxSize() }} is usable.</span>
             </div>
           </div>
 
@@ -236,6 +236,10 @@
                   <button class="btn btn-light"
                           type="button"
                           *ngIf="!editing"
+                          tooltip="This profile can't be deleted as it is in use."
+                          i18n-tooltip
+                          triggers=""
+                          #ecpDeletionBtn="bs-tooltip"
                           (click)="deleteErasureCodeProfile()">
                     <i [ngClass]="[icons.trash]"
                        aria-hidden="true"></i>
@@ -245,10 +249,29 @@
               <span class="form-text text-muted"
                     id="ecp-info-block"
                     *ngIf="data.erasureInfo && form.getValue('erasureProfile')">
-                <cd-table-key-value [renderObjects]="true"
-                                    [data]="form.getValue('erasureProfile')"
-                                    [autoReload]="false">
-                </cd-table-key-value>
+                <tabset #ecpInfoTabs>
+                  <tab i18n-heading
+                       heading="Profile"
+                       class="ecp-info">
+                    <cd-table-key-value [renderObjects]="true"
+                                        [hideKeys]="['name']"
+                                        [data]="form.getValue('erasureProfile')"
+                                        [autoReload]="false">
+                    </cd-table-key-value>
+                  </tab>
+                  <tab i18n-heading
+                       heading="Used by pools"
+                       class="used-by-pools">
+                    <ng-template #ecpIsNotUsed>
+                      <span i18n>Profile is not in use.</span>
+                    </ng-template>
+                    <ul *ngIf="ecpUsage; else ecpIsNotUsed">
+                      <li *ngFor="let pool of ecpUsage">
+                        {{ pool }}
+                      </li>
+                    </ul>
+                  </tab>
+                </tabset>
               </span>
             </div>
           </div>
@@ -324,7 +347,8 @@
                     <tab i18n-heading
                          heading="Crush rule"
                          class="crush-rule-info">
-                      <cd-table-key-value [renderObjects]="true"
+                      <cd-table-key-value [renderObjects]="false"
+                                          [hideKeys]="['steps', 'ruleset', 'type', 'rule_name']"
                                           [data]="form.getValue('crushRule')"
                                           [autoReload]="false">
                       </cd-table-key-value>
