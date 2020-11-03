@@ -1,0 +1,7 @@
+  [ Corey Bryant ]
+  * d/p/rules: Enable RelWithDebInfo (LP: #1894453).
+  [ James Page ]
+  * New upstream point release (LP: #1898200).
+    - d/p/fix-crash-in-committed-osd-maps.patch: Drop, included upstream.
+    - d/libcephfs-dev.install: Drop ceph_statx.h.
+    - d/libcephfs-dev.install: Add new header files.
