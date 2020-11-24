@@ -1,3 +1,9 @@
+ceph (15.2.5-0ubuntu4) hirsute; urgency=medium
+
+  * Make Python 3.9 a known Python3 version.
+
+ -- Matthias Klose <doko@ubuntu.com>  Tue, 24 Nov 2020 09:20:31 +0100
+
 ceph (15.2.5-0ubuntu3) hirsute; urgency=medium
 
   * No-change rebuild to build with python3.9 as default.
