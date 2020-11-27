@@ -2,7 +2,7 @@ Index: ceph/src/tools/CMakeLists.txt
 ===================================================================
 --- ceph.orig/src/tools/CMakeLists.txt
 +++ ceph/src/tools/CMakeLists.txt
-@@ -122,4 +122,6 @@ if(WITH_RBD)
+@@ -126,4 +126,6 @@ if(WITH_RBD)
    endif()
  endif(WITH_RBD)
  

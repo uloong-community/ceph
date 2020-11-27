@@ -1,3 +1,36 @@
+ceph (14.2.15-1) unstable; urgency=medium
+
+  * New upstream release (Closes: #956750):
+    - Fix FTBFS with GCC-10 (Closes: #957079).
+    - Fix CVE-2020-10753 (Closes: #963760).
+    - Fix CVE-2020-25660 (Closes: #975275).
+  * Refreshed patches:
+    - 32bit-avoid-size_t.patch
+    - add-option-to-disable-ceph-dencoder.patch
+    - bluefs-use-uint64_t-for-len.patch
+    - disable-crypto.patch
+    - mds-purgequeue-use_uint64_t.patch
+  * Raw wrap-and-sort -bastk.
+  * Added myself as uploader.
+  * Added librdkafka-dev as build-depends.
+  * Fixed debian/libcephfs-dev.install.
+  * debian/calc-max-parallel.sh: allow for more values of --max-parallel so
+    that ceph builds faster on more powerful machines.
+  * Add a patch to make Ceph aware of Python 3.9:
+    - make-ceph-python-3.9-aware.patch
+  * Add a debian/source/options to ignore CRLF to CR changes.
+  * Use --home in ceph-common.postinst when creating the Ceph system user.
+  * Updated debian/libcephfs2.symbols (added 3 new symbols).
+  * Package: ceph-resource-agents, switch Priority: to optional.
+  * Add debian/source.lintian-overrides to allow .js which shipped by upstream
+    in both compiled and source version.
+  * Removed now useless dpkg-maintscript-helper rm_conffile: they have been
+    around for more than one release.
+  * debian/ceph-osd.postinst: remove as it's doing nothing.
+  * Fix debian/lib{rbd1,rados2}.symbols (3 missing symbols).
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 27 Nov 2020 23:58:00 +0100
+
 ceph (14.2.9-1) unstable; urgency=high
 
   * [dc4e7cf] Update upstream source from tag 'upstream/14.2.9'

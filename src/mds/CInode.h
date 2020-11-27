@@ -113,6 +113,12 @@ public:
   frag_t pick_dirfrag(std::string_view dn);
 };
 
+inline void decode_noshare(InodeStoreBase::mempool_xattr_map& xattrs,
+                          ceph::buffer::list::const_iterator &p)
+{
+  decode_noshare<mempool::mds_co::pool_allocator>(xattrs, p);
+}
+
 class InodeStore : public InodeStoreBase {
 public:
   // FIXME bufferlist not part of mempool
@@ -593,6 +599,9 @@ public:
       if (dir->is_subtree_root())
         ls.push_back(dir);
     }
+  }
+  int get_num_subtree_roots() const {
+    return num_subtree_roots;
   }
 
   CDir *get_or_open_dirfrag(MDCache *mdcache, frag_t fg);

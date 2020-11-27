@@ -256,6 +256,7 @@ librados.so.2 librados2 #MINVER#
  rados_get_last_version@Base 0.72.2
  rados_get_min_compatible_client@Base 13.2.0
  rados_get_min_compatible_osd@Base 14.2.0
+ rados_getaddrs@Base 14.2.15
  rados_getxattr@Base 0.72.2
  rados_getxattrs@Base 0.72.2
  rados_getxattrs_end@Base 0.72.2
