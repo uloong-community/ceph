@@ -23,6 +23,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_aio_wait_for_complete@Base 0.72.2
  rbd_aio_write2@Base 0.93
  rbd_aio_write@Base 0.72.2
+ rbd_aio_write_zeroes@Base 14.2.15
  rbd_aio_writesame@Base 12.0.3
  rbd_aio_writev@Base 12.0.3
  rbd_break_lock@Base 0.72.2
@@ -237,4 +238,5 @@ librbd.so.1 librbd1 #MINVER#
  rbd_watchers_list_cleanup@Base 13.2.0
  rbd_write2@Base 0.93
  rbd_write@Base 0.72.2
+ rbd_write_zeroes@Base 14.2.15
  rbd_writesame@Base 12.0.3

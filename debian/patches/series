@@ -14,3 +14,4 @@ fix-bash-completion-location
 add-option-to-disable-ceph-dencoder.patch
 riscv64-link-pthread.patch
 mds-purgequeue-use_uint64_t.patch
+make-ceph-python-3.9-aware.patch

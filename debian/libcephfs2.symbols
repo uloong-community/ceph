@@ -69,6 +69,8 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_init@Base 12.0.3
  ceph_is_mounted@Base 12.0.3
  ceph_lazyio@Base 14.2.0
+ ceph_lazyio_propagate@Base 14.2.15
+ ceph_lazyio_synchronize@Base 14.2.15
  ceph_lchown@Base 12.0.3
  ceph_lgetxattr@Base 12.0.3
  ceph_link@Base 12.0.3
@@ -105,6 +107,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_ll_read_block@Base 12.0.3
  ceph_ll_readlink@Base 12.0.3
  ceph_ll_readv@Base 12.0.3
+ ceph_ll_register_callbacks@Base 14.2.15
  ceph_ll_releasedir@Base 12.0.3
  ceph_ll_removexattr@Base 12.0.3
  ceph_ll_rename@Base 12.0.3

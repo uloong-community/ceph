@@ -67,6 +67,7 @@ case "$1" in
                  --disabled-password \
 	         --uid $SERVER_UID \
 	         --gid $SERVER_GID \
+	         --home $SERVER_HOME \
                  $SERVER_USER 2>/dev/null || true
 	 echo "..done"
        fi
