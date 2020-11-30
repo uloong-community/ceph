@@ -1,3 +1,11 @@
+ceph (14.2.15-2) unstable; urgency=medium
+
+  * Do not build with clang, instead, set --max-parallel=1, as it seems it
+    worked for Ubuntu. If this doesn't work, we'll disable the non-64 bits
+    arch completely.
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 30 Nov 2020 21:10:12 +0100
+
 ceph (14.2.15-1) unstable; urgency=medium
 
   * New upstream release (Closes: #956750):

@@ -8,7 +8,6 @@ Uploaders:
  Bernd Zeimetz <bzed@debian.org>,
  Thomas Goirand <zigo@debian.org>,
 Build-Depends:
- clang [armhf mipsel armel m68k],
  cmake,
  cython3,
  debhelper (>= 10~),
