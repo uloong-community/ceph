@@ -14,28 +14,16 @@ endif
 
 # try to save even more memory on some architectures
 # see #849657 for hints.
-ifneq (,$(filter $(DEB_HOST_ARCH),armhf mipsel armel m68k))
-  export CC=clang
-  export CXX=clang++
-  extraopts += -DCMAKE_CXX_COMPILER=/usr/bin/clang++
-  extraopts += -DCMAKE_C_COMPILER=/usr/bin/clang
-else
-    # Reduce size of debug symbols to fix FTBFS due to the
-    # 2GB/3GB address space limits on 32bit
-    ifeq (32,$(DEB_HOST_ARCH_BITS))
+# Reduce size of debug symbols to fix FTBFS due to the
+# 2GB/3GB address space limits on 32bit
+ifeq (32,$(DEB_HOST_ARCH_BITS))
         export DEB_CFLAGS_MAINT_APPEND = -g1
         export DEB_CXXFLAGS_MAINT_APPEND = -g1
-    endif
 endif
 
 # we don't have NEON on armel.
 ifeq ($(DEB_HOST_ARCH),armel)
     extraopts += -DHAVE_ARM_NEON=0
-endif
-
-# disable ceph-dencoder on mipsel to avoid clang oom
-ifneq (,$(filter $(DEB_HOST_ARCH),mipsel))
-    extraopts += -DDISABLE_DENCODER=1
 endif
 
 ifeq ($(shell dpkg-vendor --is Ubuntu && echo yes) $(DEB_HOST_ARCH), yes i386)
@@ -96,10 +84,6 @@ override_dh_auto_configure:
 
 override_dh_auto_install:
 	dh_auto_install --buildsystem=cmake --destdir=$(DESTDIR)
-	if [ ! -f $(DESTDIR)/usr/bin/ceph-dencoder ]; then \
-	    cp debian/workarounds/ceph-dencoder-oom $(DESTDIR)/usr/bin/ceph-dencoder ;\
-	    chmod 755 $(DESTDIR)/usr/bin/ceph-dencoder ;\
-	fi
 	install -D -m 644 udev/50-rbd.rules $(DESTDIR)/lib/udev/rules.d/50-rbd.rules
 	install -D -m 644 src/etc-rbdmap $(DESTDIR)/etc/ceph/rbdmap
 	install -D -m 644 etc/sysctl/90-ceph-osd.conf $(DESTDIR)/etc/sysctl.d/30-ceph-osd.conf
