@@ -1,0 +1,3 @@
+  * Do not build with clang, instead, set --max-parallel=1, as it seems it
+    worked for Ubuntu. If this doesn't work, we'll disable the non-64 bits
+    arch completely.
