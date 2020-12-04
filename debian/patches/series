@@ -10,4 +10,4 @@ debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 32bit-fixes.patch
 riscv64-link-pthread.patch
-python3.9.diff
+python3.9.patch
