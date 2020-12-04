@@ -1,0 +1,5 @@
+  [ Corey Bryant ]
+  * d/p/python3.9.patch: Renamed from patch3.9.diff as Vcs .gitignore
+    will otherwise ignore.
+  [ James Page ]
+  * New upstream release.
