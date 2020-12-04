@@ -1,0 +1,4 @@
+  [ Adrian Bunk ]
+  * [197afaf] Merge branch 'debian/unstable' into 'debian/unstable'
+    Portability fixes
+    See merge request ceph-team/ceph!6
