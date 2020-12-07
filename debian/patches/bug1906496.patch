@@ -1,0 +1,132 @@
+Description: Disable network stats in dump_osd_stats
+In a large cluster with huge number of OSDs, receiving all 
+network stats from all OSDs make the ceph-mgr unresponsive
+and make it effectively "hang" as it doesn't respond to
+any user queries. So disabling it inline with upstream fix.
+
+Upstream rejected backports to Luminous and Mimic as they
+are both EOL'ed. But we backport to both.
+Author: Ponnuvel Palaniyappan, ponnuvel.palaniyappan@canonical.com
+Origin: backport, https://github.com/ceph/ceph/pull/32406/files, https://github.com/ceph/ceph/pull/32554/commits/1112584621016c4a8cac1bedb1a1b8b17c394f7f
+Bug: https://tracker.ceph.com/issues/43364
+---
+This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
+diff --git a/src/mgr/ActivePyModules.cc b/src/mgr/ActivePyModules.cc
+index f577d48f2..d73d5d5d3 100644
+--- a/src/mgr/ActivePyModules.cc
++++ b/src/mgr/ActivePyModules.cc
+@@ -288,7 +288,7 @@ PyObject *ActivePyModules::get_python(const std::string &what)
+     cluster_state.with_pgmap(
+         [&f, &tstate](const PGMap &pg_map) {
+           PyEval_RestoreThread(tstate);
+-	  pg_map.dump(&f);
++	  pg_map.dump(&f, false);
+         }
+     );
+     return f.get();
+@@ -306,7 +306,7 @@ PyObject *ActivePyModules::get_python(const std::string &what)
+     cluster_state.with_pgmap(
+         [&f, &tstate](const PGMap &pg_map) {
+       PyEval_RestoreThread(tstate);
+-      pg_map.dump_osd_stats(&f);
++      pg_map.dump_osd_stats(&f, false);
+     });
+     return f.get();
+   } else if (what == "health" || what == "mon_status") {
+diff --git a/src/mon/PGMap.cc b/src/mon/PGMap.cc
+index 067149211..bf0103f53 100644
+--- a/src/mon/PGMap.cc
++++ b/src/mon/PGMap.cc
+@@ -1660,12 +1660,12 @@ void PGMap::dirty_all(Incremental& inc)
+   }
+ }
+ 
+-void PGMap::dump(Formatter *f) const
++void PGMap::dump(Formatter *f, bool with_net) const
+ {
+   dump_basic(f);
+   dump_pg_stats(f, false);
+   dump_pool_stats(f);
+-  dump_osd_stats(f);
++  dump_osd_stats(f, with_net);
+ }
+ 
+ void PGMap::dump_basic(Formatter *f) const
+@@ -1739,7 +1739,7 @@ void PGMap::dump_pool_stats(Formatter *f) const
+   f->close_section();
+ }
+ 
+-void PGMap::dump_osd_stats(Formatter *f) const
++void PGMap::dump_osd_stats(Formatter *f, bool with_net) const
+ {
+   f->open_array_section("osd_stats");
+   for (auto q = osd_stat.begin();
+@@ -1747,7 +1747,7 @@ void PGMap::dump_osd_stats(Formatter *f) const
+        ++q) {
+     f->open_object_section("osd_stat");
+     f->dump_int("osd", q->first);
+-    q->second.dump(f);
++    q->second.dump(f, with_net);
+     f->close_section();
+   }
+   f->close_section();
+diff --git a/src/mon/PGMap.h b/src/mon/PGMap.h
+index be5669d91..433a91024 100644
+--- a/src/mon/PGMap.h
++++ b/src/mon/PGMap.h
+@@ -442,11 +442,11 @@ public:
+   int64_t get_rule_avail(const OSDMap& osdmap, int ruleno) const;
+   void get_rules_avail(const OSDMap& osdmap,
+ 		       std::map<int,int64_t> *avail_map) const;
+-  void dump(Formatter *f) const; 
++  void dump(Formatter *f, bool with_net = true) const;
+   void dump_basic(Formatter *f) const;
+   void dump_pg_stats(Formatter *f, bool brief) const;
+   void dump_pool_stats(Formatter *f) const;
+-  void dump_osd_stats(Formatter *f) const;
++  void dump_osd_stats(Formatter *f, bool with_net = true) const;
+   void dump_delta(Formatter *f) const;
+   void dump_filtered_pg_stats(Formatter *f, set<pg_t>& pgs) const;
+   void dump_pool_stats_full(const OSDMap &osd_map, stringstream *ss,
+diff --git a/src/osd/osd_types.cc b/src/osd/osd_types.cc
+index 74ef8c747..a462e04b5 100644
+--- a/src/osd/osd_types.cc
++++ b/src/osd/osd_types.cc
+@@ -308,7 +308,7 @@ void objectstore_perf_stat_t::generate_test_instances(std::list<objectstore_perf
+ }
+ 
+ // -- osd_stat_t --
+-void osd_stat_t::dump(Formatter *f) const
++void osd_stat_t::dump(Formatter *f, bool with_net) const
+ {
+   f->dump_unsigned("up_from", up_from);
+   f->dump_unsigned("seq", seq);
+@@ -331,6 +331,7 @@ void osd_stat_t::dump(Formatter *f) const
+   f->open_object_section("perf_stat");
+   os_perf_stat.dump(f);
+   f->close_section();
++  if (with_net) {
+   f->open_array_section("network_ping_times");
+   for (auto &i : hb_pingtime) {
+     f->open_object_section("entry");
+@@ -386,6 +387,7 @@ void osd_stat_t::dump(Formatter *f) const
+     f->close_section(); // entry
+   }
+   f->close_section(); // network_ping_time
++  }
+ }
+ 
+ void osd_stat_t::encode(bufferlist &bl) const
+diff --git a/src/osd/osd_types.h b/src/osd/osd_types.h
+index fa5968935..119be972e 100644
+--- a/src/osd/osd_types.h
++++ b/src/osd/osd_types.h
+@@ -962,7 +962,7 @@ struct osd_stat_t {
+     num_pgs -= o.num_pgs;
+   }
+ 
+-  void dump(Formatter *f) const;
++  void dump(Formatter *f, bool with_net = true) const;
+   void encode(bufferlist &bl) const;
+   void decode(bufferlist::iterator &bl);
+   static void generate_test_instances(std::list<osd_stat_t*>& o);

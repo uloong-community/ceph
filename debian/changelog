@@ -1,3 +1,10 @@
+ceph (12.2.13-0ubuntu0.18.04.6) bionic; urgency=medium
+
+  * d/p/bug1906496.patch: disable network stats in
+    dump_osd_stats (LP: #1906496)
+
+ -- Ponnuvel Palaniyappan <pponnuvel@gmail.com>  Mon, 07 Dec 2020 18:15:24 +0000
+
 ceph (12.2.13-0ubuntu0.18.04.5) bionic; urgency=medium
 
   * d/p/rules: Enable RelWithDebInfo (LP: #1894453).
