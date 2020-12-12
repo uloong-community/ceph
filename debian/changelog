@@ -1,3 +1,9 @@
+ceph (15.2.7-0ubuntu2) hirsute; urgency=medium
+
+  * No-change rebuild for boost soname change.
+
+ -- Matthias Klose <doko@ubuntu.com>  Sat, 12 Dec 2020 13:04:13 +0100
+
 ceph (15.2.7-0ubuntu1) hirsute; urgency=medium
 
   [ Corey Bryant ]
