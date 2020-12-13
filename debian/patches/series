@@ -15,3 +15,6 @@ add-option-to-disable-ceph-dencoder.patch
 riscv64-link-pthread.patch
 mds-purgequeue-use_uint64_t.patch
 make-ceph-python-3.9-aware.patch
+cmake_define_BOOST_ASIO_USE_TS_EXECUTOR_AS_DEFAULT_for_Boost.Asio_users.patch
+cmake_add_1.74_to_known_versions.patch
+another-cmakelists-fix.patch
