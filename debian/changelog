@@ -1,3 +1,9 @@
+ceph (14.2.15-4) unstable; urgency=medium
+
+  * Add upstream 3 patches for libboost 1.74 (Closes: #977243).
+
+ -- Thomas Goirand <zigo@debian.org>  Sun, 13 Dec 2020 16:33:57 +0100
+
 ceph (14.2.15-3) unstable; urgency=medium
 
   [ Adrian Bunk ]

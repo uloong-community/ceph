@@ -1,0 +1,31 @@
+Description: Another cmakelists fix
+ This fixes the last Boost 1.74 compatibility problems.
+Author: Thomas Goirand <zigo@debian.org>
+Forwarded: no
+Last-Update: 2021-01-08
+
+--- ceph-14.2.15.orig/CMakeLists.txt
++++ ceph-14.2.15/CMakeLists.txt
+@@ -27,6 +27,9 @@ endif()
+ if(POLICY CMP0075)
+   cmake_policy(SET CMP0075 NEW)
+ endif()
++if(POLICY CMP0093)
++  cmake_policy(SET CMP0093 NEW)
++endif()
+ list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake/modules/")
+ 
+ if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+--- ceph-14.2.15.orig/src/rgw/CMakeLists.txt
++++ ceph-14.2.15/src/rgw/CMakeLists.txt
+@@ -19,6 +19,10 @@ function(gperf_generate input output)
+     )
+ endfunction()
+ 
++if(Boost_VERSION VERSION_GREATER_EQUAL 1.74)
++  add_definitions(-DBOOST_ASIO_USE_TS_EXECUTOR_AS_DEFAULT)
++endif()
++
+ set(librgw_common_srcs
+   services/svc_finisher.cc
+   services/svc_notify.cc
