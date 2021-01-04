@@ -11,3 +11,4 @@ fix-bash-completion-location
 32bit-fixes.patch
 riscv64-link-pthread.patch
 python3.9.patch
+fix-ftbfs-c++17.patch
