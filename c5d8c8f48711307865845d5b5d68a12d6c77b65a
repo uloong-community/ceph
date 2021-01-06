@@ -1,0 +1,2 @@
+  * d/p/bug1906496.patch: disable network stats in
+    dump_osd_stats (LP: #1906496)
