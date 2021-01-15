@@ -1,0 +1,23 @@
+Description: Allow binding on lo
+ Commmit 5cf0fa8, solves the issue that
+ the osd can't restart after seting a virtual local loopback IP. However,
+ this commit also prevents a bgp-to-the-host over unumbered Ipv6
+ local-link is setup, where OSD typically are bound to the lo interface.
+ .
+ To solve this, this single char patch simply checks against "lo:" to
+ match only virtual interfaces instead of anything that starts with "lo".
+Author: Thomas Goirand <zigo@debian.org>
+Forwarded: https://github.com/ceph/ceph/pull/38925
+Last-Update: 2021-01-15
+
+--- ceph-14.2.15.orig/src/common/ipaddr.cc
++++ ceph-14.2.15/src/common/ipaddr.cc
+@@ -56,7 +56,7 @@ const struct ifaddrs *find_ipv4_in_subne
+     if (addrs->ifa_addr == NULL)
+       continue;
+ 
+-    if (strcmp(addrs->ifa_name, "lo") == 0)
++    if (strcmp(addrs->ifa_name, "lo:") == 0)
+       continue;
+ 
+     if (numa_node >= 0 && !match_numa_node(addrs->ifa_name, numa_node))
