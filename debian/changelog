@@ -1,3 +1,10 @@
+ceph (15.2.7-0ubuntu4) hirsute; urgency=medium
+
+  * Try to clean up obj build-dir on riscv64 to not run out of disk space
+    during build.
+
+ -- Dimitri John Ledkov <xnox@ubuntu.com>  Mon, 18 Jan 2021 12:06:58 +0000
+
 ceph (15.2.7-0ubuntu3) hirsute; urgency=medium
 
   * Fix ftbfs in hirsute, due to missing atomic include.
