@@ -1,0 +1,2 @@
+  * Try to clean up obj build-dir on riscv64 to not run out of disk space
+    during build.
