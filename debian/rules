@@ -117,6 +117,8 @@ override_dh_auto_install:
 	#       from the package install - package ships unversioned modules.
 	rm -f $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code/libec_*.so.*
 	find $(CURDIR)/debian/tmp/usr/lib/*/ceph/erasure-code -type l -delete || :
+	# running out of disk space on riscv64
+	rm -rf $(CURDIR)/obj-riscv64-linux-gnu
 
 
 # doc/changelog is a directory, which confuses dh_installchangelogs
