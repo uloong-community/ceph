@@ -1,3 +1,14 @@
+ceph (15.2.7-0ubuntu0.20.04.2) focal-security; urgency=medium
+
+  * No-change rebuild in security pocket.
+  * SECURITY UPDATE: Authorization bypass vulnerability
+    - CVE-2020-10736
+    - CVE-2020-25660
+  * SECURITY UPDATE: Code injection vulnerability
+    - CVE-2020-10753
+
+ -- Paulo Flabiano Smorigo <pfsmorigo@canonical.com>  Wed, 20 Jan 2021 19:09:07 +0000
+
 ceph (15.2.7-0ubuntu0.20.04.1) focal; urgency=medium
 
   * New upstream point release (LP: #1906725).
