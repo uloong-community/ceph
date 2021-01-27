@@ -1,0 +1,6 @@
+  * No-change rebuild in security pocket.
+  * SECURITY UPDATE: Authorization bypass vulnerability
+    - CVE-2020-10736
+    - CVE-2020-25660
+  * SECURITY UPDATE: Code injection vulnerability
+    - CVE-2020-10753
