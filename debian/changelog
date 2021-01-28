@@ -1,3 +1,9 @@
+ceph (14.2.16-2) unstable; urgency=medium
+
+  * Add fix-ceph-osd-systemd-target.patch.
+
+ -- Thomas Goirand <zigo@debian.org>  Thu, 28 Jan 2021 16:45:23 +0100
+
 ceph (14.2.16-1) unstable; urgency=medium
 
   * Add allow-binding-on-lo.patch.
