@@ -10,3 +10,5 @@ debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 32bit-fixes.patch
 riscv64-link-pthread.patch
+bug1911900-fix-scrub-blocking-balancer.patch
+disable-log-slow-requests.patch
