@@ -1,3 +1,20 @@
+ceph (15.2.8-0ubuntu0.20.10.1) groovy; urgency=medium
+
+  [ Chris MacNaughton ]
+  * New upstream point release (LP: #1912355):
+    - d/cephadm.install, d/librgw-dev.install, d/librgw2.install: Upstream
+      point release removes files that were being installed.
+    - d/rules: Remove installation of /etc/sudoers.d/cephadm as it is
+      removed upstream.
+  * d/p/disable-log-slow-requests.patch: Remove logging every slow request
+    details to monitors LP: #1909162).
+
+  [ Ponnuvel Palaniyappan ]
+  * d/p/bug1911900-fix-scrub-blocking-balancer.patch:
+    Prevent scrub from stopping balancer (LP: #1911900)
+
+ -- Ponnuvel Palaniyappan <pponnuvel@gmail.com>  Thu, 04 Feb 2021 11:18:13 +0000
+
 ceph (15.2.7-0ubuntu0.20.10.1) groovy; urgency=medium
 
   * New upstream point release (LP: #1906725).
