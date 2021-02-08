@@ -20,10 +20,6 @@
 #include "mgr/MgrContext.h"
 #include "mgr/Gil.h"
 
-
-#include <boost/python.hpp>
-#include "include/ceph_assert.h"  // boost clobbers this
-
 // For ::config_prefix
 #include "PyModuleRegistry.h"
 

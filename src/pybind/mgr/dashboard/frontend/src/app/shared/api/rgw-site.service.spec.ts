@@ -1,7 +1,7 @@
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 
-import { configureTestBed } from '../../../testing/unit-test-helper';
+import { configureTestBed } from '~/testing/unit-test-helper';
 import { RgwSiteService } from './rgw-site.service';
 
 describe('RgwSiteService', () => {
@@ -14,8 +14,8 @@ describe('RgwSiteService', () => {
   });
 
   beforeEach(() => {
-    service = TestBed.get(RgwSiteService);
-    httpTesting = TestBed.get(HttpTestingController);
+    service = TestBed.inject(RgwSiteService);
+    httpTesting = TestBed.inject(HttpTestingController);
   });
 
   afterEach(() => {

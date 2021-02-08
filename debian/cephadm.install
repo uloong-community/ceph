@@ -1,2 +1,2 @@
-etc/sudoers.d/cephadm
 usr/sbin/cephadm
+usr/share/man/man8/cephadm.8
