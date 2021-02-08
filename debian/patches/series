@@ -10,5 +10,6 @@ debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 32bit-fixes.patch
 riscv64-link-pthread.patch
-python3.9.patch
 fix-ftbfs-c++17.patch
+fix-boost-1.74-build.patch
+disable-log-slow-requests.patch

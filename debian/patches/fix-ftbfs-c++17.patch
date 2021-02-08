@@ -1,9 +1,7 @@
 Description: add missing atomic include, otherwise atomic is undefined.
  Fixes FTBFS in hirsute.
-Index: ceph-15.2.7/src/tools/rbd/action/Bench.cc
-===================================================================
---- ceph-15.2.7.orig/src/tools/rbd/action/Bench.cc
-+++ ceph-15.2.7/src/tools/rbd/action/Bench.cc
+--- a/src/tools/rbd/action/Bench.cc
++++ b/src/tools/rbd/action/Bench.cc
 @@ -9,6 +9,7 @@
  #include "common/ceph_mutex.h"
  #include "include/types.h"

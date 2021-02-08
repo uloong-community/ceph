@@ -6,10 +6,10 @@ import {
   TreeModel,
   TreeNode,
   TREE_ACTIONS
-} from 'angular-tree-component';
+} from '@circlon/angular-tree-component';
 
-import { HealthService } from '../../../shared/api/health.service';
-import { Icons } from '../../../shared/enum/icons.enum';
+import { HealthService } from '~/app/shared/api/health.service';
+import { Icons } from '~/app/shared/enum/icons.enum';
 
 @Component({
   selector: 'cd-crushmap',
@@ -17,13 +17,14 @@ import { Icons } from '../../../shared/enum/icons.enum';
   styleUrls: ['./crushmap.component.scss']
 })
 export class CrushmapComponent implements OnInit {
-  @ViewChild('tree', { static: false }) tree: TreeComponent;
+  @ViewChild('tree') tree: TreeComponent;
 
   icons = Icons;
   loadingIndicator = true;
   nodes: any[] = [];
   treeOptions: ITreeOptions = {
     useVirtualScroll: true,
+    nodeHeight: 22,
     actionMapping: {
       mouse: {
         click: this.onNodeSelected.bind(this)

@@ -26,20 +26,22 @@ Build-Depends:
  libbabeltrace-ctf-dev,
  libbabeltrace-dev,
  libblkid-dev (>= 2.17),
- libboost-atomic-dev (>= 1.71.0),
- libboost-chrono-dev (>= 1.71.0),
- libboost-context-dev (>= 1.71.0) [!mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32],
- libboost-coroutine-dev (>= 1.71.0) [!mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32],
- libboost-date-time-dev (>= 1.71.0),
- libboost-iostreams-dev (>= 1.71.0),
- libboost-program-options-dev (>= 1.71.0),
- libboost-python-dev (>= 1.71.0),
- libboost-random-dev (>= 1.71.0),
- libboost-regex-dev (>= 1.71.0),
- libboost-system-dev (>= 1.71.0),
- libboost-thread-dev (>= 1.71.0),
+ libboost-atomic-dev (>= 1.74.0),
+ libboost-chrono-dev (>= 1.74.0),
+ libboost-context-dev (>= 1.74.0) [!mips64el !ia64 !m68k !ppc64 !sh4 !sparc64 !x32],
+ libboost-coroutine-dev (>= 1.74.0) [!mips64el !ia64 !m68k !ppc64 !sh4 !sparc64 !x32],
+ libboost-date-time-dev (>= 1.74.0),
+ libboost-filesystem-dev (>= 1.74.0),
+ libboost-iostreams-dev (>= 1.74.0),
+ libboost-program-options-dev (>= 1.74.0),
+ libboost-python-dev (>= 1.74.0),
+ libboost-random-dev (>= 1.74.0),
+ libboost-regex-dev (>= 1.74.0),
+ libboost-system-dev (>= 1.74.0),
+ libboost-thread-dev (>= 1.74.0),
  libbz2-dev,
  libcap-ng-dev,
+ libcryptsetup-dev,
  libcunit1-dev,
  libcurl4-gnutls-dev,
  libedit-dev,
@@ -50,6 +52,7 @@ Build-Depends:
  libkeyutils-dev,
  libldap2-dev,
  libleveldb-dev,
+ liblua5.3-dev,
  liblz4-dev (>= 0.0~r131),
  libncurses-dev,
  libnl-3-dev,
@@ -64,6 +67,7 @@ Build-Depends:
  libudev-dev,
  libxml2-dev,
  lsb-release,
+ luarocks,
  pkg-config,
  python3-cherrypy3,
  python3-dev,
@@ -230,7 +234,6 @@ Breaks:
 Suggests:
  ceph-mgr-cephadm,
  ceph-mgr-dashboard,
- ceph-mgr-diskprediction-cloud,
  ceph-mgr-diskprediction-local,
  ceph-mgr-k8sevents,
 Description: manager for the ceph distributed file system
@@ -247,7 +250,7 @@ Depends:
  ceph-mgr (= ${binary:Version}),
  cephadm,
  openssh-client,
- python3-six,
+ python3-jinja2,
  ${misc:Depends},
  ${python:Depends},
 Description: cephadm orchestrator module for ceph-mgr
@@ -285,21 +288,6 @@ Description: dashboard module for ceph-mgr
  .
  See the Dashboard documentation at http://docs.ceph.com/ for details
  and a detailed feature overview.
-
-Package: ceph-mgr-diskprediction-cloud
-Architecture: all
-Depends:
- ceph-mgr (>= ${binary:Version}),
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
-Description: diskprediction-cloud module for ceph-mgr
- Ceph is a massively scalable, open-source, distributed
- storage system that runs on commodity hardware and delivers object,
- block and file system storage.
- .
- This package contains the diskprediction_cloud module for the ceph-mgr
- daemon, which helps predict disk failures.
 
 Package: ceph-mgr-diskprediction-local
 Architecture: all
@@ -362,7 +350,6 @@ Architecture: all
 Depends:
  ceph-mgr (>= ${binary:Version}),
  python3-jsonpatch,
- python3-six,
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},

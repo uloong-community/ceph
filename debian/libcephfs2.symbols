@@ -24,6 +24,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_finish_reclaim@Base 14.2.0
  ceph_flistxattr@Base 12.0.3
  ceph_flock@Base 12.0.3
+ ceph_free_snap_info_buffer@Base 16.0.0
  ceph_fremovexattr@Base 12.0.3
  ceph_fsetattrx@Base 12.0.3
  ceph_fsetxattr@Base 12.0.3
@@ -61,6 +62,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_get_pool_id@Base 12.0.3
  ceph_get_pool_name@Base 12.0.3
  ceph_get_pool_replication@Base 12.0.3
+ ceph_get_snap_info@Base 16.0.0
  ceph_get_stripe_unit_granularity@Base 12.0.3
  ceph_getaddrs@Base 15.1.0
  ceph_getcwd@Base 12.0.3
@@ -108,6 +110,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_ll_read_block@Base 12.0.3
  ceph_ll_readlink@Base 12.0.3
  ceph_ll_readv@Base 12.0.3
+ ceph_ll_register_callbacks@Base 16.0.0
  ceph_ll_releasedir@Base 12.0.3
  ceph_ll_removexattr@Base 12.0.3
  ceph_ll_rename@Base 12.0.3
@@ -136,6 +139,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_mkdir@Base 12.0.3
  ceph_mkdirs@Base 12.0.3
  ceph_mknod@Base 12.0.3
+ ceph_mksnap@Base 16.0.0
  ceph_mount@Base 12.0.3
  ceph_mount_perms@Base 12.0.3
  ceph_mount_perms_set@Base 13.2.0
@@ -154,6 +158,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_rename@Base 12.0.3
  ceph_rewinddir@Base 12.0.3
  ceph_rmdir@Base 12.0.3
+ ceph_rmsnap@Base 16.0.0
  ceph_seekdir@Base 12.0.3
  ceph_select_filesystem@Base 14.2.0
  ceph_set_default_file_replication@Base 12.0.3
