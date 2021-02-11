@@ -1,0 +1,9 @@
+  [ Chris MacNaughton ]
+  * New upstream point release (LP: #1912355):
+    - d/rules,cephadm.install,librgw-dev.install,librgw2.install: Drop files
+      no longer included in point release.
+  * d/p/disable-log-slow-requests.patch: Remove logging every slow request
+    details to monitors LP: #1909162).
+  [ Ponnuvel Palaniyappan ]
+  * d/p/bug1911900-fix-scrub-blocking-balancer.patch:
+    Prevent scrub from stopping balancer (LP: #1911900)
