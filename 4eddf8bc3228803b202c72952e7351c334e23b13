@@ -1,0 +1,29 @@
+  * New interim release in preparation for Ceph Pacific.
+  * d/p/*: Refresh, drop any patches included upstream.
+  * d/control,ceph-mgr-diskprediction-cloud.*: Drop ceph-mgr-
+    diskprediction-cloud package, feature dropped upstream.
+  * d/ceph-mgr-modules-core.install: Include new snap_schedule and stats
+    modules.
+  * d/ceph-osd.install: Include ceph-erasure-code-tool binary.
+  * d/control: Add libcryptsetup-dev to BD's.
+  * d/control: Add liblua5.3-dev and luarocks to BD's.
+  * d/control: Drop use of python3-six.
+  * d/control: Add python3-jinja2 to Depends of ceph-mgr-cephadm.
+  * d/libcephfs-dev.install: Add new Types.h header.
+  * d/librgw{2,-dev}.install: Drop header and so for librgw_admin_user.
+  * d/python3-cephfs.install: Drop install of ceph_volume_client.py.
+  * New upstream snapshot for Pacific release.
+  * d/control: Add libboost-filesystem-dev to BD's, bump boost minimum
+    version to 1.74.0.
+  * d/rules: Install grafana dashboards.
+  * d/p/fix-boost-1.74-build.patch: Resolve build failure with boost
+    1.74/c++ 17.
+  * d/rules: Drop install of cephadm sudoers configuration.
+  * d/cephadm.install: Drop sudoers file, include manpage.
+  * d/*.symbols: Update for new release.
+  * d/control,rules: Enable use of boost context for riscv64 as its no
+    longer an optional dependency.
+  * d/p/32bit-fixes.patch: Fix issues with mismatched size_t max
+    comparision on armhf.
+  * d/p/disable-log-slow-requests.patch: Remove logging every slow request
+    details to monitors LP: #1909162).
