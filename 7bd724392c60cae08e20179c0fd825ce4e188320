@@ -1,0 +1,5 @@
+  * d/p/issue49494.patch: Cherry pick fix for issue with preprocessor
+    logic which causes backport failures to focal.
+  * d/p/bug1917414.patch: Cherry pick fix to isa-l to remove use of text
+    relocation calls which cause ceph-osd and ceph-mon daemons to fail
+    to start (LP: #1917414).
