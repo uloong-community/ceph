@@ -2,9 +2,11 @@ Description: Link with -pthread instead of -lpthread to fix FTBFS on riscv64
 Forwarded: no
 Last-Update: 2020-03-01
 
---- ceph-14.2.7.orig/CMakeLists.txt
-+++ ceph-14.2.7/CMakeLists.txt
-@@ -28,6 +28,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_S
+Index: ceph/CMakeLists.txt
+===================================================================
+--- ceph.orig/CMakeLists.txt
++++ ceph/CMakeLists.txt
+@@ -31,6 +31,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_S
  
  if(CMAKE_SYSTEM_NAME MATCHES "Linux")
    set(LINUX ON)

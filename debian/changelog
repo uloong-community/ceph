@@ -1,3 +1,17 @@
+ceph (14.2.18-1) unstable; urgency=medium
+
+  * New upstream point release.
+  * Refreshed 32bit-avoid-size_t.patch.
+  * Rebased bluefs-use-uint64_t-for-len.patch.
+  * Refreshed 32bit-avoid-size_t.patch.
+  * Refreshed riscv64-link-pthread.patch.
+  * Rebased
+  cmake_define_BOOST_ASIO_USE_TS_EXECUTOR_AS_DEFAULT_for_Boost.Asio_users.patch
+  * Refreshed another-cmakelists-fix.patch.
+  * Removed allow-binding-on-lo.patch applied upstream.
+
+ -- Thomas Goirand <zigo@debian.org>  Wed, 24 Mar 2021 12:49:20 +0100
+
 ceph (14.2.16-2) unstable; urgency=medium
 
   * Add fix-ceph-osd-systemd-target.patch.

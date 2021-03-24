@@ -18,5 +18,4 @@ make-ceph-python-3.9-aware.patch
 cmake_define_BOOST_ASIO_USE_TS_EXECUTOR_AS_DEFAULT_for_Boost.Asio_users.patch
 cmake_add_1.74_to_known_versions.patch
 another-cmakelists-fix.patch
-allow-binding-on-lo.patch
 fix-ceph-osd-systemd-target.patch
