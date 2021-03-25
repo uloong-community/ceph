@@ -1,0 +1,9 @@
+  * New upstream point release.
+  * Refreshed 32bit-avoid-size_t.patch.
+  * Rebased bluefs-use-uint64_t-for-len.patch.
+  * Refreshed 32bit-avoid-size_t.patch.
+  * Refreshed riscv64-link-pthread.patch.
+  * Rebased
+  cmake_define_BOOST_ASIO_USE_TS_EXECUTOR_AS_DEFAULT_for_Boost.Asio_users.patch
+  * Refreshed another-cmakelists-fix.patch.
+  * Removed allow-binding-on-lo.patch applied upstream.
