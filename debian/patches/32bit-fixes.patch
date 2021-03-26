@@ -4,7 +4,7 @@ Forwarded: no
 
 --- a/src/mds/PurgeQueue.cc
 +++ b/src/mds/PurgeQueue.cc
-@@ -501,7 +501,8 @@ void PurgeQueue::_execute_item(
+@@ -503,7 +503,8 @@ void PurgeQueue::_execute_item(
  
    in_flight[expire_to] = item;
    logger->set(l_pq_executing, in_flight.size());
@@ -14,7 +14,7 @@ Forwarded: no
    logger->set(l_pq_executing_high_water, files_high_water);
    auto ops = _calculate_ops(item);
    ops_in_flight += ops;
-@@ -579,7 +580,8 @@ void PurgeQueue::_execute_item(
+@@ -581,7 +582,8 @@ void PurgeQueue::_execute_item(
      logger->set(l_pq_executing_ops_high_water, ops_high_water);
      in_flight.erase(expire_to);
      logger->set(l_pq_executing, in_flight.size());
@@ -24,7 +24,7 @@ Forwarded: no
      logger->set(l_pq_executing_high_water, files_high_water);
      return;
    }
-@@ -651,7 +653,8 @@ void PurgeQueue::_execute_item_complete(
+@@ -659,7 +661,8 @@ void PurgeQueue::_execute_item_complete(
  
    in_flight.erase(iter);
    logger->set(l_pq_executing, in_flight.size());
@@ -67,3 +67,14 @@ Forwarded: no
      root_obj["syncing_percent"] = static_cast<uint64_t>(
          100 * m_local_mirror_snap_ns.last_copied_object_number /
          static_cast<float>(std::max<uint64_t>(1U, m_local_object_count)));
+--- a/src/librbd/object_map/DiffRequest.cc
++++ b/src/librbd/object_map/DiffRequest.cc
+@@ -175,7 +175,7 @@ void DiffRequest<I>::handle_load_object_
+     m_object_map.resize(num_objs);
+   }
+ 
+-  size_t prev_object_diff_state_size = m_object_diff_state->size();
++  uint64_t prev_object_diff_state_size = m_object_diff_state->size();
+   if (prev_object_diff_state_size < num_objs) {
+     // the diff state should be the largest of all snapshots in the set
+     m_object_diff_state->resize(num_objs);
