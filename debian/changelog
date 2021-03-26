@@ -1,3 +1,10 @@
+ceph (12.2.13-0ubuntu0.18.04.7) bionic; urgency=medium
+
+  * d/p/bug1914911.patch: cherry pick fix to ensure more regular compaction
+    of the bluefs log (LP: #1914911).
+
+ -- Ponnuvel Palaniyappan <pponnuvel@gmail.com>  Fri, 26 Mar 2021 09:35:30 +0000
+
 ceph (12.2.13-0ubuntu0.18.04.6) bionic; urgency=medium
 
   * d/p/bug1906496.patch: disable network stats in

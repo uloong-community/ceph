@@ -1,0 +1,49 @@
+Description: compact bluefs log file
+ When bluefs log file is flushed/synced, it's also
+ compacted. However when flushing flag says that there's
+ no new log data to sync, the compaction step is skipped.
+ But the log file may already be large that it warrants
+ a compaction. So sync/compaction is performed regardless.
+ 
+Author: Ponnuvel Palaniyappan <pponnuvel@gmail.com>
+Origin: backport, https://github.com/ceph/ceph/pull/34876
+Bug-Ubuntu: https://bugs.launchpad.net/cloud-archive/+bug/1914911
+---
+This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
+Index: ceph-12.2.13/src/os/bluestore/BlueFS.cc
+===================================================================
+--- ceph-12.2.13.orig/src/os/bluestore/BlueFS.cc
++++ ceph-12.2.13/src/os/bluestore/BlueFS.cc
+@@ -2038,13 +2038,15 @@ void BlueFS::sync_metadata()
+   std::unique_lock<std::mutex> l(lock);
+   if (log_t.empty()) {
+     dout(10) << __func__ << " - no pending log events" << dendl;
+-    return;
++  } else {
++    dout(10) << __func__ << dendl;
++    utime_t start = ceph_clock_now();
++    flush_bdev(); // FIXME?
++    _flush_and_sync_log(l);
++    utime_t end = ceph_clock_now();
++    utime_t dur = end - start;
++    dout(10) << __func__ << " done in " << dur << dendl;
+   }
+-  dout(10) << __func__ << dendl;
+-  utime_t start = ceph_clock_now();
+-  flush_bdev(); // FIXME?
+-  _flush_and_sync_log(l);
+-  dout(10) << __func__ << " done in " << (ceph_clock_now() - start) << dendl;
+ 
+   if (_should_compact_log()) {
+     if (cct->_conf->bluefs_compact_log_sync) {
+@@ -2053,10 +2055,6 @@ void BlueFS::sync_metadata()
+       _compact_log_async(l);
+     }
+   }
+-
+-  utime_t end = ceph_clock_now();
+-  utime_t dur = end - start;
+-  dout(10) << __func__ << " done in " << dur << dendl;
+ }
+ 
+ int BlueFS::open_for_write(
