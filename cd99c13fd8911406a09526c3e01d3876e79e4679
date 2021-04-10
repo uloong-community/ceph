@@ -1,0 +1,22 @@
+  [ Chris MacNaughton ]
+   * d/p/bug1914584.patch: Improve rgw diagnostic when reusing email
+    (LP: #1914584).
+  [ James Page ]
+  * New stable release for Ceph Pacific (LP: #1922883):
+    - d/control: Add BD's on libicu-dev and libsqlite3-dev.
+    - d/control,libsqlite3-mod-ceph*: Add new binary packages
+      for sqlite3 extension module for Ceph.
+    - d/rules: Enable RBD RWL and SSD Cache features.
+    - d/radosgw.install: Add new rgw-gap* binaries.
+    - d/python3-cephfs.install: Restore ceph_volume_client.py
+      for use in OpenStack Manila deployments.
+    - d/control,rules: Add BD's on libpmem{obj}-dev and enable use
+      of system libraries.
+  * Dropped patches, all included in release:
+    - d/p/fix-ftbfs-c++17.patch
+    - d/p/fix-boost-1.74-build.patch
+    - d/p/issue49494.patch
+  * d/p/*: Refresh.
+  * d/p/32bit-fixes.patch: Additional updates for armhf compilation
+    failures.
+  * d/rules: Disable LTO.
