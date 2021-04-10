@@ -214,6 +214,7 @@ struct MockImageCtx {
   MOCK_METHOD1(notify_update, void(Context *));
 
   MOCK_CONST_METHOD0(get_exclusive_lock_policy, exclusive_lock::Policy*());
+  MOCK_METHOD1(set_exclusive_lock_policy, void(exclusive_lock::Policy*));
   MOCK_CONST_METHOD0(get_journal_policy, journal::Policy*());
   MOCK_METHOD1(set_journal_policy, void(journal::Policy*));
 
@@ -316,6 +317,8 @@ struct MockImageCtx {
   MockJournal *journal;
 
   ZTracer::Endpoint trace_endpoint;
+
+  crypto::CryptoInterface* crypto = nullptr;
 
   uint64_t sparse_read_threshold_bytes;
   uint32_t discard_granularity_bytes;

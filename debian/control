@@ -49,6 +49,7 @@ Build-Depends:
  libfuse-dev,
  libgoogle-perftools-dev [i386 amd64 powerpc armhf arm64 ppc64el],
  libibverbs-dev,
+ libicu-dev,
  libkeyutils-dev,
  libldap2-dev,
  libleveldb-dev,
@@ -59,9 +60,12 @@ Build-Depends:
  libnl-genl-3-dev,
  libnss3-dev,
  liboath-dev,
+ libpmem-dev [amd64 arm64 ppc64el],
+ libpmemobj-dev [amd64 arm64 ppc64el],
  librabbitmq-dev,
  librdmacm-dev,
  libsnappy-dev,
+ libsqlite3-dev,
  libssl-dev,
  libtool,
  libudev-dev,
@@ -219,6 +223,7 @@ Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc
 Depends:
  ceph-base (= ${binary:Version}),
  ceph-mgr-modules-core (= ${binary:Version}),
+ libsqlite3-mod-ceph (= ${binary:Version}),
  python3-bcrypt,
  python3-cherrypy3,
  python3-jwt,
@@ -680,6 +685,32 @@ Description: RADOS Gateway client library
  service.
  .
  This package contains the library interface and headers only.
+
+Package: libsqlite3-mod-ceph
+Architecture: any
+Section: libs
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: SQLite3 VFS for Ceph
+ A SQLite3 VFS for storing and manipulating databases stored on Ceph's RADOS
+ distributed object store.
+ .
+ This packages contains the loadable extension module for SQLite3.
+
+Package: libsqlite3-mod-ceph-dev
+Architecture: any
+Section: libdevel
+Depends:
+ libsqlite3-dev,
+ libsqlite3-mod-ceph (= ${binary:Version}),
+ ${misc:Depends},
+Description: SQLite3 VFS for Ceph (development files)
+ A SQLite3 VFS for storing and manipulating databases stored on Ceph's RADOS
+ distributed object store.
+ .
+ This package contains development files needed for building applications that
+ link against libsqlite3-mod-ceph.
 
 Package: python3-ceph
 Architecture: all

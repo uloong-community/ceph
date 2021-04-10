@@ -15,8 +15,6 @@ Signed-off-by: luo rixin <luorixin@huawei.com>
  src/isa-l/erasure_code/aarch64/gf_vect_mad_neon.S  | 5 +++--
  6 files changed, 18 insertions(+), 12 deletions(-)
 
-diff --git a/src/isa-l/erasure_code/aarch64/gf_2vect_mad_neon.S b/src/isa-l/erasure_code/aarch64/gf_2vect_mad_neon.S
-index 92c19f5..b8a8cad 100644
 --- a/src/isa-l/erasure_code/aarch64/gf_2vect_mad_neon.S
 +++ b/src/isa-l/erasure_code/aarch64/gf_2vect_mad_neon.S
 @@ -360,7 +360,8 @@ gf_2vect_mad_neon:
@@ -38,8 +36,6 @@ index 92c19f5..b8a8cad 100644
  .balign 8
  const_tbl:
  	.dword 0x0000000000000000, 0x0000000000000000
-diff --git a/src/isa-l/erasure_code/aarch64/gf_3vect_mad_neon.S b/src/isa-l/erasure_code/aarch64/gf_3vect_mad_neon.S
-index 4a041e0..d9a3ccc 100644
 --- a/src/isa-l/erasure_code/aarch64/gf_3vect_mad_neon.S
 +++ b/src/isa-l/erasure_code/aarch64/gf_3vect_mad_neon.S
 @@ -332,7 +332,8 @@ gf_3vect_mad_neon:
@@ -61,8 +57,6 @@ index 4a041e0..d9a3ccc 100644
  .balign 8
  const_tbl:
  	.dword 0x0000000000000000, 0x0000000000000000
-diff --git a/src/isa-l/erasure_code/aarch64/gf_4vect_mad_neon.S b/src/isa-l/erasure_code/aarch64/gf_4vect_mad_neon.S
-index d56cece..8692437 100644
 --- a/src/isa-l/erasure_code/aarch64/gf_4vect_mad_neon.S
 +++ b/src/isa-l/erasure_code/aarch64/gf_4vect_mad_neon.S
 @@ -397,7 +397,8 @@ gf_4vect_mad_neon:
@@ -84,8 +78,6 @@ index d56cece..8692437 100644
  .balign 8
  const_tbl:
  	.dword 0x0000000000000000, 0x0000000000000000
-diff --git a/src/isa-l/erasure_code/aarch64/gf_5vect_mad_neon.S b/src/isa-l/erasure_code/aarch64/gf_5vect_mad_neon.S
-index 5cbc6bf..f0ff163 100644
 --- a/src/isa-l/erasure_code/aarch64/gf_5vect_mad_neon.S
 +++ b/src/isa-l/erasure_code/aarch64/gf_5vect_mad_neon.S
 @@ -463,7 +463,8 @@ gf_5vect_mad_neon:
@@ -107,8 +99,6 @@ index 5cbc6bf..f0ff163 100644
  .balign 8
  const_tbl:
  	.dword 0x0000000000000000, 0x0000000000000000
-diff --git a/src/isa-l/erasure_code/aarch64/gf_6vect_mad_neon.S b/src/isa-l/erasure_code/aarch64/gf_6vect_mad_neon.S
-index 4886440..7ec2d80 100644
 --- a/src/isa-l/erasure_code/aarch64/gf_6vect_mad_neon.S
 +++ b/src/isa-l/erasure_code/aarch64/gf_6vect_mad_neon.S
 @@ -526,7 +526,8 @@ gf_6vect_mad_neon:
@@ -130,8 +120,6 @@ index 4886440..7ec2d80 100644
  .balign 8
  const_tbl:
  	.dword 0x0000000000000000, 0x0000000000000000
-diff --git a/src/isa-l/erasure_code/aarch64/gf_vect_mad_neon.S b/src/isa-l/erasure_code/aarch64/gf_vect_mad_neon.S
-index 0e25a51..9ebd86b 100644
 --- a/src/isa-l/erasure_code/aarch64/gf_vect_mad_neon.S
 +++ b/src/isa-l/erasure_code/aarch64/gf_vect_mad_neon.S
 @@ -281,7 +281,8 @@ gf_vect_mad_neon:
