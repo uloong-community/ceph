@@ -49,7 +49,7 @@ endif
 export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic
 
 # Enable hardening
-export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
 
 export DESTDIR=$(CURDIR)/debian/tmp
 
@@ -73,6 +73,13 @@ extraopts += -DCMAKE_INSTALL_SYSTEMD_SERVICEDIR=/lib/systemd/system
 extraopts += -DWITH_RADOSGW_KAFKA_ENDPOINT=OFF
 extraopts += -DCMAKE_BUILD_TYPE=RelWithDebInfo
 extraopts += -DWITH_GRAFANA=ON
+
+ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el))
+extraopts += -DWITH_RBD_RWL=ON
+extraopts += -DWITH_RBD_SSD_CACHE=ON
+extraopts += -DWITH_SYSTEM_PMDK=ON
+extraopts += -DWITH_BLUESTORE_PMEM=ON
+endif
 
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))

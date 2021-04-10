@@ -10,10 +10,7 @@ debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 32bit-fixes.patch
 riscv64-link-pthread.patch
-fix-ftbfs-c++17.patch
-fix-boost-1.74-build.patch
 disable-log-slow-requests.patch
-# Build failure on bionic backport
-issue49494.patch
 # text relocation fix AARCH64
 bug1917414.patch
+bug1914584.patch
