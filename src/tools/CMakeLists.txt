@@ -126,4 +126,6 @@ if(WITH_RBD)
   endif()
 endif(WITH_RBD)
 
+if(NOT DISABLE_DENCODER)
 add_subdirectory(ceph-dencoder)
+endif(DISABLE_DENCODER)
