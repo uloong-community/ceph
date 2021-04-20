@@ -1,3 +1,12 @@
+ceph (14.2.20-1) unstable; urgency=medium
+
+  * New upstream point release (Closes: #986173):
+    - Fixes CVE-2021-20288: Unauthorized global_id reuse in cephx
+      (Closes: #986974)
+  * Remove "rm -rf /etc/ceph" in ceph-base.postinst (Closes: #987192).
+
+ -- Thomas Goirand <zigo@debian.org>  Tue, 20 Apr 2021 13:00:13 +0200
+
 ceph (14.2.18-1) unstable; urgency=medium
 
   * New upstream point release.
