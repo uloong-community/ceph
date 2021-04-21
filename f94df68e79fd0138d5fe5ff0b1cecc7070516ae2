@@ -1,0 +1,4 @@
+  * New upstream point release (Closes: #986173):
+    - Fixes CVE-2021-20288: Unauthorized global_id reuse in cephx
+      (Closes: #986974)
+  * Remove "rm -rf /etc/ceph" in ceph-base.postinst (Closes: #987192).
