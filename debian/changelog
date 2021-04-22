@@ -1,3 +1,15 @@
+ceph (16.2.1-0ubuntu0.21.04.1) hirsute-proposed; urgency=medium
+
+  * SECURITY UPDATE: New upstream point release (LP: #1925322):
+    - CVE-2021-20288
+  * d/rules: remove temporary build objects after install to avoid
+    running out of disk space during package builds.
+  * d/p/bug1925347.patch: Cherry pick fix to revert ProtectClock
+    permissions change in systemd configurations which prevents the
+    ceph-osd process from starting (LP: #1925347).
+
+ -- James Page <james.page@ubuntu.com>  Thu, 22 Apr 2021 10:21:35 +0100
+
 ceph (16.2.0-0ubuntu1) hirsute; urgency=medium
 
   [ Chris MacNaughton ]
