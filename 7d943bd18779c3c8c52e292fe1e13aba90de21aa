@@ -1,0 +1,14 @@
+  [ James Page ]
+  * d/p/bug1917414.patch: Cherry pick fix to isa-l to remove use of
+    text relocation calls which cause ceph-osd and ceph-mon daemons to
+    fail to start on aarch64 (LP: #1917414).
+  [ Chris MacNaughton ]
+  * d/p/bug1914584.patch: Improve rgw diagnostic when reusing email
+    (LP: #1914584).
+  [ James Page ]
+  * SECURITY UPDATE: New upstream stable point release (LP: #1921349):
+    - CVE-2021-20288
+    - d/p/bug1911900-fix-scrub-blocking-balancer.patch:
+      Drop, included in release.
+    - d/p/32bit-fixes.patch: Resolve compilation failure on armhf due to
+      mismatched size_t/uint64_t types.
