@@ -12,4 +12,3 @@ riscv64-link-pthread.patch
 disable-log-slow-requests.patch
 # AARCH64 EC regression
 bug1917414.patch
-bug1914584.patch
