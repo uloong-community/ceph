@@ -1,3 +1,10 @@
+ceph (15.2.11-0ubuntu0.20.04.2) focal; urgency=medium
+
+  * d/p/bug1914584.patch: Drop as this patch does not fix the actual
+    issue.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 30 Apr 2021 12:13:27 +0100
+
 ceph (15.2.11-0ubuntu0.20.04.1) focal; urgency=medium
 
   [ James Page ]
