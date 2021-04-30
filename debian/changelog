@@ -1,3 +1,10 @@
+ceph (15.2.11-0ubuntu0.20.10.2) groovy; urgency=medium
+
+  * d/p/bug1914584.patch: Drop as this patch does not fix the
+    actual issue.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 30 Apr 2021 12:10:45 +0100
+
 ceph (15.2.11-0ubuntu0.20.10.1) groovy; urgency=high
 
   [ James Page ]
