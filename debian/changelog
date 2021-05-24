@@ -1,3 +1,12 @@
+ceph (15.2.12-0ubuntu0.20.10.1) groovy-security; urgency=medium
+
+  * SECURITY UPDATE: New upstream release (LP: #1929179):
+    - CVE-2021-3509: Dashboard XSS via token cookie.
+    - CVE-2021-3531: Swift API denial of service.
+    - CVE-2021-3531: HTTP header injects via CORS in RGW.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 24 May 2021 16:05:29 +0100
+
 ceph (15.2.11-0ubuntu0.20.10.2) groovy; urgency=medium
 
   * d/p/bug1914584.patch: Drop as this patch does not fix the
