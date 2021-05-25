@@ -79,6 +79,16 @@ extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
 extraopts += -DWITH_SYSTEM_PMDK=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
+extraopts += -DWITH_SPDK=ON
+else
+# Disable SPDK as it generates a build which is no compatible
+# with older CPU's which are still supported by Ubuntu.
+extraopts += -DWITH_SPDK=OFF
+endif
+
+# Enable crimson build on supported architectures
+ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el s390x))
+extraopts += -DWITH_SEASTAR=ON -DSeastar_CXX_FLAGS=-DSEASTAR_DEFAULT_ALLOCATOR
 endif
 
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
@@ -92,10 +102,6 @@ ifneq (,$(findstring $(DEB_HOST_ARCH),mips64el ia64 m68k ppc64 sh4 sparc64 x32))
 else
   extraopts += -DWITH_BOOST_CONTEXT=ON
 endif
-
-# Disable SPDK as it generates a build which is no compatible
-# with older CPU's which are still supported by Ubuntu.
-extraopts += -DWITH_SPDK=OFF
 
 MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
 
