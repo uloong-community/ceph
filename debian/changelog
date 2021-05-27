@@ -1,3 +1,18 @@
+ceph (16.2.4-0ubuntu0.21.04.1) hirsute; urgency=medium
+
+  [ Chris MacNaughton ]
+  * d/ceph-base.install: Remove ceph-deploy man page installation
+    (LP: #1892448).
+
+  [ James Page ]
+  * SECURITY UPDATE: New upstream release (LP: #1928645):
+    - CVE-2021-3509: Dashboard XSS via token cookie.
+    - CVE-2021-3531: Swift API denial of service.
+    - CVE-2021-3531: HTTP header injects via CORS in RGW.
+    - d/p/bug1925347.patch: Drop, included in release.
+
+ -- James Page <james.page@ubuntu.com>  Thu, 27 May 2021 06:18:16 +0100
+
 ceph (16.2.1-0ubuntu0.21.04.1) hirsute-proposed; urgency=medium
 
   * SECURITY UPDATE: New upstream point release (LP: #1925322):
