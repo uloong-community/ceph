@@ -14,5 +14,3 @@ disable-log-slow-requests.patch
 # text relocation fix AARCH64
 bug1917414.patch
 bug1914584.patch
-# systemd permissions
-bug1925347.patch
