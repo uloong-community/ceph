@@ -1,0 +1,33 @@
+From 876244b6ab2cf1fbd724fd33966501a3366c6d3f Mon Sep 17 00:00:00 2001
+From: Rishabh Dave <ridave@redhat.com>
+Date: Thu, 23 Jan 2020 19:47:21 +0530
+Subject: [PATCH] ceph-volume: add new method in api/lvm.py
+
+The method determines whether given LV is managed by Ceph or not.
+
+Signed-off-by: Rishabh Dave <ridave@redhat.com>
+---
+ src/ceph-volume/ceph_volume/api/lvm.py | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+Index: ceph-12.2.13/src/ceph-volume/ceph_volume/api/lvm.py
+===================================================================
+--- ceph-12.2.13.orig/src/ceph-volume/ceph_volume/api/lvm.py
++++ ceph-12.2.13/src/ceph-volume/ceph_volume/api/lvm.py
+@@ -267,6 +267,16 @@ def dmsetup_splitname(dev):
+     return _splitname_parser(out)
+ 
+ 
++def is_ceph_device(lv):
++    try:
++        lv.tags['ceph.osd_id']
++    except (KeyError, AttributeError):
++        logger.warning('device is not part of ceph: %s', lv)
++        return False
++
++    return True
++
++
+ def is_lv(dev, lvs=None):
+     """
+     Boolean to detect if a device is an LV or not.
