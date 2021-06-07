@@ -25,3 +25,10 @@ CVE-2020-10753.patch
 CVE-2020-12059.patch
 bug1906496.patch
 bug1914911.patch
+# ceph-volume LVM optimisation
+lp1908375-0001-ceph-volume-add-methods-to-pass-filters-to-pvs-vgs-a.patch
+lp1908375-0002-ceph-volume-filter-based-on-tags-for-api.lvm.get_-me.patch
+lp1908375-0003-ceph-volume-add-helper-methods-to-get-only-first-LVM.patch
+lp1908375-0004-ceph-volume-sort-and-align-output.patch
+lp1908375-0005-ceph-volume-refactor-devices-lvm-listing.py.patch
+lp1908375-0006-ceph-volume-add-new-method-in-api-lvm.py.patch
