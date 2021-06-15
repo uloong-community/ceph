@@ -1,0 +1,3 @@
+  * d/p/lp1908375*.patch: remove blkid calls from ceph-volume lvm list
+    to improve performance/experience in systems with large numbers of
+    slow disks (LP: #1908375).
