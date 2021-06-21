@@ -1,3 +1,9 @@
+ceph (16.2.4-0ubuntu2) impish; urgency=medium
+
+  * No-change rebuild due to OpenLDAP soname bump.
+
+ -- Sergio Durigan Junior <sergio.durigan@canonical.com>  Mon, 21 Jun 2021 17:44:40 -0400
+
 ceph (16.2.4-0ubuntu1) impish; urgency=medium
 
   * d/rules,control: Enable new crimson-osd package and provide
