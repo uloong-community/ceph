@@ -1,4 +1,10 @@
-ceph (15.2.12-0ubuntu0.20.10.1) groovy-security; urgency=medium
+ceph (15.2.13-0ubuntu0.20.10.1) groovy; urgency=medium
+
+  * New upstream release (LP: #1933410).
+
+ -- James Page <james.page@ubuntu.com>  Fri, 25 Jun 2021 10:02:19 +0100
+
+ceph (15.2.12-0ubuntu0.20.10.1) groovy; urgency=medium
 
   * SECURITY UPDATE: New upstream release (LP: #1929179):
     - CVE-2021-3509: Dashboard XSS via token cookie.
