@@ -1,0 +1,4 @@
+  * SECURITY UPDATE: New upstream release (LP: #1929179):
+    - CVE-2021-3509: Dashboard XSS via token cookie.
+    - CVE-2021-3531: Swift API denial of service.
+    - CVE-2021-3531: HTTP header injects via CORS in RGW.
