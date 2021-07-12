@@ -1,0 +1,5 @@
+  * New upstream point release (LP: #1935817).
+  * d/control,ceph-grafana-dashboards.install: Add new binary package
+    for Ceph Grafana dashboards.
+  * d/control,ceph-prometheus-alerts.install: Add new binary package
+    for Ceph Prometheus alerts.
