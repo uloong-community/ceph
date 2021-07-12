@@ -1,3 +1,13 @@
+ceph (16.2.5-0ubuntu1) impish; urgency=medium
+
+  * New upstream point release (LP: #1935817).
+  * d/control,ceph-grafana-dashboards.install: Add new binary package
+    for Ceph Grafana dashboards.
+  * d/control,ceph-prometheus-alerts.install: Add new binary package
+    for Ceph Prometheus alerts.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 12 Jul 2021 10:23:08 +0100
+
 ceph (16.2.4-0ubuntu2) impish; urgency=medium
 
   * No-change rebuild due to OpenLDAP soname bump.
