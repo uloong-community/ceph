@@ -1,0 +1,2 @@
+  * d/rule: Ensure prometheus alerts are installed correctly, resolving
+    FTBFS.
