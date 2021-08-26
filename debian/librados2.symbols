@@ -30,8 +30,8 @@ libceph-common.so.0 librados2 #MINVER#
  (arch=amd64 i386)ceph_arch_intel_ssse3@Base 12.0.3
  (arch=arm64 armhf)ceph_arch_aarch64_crc32@Base 12.0.3
  (arch=arm64 armhf)ceph_arch_arm_probe@Base 12.0.3
- (arch=ppc64el)ceph_arch_ppc_crc32@Base 12.0.3
- (arch=ppc64el)ceph_arch_ppc_probe@Base 12.0.3a
+ (arch=powerpc ppc64 ppc64el)ceph_arch_ppc_crc32@Base 12.0.3
+ (arch=powerpc ppc64 ppc64el)ceph_arch_ppc_probe@Base 12.0.3a
  (arch=arm64 armhf)ceph_arch_neon@Base 12.0.3
  ceph_arch_probe@Base 12.0.3
  ceph_arch_probed@Base 12.0.3
@@ -43,7 +43,7 @@ libceph-common.so.0 librados2 #MINVER#
  (arch=amd64)ceph_crc32c_intel_baseline@Base 12.0.3
  (arch=amd64 i386)ceph_crc32c_intel_fast@Base 12.0.3
  (arch=amd64 i386)ceph_crc32c_intel_fast_exists@Base 12.0.3
- (arch=ppc64el)ceph_crc32c_ppc@Base 12.0.3
+ (arch=powerpc ppc64 ppc64el)ceph_crc32c_ppc@Base 12.0.3
  ceph_crc32c_sctp@Base 12.0.3
  ceph_crc32c_zeros@Base 12.1.4
  ceph_options@Base 12.1.4
@@ -68,7 +68,7 @@ libceph-common.so.0 librados2 #MINVER#
  (arch=amd64)crc32_iscsi_zero_00_slver@Base 12.0.3
  (arch=amd64)crc32_iscsi_zero_00_slver_00020014@Base 12.0.3
  (arch=amd64)crc32_table_iscsi_base@Base 12.0.3
- (arch=ppc64el)crc_zero@Base 12.1.4
+ (arch=powerpc ppc64 ppc64el)crc_zero@Base 12.1.4
  crush_add_bucket@Base 12.0.3
  crush_add_list_bucket_item@Base 12.0.3
  crush_add_rule@Base 12.0.3

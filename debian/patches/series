@@ -20,3 +20,4 @@ cmake_add_1.74_to_known_versions.patch
 another-cmakelists-fix.patch
 fix-ceph-osd-systemd-target.patch
 allow-bgp-to-host.patch
+compile-ppc.c-on-all-powerpc-machines.patch
