@@ -1,3 +1,9 @@
+ceph (16.2.5-0ubuntu3) impish; urgency=medium
+
+  * d/librbd1.install: Install any built extensions to librbd.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 06 Sep 2021 09:35:44 +0100
+
 ceph (16.2.5-0ubuntu2) impish; urgency=medium
 
   * d/rule: Ensure prometheus alerts are installed correctly, resolving
