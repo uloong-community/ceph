@@ -1,3 +1,9 @@
+ceph (15.2.14-0ubuntu0.20.04.1) focal; urgency=medium
+
+  * New upstream release (LP: #1940902).
+
+ -- Chris MacNaughton <chris.macnaughton@ubuntu.com>  Mon, 06 Sep 2021 09:41:31 +0100
+
 ceph (15.2.13-0ubuntu0.20.04.2) focal; urgency=medium
 
   [ Chris MacNaughton ]
