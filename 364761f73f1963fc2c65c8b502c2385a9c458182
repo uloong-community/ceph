@@ -1,0 +1,3 @@
+  * Non-maintainer upload.
+  * Compile ppc.c on all powerpc machines. Fixes 32 bit powerpc build
+    (Closes: #993642).
