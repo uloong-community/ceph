@@ -83,6 +83,7 @@ Build-Depends:
  libyaml-cpp-dev,
  lsb-release,
  luarocks,
+ nasm (>= 2.13.03) [amd64],
  pkg-config,
  protobuf-compiler,
  python3-cherrypy3,
@@ -97,7 +98,6 @@ Build-Depends:
  valgrind [amd64 armhf i386 powerpc ppc64el s390x arm64],
  virtualenv,
  xfslibs-dev,
- yasm [amd64],
  zlib1g-dev,
 Standards-Version: 4.2.1
 
