@@ -1,0 +1,2 @@
+  * d/control: The ISA-L EC plugin changed its build dependency from yasm to
+    nasm 2.13.03 or newer (LP: #1940697).
