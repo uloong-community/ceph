@@ -29,7 +29,7 @@ Signed-off-by: Matthew Vernon <mv3@sanger.ac.uk>
 
 --- a/src/rgw/rgw_user.cc
 +++ b/src/rgw/rgw_user.cc
-@@ -1955,7 +1955,14 @@ int RGWUser::remove(RGWUserAdminOpState&
+@@ -1971,7 +1971,14 @@ int RGWUser::remove(const DoutPrefixProv
  
    ret = check_op(op_state, &subprocess_msg);
    if (ret < 0) {
