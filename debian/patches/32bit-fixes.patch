@@ -4,7 +4,7 @@ Forwarded: no
 
 --- a/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
 +++ b/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
-@@ -235,7 +235,8 @@ bool Replayer<I>::get_replay_status(std:
+@@ -253,7 +253,8 @@ bool Replayer<I>::get_replay_status(std:
  
    json_spirit::mObject root_obj;
    root_obj["replay_state"] = replay_state;
@@ -14,7 +14,7 @@ Forwarded: no
  
    auto matching_remote_snap_id = util::compute_remote_snap_id(
      m_state_builder->local_image_ctx->image_lock,
-@@ -249,8 +250,8 @@ bool Replayer<I>::get_replay_status(std:
+@@ -267,8 +268,8 @@ bool Replayer<I>::get_replay_status(std:
      // use the timestamp from the matching remote image since
      // the local snapshot would just be the time the snapshot was
      // synced and not the consistency point in time.
@@ -25,7 +25,7 @@ Forwarded: no
    }
  
    matching_remote_snap_it = m_state_builder->remote_image_ctx->snap_info.find(
-@@ -258,7 +259,8 @@ bool Replayer<I>::get_replay_status(std:
+@@ -276,7 +277,8 @@ bool Replayer<I>::get_replay_status(std:
    if (m_remote_snap_id_end != CEPH_NOSNAP &&
        matching_remote_snap_it !=
          m_state_builder->remote_image_ctx->snap_info.end()) {
@@ -37,7 +37,7 @@ Forwarded: no
          static_cast<float>(std::max<uint64_t>(1U, m_local_object_count)));
 --- a/src/common/buffer.cc
 +++ b/src/common/buffer.cc
-@@ -2268,7 +2268,7 @@ MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::ra
+@@ -2272,7 +2272,7 @@ MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::ra
  
  void ceph::buffer::list::page_aligned_appender::_refill(size_t len) {
    const size_t alloc = \
@@ -59,7 +59,7 @@ Forwarded: no
      {
 --- a/src/os/bluestore/BlueFS.cc
 +++ b/src/os/bluestore/BlueFS.cc
-@@ -3744,11 +3744,11 @@ int BlueFS::do_replay_recovery_read(File
+@@ -3787,11 +3787,11 @@ int BlueFS::do_replay_recovery_read(File
  
  size_t BlueFS::probe_alloc_avail(int dev, uint64_t alloc_size)
  {
@@ -106,7 +106,7 @@ Forwarded: no
      R::ReadOp op;
 --- a/src/tools/cephfs_mirror/FSMirror.cc
 +++ b/src/tools/cephfs_mirror/FSMirror.cc
-@@ -334,7 +334,7 @@ void FSMirror::handle_acquire_directory(
+@@ -345,7 +345,7 @@ void FSMirror::handle_acquire_directory(
      std::scoped_lock locker(m_lock);
      m_directories.emplace(dir_path);
      m_service_daemon->add_or_update_fs_attribute(m_filesystem.fscid, SERVICE_DAEMON_DIR_COUNT_KEY,
@@ -115,7 +115,7 @@ Forwarded: no
  
      for (auto &[peer, peer_replayer] : m_peer_replayers) {
        dout(10) << ": peer=" << peer << dendl;
-@@ -352,7 +352,7 @@ void FSMirror::handle_release_directory(
+@@ -363,7 +363,7 @@ void FSMirror::handle_release_directory(
      if (it != m_directories.end()) {
        m_directories.erase(it);
        m_service_daemon->add_or_update_fs_attribute(m_filesystem.fscid, SERVICE_DAEMON_DIR_COUNT_KEY,
