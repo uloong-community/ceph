@@ -72,6 +72,7 @@ Build-Depends:
  libxml2-dev,
  lsb-release,
  luarocks,
+ nasm (>= 2.13.03) [amd64],
  pkg-config,
  python3-cherrypy3,
  python3-dev,
@@ -83,7 +84,6 @@ Build-Depends:
  valgrind [amd64 armhf i386 powerpc],
  virtualenv,
  xfslibs-dev,
- yasm [amd64],
  zlib1g-dev,
 Build-Conflicts:
  libcrypto++-dev,
