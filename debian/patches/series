@@ -32,3 +32,10 @@ lp1908375-0003-ceph-volume-add-helper-methods-to-get-only-first-LVM.patch
 lp1908375-0004-ceph-volume-sort-and-align-output.patch
 lp1908375-0005-ceph-volume-refactor-devices-lvm-listing.py.patch
 lp1908375-0006-ceph-volume-add-new-method-in-api-lvm.py.patch
+CVE-2020-27781-1.patch
+CVE-2020-27781-2.patch
+CVE-2020-27781-3.patch
+CVE-2020-27781-4.patch
+CVE-2020-27781-5.patch
+CVE-2021-3524.patch
+CVE-2021-3531.patch
