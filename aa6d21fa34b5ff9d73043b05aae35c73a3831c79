@@ -1,0 +1,2 @@
+  * d/p/suicide_grace_fix.patch: Prevent ShardedOpWQ from dropping
+    suicide_grace after waiting for work (LP: #1840348).
