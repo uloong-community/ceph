@@ -2,6 +2,8 @@ import os
 import errno
 import logging
 
+from ceph.deployment.service_spec import ServiceSpec, PlacementSpec
+
 import cephfs
 import orchestrator
 
@@ -9,9 +11,9 @@ from .exception import VolumeException
 
 log = logging.getLogger(__name__)
 
-def create_pool(mgr, pool_name, pg_num):
+def create_pool(mgr, pool_name):
     # create the given pool
-    command = {'prefix': 'osd pool create', 'pool': pool_name, 'pg_num': pg_num}
+    command = {'prefix': 'osd pool create', 'pool': pool_name}
     return mgr.mon_command(command)
 
 def remove_pool(mgr, pool_name):
@@ -33,12 +35,12 @@ def remove_filesystem(mgr, fs_name):
     command = {'prefix': 'fs rm', 'fs_name': fs_name, 'yes_i_really_mean_it': True}
     return mgr.mon_command(command)
 
-def create_mds(mgr, fs_name):
-    spec = orchestrator.StatelessServiceSpec()
-    spec.name = fs_name
+def create_mds(mgr, fs_name, placement):
+    spec = ServiceSpec(service_type='mds',
+                                    service_id=fs_name,
+                                    placement=PlacementSpec.from_string(placement))
     try:
-        completion = mgr.add_stateless_service("mds", spec)
-        mgr._orchestrator_wait([completion])
+        completion = mgr.apply([spec], no_overwrite=True)
         orchestrator.raise_if_exception(completion)
     except (ImportError, orchestrator.OrchestratorError):
         return 0, "", "Volume created successfully (no MDS daemons created)"

@@ -11,14 +11,12 @@ export class UsageBarComponent implements OnChanges {
   @Input()
   used: number;
   @Input()
-  decimals = 0;
-  @Input()
   isBinary = true;
+  @Input()
+  decimals = 0;
 
   usedPercentage: number;
   freePercentage: number;
-
-  constructor() {}
 
   ngOnChanges() {
     this.usedPercentage = this.total > 0 ? (this.used / this.total) * 100 : 0;

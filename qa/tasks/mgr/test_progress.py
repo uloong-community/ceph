@@ -2,7 +2,6 @@
 import json
 import logging
 import time
-from unittest import SkipTest
 
 from .mgr_test_case import MgrTestCase
 
@@ -15,7 +14,7 @@ class TestProgress(MgrTestCase):
 
     # How long we expect to wait at most between taking an OSD out
     # and seeing the progress event pop up.
-    EVENT_CREATION_PERIOD = 5
+    EVENT_CREATION_PERIOD = 15
 
     WRITE_PERIOD = 30
 
@@ -110,6 +109,29 @@ class TestProgress(MgrTestCase):
             self.mgr_cluster.mon_manager.raw_cluster_cmd(
                 'osd', 'pool', 'set', self.POOL, 'size', str(size))
 
+    def _osd_in_out_completed_events_count(self, marked='both'):
+        """
+        Count the number of completed recovery events that deals with
+        OSDs being marked in, out, or both.
+        """
+
+        completed_events = self._completed_events()
+        marked_in_count = 0
+        marked_out_count = 0
+
+        for ev in completed_events:
+            if self.is_osd_marked_out(ev):
+                marked_out_count += 1
+            elif self.is_osd_marked_in(ev):
+                marked_in_count += 1
+
+        if marked == 'both':
+            return marked_in_count + marked_out_count
+        elif marked == 'in':
+            return marked_in_count
+        else:
+            return marked_out_count
+
     def _write_some_data(self, t):
         """
         To adapt to test systems of varying performance, we write
@@ -131,7 +153,7 @@ class TestProgress(MgrTestCase):
         super(TestProgress, self).setUp()
         # Ensure we have at least four OSDs
         if self._osd_count() < 4:
-            raise SkipTest("Not enough OSDS!")
+            self.skipTest("Not enough OSDS!")
 
         # Remove any filesystems so that we can remove their pools
         if self.mds_cluster:
@@ -171,19 +193,16 @@ class TestProgress(MgrTestCase):
         ev = self._get_osd_in_out_events('out')[0]
         log.info(json.dumps(ev, indent=1))
         self.assertIn("Rebalancing after osd.0 marked out", ev['message'])
-        
         return ev
 
     def _simulate_back_in(self, osd_ids, initial_event):
-        
         for osd_id in osd_ids:
             self.mgr_cluster.mon_manager.raw_cluster_cmd(
                     'osd', 'in', str(osd_id))
-        
+
         # First Event should complete promptly
         self.wait_until_true(lambda: self._is_complete(initial_event['id']),
                              timeout=self.EVENT_CREATION_PERIOD)
-       
         try:
             # Wait for progress event marked in to pop up
             self.wait_until_equal(lambda: self._osd_in_out_events_count('in'), 1,
@@ -247,7 +266,7 @@ class TestProgress(MgrTestCase):
         # Wait for progress event to ultimately reach completion
         self.wait_until_true(lambda: self._is_complete(ev['id']),
                              timeout=self.RECOVERY_PERIOD)
-        self.assertTrue(self._is_quiet())
+        self.assertEqual(self._osd_in_out_events_count(), 0)
 
     def test_pool_removal(self):
         """
@@ -262,7 +281,7 @@ class TestProgress(MgrTestCase):
         # Event should complete promptly
         self.wait_until_true(lambda: self._is_complete(ev['id']),
                              timeout=self.EVENT_CREATION_PERIOD)
-        self.assertTrue(self._is_quiet())
+        self.assertEqual(self._osd_in_out_events_count(), 0)
 
     def test_osd_came_back(self):
         """
@@ -274,12 +293,13 @@ class TestProgress(MgrTestCase):
         ev1 = self._simulate_failure()
 
         ev2 = self._simulate_back_in([0], ev1)
-        
-        # Wait for progress event to ultimately complete
-        self.wait_until_true(lambda: self._is_complete(ev2['id']),
-                             timeout=self.RECOVERY_PERIOD)
 
-        self.assertTrue(self._is_quiet())
+        if ev2 is not None:
+            # Wait for progress event to ultimately complete
+            self.wait_until_true(lambda: self._is_complete(ev2['id']),
+                                 timeout=self.RECOVERY_PERIOD)
+
+        self.assertEqual(self._osd_in_out_events_count(), 0)
 
     def test_osd_cannot_recover(self):
         """
@@ -309,14 +329,15 @@ class TestProgress(MgrTestCase):
 
         # We should see an event for each of the OSDs we took out
         self.wait_until_equal(
-            lambda: len(self._all_events()),
+            lambda: self._osd_in_out_events_count('out'),
             osd_count - pool_size,
-            timeout=self.EVENT_CREATION_PERIOD)
+            timeout=self.EVENT_CREATION_PERIOD*(osd_count - pool_size))
 
         # Those should complete cleanly
-        self.wait_until_true(
-            lambda: self._is_quiet(),
-            timeout=self.RECOVERY_PERIOD
+        self.wait_until_equal(
+            lambda: self._osd_in_out_completed_events_count('out'),
+            osd_count - pool_size,
+            timeout=self.RECOVERY_PERIOD*(osd_count - pool_size)
         )
 
         # Fail one last OSD, at the point the PGs have nowhere to go
@@ -327,7 +348,9 @@ class TestProgress(MgrTestCase):
         # Check that no event is created
         time.sleep(self.EVENT_CREATION_PERIOD)
 
-        self.assertEqual(len(self._all_events()), osd_count - pool_size)
+        self.assertEqual(
+            self._osd_in_out_completed_events_count('out'),
+            osd_count - pool_size)
 
     def test_turn_off_module(self):
         """
@@ -354,7 +377,7 @@ class TestProgress(MgrTestCase):
 
         time.sleep(self.EVENT_CREATION_PERIOD)
 
-        self.assertTrue(self._is_quiet())
+        self.assertTrue(self._no_events_anywhere())
 
         self.mgr_cluster.mon_manager.raw_cluster_cmd("progress", "on")
 
@@ -364,13 +387,14 @@ class TestProgress(MgrTestCase):
                 'osd', 'out', '0')
 
         # Wait for a progress event to pop up
-        self.wait_until_equal(lambda: len(self._all_events()), 1,
-                              timeout=self.EVENT_CREATION_PERIOD*2)
+        self.wait_until_equal(lambda: self._osd_in_out_events_count('out'), 1,
+                              timeout=self.EVENT_CREATION_PERIOD*2,
+                              period=1)
 
-        ev = self._all_events()[0]
+        ev1 = self._get_osd_in_out_events('out')[0]
 
-        log.info(json.dumps(ev, indent=1))
+        log.info(json.dumps(ev1, indent=1))
 
-        self.wait_until_true(lambda: self._is_complete(ev['id']),
+        self.wait_until_true(lambda: self._is_complete(ev1['id']),
                              timeout=self.RECOVERY_PERIOD)
         self.assertTrue(self._is_quiet())
