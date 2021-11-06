@@ -1,0 +1,32 @@
+  * New upstream release.
+  * Exclude debian folder from upstream orig tarball.
+  * Commit some of the upstream packaging to be closer to their packaging.
+  * Refreshed patch:
+    - disable-crypto.patch
+    - riscv64-link-pthread.patch
+    - compile-ppc.c-on-all-powerpc-machines.patch
+  * Remove patch (now useless / NA):
+    - 32bit-avoid-overloading.patch
+    - 32bit-avoid-size_t.patch
+    - make-ceph-python-3.9-aware.patch
+    - patches/another-cmakelists-fix.patch
+    - cmake_add_1.74_to_known_versions.patch
+    - cmake_define_BOOST_ASIO_USE_TS_EXECUTOR_AS_DEFAULT_for_Boost...sers.patch
+    - allow-bgp-to-host.patch
+  * Add patch taken from Ubuntu:
+    - enable-strsignal.patch
+    - 32bit-fixes.patch
+    - disable-log-slow-requests.patch
+    - bug1914584.patch
+    - bug1917414.patch
+  * Removed patch applied upstream:
+    - bluefs-use-uint64_t-for-len.patch
+    - debian/patches/mds-purgequeue-use_uint64_t.patch
+  * Rebased patch:
+    - add-option-to-disable-ceph-dencoder.patch
+  * d/rules: import stuff from the Ubuntu packaging.
+  * Reviewed build-dependency list.
+  * Switch to debhelper-compat 11.
+  * Use dh_installsystemd, not dh_systemd_enable which is deprecated.
+  * Reviewed (and rewrote a lot of) debian/copyright.
+  * Do not override dh_systemd_enable and dh_systemd_start.
