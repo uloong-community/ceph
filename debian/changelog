@@ -1,3 +1,11 @@
+ceph (16.2.6+ds-2) experimental; urgency=medium
+
+  * Build-depends on valgrind for all avialable arch.
+  * Build-depends on libboost-context-dev and libboost-coroutine-dev on
+    s390x, mips64el and riscv64.
+
+ -- Thomas Goirand <zigo@debian.org>  Sun, 07 Nov 2021 15:14:08 +0100
+
 ceph (16.2.6+ds-1) experimental; urgency=medium
 
   * New upstream release.
