@@ -1,0 +1,3 @@
+  * Build-depends on valgrind for all avialable arch.
+  * Build-depends on libboost-context-dev and libboost-coroutine-dev on
+    s390x, mips64el and riscv64.
