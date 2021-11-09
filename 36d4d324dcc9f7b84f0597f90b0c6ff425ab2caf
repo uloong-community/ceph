@@ -1,0 +1,3 @@
+  * Add libgoogle-perftools-dev build-depends on all available arch.
+  * Remove a symbol in debian/libcephfs2.symbols that is missing on ppc64el.
+  * Removed useless libsqlite3-mod-ceph.symbols.
