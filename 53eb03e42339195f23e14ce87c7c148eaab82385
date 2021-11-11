@@ -1,0 +1,7 @@
+  [ James Page ]
+  * d/ceph-{mon,osd}.postinst: Ensure permissions on
+    /var/lib/ceph/{osd,mon} are correct irrespective of package
+    installation order (LP: #1948986).
+  [ Chris MacNaughton ]
+  * d/p/patch-spdk-no-literal.patch: Disable warning->error for specific
+    function calls in spdk.
