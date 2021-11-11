@@ -1,3 +1,16 @@
+ceph (16.2.6-0ubuntu2) jammy; urgency=medium
+
+  [ James Page ]
+  * d/ceph-{mon,osd}.postinst: Ensure permissions on
+    /var/lib/ceph/{osd,mon} are correct irrespective of package
+    installation order (LP: #1948986).
+
+  [ Chris MacNaughton ]
+  * d/p/patch-spdk-no-literal.patch: Disable warning->error for specific
+    function calls in spdk.
+
+ -- Chris MacNaughton <chris.macnaughton@ubuntu.com>  Thu, 11 Nov 2021 13:52:52 +0000
+
 ceph (16.2.6-0ubuntu1) impish; urgency=medium
 
   * New upstream stable release (LP: #1943932).

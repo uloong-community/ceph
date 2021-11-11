@@ -1,3 +1,4 @@
+patch-spdk-no-literal.patch
 enable-strsignal.patch
 update-java-source-target-flags.patch
 disable-crypto.patch
