@@ -6,6 +6,11 @@
 # MDCache.cc generally runs out of RAM in 4G of memory
 # with parallel=4
 
+if [ ""$(dpkg-architecture -qDEB_HOST_ARCH_BITS) = 32 ] ; then
+	echo "--max-parallel=1"
+	exit 0
+fi
+
 total_ram=$(grep MemTotal /proc/meminfo | awk '{ print $2 }')
 
 sixtyfour_g=$((64*1024*1024))
