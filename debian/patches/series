@@ -17,3 +17,5 @@ fix-ceph-osd-systemd-target.patch
 compile-ppc.c-on-all-powerpc-machines.patch
 bug1914584.patch
 bug1917414.patch
+cmake-test-for-16-bytes-atomic-support-on-mips-also.patch
+only-yied-under-armv7-and-above.patch

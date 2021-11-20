@@ -18,8 +18,8 @@ endif
 # Reduce size of debug symbols to fix FTBFS due to the
 # 2GB/3GB address space limits on 32bit
 ifeq (32,$(DEB_HOST_ARCH_BITS))
-        export DEB_CFLAGS_MAINT_APPEND = -g1
-        export DEB_CXXFLAGS_MAINT_APPEND = -g1
+export DEB_CFLAGS_MAINT_APPEND = -g1
+export DEB_CXXFLAGS_MAINT_APPEND = -g1
 endif
 
 # we don't have NEON on armel.
@@ -39,7 +39,11 @@ endif
 # minimise needless linking and link to libatomic
 # The last is needed because long long atomic operations are not directly
 # supported by all processor architectures
-export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic
+# The -Wl,--no-keep-memory should save memory but then will go slower. No choice,
+# as mipsel FTBFS.
+ifeq (32,$(DEB_HOST_ARCH_BITS))
+export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic -Wl,--no-keep-memory
+endif
 
 # Enable hardening
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
