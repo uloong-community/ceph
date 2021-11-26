@@ -13,7 +13,6 @@ macro(build_spdk)
   find_make("MAKE_EXECUTABLE" "make_cmd")
 
   set(spdk_CFLAGS "-fPIC")
-  set(spdk_CFLAGS "${spdk_CFLAGS} -Wno-format-nonliteral -Wno-format-security")
   include(CheckCCompilerFlag)
   check_c_compiler_flag("-Wno-address-of-packed-member" HAS_WARNING_ADDRESS_OF_PACKED_MEMBER)
   if(HAS_WARNING_ADDRESS_OF_PACKED_MEMBER)
