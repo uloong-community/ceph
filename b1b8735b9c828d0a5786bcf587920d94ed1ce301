@@ -1,0 +1,3 @@
+  * d/p/patch-spdk-no-literal.patch -> spdk_top-string-format.patch
+    Refresh patch with upstream proposed approach to fix.
+  * d/*: wrap-and-sort -bast.
