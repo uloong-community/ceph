@@ -1,3 +1,4 @@
+rgw_clear_buckets_before_calling_list_buckets.patch
 update-java-source-target-flags.patch
 disable-crypto.patch
 # Ubuntu: civetweb max connections
