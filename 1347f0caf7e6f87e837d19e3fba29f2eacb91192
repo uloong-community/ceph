@@ -1,0 +1,3 @@
+  * Add cmake-test-for-16-bytes-atomic-support-on-mips-also.patch which fixes
+    FTBFS on mips64el.
+  * Add only-yied-under-armv7-and-above.patch which fixes FTBFS on armel.
