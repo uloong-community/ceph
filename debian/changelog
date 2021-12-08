@@ -1,3 +1,11 @@
+ceph (15.2.14-0ubuntu0.20.04.2) focal; urgency=medium
+
+  * d/p/rgw_clear_buckets_before_calling_list_buckets.patch:
+    Cherry-pick upstream change to fix duplicate entries with
+    large buckets (LP: #1946211).
+
+ -- Chris MacNaughton <chris.macnaughton@ubuntu.com>  Wed, 08 Dec 2021 09:31:08 +0000
+
 ceph (15.2.14-0ubuntu0.20.04.1) focal; urgency=medium
 
   * New upstream release (LP: #1940902).
