@@ -1,0 +1,3 @@
+  * d/p/rgw_clear_buckets_before_calling_list_buckets.patch:
+    Cherry-pick upstream change to fix duplicate entries with
+    large buckets (LP: #1946211).
