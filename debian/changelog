@@ -1,3 +1,11 @@
+ceph (16.2.6+ds-6) experimental; urgency=medium
+
+  * Use -DWITH_BOOST_CONTEXT=ON in s390x mips64el and riscv64.
+  * Fix cmake-test-for-16-bytes-atomic-support-on-mips-also.patch so that it
+    works also for 32 bits mips.
+
+ -- Thomas Goirand <zigo@debian.org>  Thu, 09 Dec 2021 13:54:42 +0100
+
 ceph (16.2.6+ds-5) experimental; urgency=medium
 
   * Add cmake-test-for-16-bytes-atomic-support-on-mips-also.patch which fixes
