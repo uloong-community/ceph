@@ -1,0 +1,3 @@
+  * Use -DWITH_BOOST_CONTEXT=ON in s390x mips64el and riscv64.
+  * Fix cmake-test-for-16-bytes-atomic-support-on-mips-also.patch so that it
+    works also for 32 bits mips.
