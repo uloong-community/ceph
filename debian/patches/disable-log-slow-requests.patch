@@ -28,7 +28,7 @@ Bug-Ubuntu: https://bugs.launchpad.net/bugs/1909162
 
 --- a/src/osd/OSD.cc
 +++ b/src/osd/OSD.cc
-@@ -7758,7 +7758,6 @@ vector<DaemonHealthMetric> OSD::get_heal
+@@ -7780,7 +7780,6 @@ vector<DaemonHealthMetric> OSD::get_heal
             << " currently "
             << op.state_string();
          lgeneric_subdout(cct,osd,20) << ss.str() << dendl;
