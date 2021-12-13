@@ -1,0 +1,4 @@
+  * New upstream release (LP: #1953599).
+  * d/control,ceph-{osd,base}.install,rules: Update name of smartctl
+    sudoers file and move to ceph-base package to allow use from both
+    mon and osd services.
