@@ -1,3 +1,14 @@
+ceph (16.2.6+ds-7) experimental; urgency=medium
+
+    [ Adrian Bunk ]
+    * Use the system libfmt
+    * Use the system liburing
+    * Optimize for space on 32bit architectures
+    * Don't let cmake append CFLAGS/CXXFLAGS is -O/-g settings different from
+      what we set.
+
+ -- Thomas Goirand <zigo@debian.org>  Thu, 23 Dec 2021 15:53:49 +0100
+
 ceph (16.2.6+ds-6) experimental; urgency=medium
 
   * Use -DWITH_BOOST_CONTEXT=ON in s390x mips64el and riscv64.
