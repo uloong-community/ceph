@@ -18,8 +18,8 @@ endif
 # Reduce size of debug symbols to fix FTBFS due to the
 # 2GB/3GB address space limits on 32bit
 ifeq (32,$(DEB_HOST_ARCH_BITS))
-export DEB_CFLAGS_MAINT_APPEND = -g1
-export DEB_CXXFLAGS_MAINT_APPEND = -g1
+export DEB_CFLAGS_MAINT_APPEND = -g1 -Os
+export DEB_CXXFLAGS_MAINT_APPEND = -g1 -Os
 endif
 
 # we don't have NEON on armel.
@@ -61,6 +61,7 @@ extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_CEPHFS_SHELL=ON
 extraopts += -DWITH_TESTS=OFF
 extraopts += -DWITH_SYSTEM_BOOST=ON
+extraopts += -DWITH_SYSTEM_LIBURING=ON
 extraopts += -DWITH_LTTNG=OFF -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
 extraopts += -DWITH_MGR_DASHBOARD_FRONTEND=OFF
@@ -70,6 +71,8 @@ extraopts += -DCMAKE_INSTALL_SYSTEMD_SERVICEDIR=/lib/systemd/system
 extraopts += -DWITH_RADOSGW_KAFKA_ENDPOINT=OFF
 extraopts += -DCMAKE_BUILD_TYPE=RelWithDebInfo
 extraopts += -DWITH_GRAFANA=ON
+extraopts += -DCMAKE_C_FLAGS_RELWITHDEBINFO="$(CFLAGS)"
+extraopts += -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="$(CXXFLAGS)"
 
 ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el))
 extraopts += -DWITH_RBD_RWL=ON
