@@ -1,0 +1,6 @@
+    [ Adrian Bunk ]
+    * Use the system libfmt
+    * Use the system liburing
+    * Optimize for space on 32bit architectures
+    * Don't let cmake append CFLAGS/CXXFLAGS is -O/-g settings different from
+      what we set.
