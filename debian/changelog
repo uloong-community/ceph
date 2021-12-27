@@ -1,3 +1,10 @@
+ceph (16.2.6+ds-9) unstable; urgency=medium
+
+  * Fix ceph-mgr-modules-core,ceph-mgr: both ship /usr/share/ceph/mgr/*
+    (Closes: #998826).
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 27 Dec 2021 10:16:27 +0100
+
 ceph (16.2.6+ds-8) unstable; urgency=medium
 
   * Uploading to unstable.
