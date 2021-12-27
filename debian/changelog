@@ -1,3 +1,10 @@
+ceph (16.2.6+ds-10) unstable; urgency=medium
+
+  * Fix libcephfs2.symbols.
+  * Build-depends only on python3-dev, not python3-all-dev (Closes: #1002688).
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 27 Dec 2021 15:48:02 +0100
+
 ceph (16.2.6+ds-9) unstable; urgency=medium
 
   * Fix ceph-mgr-modules-core,ceph-mgr: both ship /usr/share/ceph/mgr/*
