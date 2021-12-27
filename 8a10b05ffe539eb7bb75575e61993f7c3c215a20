@@ -1,0 +1,2 @@
+  * Fix ceph-mgr-modules-core,ceph-mgr: both ship /usr/share/ceph/mgr/*
+    (Closes: #998826).
