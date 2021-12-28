@@ -1,0 +1,2 @@
+  * Fix libcephfs2.symbols.
+  * Build-depends only on python3-dev, not python3-all-dev (Closes: #1002688).
