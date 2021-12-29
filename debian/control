@@ -8,7 +8,6 @@ Uploaders:
  Bernd Zeimetz <bzed@debian.org>,
  Thomas Goirand <zigo@debian.org>,
 Build-Depends:
- clang [armhf mipsel armel m68k sh4],
  cmake,
  cython3,
  debhelper-compat (= 11),
@@ -84,8 +83,8 @@ Build-Depends:
  nasm [amd64],
  pkg-config,
  protobuf-compiler,
- python3-dev,
  python3-cherrypy3,
+ python3-dev,
  python3-pecan,
  python3-setuptools,
  python3-sphinx,
@@ -122,9 +121,16 @@ Depends:
  binutils,
  ceph-common (= ${binary:Version}),
  cryptsetup-bin | cryptsetup,
+ debianutils,
+ e2fsprogs,
+ findutils,
  gdisk,
  hdparm | sdparm,
+ logrotate,
+ nvme-cli,
  parted,
+ psmisc,
+ smartmontools,
  uuid-runtime,
  xfsprogs,
  ${misc:Depends},
@@ -133,9 +139,11 @@ Depends:
 Pre-Depends:
  ${misc:Pre-Depends},
 Recommends:
+ btrfs-tools,
  ceph-mds (= ${binary:Version}),
  chrony | time-daemon | ntp,
  librados2 (= ${binary:Version}),
+ libradosstriper1 (= ${binary:Version}),
  librbd1 (= ${binary:Version}),
 Suggests:
  btrfs-tools,
@@ -492,7 +500,6 @@ Architecture: linux-any
 Depends:
  ceph-base (= ${binary:Version}),
  lvm2,
- smartmontools,
  sudo,
  ${misc:Depends},
  ${python3:Depends},
@@ -965,7 +972,6 @@ Description: SQLite3 VFS for Ceph (development files)
  .
  This package contains development files needed for building applications that
  link against libsqlite3-mod-ceph.
-
 
 Package: python3-ceph
 Architecture: all

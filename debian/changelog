@@ -1,3 +1,14 @@
+ceph (16.2.7+ds-1) unstable; urgency=medium
+
+  * New upstream release:
+    - Fix data corruption on upgrades from older releases (Closes: #1002749).
+  * Remove build-dependency on clang: we use gcc on all arch.
+  * Move smartmontools and nvme-cli to ceph-base, as per upstream.
+  * Increase the number of parallel processes when building with a lot of RAM.
+  * Refreshed a few patches.
+
+ -- Thomas Goirand <zigo@debian.org>  Wed, 29 Dec 2021 09:29:49 +0100
+
 ceph (16.2.6+ds-11) unstable; urgency=medium
 
   * Revert libcephfs2.symbols "fix".
