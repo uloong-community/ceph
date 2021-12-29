@@ -27,9 +27,11 @@ Signed-off-by: Matthew Vernon <mv3@sanger.ac.uk>
  src/rgw/rgw_user.cc | 9 ++++++++-
  1 file changed, 8 insertions(+), 1 deletion(-)
 
---- a/src/rgw/rgw_user.cc
-+++ b/src/rgw/rgw_user.cc
-@@ -1971,7 +1971,14 @@ int RGWUser::remove(const DoutPrefixProv
+Index: ceph/src/rgw/rgw_user.cc
+===================================================================
+--- ceph.orig/src/rgw/rgw_user.cc
++++ ceph/src/rgw/rgw_user.cc
+@@ -1970,7 +1970,14 @@ int RGWUser::remove(const DoutPrefixProv
  
    ret = check_op(op_state, &subprocess_msg);
    if (ret < 0) {

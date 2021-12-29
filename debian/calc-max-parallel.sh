@@ -27,11 +27,11 @@ elif [ ${total_ram} -le ${eight_g} ]; then
 elif [ ${total_ram} -le ${sixteen_g} ]; then
     echo "--max-parallel=3"
 elif [ ${total_ram} -le ${thirtytwo_g} ]; then
-    echo "--max-parallel=6"
+    echo "--max-parallel=10"
 elif [ ${total_ram} -le ${fourtyheight_g} ]; then
-    echo "--max-parallel=8"
+    echo "--max-parallel=14"
 elif [ ${total_ram} -le ${sixtyfour_g} ]; then
-    echo "--max-parallel=12"
+    echo "--max-parallel=18"
 else
-    echo "--max-parallel=16"
+    echo "--max-parallel=24"
 fi
