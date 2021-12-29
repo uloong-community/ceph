@@ -1,0 +1,6 @@
+  * New upstream release:
+    - Fix data corruption on upgrades from older releases (Closes: #1002749).
+  * Remove build-dependency on clang: we use gcc on all arch.
+  * Move smartmontools and nvme-cli to ceph-base, as per upstream.
+  * Increase the number of parallel processes when building with a lot of RAM.
+  * Refreshed a few patches.
