@@ -1,3 +1,20 @@
+ceph (16.2.7+ds-2) unstable; urgency=medium
+
+  * Add libgf-complete-dev as build-dependency, since the Ceph repository
+    contains the exact same code as the Debian packaged version.
+  * Add libjerasure-dev as build-dependency, as the code of the Debian package
+    only contains a little bit further input checking and nothing else, so the
+    Ceph embedded copy is just less good (a simple diff shows this). This also
+    closes a very long silly debate that could have been solved by simply
+    reading the diff (Closes: #791445).
+  * libsqlite3-mod-ceph-dbg: do not depend on libsqlite3-0-dbgsym.
+  * Add missing python3-ceph-common package (Closes: #1003013).
+  * Set --max-parallel=8 when 32 GB (this optimizes build on my laptop).
+  * Kill the ceph-fuse-dbg package that is uninstallable.
+  * Remove ceph-base depends on essential packages: debianutils, findutils.
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 03 Jan 2022 15:24:32 +0100
+
 ceph (16.2.7+ds-1) unstable; urgency=medium
 
   * New upstream release:
