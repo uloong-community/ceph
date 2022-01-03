@@ -175,7 +175,7 @@ override_dh_installsystemd:
 
 override_dh_strip:
 	dh_strip -pceph-mds --dbg-package=ceph-mds-dbg
-	dh_strip -pceph-fuse --dbg-package=ceph-fuse-dbg
+	dh_strip -pceph-fuse
 	dh_strip -pceph-mgr --dbg-package=ceph-mgr-dbg
 	dh_strip -pceph-mon --dbg-package=ceph-mon-dbg
 	dh_strip -pceph-osd --dbg-package=ceph-osd-dbg
@@ -216,10 +216,9 @@ override_dh_shlibdeps:
 	dh_shlibdeps -a --exclude=erasure-code --exclude=rados-classes --exclude=compressor
 
 override_dh_python3:
-	for binding in ceph ceph-argparse cephfs rados rbd rgw; do \
+	for binding in ceph ceph-argparse cephfs ceph-common rados rbd rgw; do \
 		dh_python3 -p python3-$$binding --shebang=/usr/bin/python3;      \
         done
-	dh_python3 -p python3-ceph-argparse --shebang=/usr/bin/python3
 	dh_python3 -p ceph-common --shebang=/usr/bin/python3
 	dh_python3 -p ceph-base --shebang=/usr/bin/python3
 	dh_python3 -p ceph-osd --shebang=/usr/bin/python3
