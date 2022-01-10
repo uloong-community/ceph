@@ -1,3 +1,11 @@
+ceph (16.2.7+ds-3) unstable; urgency=medium
+
+  * Rebuild source-only.
+  * Fix cephadm user creation that was failing, and subsequent chown failing as
+    the package installation as a consequence.
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 10 Jan 2022 11:45:19 +0100
+
 ceph (16.2.7+ds-2) unstable; urgency=medium
 
   * Add libgf-complete-dev as build-dependency, since the Ceph repository
