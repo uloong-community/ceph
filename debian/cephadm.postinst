@@ -18,7 +18,7 @@ if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 			--disabled-password \
 			--gecos 'cephadm user for mgr/cephadm' \
 			--shell /bin/bash \
-			--group cephadm \
+			--ingroup cephadm \
 			cephadm 2>/dev/null || true
 		echo "done"
 	fi
