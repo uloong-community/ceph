@@ -1,3 +1,12 @@
+ceph (16.2.7-0ubuntu0.21.04.1) impish; urgency=medium
+
+  * New upstream release (LP: #1953599).
+  * d/control,ceph-{osd,base}.install,rules: Update name of smartctl
+    sudoers file and move to ceph-base package to allow use from both
+    mon and osd services.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 14 Jan 2022 09:19:05 +0000
+
 ceph (16.2.6-0ubuntu1) impish; urgency=medium
 
   * New upstream stable release (LP: #1943932).

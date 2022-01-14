@@ -136,6 +136,8 @@ Recommends:
  chrony | time-daemon | ntp,
  librados2 (= ${binary:Version}),
  librbd1 (= ${binary:Version}),
+ nvme-cli,
+ smartmontools (>= 7.0),
 Suggests:
  btrfs-tools,
  logrotate,
@@ -417,13 +419,10 @@ Architecture: alpha amd64 arm64 armel armhf hppa i386 ia64 m68k mips64el powerpc
 Depends:
  ceph-base (= ${binary:Version}),
  lvm2,
- smartmontools (>= 7.0),
  sudo,
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
-Suggests:
- nvme-cli,
 Pre-Depends:
  ceph-common (= ${binary:Version}),
 Replaces:
