@@ -1,3 +1,9 @@
+ceph (16.2.7+ds-4) unstable; urgency=medium
+
+  * Add fix-build-with-fmt-8.1.1.patch (Closes: #1003469).
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 14 Jan 2022 10:50:50 +0100
+
 ceph (16.2.7+ds-3) unstable; urgency=medium
 
   * Rebuild source-only.
