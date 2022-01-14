@@ -1,3 +1,9 @@
+ceph (16.2.7-0ubuntu2) jammy; urgency=medium
+
+  * No-change rebuild with Python 3.10 as default version
+
+ -- Graham Inggs <ginggs@ubuntu.com>  Fri, 14 Jan 2022 11:28:50 +0000
+
 ceph (16.2.7-0ubuntu1) jammy; urgency=medium
 
   * New upstream release (LP: #1953599).
