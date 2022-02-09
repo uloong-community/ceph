@@ -1,3 +1,9 @@
+ceph (16.2.7-0ubuntu3) jammy; urgency=medium
+
+  * No-change rebuild for icu soname change.
+
+ -- Matthias Klose <doko@ubuntu.com>  Wed, 09 Feb 2022 09:02:21 +0100
+
 ceph (16.2.7-0ubuntu2) jammy; urgency=medium
 
   * No-change rebuild with Python 3.10 as default version
