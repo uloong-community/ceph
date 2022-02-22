@@ -79,12 +79,11 @@ extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
 extraopts += -DWITH_SYSTEM_PMDK=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
-extraopts += -DWITH_SPDK=ON
-else
+endif
+
 # Disable SPDK as it generates a build which is no compatible
 # with older CPU's which are still supported by Ubuntu.
 extraopts += -DWITH_SPDK=OFF
-endif
 
 # Enable crimson build on supported architectures
 ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el s390x))
@@ -103,7 +102,10 @@ else
   extraopts += -DWITH_BOOST_CONTEXT=ON
 endif
 
+# Use build time calculation unless pkg.ceph.unleashed profile enabled
+ifeq ($(filter pkg.ceph.unleashed,$(DEB_BUILD_PROFILES)),)
 MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
+endif
 
 %:
 	dh $@ --buildsystem=cmake --with javahelper,python3,systemd $(MAX_PARALLEL)
@@ -180,7 +182,7 @@ override_dh_auto_test:
 	# do not run tests
 
 override_dh_shlibdeps:
-	dh_shlibdeps -a --exclude=erasure-code --exclude=rados-classes --exclude=compressor
+	dh_shlibdeps -a --exclude=erasure-code --exclude=rados-classes --exclude=compressor --exclude=ceph_crypto
 
 override_dh_python3:
 	for binding in rados cephfs rbd rgw; do \

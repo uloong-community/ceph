@@ -1,3 +1,30 @@
+ceph (17.0.0~git20220204.g77865-0ubuntu1) jammy; urgency=medium
+
+  [ James Page ]
+  * New snapshot from Quincy branch.
+  * d/p/*: Refresh
+  * d/p/bug1917414.patch: Drop, included in snapshot.
+  * d/control: Switch build to use fuse3 (LP: #1959744).
+  * d/ceph-common.install: Add crushdiff binary and manpage.
+  * d/control,ceph-{osd,volume}.install: Split ceph-volume into separate
+    package.
+  * d/rules: Exclude ceph_crypto modules from dh_shlibdeps.
+  * d/p/disable-log-slow-requests.patch: Drop, equivalent fix in
+    upstream snapshot.
+  * d/p/compress-common-depends.patch: Add dependency from compressor-
+    >common.
+  * d/*.symbols: Refresh for new snapshot.
+  * d/p/spdk-fix-make-exe.patch: Fix SPDK build for compat with newer
+    cmake.
+  * d/rules: Disable MAX_PARALLEL calculation for pkg.ceph.unleashed
+    build profile.
+  * d/rules: Disable SPDK feature due to build system issues.
+
+  [ Luciano Lo Giudice ]
+  * d/p/32bit-fixes.patch: Add more 32 bit fixes.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 22 Feb 2022 09:01:27 +0000
+
 ceph (16.2.7-0ubuntu1) jammy; urgency=medium
 
   * New upstream release (LP: #1953599).

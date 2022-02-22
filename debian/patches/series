@@ -10,8 +10,8 @@ debian-armel-armhf-buildflags.patch
 fix-bash-completion-location
 32bit-fixes.patch
 riscv64-link-pthread.patch
-disable-log-slow-requests.patch
 # text relocation fix AARCH64
-bug1917414.patch
 bug1914584.patch
 spdk_top-string-format.patch
+compress-common-depends.patch
+spdk-fix-make-exe.patch

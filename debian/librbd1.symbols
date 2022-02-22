@@ -1,3 +1,5 @@
+libceph_librbd_parent_cache.so.1 librbd1a
+ (regex|c++)"^_.*" 0.87
 librbd.so.1 librbd1 #MINVER#
  (regex|c++)"^_.*" 0.87
  rbd_aio_close@Base 10.1.0
