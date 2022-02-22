@@ -5,7 +5,7 @@ Last-Update: 2020-09-21
 
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -501,7 +501,7 @@ if(WITH_THREAD_SAFE_RES_QUERY)
+@@ -477,7 +477,7 @@ if(WITH_THREAD_SAFE_RES_QUERY)
    set(HAVE_THREAD_SAFE_RES_QUERY 1 CACHE INTERNAL "Thread safe res_query supported.")
  endif()
  

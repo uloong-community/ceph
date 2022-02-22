@@ -85,7 +85,6 @@ libceph-common.so.2 librados2 #MINVER#
  crush_destroy_rule@Base 12.0.3
  crush_do_rule@Base 12.0.3
  crush_finalize@Base 12.0.3
- crush_find_rule@Base 12.0.3
  crush_get_bucket_item_weight@Base 12.0.3
  crush_get_next_bucket_id@Base 12.0.3
  crush_hash32@Base 12.0.3
@@ -112,17 +111,14 @@ libceph-common.so.2 librados2 #MINVER#
  crush_remove_uniform_bucket_item@Base 12.0.3
  crush_reweight_bucket@Base 12.0.3
  crush_rule_set_step@Base 12.0.3
- current_maxid@Base 12.0.3
  decode_utf8@Base 12.0.3
  encode_utf8@Base 12.0.3
  g_code_env@Base 12.0.3
- g_lockdep@Base 12.0.3
  get_linux_version@Base 12.0.3
  get_page_size@Base 16.0.0
  get_process_name@Base 12.0.3
  get_self_exe_path@Base 16.0.0
  is_control_character@Base 12.0.3
- last_freed_id@Base 12.0.3
  mime_decode_from_qp@Base 12.0.3
  mime_encode_as_qp@Base 12.0.3
  module_has_param@Base 12.0.3
@@ -284,6 +280,7 @@ librados.so.2 librados2 #MINVER#
  rados_nobjects_list_close@Base 0.93
  rados_nobjects_list_get_cursor@Base 12.0.3
  rados_nobjects_list_get_pg_hash_position@Base 0.93
+ rados_nobjects_list_next2@Base 17.0.0~
  rados_nobjects_list_next@Base 0.93
  rados_nobjects_list_open@Base 0.93
  rados_nobjects_list_seek@Base 0.93

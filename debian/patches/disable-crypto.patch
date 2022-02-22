@@ -1,6 +1,6 @@
 --- a/src/os/CMakeLists.txt
 +++ b/src/os/CMakeLists.txt
-@@ -98,8 +98,9 @@ endif()
+@@ -99,8 +99,9 @@ endif()
  target_link_libraries(os kv)
  
  add_dependencies(os compressor_plugins)
