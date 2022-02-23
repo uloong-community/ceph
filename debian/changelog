@@ -1,3 +1,17 @@
+ceph (17.0.0~git20220222.60fd24-0ubuntu1) jammy; urgency=medium
+
+  * New snapshot from Quincy branch.
+  * d/p/civetweb*: Drop all civetweb related patches as support dropped
+    in Ceph.
+  * d/p/*: Refresh.
+  * d/rules: Tweak install location for Prometheus alerts configuration.
+  * d/rules: Switch to using SYSTEMD_SYSTEM_UNIT_DIR fpr systemd
+    configuration file installation.
+  * d/control: Add Suggests: python3-onelogin-saml2 for mgr-dashboard
+    package for SSO integration.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 23 Feb 2022 10:20:11 +0000
+
 ceph (17.0.0~git20220204.g77865-0ubuntu1) jammy; urgency=medium
 
   [ James Page ]
