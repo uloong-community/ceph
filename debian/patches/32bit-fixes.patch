@@ -37,7 +37,7 @@ Forwarded: no
          static_cast<float>(std::max<uint64_t>(1U, m_local_object_count)));
 --- a/src/os/bluestore/BlueFS.cc
 +++ b/src/os/bluestore/BlueFS.cc
-@@ -4262,11 +4262,11 @@ int BlueFS::_do_replay_recovery_read(Fil
+@@ -4297,11 +4297,11 @@ void BlueFS::_check_vselector_LNF() {
  
  size_t BlueFS::probe_alloc_avail(int dev, uint64_t alloc_size)
  {
@@ -115,7 +115,7 @@ Forwarded: no
  
 --- a/src/os/bluestore/BlueStore.cc
 +++ b/src/os/bluestore/BlueStore.cc
-@@ -18530,7 +18530,7 @@ int BlueStore::__restore_allocator(Alloc
+@@ -18548,7 +18548,7 @@ int BlueStore::__restore_allocator(Alloc
    uint64_t        extent_count       = 0;
    uint64_t        extents_bytes_left = file_size - (header_size + trailer_size + sizeof(crc));
    while (extents_bytes_left) {
