@@ -1,0 +1,9 @@
+  * New snapshot from Quincy branch.
+  * d/p/civetweb*: Drop all civetweb related patches as support dropped
+    in Ceph.
+  * d/p/*: Refresh.
+  * d/rules: Tweak install location for Prometheus alerts configuration.
+  * d/rules: Switch to using SYSTEMD_SYSTEM_UNIT_DIR fpr systemd
+    configuration file installation.
+  * d/control: Add Suggests: python3-onelogin-saml2 for mgr-dashboard
+    package for SSO integration.
