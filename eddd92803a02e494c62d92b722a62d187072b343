@@ -1,0 +1,2 @@
+  * d/control: Correct Depends: python3-cherrypy -> python3-cherrypy3.
+  * New upstream release candidate for Quincy release.
