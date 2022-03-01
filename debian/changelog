@@ -1,3 +1,10 @@
+ceph (17.1.0-0ubuntu1) jammy; urgency=medium
+
+  * d/control: Correct Depends: python3-cherrypy -> python3-cherrypy3.
+  * New upstream release candidate for Quincy release.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 01 Mar 2022 08:21:39 +0100
+
 ceph (17.0.0~git20220222.60fd24-0ubuntu1) jammy; urgency=medium
 
   * New snapshot from Quincy branch.
