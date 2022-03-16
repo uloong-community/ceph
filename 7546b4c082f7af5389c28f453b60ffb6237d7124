@@ -1,0 +1,2 @@
+  * d/rules: Re-enable SPDK support on supported architectures
+    (LP: #1965109).
