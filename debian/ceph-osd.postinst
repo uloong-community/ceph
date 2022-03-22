@@ -24,6 +24,9 @@ set -e
 
 case "$1" in
     configure)
+	if [ -x /lib/systemd/systemd-sysctl ] ; then
+		/lib/systemd/systemd-sysctl 30-ceph-osd.conf || true
+	fi
 	if ! dpkg-statoverride --list /var/lib/ceph/osd >/dev/null; then
 		chown $SERVER_USER:$SERVER_GROUP /var/lib/ceph/osd
 	fi
