@@ -1,3 +1,13 @@
+ceph (17.1.0-0ubuntu3) jammy; urgency=medium
+
+  * d/p/py310-py-ssize-t-compat.patch: Cherry pick fix to resolve
+    compatibility issues with Python 3.10 (LP: #1964322).
+  * d/ceph-osd.postinst: apply sysctl tuning for ceph-osd daemons
+    on installation (LP: #1903221).
+  * d/control: Drop use of google-perftools on armhf (LP: #1812179).
+
+ -- James Page <james.page@ubuntu.com>  Tue, 22 Mar 2022 10:22:37 +0000
+
 ceph (17.1.0-0ubuntu2) jammy; urgency=medium
 
   * d/rules: Re-enable SPDK support on supported architectures

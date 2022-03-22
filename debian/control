@@ -52,7 +52,7 @@ Build-Depends:
  libexpat1-dev,
  libfuse3-dev,
  libgnutls28-dev,
- libgoogle-perftools-dev [i386 amd64 powerpc armhf arm64 ppc64el],
+ libgoogle-perftools-dev [i386 amd64 powerpc arm64 ppc64el],
  libhwloc-dev,
  libibverbs-dev,
  libicu-dev,

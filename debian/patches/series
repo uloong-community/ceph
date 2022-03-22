@@ -11,3 +11,4 @@ bug1914584.patch
 spdk_top-string-format.patch
 compress-common-depends.patch
 spdk-fix-make-exe.patch
+py310-py-ssize-t-compat.patch
