@@ -1,0 +1,5 @@
+  * d/p/py310-py-ssize-t-compat.patch: Cherry pick fix to resolve
+    compatibility issues with Python 3.10 (LP: #1964322).
+  * d/ceph-osd.postinst: apply sysctl tuning for ceph-osd daemons
+    on installation (LP: #1903221).
+  * d/control: Drop use of google-perftools on armhf (LP: #1812179).
