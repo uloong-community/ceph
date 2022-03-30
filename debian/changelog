@@ -1,3 +1,19 @@
+ceph (15.2.16-0ubuntu0.20.04.1) focal; urgency=medium
+
+  [ James Page ]
+  * d/control: Correct Breaks/Replaces versioning between -common and -mds
+    to resolve issues with upgrades (LP: #1919261).
+
+  [ Chris MacNaughton ]
+  * New upstream release (LP: #1964802).
+  * Dropped patches in latest relese:
+    - d/p/rgw_clear_buckets_before_calling_list_buckets.patch
+    - d/p/bug1955345.patch
+  * d/p/misc-32-bit-fixes.patch: Refreshed.
+  * d/rules, d/ceph-osd.install: Update ceph-osd-smartctl to ceph-smartctl.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 30 Mar 2022 13:42:23 +0100
+
 ceph (15.2.14-0ubuntu0.20.04.2) focal; urgency=medium
 
   * d/p/rgw_clear_buckets_before_calling_list_buckets.patch:
