@@ -1,5 +1,5 @@
 debian/udev/* lib/udev/rules.d
-etc/sudoers.d/ceph-osd-smartctl
+etc/sudoers.d/ceph-smartctl
 etc/sysctl.d/30-ceph-osd.conf
 lib/systemd/system/ceph-osd*
 lib/systemd/system/ceph-volume@.service
