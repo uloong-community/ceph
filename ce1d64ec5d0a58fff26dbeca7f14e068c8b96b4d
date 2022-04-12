@@ -1,0 +1,10 @@
+  [ James Page ]
+  * d/control: Correct Breaks/Replaces versioning between -common and -mds
+    to resolve issues with upgrades (LP: #1919261).
+  [ Chris MacNaughton ]
+  * New upstream release (LP: #1964802).
+  * Dropped patches in latest relese:
+    - d/p/rgw_clear_buckets_before_calling_list_buckets.patch
+    - d/p/bug1955345.patch
+  * d/p/misc-32-bit-fixes.patch: Refreshed.
+  * d/rules, d/ceph-osd.install: Update ceph-osd-smartctl to ceph-smartctl.
