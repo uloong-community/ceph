@@ -1,3 +1,9 @@
+ceph (17.1.0-0ubuntu4) kinetic; urgency=medium
+
+  * No-change rebuild against latest icu
+
+ -- Jeremy Bicha <jbicha@ubuntu.com>  Fri, 29 Apr 2022 11:30:49 -0400
+
 ceph (17.1.0-0ubuntu3) jammy; urgency=medium
 
   * d/p/py310-py-ssize-t-compat.patch: Cherry pick fix to resolve
