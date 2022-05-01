@@ -1,0 +1,4 @@
+  * New upstream release for Ceph Quincy (LP: #1968318):
+    - d/p/*: Refresh.
+    - d/rules: Disable RADOS Gateway Parquet Object support to avoid
+      pulling new dependencies into Ubuntu main.
