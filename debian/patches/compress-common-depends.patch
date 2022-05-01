@@ -8,11 +8,12 @@ Forwarded: https://github.com/ceph/ceph/pull/44936
 
 --- a/src/compressor/CMakeLists.txt
 +++ b/src/compressor/CMakeLists.txt
-@@ -5,6 +5,7 @@ if (HAVE_QATZIP)
+@@ -5,6 +5,8 @@ if (HAVE_QATZIP)
    list(APPEND compressor_srcs QatAccel.cc)
  endif()
  add_library(compressor_objs OBJECT ${compressor_srcs})
 +add_dependencies(compressor_objs common-objs)
- 
- ## compressor plugins
- 
++
+ if(HAVE_QATZIP AND HAVE_QATDRV)
+   target_link_libraries(compressor_objs PRIVATE
+                         QatDrv::qat_s
