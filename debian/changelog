@@ -1,3 +1,12 @@
+ceph (17.2.0-0ubuntu0.22.04.1) jammy; urgency=medium
+
+  * New upstream release for Ceph Quincy (LP: #1968318):
+    - d/p/*: Refresh.
+    - d/rules: Disable RADOS Gateway Parquet Object support to avoid
+      pulling new dependencies into Ubuntu main.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 04 May 2022 10:21:43 +0200
+
 ceph (17.1.0-0ubuntu3) jammy; urgency=medium
 
   * d/p/py310-py-ssize-t-compat.patch: Cherry pick fix to resolve

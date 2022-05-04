@@ -21,11 +21,9 @@ Signed-off-by: Pete Zaitcev <zaitcev@redhat.com>
  src/mgr/CMakeLists.txt | 1 +
  1 file changed, 1 insertion(+)
 
-diff --git a/src/mgr/CMakeLists.txt b/src/mgr/CMakeLists.txt
-index 55147af4fc6ba..8f39e41ac0694 100644
 --- a/src/mgr/CMakeLists.txt
 +++ b/src/mgr/CMakeLists.txt
-@@ -33,6 +33,7 @@ if(WITH_MGR)
+@@ -34,6 +34,7 @@ if(WITH_MGR)
      mgr_commands.cc
      $<TARGET_OBJECTS:mgr_cap_obj>)
    add_executable(ceph-mgr ${mgr_srcs})
