@@ -1,0 +1,4 @@
+  * New upstream release (LP: #1975906).
+  * d/p/disable-log-slow-requests.patch: Drop, ceph now aggregates slow
+    request reporting.
+  * d/rules: Adjust source location for prometheus alerts configuration.
