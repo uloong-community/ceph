@@ -1,3 +1,13 @@
+ceph (16.2.7+ds-5) unstable; urgency=medium
+
+  * Fix cephfs-top package long and short description (Closes: #1004246).
+  * Drop the ceph-mgr-diskprediction-local package, because it relies on the
+    python3-sklearn package, which the release team is dropping. Also, it
+    relies on pre-trained data, which aren't built from source, so it is
+    considered non-free in Debian (Closes: #1014641).
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 15 Jul 2022 11:31:04 +0200
+
 ceph (16.2.7+ds-4) unstable; urgency=medium
 
   * Add fix-build-with-fmt-8.1.1.patch (Closes: #1003469).
