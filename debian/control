@@ -382,24 +382,6 @@ Description: debugging symbols for ceph-mgr
  .
  This package contains the debugging symbols for ceph-mgr.
 
-Package: ceph-mgr-diskprediction-local
-Architecture: all
-Depends:
- ceph-mgr (>= ${binary:Version}),
- python3-numpy,
- python3-scipy,
- python3-sklearn,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
-Description: diskprediction-local plugin for ceph-mgr
- Ceph is a massively scalable, open-source, distributed
- storage system that runs on commodity hardware and delivers object,
- block and file system storage.
- .
- This package contains the diskprediction_local plugin for the ceph-mgr
- daemon, which helps predict disk failures.
-
 Package: ceph-mgr-k8sevents
 Architecture: all
 Depends:
@@ -620,7 +602,12 @@ Architecture: all
 Depends:
  ${misc:Depends},
  ${python3:Depends},
-Description: This package provides a top(1) like utility to display various
+Description: top like utility for Ceph filesystem
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package provides a top(1) like utility to display various
  filesystem metrics in realtime.
  .
  This package contains utility for displaying filesystem metrics.
