@@ -1,0 +1,5 @@
+  * Fix cephfs-top package long and short description (Closes: #1004246).
+  * Drop the ceph-mgr-diskprediction-local package, because it relies on the
+    python3-sklearn package, which the release team is dropping. Also, it
+    relies on pre-trained data, which aren't built from source, so it is
+    considered non-free in Debian (Closes: #1014641).
