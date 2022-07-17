@@ -1,0 +1,5 @@
+  * New upstream release.
+  * Fix patches:
+    - refreshed enable-strsignal.patch.
+    - removed disable-log-slow-requests.patch.
+  * Fix prometheus_alerts.yml path in d/rules.
