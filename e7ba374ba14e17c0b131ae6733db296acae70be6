@@ -1,0 +1,9 @@
+  * New upstream hotfix release:
+    - CVE-2022-0670: Users who were running OpenStack Manila to export native
+      CephFS, who upgraded their Ceph cluster from Nautilus (or earlier) to a
+      later major version, were vulnerable to an attack by malicious users
+      (Closes: #1016069).
+    - A regression made it possible to dereference a null pointer for for
+      s3website requests that don’t refer to a bucket resulting in an RGW
+      segfault.
+  * Add fix-FTBFS-include-memory.h.patch to address FTBFS under GCC 12.
