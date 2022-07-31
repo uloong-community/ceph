@@ -18,5 +18,5 @@ bug1914584.patch
 bug1917414.patch
 cmake-test-for-16-bytes-atomic-support-on-mips-also.patch
 only-yied-under-armv7-and-above.patch
-fix-build-with-fmt-8.1.1.patch
+Fix-build-with-fmt-8-9.patch
 fix-FTBFS-include-memory.h.patch
