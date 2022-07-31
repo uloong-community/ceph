@@ -45,6 +45,9 @@ ifeq (32,$(DEB_HOST_ARCH_BITS))
 export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic -Wl,--no-keep-memory
 endif
 
+# Fix build with fmt 9
+export DEB_CXXFLAGS_MAINT_APPEND += -DFMT_DEPRECATED_OSTREAM
+
 # Enable hardening
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
 

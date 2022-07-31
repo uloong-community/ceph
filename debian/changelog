@@ -1,3 +1,10 @@
+ceph (16.2.10+ds-2) unstable; urgency=medium
+
+  * Replace Fix-build-with-fmt-8.1.1.patch by Fix-build-with-fmt-8-9.patch
+    thanks to Shengjing Zhu <zhushengjing@cambricon.com> (Closes: #1014549).
+
+ -- Thomas Goirand <zigo@debian.org>  Sun, 31 Jul 2022 21:59:55 +0200
+
 ceph (16.2.10+ds-1) unstable; urgency=high
 
   * New upstream hotfix release:
