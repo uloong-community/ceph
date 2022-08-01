@@ -1,0 +1,2 @@
+  * Replace Fix-build-with-fmt-8.1.1.patch by Fix-build-with-fmt-8-9.patch
+    thanks to Shengjing Zhu <zhushengjing@cambricon.com> (Closes: #1014549).
