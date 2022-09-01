@@ -1,0 +1,2 @@
+  * d/p/lp1986747-fix-osd-class-dir.patch: Fix rados-classes
+    search path (LP: #1986747).
