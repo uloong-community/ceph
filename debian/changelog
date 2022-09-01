@@ -1,3 +1,10 @@
+ceph (17.2.0-0ubuntu2) kinetic; urgency=medium
+
+  * d/p/lp1986747-fix-osd-class-dir.patch: Fix rados-classes
+    search path (LP: #1986747).
+
+ -- Chris MacNaughton <chris.macnaughton@ubuntu.com>  Thu, 01 Sep 2022 16:33:54 +0100
+
 ceph (17.2.0-0ubuntu1) kinetic; urgency=medium
 
   * New upstream release for Ceph Quincy (LP: #1968318):
