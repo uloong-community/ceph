@@ -1,3 +1,10 @@
+ceph (17.2.0-0ubuntu0.22.04.2) jammy; urgency=medium
+
+  * d/p/lp1986747-fix-osd-class-dir.patch: Partially revert upstream
+    change that breaks classpath loading (LP: #1986747).
+
+ -- Chris MacNaughton <chris.macnaughton@ubuntu.com>  Thu, 01 Sep 2022 16:30:32 +0100
+
 ceph (17.2.0-0ubuntu0.22.04.1) jammy; urgency=medium
 
   * New upstream release for Ceph Quincy (LP: #1968318):
