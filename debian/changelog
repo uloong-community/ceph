@@ -1,3 +1,9 @@
+ceph (17.2.0-0ubuntu3) kinetic; urgency=medium
+
+  * No-change rebuild to pick up fixed libboost-python dependencies
+
+ -- Graham Inggs <ginggs@ubuntu.com>  Sat, 03 Sep 2022 13:07:13 +0000
+
 ceph (17.2.0-0ubuntu2) kinetic; urgency=medium
 
   * d/p/lp1986747-fix-osd-class-dir.patch: Fix rados-classes
