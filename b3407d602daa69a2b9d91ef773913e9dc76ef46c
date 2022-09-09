@@ -1,0 +1,2 @@
+  * d/p/lp1986747-fix-osd-class-dir.patch: Partially revert upstream
+    change that breaks classpath loading (LP: #1986747).
