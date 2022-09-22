@@ -13,3 +13,5 @@ spdk_top-string-format.patch
 compress-common-depends.patch
 spdk-fix-make-exe.patch
 py310-py-ssize-t-compat.patch
+fix-kinetic-libfmt.patch
+fix-kinetic-misc.patch
