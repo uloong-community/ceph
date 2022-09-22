@@ -1,3 +1,15 @@
+ceph (16.2.10+ds-3) unstable; urgency=medium
+
+  * Fix mgr modules fail to run due to "PY_SSIZE_T_CLEAN macro must be defined
+    for '#'": add mgr-Define-PY_SSIZE_T_CLEAN-ahead-of-every-Python.h.patch
+    backported from upstream (Closes: #1020489, #1003890).
+  * Fix debian/cephfs-shell.install (it was doing FTBFS with file not found).
+  * Add fix-CheckCxxAtomic-riscv64.patch (Closes: #1018837).
+  * Remove arch-qualifier for libboost-context-dev and libboost-coroutine-dev
+    as Ceph FTBFS without these libs anyways (Closes: #1012489).
+
+ -- Thomas Goirand <zigo@debian.org>  Thu, 22 Sep 2022 15:35:37 +0200
+
 ceph (16.2.10+ds-2) unstable; urgency=medium
 
   * Replace Fix-build-with-fmt-8.1.1.patch by Fix-build-with-fmt-8-9.patch
