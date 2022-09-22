@@ -1,3 +1,10 @@
+ceph (17.2.0-0ubuntu4) kinetic; urgency=medium
+
+  * d/p/fix-kinetic-libfmt.patch: Apply fixes for libfmt > 8.
+  * d/p/fix-kinetic-misc.patch: Misc fixes for Ubuntu Kinetic.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Thu, 22 Sep 2022 17:00:12 +0100
+
 ceph (17.2.0-0ubuntu3) kinetic; urgency=medium
 
   * No-change rebuild to pick up fixed libboost-python dependencies
