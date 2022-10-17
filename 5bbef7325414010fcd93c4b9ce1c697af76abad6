@@ -1,0 +1,7 @@
+  * Fix mgr modules fail to run due to "PY_SSIZE_T_CLEAN macro must be defined
+    for '#'": add mgr-Define-PY_SSIZE_T_CLEAN-ahead-of-every-Python.h.patch
+    backported from upstream (Closes: #1020489, #1003890).
+  * Fix debian/cephfs-shell.install (it was doing FTBFS with file not found).
+  * Add fix-CheckCxxAtomic-riscv64.patch (Closes: #1018837).
+  * Remove arch-qualifier for libboost-context-dev and libboost-coroutine-dev
+    as Ceph FTBFS without these libs anyways (Closes: #1012489).
