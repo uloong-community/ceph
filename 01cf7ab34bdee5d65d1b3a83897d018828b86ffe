@@ -1,0 +1,3 @@
+  * New upstream release (LP: #1990862).
+  * Dropped patches in latest release:
+    - d/p/disable-log-slow-requests.patch
