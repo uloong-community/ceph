@@ -11,3 +11,4 @@ fix-bash-completion-location
 riscv64-link-pthread.patch
 # AARCH64 EC regression
 bug1917414.patch
+bug1978913.patch
