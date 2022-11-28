@@ -1,3 +1,12 @@
+ceph (16.2.10+ds-4) unstable; urgency=high
+
+  * CVE-2022-3650: ceph to root privilege escalation via ceph-crash.service.
+    Add upstream patches (Closes: #1024932):
+    - ceph-crash_drop_privleges_to_run_as_ceph_user_rather_than_root.patch
+    - ceph-crash_fix_stderr_handling.patch
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 28 Nov 2022 12:02:57 +0100
+
 ceph (16.2.10+ds-3) unstable; urgency=medium
 
   * Fix mgr modules fail to run due to "PY_SSIZE_T_CLEAN macro must be defined

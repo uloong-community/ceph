@@ -22,3 +22,5 @@ Fix-build-with-fmt-8-9.patch
 fix-FTBFS-include-memory.h.patch
 mgr-Define-PY_SSIZE_T_CLEAN-ahead-of-every-Python.h.patch
 fix-CheckCxxAtomic-riscv64.patch
+CVE-2022-3650_1_ceph-crash_drop_privleges_to_run_as_ceph_user_rather_than_root.patch
+CVE-2022-3650_2_ceph-crash_fix_stderr_handling.patch
