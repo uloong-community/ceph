@@ -1,0 +1,4 @@
+  * CVE-2022-3650: ceph to root privilege escalation via ceph-crash.service.
+    Add upstream patches (Closes: #1024932):
+    - ceph-crash_drop_privleges_to_run_as_ceph_user_rather_than_root.patch
+    - ceph-crash_fix_stderr_handling.patch
