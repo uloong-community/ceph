@@ -1,3 +1,9 @@
+ceph (17.2.0-0ubuntu5) lunar; urgency=medium
+
+  * No-change rebuild against libldap-2
+
+ -- Steve Langasek <steve.langasek@ubuntu.com>  Thu, 15 Dec 2022 19:43:54 +0000
+
 ceph (17.2.0-0ubuntu4) kinetic; urgency=medium
 
   * d/p/fix-kinetic-libfmt.patch: Apply fixes for libfmt > 8.
