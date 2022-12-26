@@ -1,3 +1,9 @@
+ceph (17.2.0-0ubuntu6) lunar; urgency=medium
+
+  * No-change rebuild with Python 3.11 as default
+
+ -- Graham Inggs <ginggs@ubuntu.com>  Mon, 26 Dec 2022 09:49:49 +0000
+
 ceph (17.2.0-0ubuntu5) lunar; urgency=medium
 
   * No-change rebuild against libldap-2
