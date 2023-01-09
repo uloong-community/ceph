@@ -1,3 +1,19 @@
+ceph (16.2.10+ds-5) unstable; urgency=medium
+
+  [ Thomas Goirand ]
+  * Add adduser as depends for cephadm and ceph-common, fixing piupart run
+    (Closes: #1027175).
+  * CVE-2022-3854: RGW Segmentation fault when requested resource includes a
+    colon. Added upstream patches (Closes: #1027151):
+    - CVE-2022-3854_1_rgw_Guard_against_malformed_bucket_URLs.patch
+    - CVE-2022-3854_2_rgw_Fix_rgw_sal_Bucket_empty_static_method_....patch
+
+  [ Charles Plessy ]
+  * Replace transition package mime-support with media-types
+    (Closes: #1024700).
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 09 Jan 2023 11:41:27 +0100
+
 ceph (16.2.10+ds-4) unstable; urgency=high
 
   * CVE-2022-3650: ceph to root privilege escalation via ceph-crash.service.
