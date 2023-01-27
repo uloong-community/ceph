@@ -7,7 +7,7 @@ Index: ceph/CMakeLists.txt
 ===================================================================
 --- ceph.orig/CMakeLists.txt
 +++ ceph/CMakeLists.txt
-@@ -497,7 +497,7 @@ if(WITH_THREAD_SAFE_RES_QUERY)
+@@ -505,7 +505,7 @@ if(WITH_THREAD_SAFE_RES_QUERY)
    set(HAVE_THREAD_SAFE_RES_QUERY 1 CACHE INTERNAL "Thread safe res_query supported.")
  endif()
  
