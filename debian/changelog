@@ -1,3 +1,18 @@
+ceph (16.2.11+ds-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Removed patches applied upstream:
+    - CVE-2022-3854_2_rgw_Fix_rgw_sal_Bucket_empty_static_method_signatures.patch
+    - fix-FTBFS-include-memory.h.patch
+    - mgr-Define-PY_SSIZE_T_CLEAN-ahead-of-every-Python.h.patch
+  * Refreshed patches:
+    - 32bit-fixes.patch
+    - CVE-2022-3854_1_rgw_Guard_against_malformed_bucket_URLs.patch
+    - enable-strsignal.patch
+  * Fix cephfs-shell.install.
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 27 Jan 2023 16:46:08 +0100
+
 ceph (16.2.10+ds-5) unstable; urgency=medium
 
   [ Thomas Goirand ]

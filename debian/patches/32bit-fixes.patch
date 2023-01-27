@@ -2,8 +2,10 @@ Description: Misc fixes for 32 bit architecture builds.
 Author: James Page <james.page@ubuntu.com>
 Forwarded: no
 
---- a/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
-+++ b/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
+Index: ceph/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
+===================================================================
+--- ceph.orig/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
++++ ceph/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
 @@ -253,7 +253,8 @@ bool Replayer<I>::get_replay_status(std:
  
    json_spirit::mObject root_obj;
@@ -35,8 +37,10 @@ Forwarded: no
      root_obj["syncing_percent"] = static_cast<uint64_t>(
          100 * m_local_mirror_snap_ns.last_copied_object_number /
          static_cast<float>(std::max<uint64_t>(1U, m_local_object_count)));
---- a/src/common/buffer.cc
-+++ b/src/common/buffer.cc
+Index: ceph/src/common/buffer.cc
+===================================================================
+--- ceph.orig/src/common/buffer.cc
++++ ceph/src/common/buffer.cc
 @@ -2272,7 +2272,7 @@ MEMPOOL_DEFINE_OBJECT_FACTORY(buffer::ra
  
  void ceph::buffer::list::page_aligned_appender::_refill(size_t len) {
@@ -46,8 +50,10 @@ Forwarded: no
    auto new_back = \
      ptr_node::create(buffer::create_page_aligned(alloc));
    new_back->set_length(0);   // unused, so far.
---- a/src/s3select/include/s3select_functions.h
-+++ b/src/s3select/include/s3select_functions.h
+Index: ceph/src/s3select/include/s3select_functions.h
+===================================================================
+--- ceph.orig/src/s3select/include/s3select_functions.h
++++ ceph/src/s3select/include/s3select_functions.h
 @@ -585,7 +585,7 @@ struct _fn_diff_timestamp : public base_
      {
        boost::gregorian::date_period dp =
@@ -57,9 +63,11 @@ Forwarded: no
      }
      else if (strcmp(val_date_part.str(), "hours") == 0)
      {
---- a/src/os/bluestore/BlueFS.cc
-+++ b/src/os/bluestore/BlueFS.cc
-@@ -3787,11 +3787,11 @@ int BlueFS::do_replay_recovery_read(File
+Index: ceph/src/os/bluestore/BlueFS.cc
+===================================================================
+--- ceph.orig/src/os/bluestore/BlueFS.cc
++++ ceph/src/os/bluestore/BlueFS.cc
+@@ -3831,11 +3831,11 @@ int BlueFS::do_replay_recovery_read(File
  
  size_t BlueFS::probe_alloc_avail(int dev, uint64_t alloc_size)
  {
@@ -75,8 +83,10 @@ Forwarded: no
      if (offset_in_block == 0)
        dist_to_alignment = 0;
      else
---- a/src/tools/neorados.cc
-+++ b/src/tools/neorados.cc
+Index: ceph/src/tools/neorados.cc
+===================================================================
+--- ceph.orig/src/tools/neorados.cc
++++ ceph/src/tools/neorados.cc
 @@ -146,7 +146,7 @@ void create(R::RADOS& r, const std::vect
  			     obj, pname));
  }
@@ -104,8 +114,10 @@ Forwarded: no
    ceph::buffer::list bl;
    while (auto toread = std::max(len - off, io_size)) {
      R::ReadOp op;
---- a/src/tools/cephfs_mirror/FSMirror.cc
-+++ b/src/tools/cephfs_mirror/FSMirror.cc
+Index: ceph/src/tools/cephfs_mirror/FSMirror.cc
+===================================================================
+--- ceph.orig/src/tools/cephfs_mirror/FSMirror.cc
++++ ceph/src/tools/cephfs_mirror/FSMirror.cc
 @@ -345,7 +345,7 @@ void FSMirror::handle_acquire_directory(
      std::scoped_lock locker(m_lock);
      m_directories.emplace(dir_path);
@@ -124,8 +136,10 @@ Forwarded: no
        for (auto &[peer, peer_replayer] : m_peer_replayers) {
          dout(10) << ": peer=" << peer << dendl;
          peer_replayer->remove_directory(dir_path);
---- a/src/librbd/object_map/DiffRequest.cc
-+++ b/src/librbd/object_map/DiffRequest.cc
+Index: ceph/src/librbd/object_map/DiffRequest.cc
+===================================================================
+--- ceph.orig/src/librbd/object_map/DiffRequest.cc
++++ ceph/src/librbd/object_map/DiffRequest.cc
 @@ -175,7 +175,7 @@ void DiffRequest<I>::handle_load_object_
      m_object_map.resize(num_objs);
    }
@@ -135,8 +149,10 @@ Forwarded: no
    if (prev_object_diff_state_size < num_objs) {
      // the diff state should be the largest of all snapshots in the set
      m_object_diff_state->resize(num_objs);
---- a/src/SimpleRADOSStriper.cc
-+++ b/src/SimpleRADOSStriper.cc
+Index: ceph/src/SimpleRADOSStriper.cc
+===================================================================
+--- ceph.orig/src/SimpleRADOSStriper.cc
++++ ceph/src/SimpleRADOSStriper.cc
 @@ -140,7 +140,7 @@ int SimpleRADOSStriper::remove()
    return 0;
  }
