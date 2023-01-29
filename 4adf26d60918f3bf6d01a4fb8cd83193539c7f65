@@ -1,0 +1,10 @@
+  * New upstream release.
+  * Removed patches applied upstream:
+    - CVE-2022-3854_2_rgw_Fix_rgw_sal_Bucket_empty_static_method_signatures.patch
+    - fix-FTBFS-include-memory.h.patch
+    - mgr-Define-PY_SSIZE_T_CLEAN-ahead-of-every-Python.h.patch
+  * Refreshed patches:
+    - 32bit-fixes.patch
+    - CVE-2022-3854_1_rgw_Guard_against_malformed_bucket_URLs.patch
+    - enable-strsignal.patch
+  * Fix cephfs-shell.install.
