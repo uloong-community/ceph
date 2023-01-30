@@ -1,0 +1,5 @@
+  * debian/patches/dc69033763cc116c6ccdf1f97149a74248691042.patch:
+  * debian/patches/a124f6c47b119a8741f347ea5a809f3fb48d6679.patch:
+    - cherry-pick upstream cephfs-shell fixes.
+  * Fix cephfs-shell install file, taken from Debian 16.2.11+ds-1
+  * Add fix-CheckCxxAtomic-riscv64.patch from Debian 16.2.10+ds-3
