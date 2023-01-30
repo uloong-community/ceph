@@ -1,0 +1,84 @@
+## Description: add some description
+## Origin/Author: add some origin or author
+## Bug: bug URL
+From a124f6c47b119a8741f347ea5a809f3fb48d6679 Mon Sep 17 00:00:00 2001
+From: Avan Thakkar <athakkar@redhat.com>
+Date: Mon, 1 Aug 2022 14:53:14 +0530
+Subject: [PATCH] mgr/cephadm: fix flake8
+
+Signed-off-by: Avan Thakkar <athakkar@redhat.com>
+---
+ src/cephadm/cephadm                        |  2 +-
+ src/pybind/mgr/cephadm/services/ingress.py |  2 +-
+ src/pybind/mgr/iostat/module.py            | 14 +++++++-------
+ src/tools/cephfs/shell/cephfs-shell        |  4 ++--
+ 4 files changed, 11 insertions(+), 11 deletions(-)
+
+Index: ceph-17.2.0/src/cephadm/cephadm
+===================================================================
+--- ceph-17.2.0.orig/src/cephadm/cephadm
++++ ceph-17.2.0/src/cephadm/cephadm
+@@ -5687,7 +5687,7 @@
+         net = [n for n in r.keys()
+                if ipaddress.ip_address(ip) in ipaddress.ip_network(n)]
+         if net and iface in r[net[0]]:
+-            assert(iface)
++            assert iface
+             r[net[0]][iface].add(ip)
+ 
+     return r
+Index: ceph-17.2.0/src/pybind/mgr/cephadm/services/ingress.py
+===================================================================
+--- ceph-17.2.0.orig/src/pybind/mgr/cephadm/services/ingress.py
++++ ceph-17.2.0/src/pybind/mgr/cephadm/services/ingress.py
+@@ -98,7 +98,7 @@
+             for rank in range(num_ranks):
+                 if rank in by_rank:
+                     d = by_rank[rank]
+-                    assert(d.ports)
++                    assert d.ports
+                     servers.append({
+                         'name': f"{spec.backend_service}.{rank}",
+                         'ip': d.ip or resolve_ip(self.mgr.inventory.get_addr(str(d.hostname))),
+Index: ceph-17.2.0/src/pybind/mgr/iostat/module.py
+===================================================================
+--- ceph-17.2.0.orig/src/pybind/mgr/iostat/module.py
++++ ceph-17.2.0/src/pybind/mgr/iostat/module.py
+@@ -9,13 +9,13 @@
+ 
+     def self_test(self) -> None:
+         r = self.get('io_rate')
+-        assert('pg_stats_delta' in r)
+-        assert('stamp_delta' in r['pg_stats_delta'])
+-        assert('stat_sum' in r['pg_stats_delta'])
+-        assert('num_read_kb' in r['pg_stats_delta']['stat_sum'])
+-        assert('num_write_kb' in r['pg_stats_delta']['stat_sum'])
+-        assert('num_write' in r['pg_stats_delta']['stat_sum'])
+-        assert('num_read' in r['pg_stats_delta']['stat_sum'])
++        assert 'pg_stats_delta' in r
++        assert 'stamp_delta' in r['pg_stats_delta']
++        assert 'stat_sum' in r['pg_stats_delta']
++        assert 'num_read_kb' in r['pg_stats_delta']['stat_sum']
++        assert 'num_write_kb' in r['pg_stats_delta']['stat_sum']
++        assert 'num_write' in r['pg_stats_delta']['stat_sum']
++        assert 'num_read' in r['pg_stats_delta']['stat_sum']
+ 
+     @CLIReadCommand('iostat', poll=True)
+     def iostat(self, width: int = 80, print_header: bool = False) -> HandleCommandResult:
+Index: ceph-17.2.0/src/tools/cephfs/shell/cephfs-shell
+===================================================================
+--- ceph-17.2.0.orig/src/tools/cephfs/shell/cephfs-shell
++++ ceph-17.2.0/src/tools/cephfs/shell/cephfs-shell
+@@ -135,10 +135,10 @@
+     chunk_start = 0
+     chunk_size = 0x20000  # 131072 bytes, default max ssl buffer size
+     while chunk_start + chunk_size < file_size:
+-        yield(chunk_start, chunk_size)
++        yield chunk_start, chunk_size
+         chunk_start += chunk_size
+     final_chunk_size = file_size - chunk_start
+-    yield(chunk_start, final_chunk_size)
++    yield chunk_start, final_chunk_size
+ 
+ 
+ def to_bytes(param):
