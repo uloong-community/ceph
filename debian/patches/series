@@ -15,3 +15,6 @@ spdk-fix-make-exe.patch
 py310-py-ssize-t-compat.patch
 fix-kinetic-libfmt.patch
 fix-kinetic-misc.patch
+dc69033763cc116c6ccdf1f97149a74248691042.patch
+a124f6c47b119a8741f347ea5a809f3fb48d6679.patch
+fix-CheckCxxAtomic-riscv64.patch
