@@ -49,6 +49,7 @@
 
 #include <exception>
 #include <type_traits>
+#include <memory>
 
 #include "page.h"
 #include "crc32c.h"
