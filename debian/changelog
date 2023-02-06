@@ -1,3 +1,9 @@
+ceph (17.2.0-0ubuntu8) lunar; urgency=medium
+
+  * Rebuild against latest icu
+
+ -- Jeremy Bicha <jbicha@ubuntu.com>  Sun, 05 Feb 2023 21:40:55 -0500
+
 ceph (17.2.0-0ubuntu7) lunar; urgency=medium
 
   * debian/patches/dc69033763cc116c6ccdf1f97149a74248691042.patch:
