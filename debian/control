@@ -518,6 +518,22 @@ Description: cephadm utility to bootstrap ceph daemons with systemd and containe
  The cephadm utility is used to bootstrap a Ceph cluster and to manage
  ceph daemons deployed with systemd and containers.
 
+Package: cephfs-mirror
+Architecture: linux-any
+Depends:
+ ceph-common (= ${binary:Version}),
+ libcephfs2 (= ${binary:Version}),
+ librados2 (= ${binary:Version}),
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: Daemon for mirroring CephFS directory snapshots
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.
+ .
+ This package contains the daemon for mirroring CephFS directory
+ snapshots between Ceph clusters.
+
 Package: cephfs-shell
 Architecture: all
 Depends:
