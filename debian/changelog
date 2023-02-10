@@ -1,3 +1,18 @@
+ceph (17.2.0-0ubuntu9) lunar; urgency=medium
+
+  [ Peter Sabaini ]
+  * Create package for the cephfs-mirror tool (LP: #2003704)
+  * Fix: add the mgr.nfs package to the core modules (LP: #2003530).
+
+  [ Chris MacNaughton ]
+  * d/p/enable-python311.patch: Cherry-pick upstream change to
+    enable Python 3.11 support (LP: #2004038).
+
+  [ James Page ]
+  * d/gbp.conf: Update default-branch to lunar.
+
+ -- Peter Sabaini <peter.sabaini@canonical.com>  Fri, 10 Feb 2023 15:39:01 +0000
+
 ceph (17.2.0-0ubuntu8) lunar; urgency=medium
 
   * Rebuild against latest icu
