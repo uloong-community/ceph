@@ -177,6 +177,7 @@ Depends:
  python3-ceph-common (<< ${source:Version}.1~),
  python3-ceph-common (>= ${source:Version}),
  python3-cephfs (= ${binary:Version}),
+ python3-distutils,
  python3-prettytable,
  python3-rados (= ${binary:Version}),
  python3-rbd (= ${binary:Version}),
