@@ -1,3 +1,9 @@
+ceph (16.2.11+ds-2) unstable; urgency=medium
+
+  * Add missing python3-distutils runtime depends in ceph-common.
+
+ -- Thomas Goirand <zigo@debian.org>  Thu, 16 Feb 2023 11:54:41 +0100
+
 ceph (16.2.11+ds-1) unstable; urgency=medium
 
   * New upstream release.
