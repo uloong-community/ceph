@@ -3,19 +3,6 @@ Author: Luciano Lo Giudice <luciano.logiudice@canonical.com>
 Forwarded: no
 
 ---
-diff --git a/src/common/dout.h b/src/common/dout.h
-index 421222d535..aa4bd8a699 100644
---- a/src/common/dout.h
-+++ b/src/common/dout.h
-@@ -103,7 +103,7 @@ struct dynamic_marker_t {
- };
- 
- template<typename T>
--dynamic_marker_t<T> need_dynamic(T&& t) {
-+constexpr dynamic_marker_t<T> need_dynamic(T&& t) {
-   return dynamic_marker_t<T>{ std::forward<T>(t) };
- }
-
 diff --git a/src/include/buffer.h b/src/include/buffer.h
 index 0c89367dd3..f8fd9573f0 100644
 --- a/src/include/buffer.h

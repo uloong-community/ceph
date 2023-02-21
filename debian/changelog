@@ -1,3 +1,15 @@
+ceph (17.2.5-0ubuntu1) lunar; urgency=medium
+
+  * New upstream point release (LP: #1998958).
+  * d/p/py310-py-ssize-t-compat.patch,
+    d/p/dc69033763cc116c6ccdf1f97149a74248691042.patch,
+    d/p/a124f6c47b119a8741f347ea5a809f3fb48d6679.patch:
+    Dropped, included upstream.
+  * d/p/patch-out-exporter.patch: Don't build the node exporter as it
+    fails on Jammy.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Tue, 21 Feb 2023 16:36:30 +0000
+
 ceph (17.2.0-0ubuntu9) lunar; urgency=medium
 
   [ Peter Sabaini ]
