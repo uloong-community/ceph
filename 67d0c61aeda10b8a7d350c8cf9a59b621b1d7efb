@@ -1,0 +1,7 @@
+  * New upstream point release (LP: #1998958).
+  * d/p/py310-py-ssize-t-compat.patch,
+    d/p/dc69033763cc116c6ccdf1f97149a74248691042.patch,
+    d/p/a124f6c47b119a8741f347ea5a809f3fb48d6679.patch:
+    Dropped, included upstream.
+  * d/p/patch-out-exporter.patch: Don't build the node exporter as it
+    fails on Jammy.
