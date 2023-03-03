@@ -15,19 +15,6 @@ index 30cf360546..eb37a459ab 100644
    -DBOOST_ASIO_DISABLE_THREAD_KEYWORD_EXTENSION)
  if(Boost_VERSION VERSION_GREATER_EQUAL 1.74)
    add_definitions(-DBOOST_ASIO_USE_TS_EXECUTOR_AS_DEFAULT)
-diff --git a/src/crimson/admin/osd_admin.cc b/src/crimson/admin/osd_admin.cc
-index e832045883..59c8696bd0 100644
---- a/src/crimson/admin/osd_admin.cc
-+++ b/src/crimson/admin/osd_admin.cc
-@@ -299,7 +299,7 @@ static ghobject_t test_ops_get_object_name(
-       // the return type of `fmt::format` is `std::string`
-       using namespace fmt::literals;
-       throw std::invalid_argument{
--        "Invalid pool '{}'"_format(*pool_arg)
-+	fmt::format("Invalid pool '{}'", *pool_arg)
-       };
-     }
-     return pool;
 diff --git a/src/crimson/os/seastore/onode_manager/staged-fltree/node_extent_accessor.h b/src/crimson/os/seastore/onode_manager/staged-fltree/node_extent_accessor.h
 index 379583523d..10cdeab1ad 100644
 --- a/src/crimson/os/seastore/onode_manager/staged-fltree/node_extent_accessor.h
@@ -54,19 +41,6 @@ index eb166b1ad3..408211a744 100644
      metrics.add_group(
        "seastore",
        {
-diff --git a/src/mon/LogMonitor.cc b/src/mon/LogMonitor.cc
-index 9103ddf7c5..c196e8429f 100644
---- a/src/mon/LogMonitor.cc
-+++ b/src/mon/LogMonitor.cc
-@@ -411,7 +411,7 @@ void LogMonitor::log_external(const LogEntry& le)
-     }
- 
-     if (fd >= 0) {
--      fmt::format_to(file_log_buffer, "{}\n", le);
-+      fmt::format_to(std::back_inserter(file_log_buffer), "{}\n", le);
-       int err = safe_write(fd, file_log_buffer.data(), file_log_buffer.size());
-       file_log_buffer.clear();
-       if (err < 0) {
 diff --git a/src/test/crimson/seastore/onode_tree/test_value.h b/src/test/crimson/seastore/onode_tree/test_value.h
 index 4a2a21b98f..cb826a46f3 100644
 --- a/src/test/crimson/seastore/onode_tree/test_value.h

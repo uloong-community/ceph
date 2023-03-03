@@ -1,3 +1,12 @@
+ceph (17.2.5-0ubuntu0.22.10.1) kinetic; urgency=medium
+
+  * New upstream point release (LP: #1998958). 
+  * d/p/py310-py-ssize-t-compat.patch: Dropped, included upstream.
+  * d/p/patch-out-exporter.patch: Don't build the node exporter as it
+    fails on Jammy.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Fri, 03 Mar 2023 11:46:02 +0000
+
 ceph (17.2.0-0ubuntu4) kinetic; urgency=medium
 
   * d/p/fix-kinetic-libfmt.patch: Apply fixes for libfmt > 8.
