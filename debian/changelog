@@ -1,3 +1,12 @@
+ceph (17.2.5-0ubuntu0.22.04.1) jammy; urgency=medium
+
+  * New upstream point release (LP: #1998958).
+  * d/p/py310-py-ssize-t-compat.patch: Dropped, included upstream.
+  * d/p/patch-out-exporter: Don't build the node exporter as it
+    fails on Jammy.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Mon, 06 Mar 2023 16:38:42 +0000
+
 ceph (17.2.0-0ubuntu0.22.04.2) jammy; urgency=medium
 
   * d/p/lp1986747-fix-osd-class-dir.patch: Partially revert upstream
