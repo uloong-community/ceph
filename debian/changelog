@@ -1,3 +1,9 @@
+ceph (17.2.5-0ubuntu0.22.10.2) kinetic; urgency=medium
+
+  * d/ceph-mgr.install: Add object_format.py to mgr install.
+
+ -- Chris MacNaughton <chris.macnaughton@ubuntu.com>  Wed, 15 Mar 2023 14:57:57 +0000
+
 ceph (17.2.5-0ubuntu0.22.10.1) kinetic; urgency=medium
 
   * New upstream point release (LP: #1998958). 
