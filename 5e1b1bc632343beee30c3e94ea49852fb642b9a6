@@ -1,0 +1,2 @@
+  * d/p/bug1978913.patch: Cherry-pick upstream fix for on-line
+    trim of dups (LP: #1978913).
