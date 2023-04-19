@@ -15,3 +15,9 @@ spdk-fix-make-exe.patch
 fix-kinetic-libfmt.patch
 fix-kinetic-misc.patch
 patch-out-exporter.patch
+CVE-2022-3650-1.patch
+CVE-2022-3650-2.patch
+CVE-2022-3650-3.patch
+CVE-2022-3650-4.patch
+CVE-2022-3650-5.patch
+CVE-2022-3650-6.patch
