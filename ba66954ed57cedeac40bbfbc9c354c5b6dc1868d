@@ -1,0 +1,5 @@
+  * SECURITY UPDATE: non random key via key length flaw
+    - debian/patches/CVE-2021-3979.patch: honour osd_dmcrypt_key_size
+      option in src/ceph-volume/ceph_volume/tests/util/test_encryption.py,
+      src/ceph-volume/ceph_volume/util/encryption.py.
+    - CVE-2021-3979
