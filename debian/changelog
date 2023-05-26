@@ -1,3 +1,20 @@
+ceph (17.2.6-0ubuntu0.22.10.1) kinetic; urgency=medium
+
+  [ Luciano Lo Giudice ]
+  * New upstream point release (LP: #2018929).
+  * d/p/*: Refresh.
+
+  [ Peter Sabaini ]
+  * Fix: add the mgr.nfs package to the core modules (LP: #2003530).
+
+  [ James Page ]
+  * d/p/CVE-2022-*: Drop security related patches, included in
+    17.2.6 point release.
+  * d/p/32bit-fixes.patch: rework size_t usage to avoid FTBFS on 32 bit
+    architectures.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Fri, 26 May 2023 15:41:23 +0100
+
 ceph (17.2.5-0ubuntu0.22.10.3) kinetic-security; urgency=medium
 
   * SECURITY UPDATE: privilege escalation via ceph crash service
