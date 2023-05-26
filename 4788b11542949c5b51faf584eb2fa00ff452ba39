@@ -1,0 +1,6 @@
+  [ Luciano Lo Giudice ]
+  * New upstream point release (LP: #2018929).
+  * d/p/*: Refresh.
+  [ James Page ]
+  * d/p/32bit-fixes.patch: rework size_t usage to avoid FTBFS on 32 bit
+    architectures.
