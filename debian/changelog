@@ -1,3 +1,15 @@
+ceph (17.2.6-0ubuntu0.23.04.1) lunar; urgency=medium
+
+  [ Luciano Lo Giudice ]
+  * New upstream point release (LP: #2018929).
+  * d/p/*: Refresh.
+
+  [ James Page ]
+  * d/p/32bit-fixes.patch: rework size_t usage to avoid FTBFS on 32 bit
+    architectures.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Fri, 26 May 2023 15:40:39 +0100
+
 ceph (17.2.5-0ubuntu2) lunar; urgency=medium
 
   * d/ceph-mgr.install: Add object_format.py to mgr install.
