@@ -1,0 +1,9 @@
+  [ Luciano Lo Giudice ]
+  * New upstream point release (LP: #2018929).
+  * d/p/*: Refresh.
+  [ Peter Sabaini ]
+  * Fix: add the mgr.nfs package to the core modules (LP: #2003530).
+  [ James Page ]
+  * d/p/32bit-fixes.patch: rework size_t usage to avoid FTBFS on 32 bit
+    architectures.
+  * d/p/CVE-2022-*: Drop security related patches, included in release.
