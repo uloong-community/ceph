@@ -1,3 +1,10 @@
+ceph (17.2.6-0ubuntu0.23.04.2) lunar-security; urgency=medium
+
+  * No-change rebuild as a security update.
+    - CVE-2022-3650
+
+ -- Marc Deslauriers <marc.deslauriers@ubuntu.com>  Thu, 27 Jul 2023 12:12:53 -0400
+
 ceph (17.2.6-0ubuntu0.23.04.1) lunar; urgency=medium
 
   [ Luciano Lo Giudice ]
