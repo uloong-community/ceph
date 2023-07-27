@@ -62,7 +62,7 @@
 #define SPDK_CRC32C_INITIAL    0xffffffffUL
 #define SPDK_CRC32C_XOR        0xffffffffUL
 
-#ifdef __FreeBSD__
+#if defined(__FreeBSD__) || __has_include(<bsd/stdlib.h>)
 #define HAVE_SRANDOMDEV 1
 #define HAVE_ARC4RANDOM 1
 #endif
