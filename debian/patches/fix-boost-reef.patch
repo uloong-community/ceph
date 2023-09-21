@@ -1,0 +1,252 @@
+Description: Build Reef with Boost 1.74
+Author: Luciano Lo Giudice <luciano.logiudice@canonical.com>
+Forwarded: no
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1bf0ce095d..11eb88d282 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -651,7 +651,7 @@ if(WITH_SYSTEM_BOOST)
+   if(BOOST_ROOT AND CMAKE_LIBRARY_ARCHITECTURE)
+     set(BOOST_LIBRARYDIR "${BOOST_ROOT}/lib/${CMAKE_LIBRARY_ARCHITECTURE}")
+   endif()
+-  find_package(Boost 1.79 COMPONENTS ${BOOST_COMPONENTS} REQUIRED)
++  find_package(Boost 1.74 COMPONENTS ${BOOST_COMPONENTS} REQUIRED)
+   if(NOT ENABLE_SHARED)
+     set_property(TARGET Boost::iostreams APPEND PROPERTY
+       INTERFACE_LINK_LIBRARIES ZLIB::ZLIB)
+diff --git a/src/common/Graylog.h b/src/common/Graylog.h
+index c8c5013199..7788ca4065 100644
+--- a/src/common/Graylog.h
++++ b/src/common/Graylog.h
+@@ -4,6 +4,8 @@
+ #ifndef __CEPH_LOG_GRAYLOG_H
+ #define __CEPH_LOG_GRAYLOG_H
+ 
++#include <utility>
++
+ #include <boost/asio.hpp>
+ #include <boost/iostreams/filtering_stream.hpp>
+ #include <boost/iostreams/filter/zlib.hpp>
+diff --git a/src/rgw/rgw_dmclock_async_scheduler.cc b/src/rgw/rgw_dmclock_async_scheduler.cc
+index 28738e9f3a..38d7dd0af3 100644
+--- a/src/rgw/rgw_dmclock_async_scheduler.cc
++++ b/src/rgw/rgw_dmclock_async_scheduler.cc
+@@ -1,6 +1,8 @@
+ // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+ // vim: ts=8 sw=2 smarttab ft=cpp
+ 
++#include <utility>
++
+ #include "common/async/completion.h"
+ #include "rgw_dmclock_async_scheduler.h"
+ #include "rgw_dmclock_scheduler.h"
+diff --git a/src/common/error_code.cc b/src/common/error_code.cc
+index 60086c550a..ef748adb42 100644
+--- a/src/common/error_code.cc
++++ b/src/common/error_code.cc
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <exception>
++#include <utility>
+ 
+ #include "common/error_code.h"
+ 
+diff --git a/src/mgr/Mgr.cc b/src/mgr/Mgr.cc
+index 7dc158fe15..a5e919ac6f 100644
+--- a/src/mgr/Mgr.cc
++++ b/src/mgr/Mgr.cc
+@@ -11,6 +11,8 @@
+  * Foundation.  See file COPYING.
+  */
+ 
++#include <utility>
++
+ #include <Python.h>
+ 
+ #include "osdc/Objecter.h"
+diff --git a/src/mon/error_code.cc b/src/mon/error_code.cc
+index a2cd392999..ed471c7249 100644
+--- a/src/mon/error_code.cc
++++ b/src/mon/error_code.cc
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <string>
++#include <utility>
+ 
+ #include "common/error_code.h"
+ #include "common/errno.h"
+diff --git a/src/osd/error_code.cc b/src/osd/error_code.cc
+index 97f0012fdb..bbcc97f371 100644
+--- a/src/osd/error_code.cc
++++ b/src/osd/error_code.cc
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <string>
++#include <utility>
+ 
+ #include "common/error_code.h"
+ #include "common/errno.h"
+diff --git a/src/osdc/Objecter.cc b/src/osdc/Objecter.cc
+index f006597e82..6414325188 100644
+--- a/src/osdc/Objecter.cc
++++ b/src/osdc/Objecter.cc
+@@ -14,6 +14,7 @@
+ 
+ #include <algorithm>
+ #include <cerrno>
++#include <utility>
+ 
+ #include "Objecter.h"
+ #include "osd/OSDMap.h"
+diff --git a/src/osdc/error_code.cc b/src/osdc/error_code.cc
+index 7823e8b088..c6d3400aa1 100644
+--- a/src/osdc/error_code.cc
++++ b/src/osdc/error_code.cc
+@@ -14,6 +14,7 @@
+  */
+ 
+ #include <string>
++#include <utility>
+ 
+ #include "common/error_code.h"
+ #include "error_code.h"
+diff --git a/src/rgw/services/svc_mdlog.cc b/src/rgw/services/svc_mdlog.cc
+index 09a68d3d71..17b11c4d60 100644
+--- a/src/rgw/services/svc_mdlog.cc
++++ b/src/rgw/services/svc_mdlog.cc
+@@ -137,7 +137,7 @@ public:
+   ~SysObjReadCR() override {
+     try {
+       request_cleanup();
+-    } catch (const boost::container::length_error_t& e) {
++    } catch (const std::length_error& e) {
+       ldpp_dout(dpp, 0) << "ERROR: " << __func__ <<
+ 	": reference counted object mismatched, \"" << e.what() <<
+ 	"\"" << dendl;
+@@ -218,7 +218,7 @@ public:
+   ~SysObjWriteCR() override {
+     try {
+       request_cleanup();
+-    } catch (const boost::container::length_error_t& e) {
++    } catch (const std::length_error& e) {
+       ldpp_dout(dpp, 0) << "ERROR: " << __func__ <<
+ 	": reference counted object mismatched, \"" << e.what() <<
+ 	"\"" << dendl;
+diff --git a/src/rgw/rgw_cr_rest.cc b/src/rgw/rgw_cr_rest.cc
+index 04920a1551..d0c4fde31d 100644
+--- a/src/rgw/rgw_cr_rest.cc
++++ b/src/rgw/rgw_cr_rest.cc
+@@ -1,6 +1,8 @@
+ // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+ // vim: ts=8 sw=2 smarttab ft=cpp
+ 
++#include <utility>
++
+ #include "rgw_cr_rest.h"
+ 
+ #include "rgw_coroutine.h"
+diff --git a/src/rgw/driver/rados/rgw_cr_tools.cc b/src/rgw/driver/rados/rgw_cr_tools.cc
+index 94665a35aa..231c89b59c 100644
+--- a/src/rgw/driver/rados/rgw_cr_tools.cc
++++ b/src/rgw/driver/rados/rgw_cr_tools.cc
+@@ -1,6 +1,8 @@
+ // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+ // vim: ts=8 sw=2 smarttab ft=cpp
+ 
++#include <utility>
++
+ #include "common/errno.h"
+ 
+ #include "rgw_cr_tools.h"
+diff --git a/src/rgw/driver/rados/rgw_sync_error_repo.cc b/src/rgw/driver/rados/rgw_sync_error_repo.cc
+index 44305b60b6..1f8edf2560 100644
+--- a/src/rgw/driver/rados/rgw_sync_error_repo.cc
++++ b/src/rgw/driver/rados/rgw_sync_error_repo.cc
+@@ -12,6 +12,8 @@
+  * Foundation.  See file COPYING.
+  */
+ 
++#include <utility>
++
+ #include "rgw_sync_error_repo.h"
+ #include "rgw_coroutine.h"
+ #include "rgw_sal.h"
+diff --git a/src/rgw/rgw_asio_frontend.cc b/src/rgw/rgw_asio_frontend.cc
+index 633a296330..3aec2a6932 100644
+--- a/src/rgw/rgw_asio_frontend.cc
++++ b/src/rgw/rgw_asio_frontend.cc
+@@ -4,6 +4,7 @@
+ #include <atomic>
+ #include <ctime>
+ #include <thread>
++#include <utility>
+ #include <vector>
+ 
+ #include <boost/asio.hpp>
+diff --git a/src/librbd/io/ObjectRequest.cc b/src/librbd/io/ObjectRequest.cc
+index 6d246cdf33..a29078727c 100644
+--- a/src/librbd/io/ObjectRequest.cc
++++ b/src/librbd/io/ObjectRequest.cc
+@@ -1,6 +1,8 @@
+ // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+ // vim: ts=8 sw=2 smarttab
+ 
++#include <utility>
++
+ #include "librbd/io/ObjectRequest.h"
+ #include "common/ceph_context.h"
+ #include "common/dout.h"
+diff --git a/src/tools/neorados.cc b/src/tools/neorados.cc
+index 24966d2aee..7327764701 100644
+--- a/src/tools/neorados.cc
++++ b/src/tools/neorados.cc
+@@ -21,6 +21,7 @@
+ #include <string>
+ #include <string_view>
+ #include <tuple>
++#include <utility>
+ #include <vector>
+ 
+ #include <boost/asio.hpp>
+diff --git a/src/tools/cephfs/Resetter.cc b/src/tools/cephfs/Resetter.cc
+index 7c0aa30ab6..130376db36 100644
+--- a/src/tools/cephfs/Resetter.cc
++++ b/src/tools/cephfs/Resetter.cc
+@@ -12,6 +12,7 @@
+  * 
+  */
+ #include <memory>
++#include <utility>
+ #include "common/errno.h"
+ #include "osdc/Journaler.h"
+ #include "mds/JournalPointer.h"
+diff --git a/src/tools/cephfs/MDSUtility.cc b/src/tools/cephfs/MDSUtility.cc
+index 54386d2199..231e42988b 100644
+--- a/src/tools/cephfs/MDSUtility.cc
++++ b/src/tools/cephfs/MDSUtility.cc
+@@ -11,6 +11,8 @@
+  * Foundation.  See file COPYING.
+  */
+ 
++#include <utility>
++
+ #include "MDSUtility.h"
+ #include "mon/MonClient.h"
+
+diff --git a/src/librbd/cache/ParentCacheObjectDispatch.cc b/src/librbd/cache/ParentCacheObjectDispatch.cc
+index d5ef373abc..4e9eef6777 100644
+--- a/src/librbd/cache/ParentCacheObjectDispatch.cc
++++ b/src/librbd/cache/ParentCacheObjectDispatch.cc
+@@ -1,6 +1,8 @@
+ // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+ // vim: ts=8 sw=2 smarttab
+ 
++#include <utility>
++
+ #include "common/errno.h"
+ #include "include/neorados/RADOS.hpp"
+ #include "librbd/ImageCtx.h"

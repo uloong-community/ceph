@@ -3,10 +3,11 @@ Author: Luciano Lo Giudice <luciano.logiudice@canonical.com>
 Bug: https://tracker.ceph.com/issues/58648
 Forwarded: not-needed
 
----
+diff --git a/ceph.spec.in b/ceph.spec.in
+index f0dd8e8a9..ce144f9e5 100644
 --- a/ceph.spec.in
 +++ b/ceph.spec.in
-@@ -735,15 +735,6 @@
+@@ -752,15 +752,6 @@ Requires:	libcephfs2 = %{_epoch_prefix}%{version}-%{release}
  %description -n cephfs-mirror
  Daemon for mirroring CephFS snapshots between Ceph clusters.
  
@@ -22,7 +23,7 @@ Forwarded: not-needed
  %package -n rbd-fuse
  Summary:	Ceph fuse-based client
  %if 0%{?suse_version}
-@@ -1992,9 +1983,6 @@
+@@ -2031,9 +2022,6 @@ if [ $1 -ge 1 ] ; then
    fi
  fi
  
@@ -32,9 +33,11 @@ Forwarded: not-needed
  %files -n rbd-fuse
  %{_bindir}/rbd-fuse
  %{_mandir}/man8/rbd-fuse.8*
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 0a841c5db..25f81dcdd 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -597,7 +597,6 @@
+@@ -634,7 +634,6 @@ endif(NOT WITH_SYSTEM_ROCKSDB)
  
  if(WITH_MGR)
    add_subdirectory(mgr)
@@ -42,15 +45,7 @@ Forwarded: not-needed
  endif()
  
  set(librados_config_srcs
-@@ -891,7 +890,6 @@
-     ceph-mon
-     ceph-authtool
-     ceph-conf
--    ceph-exporter
-     monmaptool
-     crushtool
-     rados)
-@@ -904,7 +902,6 @@
+@@ -944,7 +943,6 @@ endif()
  
  if (WITH_MGR)
    add_dependencies(vstart-base ceph-mgr)
@@ -58,9 +53,11 @@ Forwarded: not-needed
  endif()
  
  add_custom_target(vstart DEPENDS vstart-base)
+diff --git a/src/common/options/CMakeLists.txt b/src/common/options/CMakeLists.txt
+index f12a5513a..a34029aa4 100644
 --- a/src/common/options/CMakeLists.txt
 +++ b/src/common/options/CMakeLists.txt
-@@ -93,7 +93,6 @@
+@@ -93,7 +93,6 @@ add_options(osd)
  add_options(rbd)
  add_options(rbd-mirror)
  add_options(immutable-object-cache)
@@ -68,9 +65,11 @@ Forwarded: not-needed
  
  # if set to empty string, system default luarocks package location (if exist) will be used
  set(rgw_luarocks_location "")
+diff --git a/src/common/options/build_options.cc b/src/common/options/build_options.cc
+index 867fc2efd..001fac902 100644
 --- a/src/common/options/build_options.cc
 +++ b/src/common/options/build_options.cc
-@@ -18,7 +18,6 @@
+@@ -18,7 +18,6 @@ std::vector<Option> get_immutable_object_cache_options();
  std::vector<Option> get_mds_options();
  std::vector<Option> get_mds_client_options();
  std::vector<Option> get_cephfs_mirror_options();
@@ -78,7 +77,7 @@ Forwarded: not-needed
  
  std::vector<Option> build_options()
  {
-@@ -47,7 +46,6 @@
+@@ -47,7 +46,6 @@ std::vector<Option> build_options()
    ingest(get_mds_options(), "mds");
    ingest(get_mds_client_options(), "mds_client");
    ingest(get_cephfs_mirror_options(), "cephfs-mirror");
@@ -86,6 +85,9 @@ Forwarded: not-needed
  
    return result;
  }
+diff --git a/src/common/options/ceph-exporter.yaml.in b/src/common/options/ceph-exporter.yaml.in
+deleted file mode 100644
+index 798a185e9..000000000
 --- a/src/common/options/ceph-exporter.yaml.in
 +++ /dev/null
 @@ -1,54 +0,0 @@
@@ -143,14 +145,21 @@ Forwarded: not-needed
 -  - ceph-exporter
 -  flags:
 -  - runtime
+diff --git a/src/common/subsys.h b/src/common/subsys.h
+index 3e558b440..d4c141bff 100644
 --- a/src/common/subsys.h
 +++ b/src/common/subsys.h
-@@ -95,4 +95,3 @@
- SUBSYS(seastore_device, 0, 5)
+@@ -101,7 +101,6 @@ SUBSYS(seastore_backref, 0, 5)
  SUBSYS(alienstore, 0, 5)
  SUBSYS(mclock, 1, 5)
+ SUBSYS(cyanstore, 0, 5)
 -SUBSYS(ceph_exporter, 1, 5)
-\ No newline at end of file
+ SUBSYS(memstore, 1, 5)
+ // *********************************************************************
+ // Developers should update /doc/rados/troubleshooting/log-and-debug.rst
+diff --git a/src/exporter/CMakeLists.txt b/src/exporter/CMakeLists.txt
+deleted file mode 100644
+index 0c0c03bf9..000000000
 --- a/src/exporter/CMakeLists.txt
 +++ /dev/null
 @@ -1,10 +0,0 @@
@@ -164,9 +173,12 @@ Forwarded: not-needed
 -target_link_libraries(ceph-exporter
 -  global-static ceph-common)
 -install(TARGETS ceph-exporter DESTINATION bin)
+diff --git a/src/exporter/DaemonMetricCollector.cc b/src/exporter/DaemonMetricCollector.cc
+deleted file mode 100644
+index f4f7240fc..000000000
 --- a/src/exporter/DaemonMetricCollector.cc
 +++ /dev/null
-@@ -1,411 +0,0 @@
+@@ -1,451 +0,0 @@
 -#include "DaemonMetricCollector.h"
 -
 -#include <boost/json/src.hpp>
@@ -249,8 +261,6 @@ Forwarded: not-needed
 -
 -std::string quote(std::string value) { return "\"" + value + "\""; }
 -
--bool is_hyphen(char ch) { return ch == '-'; }
--
 -void DaemonMetricCollector::dump_asok_metrics() {
 -  BlockTimer timer(__FILE__, __FUNCTION__);
 -
@@ -265,6 +275,7 @@ Forwarded: not-needed
 -    builder =
 -        std::unique_ptr<UnorderedMetricsBuilder>(new UnorderedMetricsBuilder());
 -  }
+-  auto prio_limit = g_conf().get_val<int64_t>("exporter_prio_limit");
 -  for (auto &[daemon_name, sock_client] : clients) {
 -    bool ok;
 -    sock_client.ping(&ok);
@@ -272,17 +283,66 @@ Forwarded: not-needed
 -      failures++;
 -      continue;
 -    }
--    std::string perf_dump_response =
--        asok_request(sock_client, "perf dump", daemon_name);
--    if (perf_dump_response.size() == 0) {
+-    std::string counter_dump_response =
+-      asok_request(sock_client, "counter dump", daemon_name);
+-    if (counter_dump_response.size() == 0) {
+-        failures++;
+-        continue;
+-    }
+-    std::string counter_schema_response =
+-        asok_request(sock_client, "counter schema", daemon_name);
+-    if (counter_schema_response.size() == 0) {
 -      failures++;
 -      continue;
 -    }
--    std::string perf_schema_response =
--        asok_request(sock_client, "perf schema", daemon_name);
--    if (perf_schema_response.size() == 0) {
--      failures++;
--      continue;
+-
+-    json_object counter_dump = boost::json::parse(counter_dump_response).as_object();
+-    json_object counter_schema = boost::json::parse(counter_schema_response).as_object();
+-
+-    for (auto &perf_group_item : counter_schema) {
+-      std::string perf_group = {perf_group_item.key().begin(),
+-                                perf_group_item.key().end()};
+-      json_array perf_group_schema_array = perf_group_item.value().as_array();
+-      json_array perf_group_dump_array = counter_dump[perf_group].as_array();
+-      for (auto schema_itr = perf_group_schema_array.begin(),
+-                dump_itr = perf_group_dump_array.begin();
+-           schema_itr != perf_group_schema_array.end() &&
+-           dump_itr != perf_group_dump_array.end();
+-           ++schema_itr, ++dump_itr) {
+-        auto counters = schema_itr->at("counters").as_object();
+-        auto counters_labels = schema_itr->at("labels").as_object();
+-        auto counters_values = dump_itr->at("counters").as_object();
+-        labels_t labels;
+-
+-        for (auto &label: counters_labels) {
+-          std::string label_key = {label.key().begin(), label.key().end()};
+-          labels[label_key] = quote(label.value().as_string().c_str());
+-        }
+-        for (auto &counter : counters) {
+-          json_object counter_group = counter.value().as_object();
+-          if (counter_group["priority"].as_int64() < prio_limit) {
+-            continue;
+-          }
+-          std::string counter_name_init =  {counter.key().begin(), counter.key().end()};
+-          std::string counter_name = perf_group + "_" + counter_name_init;
+-          promethize(counter_name);
+-
+-          if (counters_labels.empty()) {
+-            auto labels_and_name = get_labels_and_metric_name(daemon_name, counter_name);
+-            labels = labels_and_name.first;
+-            counter_name = labels_and_name.second;
+-          }
+-          // For now this is only required for rgw multi-site metrics
+-          auto multisite_labels_and_name = add_fixed_name_metrics(counter_name);
+-          if (!multisite_labels_and_name.first.empty()) {
+-            labels.insert(multisite_labels_and_name.first.begin(), multisite_labels_and_name.first.end());
+-            counter_name = multisite_labels_and_name.second;
+-          }
+-          labels.insert({"ceph_daemon", quote(daemon_name)});
+-          auto perf_values = counters_values.at(counter_name_init);
+-          dump_asok_metric(counter_group, perf_values, counter_name, labels);
+-        }
+-      }
 -    }
 -    std::string config_show =
 -        asok_request(sock_client, "config show", daemon_name);
@@ -300,31 +360,6 @@ Forwarded: not-needed
 -    }
 -    if (!pid_str.empty()) {
 -      daemon_pids.push_back({daemon_name, std::stoi(pid_str)});
--    }
--    json_object dump = boost::json::parse(perf_dump_response).as_object();
--    json_object schema = boost::json::parse(perf_schema_response).as_object();
--    for (auto &perf : schema) {
--      std::string perf_group = {perf.key().begin(), perf.key().end()};
--      json_object perf_group_object = perf.value().as_object();
--      for (auto &perf_counter : perf_group_object) {
--        std::string perf_name = {perf_counter.key().begin(),
--                                 perf_counter.key().end()};
--        json_object perf_info = perf_counter.value().as_object();
--        auto prio_limit = g_conf().get_val<int64_t>("exporter_prio_limit");
--        if (perf_info["priority"].as_int64() < prio_limit) {
--          continue;
--        }
--        std::string name = "ceph_" + perf_group + "_" + perf_name;
--        std::replace_if(name.begin(), name.end(), is_hyphen, '_');
--
--        // FIXME: test this, based on mgr_module perfpath_to_path_labels
--        auto labels_and_name = get_labels_and_metric_name(daemon_name, name);
--        labels_t labels = labels_and_name.first;
--        name = labels_and_name.second;
--
--        json_value perf_values = dump[perf_group].as_object()[perf_name];
--        dump_asok_metric(perf_info, perf_values, name, labels);
--      }
 -    }
 -  }
 -  dout(10) << "Perf counters retrieved for " << clients.size() - failures << "/"
@@ -437,26 +472,51 @@ Forwarded: not-needed
 -  std::string new_metric_name;
 -  labels_t labels;
 -  new_metric_name = metric_name;
--  if (daemon_name.find("rgw") != std::string::npos) {
+-  // In vstart cluster socket files for rgw are stored as radosgw.<instance_id>.asok
+-  if (daemon_name.find("radosgw") != std::string::npos) {
+-    std::size_t pos = daemon_name.find_last_of('.');
+-    std::string tmp = daemon_name.substr(pos+1);
+-    labels["instance_id"] = quote(tmp);
+-  }
+-  else if (daemon_name.find("rgw") != std::string::npos) {
 -    std::string tmp = daemon_name.substr(16, std::string::npos);
 -    std::string::size_type pos = tmp.find('.');
 -    labels["instance_id"] = quote("rgw." + tmp.substr(0, pos));
--  } else {
--    labels["ceph_daemon"] = quote(daemon_name);
--    if (daemon_name.find("rbd-mirror") != std::string::npos) {
--      std::regex re(
--          "^rbd_mirror_image_([^/]+)/(?:(?:([^/]+)/"
--          ")?)(.*)\\.(replay(?:_bytes|_latency)?)$");
--      std::smatch match;
--      if (std::regex_search(daemon_name, match, re) == true) {
--        new_metric_name = "ceph_rbd_mirror_image_" + match.str(4);
--        labels["pool"] = quote(match.str(1));
--        labels["namespace"] = quote(match.str(2));
--        labels["image"] = quote(match.str(3));
--      }
+-  }
+-  else if (daemon_name.find("rbd-mirror") != std::string::npos) {
+-    std::regex re(
+-        "^rbd_mirror_image_([^/]+)/(?:(?:([^/]+)/"
+-        ")?)(.*)\\.(replay(?:_bytes|_latency)?)$");
+-    std::smatch match;
+-    if (std::regex_search(daemon_name, match, re) == true) {
+-      new_metric_name = "ceph_rbd_mirror_image_" + match.str(4);
+-      labels["pool"] = quote(match.str(1));
+-      labels["namespace"] = quote(match.str(2));
+-      labels["image"] = quote(match.str(3));
 -    }
 -  }
 -  return {labels, new_metric_name};
+-}
+-
+-// Add fixed name metrics from existing ones that have details in their names
+-// that should be in labels (not in name). For backward compatibility,
+-// a new fixed name metric is created (instead of replacing)and details are put
+-// in new labels. Intended for RGW sync perf. counters but extendable as required.
+-// See: https://tracker.ceph.com/issues/45311
+-std::pair<labels_t, std::string>
+-DaemonMetricCollector::add_fixed_name_metrics(std::string metric_name) {
+-  std::string new_metric_name;
+-  labels_t labels;
+-  new_metric_name = metric_name;
+-
+-  std::regex re("^data_sync_from_(.*)\\.");
+-    std::smatch match;
+-    if (std::regex_search(metric_name, match, re) == true) {
+-      new_metric_name = std::regex_replace(metric_name, re, "from_([^.]*)', 'from_zone");
+-      labels["source_zone"] = quote(match.str(1));
+-      return {labels, new_metric_name};
+-    }
+-  return {};
 -}
 -
 -/*
@@ -475,19 +535,11 @@ Forwarded: not-needed
 -
 -  if (type & PERFCOUNTER_LONGRUNAVG) {
 -    int64_t count = perf_values.as_object()["avgcount"].as_int64();
--    add_metric(builder, count, name + "_count", description, metric_type,
+-    add_metric(builder, count, name + "_count", description + " Count", "counter",
 -               labels);
 -    json_value sum_value = perf_values.as_object()["sum"];
--    add_double_or_int_metric(builder, sum_value, name + "_sum", description,
+-    add_double_or_int_metric(builder, sum_value, name + "_sum", description + " Total",
 -                             metric_type, labels);
--  } else if (type & PERFCOUNTER_TIME) {
--    if (perf_values.is_int64()) {
--      double value = perf_values.as_int64() / 1000000000.0f;
--      add_metric(builder, value, name, description, metric_type, labels);
--    } else if (perf_values.is_double()) {
--      double value = perf_values.as_double() / 1000000000.0f;
--      add_metric(builder, value, name, description, metric_type, labels);
--    }
 -  } else {
 -    add_double_or_int_metric(builder, perf_values, name, description,
 -                             metric_type, labels);
@@ -578,9 +630,12 @@ Forwarded: not-needed
 -  static DaemonMetricCollector instance;
 -  return instance;
 -}
+diff --git a/src/exporter/DaemonMetricCollector.h b/src/exporter/DaemonMetricCollector.h
+deleted file mode 100644
+index 3d35a9c79..000000000
 --- a/src/exporter/DaemonMetricCollector.h
 +++ /dev/null
-@@ -1,104 +0,0 @@
+@@ -1,105 +0,0 @@
 -#pragma once
 -
 -#include "common/admin_socket_client.h"
@@ -632,6 +687,7 @@ Forwarded: not-needed
 -                        labels_t labels);
 -  std::pair<labels_t, std::string>
 -  get_labels_and_metric_name(std::string daemon_name, std::string metric_name);
+-  std::pair<labels_t, std::string> add_fixed_name_metrics(std::string metric_name);
 -  void get_process_metrics(std::vector<std::pair<std::string, int>> daemon_pids);
 -  std::string asok_request(AdminSocketClient &asok, std::string command, std::string daemon_name);
 -};
@@ -685,6 +741,9 @@ Forwarded: not-needed
 -};
 -
 -DaemonMetricCollector &collector_instance();
+diff --git a/src/exporter/ceph_exporter.cc b/src/exporter/ceph_exporter.cc
+deleted file mode 100644
+index 70650ff87..000000000
 --- a/src/exporter/ceph_exporter.cc
 +++ /dev/null
 @@ -1,65 +0,0 @@
@@ -753,6 +812,9 @@ Forwarded: not-needed
 -  collector.main();
 -  server_thread.join();
 -}
+diff --git a/src/exporter/http_server.cc b/src/exporter/http_server.cc
+deleted file mode 100644
+index 317d877e8..000000000
 --- a/src/exporter/http_server.cc
 +++ /dev/null
 @@ -1,169 +0,0 @@
@@ -925,6 +987,9 @@ Forwarded: not-needed
 -    exit(EXIT_FAILURE);
 -  }
 -}
+diff --git a/src/exporter/http_server.h b/src/exporter/http_server.h
+deleted file mode 100644
+index 0d0502f57..000000000
 --- a/src/exporter/http_server.h
 +++ /dev/null
 @@ -1,5 +0,0 @@
@@ -933,17 +998,23 @@ Forwarded: not-needed
 -#include <string>
 -
 -void http_server_thread_entrypoint();
+diff --git a/src/exporter/util.cc b/src/exporter/util.cc
+deleted file mode 100644
+index 06a8338b8..000000000
 --- a/src/exporter/util.cc
 +++ /dev/null
-@@ -1,48 +0,0 @@
+@@ -1,69 +0,0 @@
 -#include "util.h"
--#include "common/debug.h"
+-
 -#include <boost/algorithm/string/classification.hpp>
+-#include <boost/algorithm/string/replace.hpp>
 -#include <cctype>
 -#include <chrono>
 -#include <fstream>
 -#include <iostream>
 -#include <sstream>
+-
+-#include "common/debug.h"
 -
 -#define dout_context g_ceph_context
 -#define dout_subsys ceph_subsys_ceph_exporter
@@ -984,9 +1055,30 @@ Forwarded: not-needed
 -	buffer << is.rdbuf();
 -	return buffer.str();
 -}
+-
+-// Must be kept in sync with promethize() in src/pybind/mgr/prometheus/module.py
+-void promethize(std::string &name) {
+-  if (name[name.size() - 1] == '-') {
+-    name[name.size() - 1] = '_';
+-    name += "minus";
+-  }
+-
+-  auto should_be_underscore = [](char ch) {
+-    return ch == '.' || ch == '/' || ch == ' ' || ch == '-';
+-  };
+-  std::replace_if(name.begin(), name.end(), should_be_underscore, '_');
+-
+-  boost::replace_all(name, "::", "_");
+-  boost::replace_all(name, "+", "_plus");
+-
+-  name = "ceph_" + name;
+-}
+diff --git a/src/exporter/util.h b/src/exporter/util.h
+deleted file mode 100644
+index 2628864d5..000000000
 --- a/src/exporter/util.h
 +++ /dev/null
-@@ -1,22 +0,0 @@
+@@ -1,24 +0,0 @@
 -#include "common/hostname.h"
 -#include <chrono>
 -#include <string>
@@ -1009,3 +1101,5 @@ Forwarded: not-needed
 -bool string_is_digit(std::string s);
 -std::string read_file_to_string(std::string path);
 -std::string get_hostname(std::string path);
+-
+-void promethize(std::string &name);
