@@ -1,0 +1,52 @@
+Description: Fixes for Ubuntu Mantic
+Author: Luciano Lo Giudice <luciano.logiudice@canonical.com>
+Forwarded: no
+
+diff --git a/src/seastar/include/seastar/net/packet.hh b/src/seastar/include/seastar/net/packet.hh
+index 9049e6865..edf99aee6 100644
+--- a/src/seastar/include/seastar/net/packet.hh
++++ b/src/seastar/include/seastar/net/packet.hh
+@@ -97,7 +97,7 @@ class packet final {
+         unsigned _len = 0;
+         uint16_t _nr_frags = 0;
+         uint16_t _allocated_frags;
+-        offload_info _offload_info;
++        struct offload_info _offload_info;
+         std::optional<uint32_t> _rss_hash;
+         char _data[internal_data_size]; // only _frags[0] may use
+         unsigned _headroom = internal_data_size; // in _data
+diff --git a/src/spdk/lib/iscsi/iscsi.c b/src/spdk/lib/iscsi/iscsi.c
+index febf4cac4..b7f0f85b9 100644
+--- a/src/spdk/lib/iscsi/iscsi.c
++++ b/src/spdk/lib/iscsi/iscsi.c
+@@ -103,7 +103,7 @@ srandomdev(void)
+ static int g_arc4random_initialized = 0;
+ 
+ static uint32_t
+-arc4random(void)
++rpl_arc4random(void)
+ {
+ 	uint32_t r;
+ 	uint32_t r1, r2;
+@@ -117,6 +117,8 @@ arc4random(void)
+ 	r = (r1 << 16) | r2;
+ 	return r;
+ }
++
++#define arc4random   rpl_arc4random
+ #endif /* HAVE_ARC4RANDOM */
+ 
+ static void
+diff --git a/src/seastar/src/util/log.cc b/src/seastar/src/util/log.cc
+index 9425b0395..bb280ea35 100644
+--- a/src/seastar/src/util/log.cc
++++ b/src/seastar/src/util/log.cc
+@@ -564,7 +564,7 @@ options::options(program_options::option_group* parent_group)
+              "Default log level for log messages. Valid values are trace, debug, info, warn, error."
+              )
+     , logger_log_level(*this, "logger-log-level",
+-             {{}},
++	     std::optional<log_level_map>(),
+              "Map of logger name to log level. The format is \"NAME0=LEVEL0[:NAME1=LEVEL1:...]\". "
+              "Valid logger names can be queried with --help-loggers. "
+              "Valid values for levels are trace, debug, info, warn, error. "

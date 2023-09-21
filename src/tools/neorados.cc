@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <boost/asio.hpp>
@@ -292,6 +293,10 @@ const std::array commands = {
 	  "POOL OBJECT"sv,
 	  "remove OBJECT in POOL"sv }
 };
+
+#if FMT_VERSION >= 90000
+template <> struct fmt::formatter<boost::program_options::options_description> : ostream_formatter {};
+#endif // FMT_VERSION
 
 int main(int argc, char* argv[])
 {

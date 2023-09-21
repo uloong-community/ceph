@@ -62,7 +62,7 @@
 #define SPDK_CRC32C_INITIAL    0xffffffffUL
 #define SPDK_CRC32C_XOR        0xffffffffUL
 
-#if defined(__FreeBSD__) || __has_include(<bsd/stdlib.h>)
+#ifdef __FreeBSD__
 #define HAVE_SRANDOMDEV 1
 #define HAVE_ARC4RANDOM 1
 #endif
@@ -103,7 +103,7 @@ srandomdev(void)
 static int g_arc4random_initialized = 0;
 
 static uint32_t
-arc4random(void)
+rpl_arc4random(void)
 {
 	uint32_t r;
 	uint32_t r1, r2;
@@ -117,6 +117,8 @@ arc4random(void)
 	r = (r1 << 16) | r2;
 	return r;
 }
+
+#define arc4random   rpl_arc4random
 #endif /* HAVE_ARC4RANDOM */
 
 static void

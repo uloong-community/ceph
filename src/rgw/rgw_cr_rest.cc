@@ -1,6 +1,8 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab ft=cpp
 
+#include <utility>
+
 #include "rgw_cr_rest.h"
 
 #include "rgw_coroutine.h"
@@ -95,7 +97,7 @@ int RGWStreamReadHTTPResourceCRF::init(const DoutPrefixProvider *dpp)
 
   in_cb.emplace(env, caller, req);
 
-  int r = http_manager->add_request(req);
+  int r = req->send(http_manager);
   if (r < 0) {
     return r;
   }
@@ -109,7 +111,7 @@ int RGWStreamWriteHTTPResourceCRF::send()
 
   req->set_write_drain_cb(&write_drain_notify_cb);
 
-  int r = http_manager->add_request(req);
+  int r = req->send(http_manager);
   if (r < 0) {
     return r;
   }

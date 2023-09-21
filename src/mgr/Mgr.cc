@@ -11,6 +11,8 @@
  * Foundation.  See file COPYING.
  */
 
+#include <utility>
+
 #include <Python.h>
 
 #include "osdc/Objecter.h"
@@ -598,7 +600,7 @@ void Mgr::handle_mon_map()
       continue;
     }
     auto c = new MetadataUpdate(daemon_state, k);
-    const char* cmd = R"({{"prefix": "mon metadata", "id": "{}"}})";
+    constexpr std::string_view cmd = R"({{"prefix": "mon metadata", "id": "{}"}})";
     monc->start_mon_command({fmt::format(cmd, name)}, {},
 			    &c->outbl, &c->outs, c);
   }

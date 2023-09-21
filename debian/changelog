@@ -1,3 +1,16 @@
+ceph (18.2.0-0ubuntu1) mantic; urgency=medium
+
+  * New upstream release (LP: #2033428).
+  * d/p/32bit-fixes.patch: Refresh.
+  * d/p/bug1914584.patch: Refresh.
+  * d/p/patch-out-exporter.patch: Refresh.
+  * d/p/compress-common-depends.patch: Removed, no longer needed.
+  * d/p/fix-boost-reef.patch: Fixes to build with Boost on Reef.
+  * d/p/fix-mantic-misc.patch: Fix build on Mantic.
+  * d/p/fix-kinetic-*: Removed, no longer needed.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Thu, 21 Sep 2023 09:47:04 +0100
+
 ceph (17.2.6-0ubuntu1) mantic; urgency=medium
 
   [ Luciano Lo Giudice ]

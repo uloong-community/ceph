@@ -11,9 +11,8 @@ riscv64-link-pthread.patch
 # text relocation fix AARCH64
 bug1914584.patch
 spdk_top-string-format.patch
-compress-common-depends.patch
 spdk-fix-make-exe.patch
-fix-kinetic-libfmt.patch
-fix-kinetic-misc.patch
 fix-CheckCxxAtomic-riscv64.patch
 patch-out-exporter.patch
+fix-boost-reef.patch
+fix-mantic-misc.patch
