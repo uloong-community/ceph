@@ -1,0 +1,16 @@
+diff --git a/src/mon/Monitor.cc b/src/mon/Monitor.cc
+index 8741eaaaa..f1cbc3be6 100644
+--- a/src/mon/Monitor.cc
++++ b/src/mon/Monitor.cc
+@@ -3341,9 +3341,9 @@ void Monitor::handle_command(MonOpRequestRef op)
+   // Catch bad_cmd_get exception if _generate_command_map() throws it
+   try {
+     _generate_command_map(cmdmap, param_str_map);
+-  }
+-  catch(bad_cmd_get& e) {
++  } catch (bad_cmd_get& e) {
+     reply_command(op, -EINVAL, e.what(), 0);
++    return;
+   }
+ 
+   if (!_allowed_command(session, service, prefix, cmdmap,
