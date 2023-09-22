@@ -1,3 +1,11 @@
+ceph (15.2.17-0ubuntu0.20.04.5) focal; urgency=medium
+
+   * d/p/bluestore-leak-fix.patch: Fix leak in bluestore cache (LP: #1996010).
+   * d/p/bail-after-error.patch: Bail after exception in mon (LP: #1969000).
+   * d/p/relax-epoch.patch: Relax epoch-based assertions (LP: #2019293).
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Fri, 22 Sep 2023 09:21:41 +0100
+
 ceph (15.2.17-0ubuntu0.20.04.4) focal; urgency=medium
 
   * d/p/bug1978913.patch: Cherry-pick upstream fix for on-line

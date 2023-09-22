@@ -17,3 +17,6 @@ CVE-2022-3650-4.patch
 CVE-2022-3650-5.patch
 CVE-2022-3650-6.patch
 bug1978913.patch
+relax-epoch.patch
+bail-after-error.patch
+bluestore-leak-fix.patch
