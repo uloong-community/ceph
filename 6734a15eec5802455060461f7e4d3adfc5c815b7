@@ -1,0 +1,8 @@
+  * New upstream release (LP: #2033428).
+  * d/p/32bit-fixes.patch: Refresh.
+  * d/p/bug1914584.patch: Refresh.
+  * d/p/patch-out-exporter.patch: Refresh.
+  * d/p/compress-common-depends.patch: Removed, no longer needed.
+  * d/p/fix-boost-reef.patch: Fixes to build with Boost on Reef.
+  * d/p/fix-mantic-misc.patch: Fix build on Mantic.
+  * d/p/fix-kinetic-*: Removed, no longer needed.
