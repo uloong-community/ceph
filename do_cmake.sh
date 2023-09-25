@@ -13,21 +13,27 @@ if [ -e $BUILD_DIR ]; then
     exit 1
 fi
 
-PYBUILD="2"
+PYBUILD="3"
+ARGS="-GNinja"
 if [ -r /etc/os-release ]; then
   source /etc/os-release
   case "$ID" in
       fedora)
-          PYBUILD="3.7"
-          if [ "$VERSION_ID" -eq "32" ] ; then
-              PYBUILD="3.8"
+          if [ "$VERSION_ID" -ge "35" ] ; then
+            PYBUILD="3.10"
           elif [ "$VERSION_ID" -ge "33" ] ; then
-              PYBUILD="3.9"
+            PYBUILD="3.9"
+          elif [ "$VERSION_ID" -ge "32" ] ; then
+            PYBUILD="3.8"
+          else
+            PYBUILD="3.7"
           fi
           ;;
       rhel|centos)
           MAJOR_VER=$(echo "$VERSION_ID" | sed -e 's/\..*$//')
-          if [ "$MAJOR_VER" -ge "8" ] ; then
+          if [ "$MAJOR_VER" -ge "9" ] ; then
+              PYBUILD="3.9"
+          elif [ "$MAJOR_VER" -ge "8" ] ; then
               PYBUILD="3.6"
           fi
           ;;
@@ -53,19 +59,25 @@ else
   exit 1
 fi
 
-if [[ "$PYBUILD" =~ ^3(\..*)?$ ]] ; then
-    ARGS+=" -DWITH_PYTHON3=${PYBUILD}"
-fi
+ARGS+=" -DWITH_PYTHON3=${PYBUILD}"
 
 if type ccache > /dev/null 2>&1 ; then
     echo "enabling ccache"
     ARGS+=" -DWITH_CCACHE=ON"
 fi
 
-if [[ ! "$ARGS $@" =~ "-DBOOST_J" ]] ; then
-    ncpu=$(getconf _NPROCESSORS_ONLN 2>&1)
-    [ -n "$ncpu" -a "$ncpu" -gt 1 ] && ARGS+=" -DBOOST_J=$(expr $ncpu / 2)"
-fi
+cxx_compiler="g++"
+c_compiler="gcc"
+# 20 is used for more future-proof
+for i in $(seq 20 -1 11); do
+  if type -t gcc-$i > /dev/null; then
+    cxx_compiler="g++-$i"
+    c_compiler="gcc-$i"
+    break
+  fi
+done
+ARGS+=" -DCMAKE_CXX_COMPILER=$cxx_compiler"
+ARGS+=" -DCMAKE_C_COMPILER=$c_compiler"
 
 mkdir $BUILD_DIR
 cd $BUILD_DIR

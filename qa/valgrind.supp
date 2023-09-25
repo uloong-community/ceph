@@ -30,6 +30,7 @@
    apparent TLS leak in eglibc
    Memcheck:Leak
    fun:calloc
+   ...
    fun:_dl_allocate_tls
    fun:pthread_create*
    ...
@@ -183,6 +184,22 @@
    fun:*GetStackTrace*
 }
 {
+   tcmalloc: param points to uninit bytes under call_init (jammy)
+   Memcheck:Param
+   write(buf)
+   fun:syscall
+   obj:*libunwind*
+   obj:*libunwind*
+   obj:*libunwind*
+   obj:*libunwind*
+   fun:_ULx86_64_step
+   obj:*tcmalloc*
+   obj:*tcmalloc*
+   obj:*tcmalloc*
+   obj:*tcmalloc*
+   fun:call_init.part.0
+}
+{
 	tcmalloc: string
 	Memcheck:Leak
 	...
@@ -289,6 +306,15 @@
 	...
 }
 {
+	dl-init.c possible lost init
+	Memcheck:Leak
+	...
+	fun:__trans_list_add
+	fun:call_init.part.0
+	fun:call_init
+	...
+}
+{
 	weird thing from libc
 	Memcheck:Leak
 	...
@@ -387,11 +413,64 @@
 	...
 }
 {
+	rocksdb config parsing
+	Memcheck:Leak
+	...
+	fun:*rocksdb*Configurable*ParseOption*
+	...
+}
+{
+	rocksdb config parsing
+	Memcheck:Leak
+	...
+	fun:*RocksDBStore*ParseOptionsFromString*
+	...
+}
+{
+	rocksdb config parsing
+	Memcheck:Leak
+	...
+	fun:*RocksDBStore*do_open*
+	...
+}
+{
+	rocksdb column family init
+	Memcheck:Leak
+	...
+	fun:*rocksdb*ColumnFamilyOptions*
+	...
+	fun:*RocksDBStore*init*
+	...
+}
+{
+	rocksdb cache get-or-create
+	Memcheck:Leak
+	...
+	fun:*rocksdb*RegisterCacheDeleterRole*
+	...
+	fun:*rocksdb*GetCacheItemHelperForRole*
+	...
+}
+{
 	rocksdb BGThreadWrapper
 	Memcheck:Leak
 	...
 	fun:*BGThreadWrapper*
 	...
+}
+{
+	rocksdb VersionStorageInfo
+	Memcheck:Leak
+	...
+	fun:*VersionStorageInfo
+	...
+}
+{
+        rocksdb version builder
+        Memcheck:Leak
+        ...
+        fun:*rocksdb*VersionBuilder*Rep*LoadTableHandlers*
+        ...
 }
 {
 	libstdc++ leak on xenial
@@ -599,29 +678,14 @@
 }
 
 # "Conditional jump or move depends on uninitialised value(s)" in OpenSSL
-# while using aes-128-gcm with AES-NI enabled. Not observed while running
-# with `OPENSSL_ia32cap="~0x200000200000000"`.
+# https://github.com/openssl/openssl/issues/19719
 {
-   uninitialised gcm.Xi in aes-128-gcm with AES-NI for msgr, part 1
-   Memcheck:Cond
-   ...
-   fun:EVP_DecryptFinal_ex
-   fun:_ZN4ceph6crypto6onwire25AES128GCM_OnWireRxHandler34authenticated_decrypt_update_finalEONS_6buffer7v*4listEj
-   fun:_ZN10ProtocolV231handle_read_frame_epilogue_mainEOSt10unique_ptrIN4ceph6buffer7v*8ptr_nodeENS4_8disposerEEi
-   fun:_ZN10ProtocolV216run_continuationER2CtIS_E
-   ...
-   fun:_ZN15AsyncConnection7processEv
-   fun:_ZN11EventCenter14process_eventsEjPNSt6chrono8durationImSt5ratioILl1ELl1000000000EEEE
-   ...
-}
-
-{
-   uninitialised gcm.Xi in aes-128-gcm with AES-NI for msgr, part 2
-   Memcheck:Cond
-   fun:_ZN4ceph6crypto6onwire25AES128GCM_OnWireRxHandler34authenticated_decrypt_update_finalEONS_6buffer7v*4listEj
-   fun:_ZN10ProtocolV231handle_read_frame_epilogue_mainEOSt10unique_ptrIN4ceph6buffer7v*8ptr_nodeENS4_8disposerEEi
-   fun:_ZN10ProtocolV216run_continuationER2CtIS_E
-   ...
-   fun:_ZN11EventCenter14process_eventsEjPNSt6chrono8durationImSt5ratioILl1ELl1000000000EEEE
-   ...
+  uninitialized value in gcm_cipher_internal
+  Memcheck:Cond
+  ...
+  fun:gcm_cipher_internal
+  ...
+  fun:ossl_gcm_stream_final
+  fun:EVP_DecryptFinal_ex
+  ...
 }

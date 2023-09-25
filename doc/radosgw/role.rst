@@ -4,7 +4,7 @@
 
 A role is similar to a user and has permission policies attached to it, that determine what a role can or can not do. A role can be assumed by any identity that needs it. If a user assumes a role, a set of dynamically created temporary credentials are returned to the user. A role can be used to delegate access to users, applications, services that do not have permissions to access some s3 resources.
 
-The following radosgw-admin commands can be used to create/ delete/ update a role and permissions asscociated with a role.
+The following radosgw-admin commands can be used to create/ delete/ update a role and permissions associated with a role.
 
 Create a Role
 -------------
@@ -53,7 +53,7 @@ Delete a Role
 
 To delete a role, execute the following::
 
-	radosgw-admin role rm --role-name={role-name}
+	radosgw-admin role delete --role-name={role-name}
 
 Request Parameters
 ~~~~~~~~~~~~~~~~~~
@@ -65,7 +65,7 @@ Request Parameters
 
 For example:: 	
 	
-  radosgw-admin role rm --role-name=S3Access1
+  radosgw-admin role delete --role-name=S3Access1
 
 Note: A role can be deleted only when it doesn't have any permission policy attached to it.
 
@@ -140,7 +140,7 @@ Update Assume Role Policy Document of a role
 
 To modify a role's assume role policy document, execute the following::
 
-	radosgw-admin role modify --role-name={role-name} --assume-role-policy-doc={trust-policy-document}
+	radosgw-admin role-trust-policy modify --role-name={role-name} --assume-role-policy-doc={trust-policy-document}
 
 Request Parameters
 ~~~~~~~~~~~~~~~~~~
@@ -157,7 +157,7 @@ Request Parameters
 
 For example::
 
-  radosgw-admin role modify --role-name=S3Access1 --assume-role-policy-doc=\{\"Version\":\"2012-10-17\",\"Statement\":\[\{\"Effect\":\"Allow\",\"Principal\":\{\"AWS\":\[\"arn:aws:iam:::user/TESTER2\"\]\},\"Action\":\[\"sts:AssumeRole\"\]\}\]\}
+  radosgw-admin role-trust-policy modify --role-name=S3Access1 --assume-role-policy-doc=\{\"Version\":\"2012-10-17\",\"Statement\":\[\{\"Effect\":\"Allow\",\"Principal\":\{\"AWS\":\[\"arn:aws:iam:::user/TESTER2\"\]\},\"Action\":\[\"sts:AssumeRole\"\]\}\]\}
 
 .. code-block:: javascript
 
@@ -202,6 +202,10 @@ Request Parameters
 For example::
 
   radosgw-admin role-policy put --role-name=S3Access1 --policy-name=Policy1 --policy-doc=\{\"Version\":\"2012-10-17\",\"Statement\":\[\{\"Effect\":\"Allow\",\"Action\":\[\"s3:*\"\],\"Resource\":\"arn:aws:s3:::example_bucket\"\}\]\}
+
+For passing ``policy-doc`` as a file::
+
+  radosgw-admin role-policy put --role-name=S3Access1 --policy-name=Policy1 --infile policy-document.json
 
 In the above example, we are attaching a policy 'Policy1' to role 'S3Access1', which allows all s3 actions on 'example_bucket'.
 
@@ -267,7 +271,7 @@ Delete Policy attached to a Role
 
 To delete permission policy attached to a role, execute the following::
 
-	radosgw-admin role policy rm --role-name={role-name} --policy-name={policy-name}
+	radosgw-admin role policy delete --role-name={role-name} --policy-name={policy-name}
 
 Request Parameters
 ~~~~~~~~~~~~~~~~~~
@@ -284,8 +288,34 @@ Request Parameters
 
 For example::
 
-  radosgw-admin role-policy get --role-name=S3Access1 --policy-name=Policy1
+  radosgw-admin role-policy delete --role-name=S3Access1 --policy-name=Policy1
 
+
+Update a role
+-------------
+
+To update a role's max-session-duration, execute the following::
+
+	radosgw-admin role update --role-name={role-name} --max-session-duration={max-session-duration}
+
+Request Parameters
+~~~~~~~~~~~~~~~~~~
+
+``role-name``
+
+:Description: Name of the role.
+:Type: String
+
+``max-session-duration``
+
+:Description: Maximum session duration for a role.
+:Type: String
+
+For example::
+
+  radosgw-admin role update --role-name=S3Access1 --max-session-duration=43200
+
+Note: This command currently can only be used to update max-session-duration.
 
 REST APIs for Manipulating a Role
 =================================
@@ -466,6 +496,23 @@ Example::
     </ResponseMetadata>
   </UntagRoleResponse>
 
+Update Role
+-----------
+
+Example::
+  POST "<hostname>?Action=UpdateRole&RoleName=S3Access&MaxSessionDuration=43200"
+
+.. code-block:: XML
+
+  <UpdateRoleResponse>
+    <UpdateRoleResult>
+      <ResponseMetadata>
+        <RequestId>tx000000000000000000007-00611f337e-1027-default</RequestId>
+      </ResponseMetadata>
+      </UpdateRoleResult>
+  </UpdateRoleResponse>
+
+Note: This API currently can only be used to update max-session-duration.
 
 Sample code for tagging, listing tags and untagging a role
 ----------------------------------------------------------

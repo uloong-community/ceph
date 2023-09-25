@@ -11,8 +11,8 @@
  * Foundation. See file COPYING.
  *
  */
-#include "rgw/rgw_rados.h"
-#include "rgw/rgw_http_client.h"
+#include "rgw_rados.h"
+#include "rgw_http_client.h"
 #include "global/global_init.h"
 #include "common/ceph_argparse.h"
 #include <unistd.h>
@@ -21,6 +21,8 @@
 #include <boost/asio/write.hpp>
 #include <thread>
 #include <gtest/gtest.h>
+
+using namespace std;
 
 namespace {
   using tcp = boost::asio::ip::tcp;
@@ -79,6 +81,30 @@ TEST(HTTPManager, ReadTruncated)
   server.join();
 }
 
+TEST(HTTPManager, Head)
+{
+  using tcp = boost::asio::ip::tcp;
+  boost::asio::io_context ioctx;
+  auto acceptor = try_bind(ioctx);
+  acceptor.listen();
+
+  std::thread server{[&] {
+    tcp::socket socket{ioctx};
+    acceptor.accept(socket);
+    std::string_view response =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Length: 1024\r\n"
+        "\r\n";
+    boost::asio::write(socket, boost::asio::buffer(response));
+  }};
+  const auto url = std::string{"http://127.0.0.1:"} + std::to_string(acceptor.local_endpoint().port());
+
+  RGWHTTPClient client{g_ceph_context, "HEAD", url};
+  EXPECT_EQ(0, RGWHTTP::process(&client, null_yield));
+
+  server.join();
+}
+
 TEST(HTTPManager, SignalThread)
 {
   auto cct = g_ceph_context;
@@ -106,9 +132,7 @@ TEST(HTTPManager, SignalThread)
 
 int main(int argc, char** argv)
 {
-  vector<const char*> args;
-  argv_to_vec(argc, (const char **)argv, args);
-
+  auto args = argv_to_vec(argc, argv);
   auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
 			 CODE_ENVIRONMENT_UTILITY,
 			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);

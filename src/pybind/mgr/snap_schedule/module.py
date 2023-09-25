@@ -6,7 +6,7 @@ LGPL2.1.  See file COPYING.
 import errno
 import json
 import sqlite3
-from typing import Dict, Sequence, Optional, cast, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from .fs.schedule_client import SnapSchedClient
 from mgr_module import MgrModule, CLIReadCommand, CLIWriteCommand, Option
 from mgr_util import CephfsConnectionException
@@ -29,15 +29,16 @@ class Module(MgrModule):
             desc='dump database to debug log on update',
             runtime=True,
         ),
+
     ]
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super(Module, self).__init__(*args, **kwargs)
         self._initialized = Event()
         self.client = SnapSchedClient(self)
 
     @property
-    def default_fs(self):
+    def default_fs(self) -> str:
         fs_map = self.get('fs_map')
         if fs_map['filesystems']:
             return fs_map['filesystems'][0]['mdsmap']['fs_name']
@@ -49,10 +50,10 @@ class Module(MgrModule):
     def has_fs(self, fs_name: str) -> bool:
         return fs_name in self.client.get_all_filesystems()
 
-    def serve(self):
+    def serve(self) -> None:
         self._initialized.set()
 
-    def handle_command(self, inbuf, cmd):
+    def handle_command(self, inbuf: str, cmd: Dict[str, str]) -> Tuple[int, str, str]:
         self._initialized.wait()
         return -errno.EINVAL, "", "Unknown command"
 
@@ -60,13 +61,14 @@ class Module(MgrModule):
     def snap_schedule_get(self,
                           path: str = '/',
                           fs: Optional[str] = None,
-                          format: Optional[str] = 'plain'):
+                          format: Optional[str] = 'plain') -> Tuple[int, str, str]:
         '''
         List current snapshot schedules
         '''
         use_fs = fs if fs else self.default_fs
+        if not self.has_fs(use_fs):
+            return -errno.EINVAL, '', f"no such filesystem: {use_fs}"
         try:
-            path = cast(str, path)
             ret_scheds = self.client.get_snap_schedules(use_fs, path)
         except CephfsConnectionException as e:
             return e.to_tuple()
@@ -79,20 +81,21 @@ class Module(MgrModule):
     def snap_schedule_list(self, path: str,
                            recursive: bool = False,
                            fs: Optional[str] = None,
-                           format: Optional[str] = 'plain'):
+                           format: Optional[str] = 'plain') -> Tuple[int, str, str]:
         '''
         Get current snapshot schedule for <path>
         '''
         try:
             use_fs = fs if fs else self.default_fs
-            recursive = cast(bool, recursive)
+            if not self.has_fs(use_fs):
+                return -errno.EINVAL, '', f"no such filesystem: {use_fs}"
             scheds = self.client.list_snap_schedules(use_fs, path, recursive)
             self.log.debug(f'recursive is {recursive}')
         except CephfsConnectionException as e:
             return e.to_tuple()
         if not scheds:
             if format == 'json':
-                output = {} # type: Dict[str,str]
+                output: Dict[str, str] = {}
                 return 0, json.dumps(output), ''
             return -errno.ENOENT, '', f'SnapSchedule for {path} not found'
         if format == 'json':
@@ -106,7 +109,7 @@ class Module(MgrModule):
     @CLIWriteCommand('fs snap-schedule add')
     def snap_schedule_add(self,
                           path: str,
-                          snap_schedule: Optional[str],
+                          snap_schedule: str,
                           start: Optional[str] = None,
                           fs: Optional[str] = None) -> Tuple[int, str, str]:
         '''

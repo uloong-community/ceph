@@ -7,9 +7,12 @@
 #include <string>
 #include <vector>
 
-#include <boost/detail/lightweight_test.hpp>
 #include <boost/utility/enable_if.hpp>
 
+#if defined(__GNUC__) && (__GNUC__ >= 8)
+// https://gcc.gnu.org/bugzilla/show_bug.cgi?id=92539
+# pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
 #include <boost/spirit/home/x3.hpp>
 #include <string>
 #include <iostream>
@@ -141,7 +144,7 @@ main()
     }
 
     {
-        std::vector<char> v;
+        std::vector<int> v;
         BOOST_TEST(test_attr("1 2 3", int_ >> repeat(2)[int_], v, space));
         BOOST_TEST(v.size() == 3 && v[0] == 1 && v[1] == 2 && v[2] == 3);
 

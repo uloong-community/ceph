@@ -1,4 +1,3 @@
-import os
 from .operations.index import Index
 from .operations.group import Group
 from .operations.trash import Trash

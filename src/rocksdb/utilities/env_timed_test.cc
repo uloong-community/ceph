@@ -11,8 +11,7 @@
 
 namespace ROCKSDB_NAMESPACE {
 
-class TimedEnvTest : public testing::Test {
-};
+class TimedEnvTest : public testing::Test {};
 
 TEST_F(TimedEnvTest, BasicTest) {
   SetPerfLevel(PerfLevel::kEnableTime);
@@ -21,7 +20,7 @@ TEST_F(TimedEnvTest, BasicTest) {
   std::unique_ptr<Env> mem_env(NewMemEnv(Env::Default()));
   std::unique_ptr<Env> timed_env(NewTimedEnv(mem_env.get()));
   std::unique_ptr<WritableFile> writable_file;
-  timed_env->NewWritableFile("f", &writable_file, EnvOptions());
+  ASSERT_OK(timed_env->NewWritableFile("f", &writable_file, EnvOptions()));
 
   ASSERT_GT(get_perf_context()->env_new_writable_file_nanos, 0);
 }
@@ -29,6 +28,7 @@ TEST_F(TimedEnvTest, BasicTest) {
 }  // namespace ROCKSDB_NAMESPACE
 
 int main(int argc, char** argv) {
+  ROCKSDB_NAMESPACE::port::InstallStackTraceHandler();
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
 }

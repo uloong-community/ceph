@@ -74,6 +74,20 @@ add_executable(unittest-fixed-kv-node-layout
   test_fixed_kv_node_layout.cc)
 add_ceph_unittest(unittest-fixed-kv-node-layout)
 
+add_executable(unittest-interruptible-future
+  test_interruptible_future.cc
+  gtest_seastar.cc)
+add_ceph_unittest(unittest-interruptible-future
+  --memory 256M --smp 1)
+target_link_libraries(
+  unittest-interruptible-future
+  crimson-common)
+
+add_executable(unittest-seastar-messenger-thrash test_messenger_thrash.cc)
+add_ceph_unittest(unittest-seastar-messenger-thrash
+  --memory 256M --smp 1)
+target_link_libraries(unittest-seastar-messenger-thrash crimson)
+
 add_subdirectory(seastore)
 
 add_library(crimson-gtest STATIC

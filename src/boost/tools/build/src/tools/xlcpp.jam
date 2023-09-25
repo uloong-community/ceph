@@ -2,8 +2,8 @@
 # Copyright Toon Knapen 2004.
 # Copyright Catherine Morton 2015.
 # Distributed under the Boost Software License, Version 1.0.
-# (See accompanying file LICENSE_1_0.txt
-# or copy at http://www.boost.org/LICENSE_1_0.txt)
+# (See accompanying file LICENSE.txt
+# or copy at https://www.bfgroup.xyz/b2/LICENSE.txt)
 
 #
 # B2 V2 toolset for the IBM XL C++ compiler
@@ -112,6 +112,10 @@ flags xlcpp.compile.c++ OPTIONS <cxxstd>0x : -std=c++11 ;
 flags xlcpp.compile.c++ OPTIONS <cxxstd>11 : -std=c++11 ;
 flags xlcpp.compile.c++ OPTIONS <cxxstd>1y : -std=c++1y ;
 flags xlcpp.compile.c++ OPTIONS <cxxstd>14 : -std=c++1y ;
+flags xlcpp.compile.c++ OPTIONS <cxxstd>1z : -std=c++1y ;
+flags xlcpp.compile.c++ OPTIONS <cxxstd>17 : -std=c++1y ;
+flags xlcpp.compile.c++ OPTIONS <cxxstd>2a : -std=c++1y ;
+flags xlcpp.compile.c++ OPTIONS <cxxstd>20 : -std=c++1y ;
 flags xlcpp.compile.c++ OPTIONS <cxxstd>latest : -std=c++1y ;
 
 flags xlcpp.compile OPTIONS <cflags> ;

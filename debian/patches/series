@@ -13,13 +13,6 @@ fix-bash-completion-location
 add-option-to-disable-ceph-dencoder.patch
 riscv64-link-pthread.patch
 fix-ceph-osd-systemd-target.patch
-compile-ppc.c-on-all-powerpc-machines.patch
-bug1914584.patch
-bug1917414.patch
-cmake-test-for-16-bytes-atomic-support-on-mips-also.patch
-only-yied-under-armv7-and-above.patch
-Fix-build-with-fmt-8-9.patch
 fix-CheckCxxAtomic-riscv64.patch
-CVE-2022-3650_1_ceph-crash_drop_privleges_to_run_as_ceph_user_rather_than_root.patch
-CVE-2022-3650_2_ceph-crash_fix_stderr_handling.patch
-CVE-2022-3854_1_rgw_Guard_against_malformed_bucket_URLs.patch
+#do-not-include-mgr_legacy_options.h.patch
+try-fix-fmt-call.patch

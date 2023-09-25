@@ -277,11 +277,7 @@ function auto_repair_erasure_coded() {
             --osd-scrub-min-interval=5 \
             --osd-scrub-interval-randomize-ratio=0"
     for id in $(seq 0 2) ; do
-        if [ "$allow_overwrites" = "true" ]; then
-            run_osd $dir $id $ceph_osd_args || return 1
-        else
-            run_osd_filestore $dir $id $ceph_osd_args || return 1
-        fi
+        run_osd $dir $id $ceph_osd_args || return 1
     done
     create_rbd_pool || return 1
     wait_for_clean || return 1
@@ -388,12 +384,15 @@ function TEST_auto_repair_bluestore_tag() {
     local poolname=testpool
 
     # Launch a cluster with 3 seconds scrub interval
-    setup $dir || return 1
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
+    # Set scheduler to "wpq" until there's a reliable way to query scrub states
+    # with "--osd-scrub-sleep" set to 0. The "mclock_scheduler" overrides the
+    # scrub sleep to 0 and as a result the checks in the test fail.
     local ceph_osd_args="--osd-scrub-auto-repair=true \
             --osd_deep_scrub_randomize_ratio=0 \
-            --osd-scrub-interval-randomize-ratio=0"
+            --osd-scrub-interval-randomize-ratio=0 \
+            --osd-op-queue=wpq"
     for id in $(seq 0 2) ; do
         run_osd $dir $id $ceph_osd_args || return 1
     done
@@ -432,9 +431,6 @@ function TEST_auto_repair_bluestore_tag() {
     objectstore_tool $dir $(get_not_primary $poolname SOMETHING) SOMETHING get-bytes $dir/COPY || return 1
     diff $dir/ORIGINAL $dir/COPY || return 1
     grep scrub_finish $dir/osd.${primary}.log
-
-    # Tear down
-    teardown $dir || return 1
 }
 
 
@@ -803,11 +799,7 @@ function corrupt_and_repair_jerasure() {
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
     for id in $(seq 0 3) ; do
-	if [ "$allow_overwrites" = "true" ]; then
-            run_osd $dir $id || return 1
-	else
-            run_osd_filestore $dir $id || return 1
-	fi
+	run_osd $dir $id || return 1
     done
     create_rbd_pool || return 1
     wait_for_clean || return 1
@@ -834,11 +826,7 @@ function corrupt_and_repair_lrc() {
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
     for id in $(seq 0 9) ; do
-	if [ "$allow_overwrites" = "true" ]; then
-            run_osd $dir $id || return 1
-	else
-            run_osd_filestore $dir $id || return 1
-	fi
+        run_osd $dir $id || return 1
     done
     create_rbd_pool || return 1
     wait_for_clean || return 1
@@ -866,11 +854,7 @@ function unfound_erasure_coded() {
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
     for id in $(seq 0 3) ; do
-	if [ "$allow_overwrites" = "true" ]; then
-            run_osd $dir $id || return 1
-	else
-            run_osd_filestore $dir $id || return 1
-	fi
+        run_osd $dir $id || return 1
     done
 
     create_ec_pool $poolname $allow_overwrites k=2 m=2 || return 1
@@ -933,11 +917,7 @@ function list_missing_erasure_coded() {
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
     for id in $(seq 0 2) ; do
-	if [ "$allow_overwrites" = "true" ]; then
-            run_osd $dir $id || return 1
-	else
-            run_osd_filestore $dir $id || return 1
-	fi
+        run_osd $dir $id || return 1
     done
     create_rbd_pool || return 1
     wait_for_clean || return 1
@@ -3618,11 +3598,7 @@ function corrupt_scrub_erasure() {
     run_mon $dir a || return 1
     run_mgr $dir x || return 1
     for id in $(seq 0 2) ; do
-	if [ "$allow_overwrites" = "true" ]; then
-            run_osd $dir $id || return 1
-	else
-            run_osd_filestore $dir $id || return 1
-	fi
+        run_osd $dir $id || return 1
     done
     create_rbd_pool || return 1
     create_pool foo 1
@@ -5926,10 +5902,15 @@ function TEST_scrub_warning() {
 
     ceph health
     ceph health detail
-    ceph health | grep -q "$deep_scrubs pgs not deep-scrubbed in time" || return 1
-    ceph health | grep -q "$scrubs pgs not scrubbed in time" || return 1
+    ceph health | grep -q " pgs not deep-scrubbed in time" || return 1
+    ceph health | grep -q " pgs not scrubbed in time" || return 1
+
+    # note that the 'ceph tell pg deep_scrub' command now also sets the regular scrub
+    # time-stamp. I.e. - all 'late for deep scrubbing' pgs are also late for
+    # regular scrubbing. For now, we'll allow both responses.
     COUNT=$(ceph health detail | grep "not scrubbed since" | wc -l)
-    if [ "$COUNT" != $scrubs ]; then
+
+    if (( $COUNT != $scrubs && $COUNT != $(expr $scrubs+$deep_scrubs) )); then
       ceph health detail | grep "not scrubbed since"
       return 1
     fi

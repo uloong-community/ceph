@@ -12,7 +12,7 @@
  *
  */
 
-#include "rgw/rgw_aio_throttle.h"
+#include "rgw_aio_throttle.h"
 
 #include <optional>
 #include <thread>
@@ -31,12 +31,13 @@ struct RadosEnv : public ::testing::Environment {
     rados.emplace(g_ceph_context);
     const NoDoutPrefix no_dpp(g_ceph_context, 1);
     ASSERT_EQ(0, rados->start(null_yield, &no_dpp));
-    int r = rados->pool({poolname}).create();
+    int r = rados->pool({poolname}).create(&no_dpp);
     if (r == -EEXIST)
       r = 0;
     ASSERT_EQ(0, r);
   }
   void TearDown() override {
+    ASSERT_EQ(0, rados->get_rados_handle()->pool_delete(poolname));
     rados->shutdown();
     rados.reset();
   }
@@ -179,6 +180,7 @@ TEST_F(Aio_Throttle, YieldCostOverWindow)
       ASSERT_EQ(1u, c.size());
       EXPECT_EQ(-EDEADLK, c.front().result);
     });
+  context.run();
 }
 
 TEST_F(Aio_Throttle, YieldingThrottleOverMax)

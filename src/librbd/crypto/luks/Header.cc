@@ -55,6 +55,10 @@ void Header::libcryptsetup_log(int level, const char* msg) {
 }
 
 int Header::init() {
+  if (m_fd != -1) {
+    return 0;
+  }
+
   // create anonymous file
   m_fd = syscall(SYS_memfd_create, "LibcryptsetupInterface", 0);
   if (m_fd == -1) {
@@ -65,7 +69,7 @@ int Header::init() {
   std::string path =
           "/proc/" + std::to_string(getpid()) + "/fd/" + std::to_string(m_fd);
 
-  if (m_cct->_conf->subsys.should_gather<dout_subsys, 20>()) {
+  if (m_cct->_conf->subsys.should_gather<dout_subsys, 30>()) {
     crypt_set_debug_level(CRYPT_DEBUG_ALL);
   }
 
@@ -133,11 +137,7 @@ int Header::format(const char* type, const char* alg, const char* key,
   struct crypt_params_luks1 luks1params;
   struct crypt_params_luks2 luks2params;
 
-#ifdef LIBCRYPTSETUP_LEGACY_DATA_ALIGNMENT
-  size_t converted_data_alignment = data_alignment / sector_size;
-#else
-  size_t converted_data_alignment = data_alignment / 512;
-#endif
+  const size_t converted_data_alignment = data_alignment / 512;
 
   void* params = nullptr;
   if (strcmp(type, CRYPT_LUKS1) == 0) {
@@ -183,7 +183,7 @@ int Header::add_keyslot(const char* passphrase, size_t passphrase_size) {
 
   auto r = crypt_keyslot_add_by_volume_key(
           m_cd, CRYPT_ANY_SLOT, NULL, 0, passphrase, passphrase_size);
-  if (r != 0) {
+  if (r < 0) {
     lderr(m_cct) << "crypt_keyslot_add_by_volume_key failed: "
                  << cpp_strerror(r) << dendl;
     return r;
@@ -205,7 +205,7 @@ int Header::load(const char* type) {
 
   auto r = crypt_load(m_cd, type, NULL);
   if (r != 0) {
-    lderr(m_cct) << "crypt_load failed: " << cpp_strerror(r) << dendl;
+    ldout(m_cct, 20) << "crypt_load failed: " << cpp_strerror(r) << dendl;
     return r;
   }
 
@@ -222,9 +222,9 @@ int Header::read_volume_key(const char* passphrase, size_t passphrase_size,
   auto r = crypt_volume_key_get(
           m_cd, CRYPT_ANY_SLOT, volume_key, volume_key_size, passphrase,
           passphrase_size);
-  if (r != 0) {
-    lderr(m_cct) << "crypt_volume_key_get failed: " << cpp_strerror(r)
-                 << dendl;
+  if (r < 0) {
+    ldout(m_cct, 20) << "crypt_volume_key_get failed: " << cpp_strerror(r)
+                     << dendl;
     return r;
   }
 
@@ -249,6 +249,11 @@ const char* Header::get_cipher() {
 const char* Header::get_cipher_mode() {
   ceph_assert(m_cd != nullptr);
   return crypt_get_cipher_mode(m_cd);
+}
+
+const char* Header::get_format_name() {
+  ceph_assert(m_cd != nullptr);
+  return crypt_get_type(m_cd);
 }
 
 } // namespace luks

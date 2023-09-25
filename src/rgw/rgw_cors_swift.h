@@ -13,8 +13,7 @@
  *
  */
 
-#ifndef CEPH_RGW_CORS_SWIFT3_H
-#define CEPH_RGW_CORS_SWIFT3_H
+#pragma once
 
 #include <map>
 #include <string>
@@ -31,8 +30,8 @@ class RGWCORSConfiguration_SWIFT : public RGWCORSConfiguration
     ~RGWCORSConfiguration_SWIFT() {}
     int create_update(const char *allow_origins, const char *allow_headers, 
                   const char *expose_headers, const char *max_age) {
-      set<string> o, h;
-      list<string> e;
+      std::set<std::string> o, h;
+      std::list<std::string> e;
       unsigned long a = CORS_MAX_AGE_INVALID;
       uint8_t flags = RGW_CORS_ALL;
 
@@ -82,4 +81,3 @@ class RGWCORSConfiguration_SWIFT : public RGWCORSConfiguration
       return 0;
     }
 };
-#endif /*CEPH_RGW_CORS_SWIFT3_H*/

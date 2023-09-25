@@ -21,6 +21,7 @@
 
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
+#include <stdexcept>
 #include <system_error>
 
 #include <seastar/core/loop.hh>
@@ -37,10 +38,11 @@
 #include <seastar/net/stack.hh>
 #include <seastar/util/std-compat.hh>
 #include <seastar/util/variant_utils.hh>
+#include <seastar/core/fsnotify.hh>
 
 #include <boost/range/iterator_range.hpp>
+#include <boost/range/adaptor/map.hpp>
 
-#include "../core/fsnotify.hh"
 
 namespace seastar {
 
@@ -48,6 +50,13 @@ class net::get_impl {
 public:
     static std::unique_ptr<connected_socket_impl> get(connected_socket s) {
         return std::move(s._csi);
+    }
+
+    static connected_socket_impl* maybe_get_ptr(connected_socket& s) {
+        if (s._csi) {
+            return s._csi.get();
+        }
+        return nullptr;
     }
 };
 
@@ -687,8 +696,13 @@ shared_ptr<tls::server_credentials> tls::credentials_builder::build_server_crede
     return creds;
 }
 
+using namespace std::chrono_literals;
+
 class tls::reloadable_credentials_base {
 public:
+    using delay_type = std::chrono::milliseconds;
+    static inline constexpr delay_type default_tolerance = 500ms;
+
     class reloading_builder
         : public credentials_builder
         , public enable_shared_from_this<reloading_builder>
@@ -696,27 +710,27 @@ public:
     public:
         using time_point = std::chrono::system_clock::time_point;
 
-        reloading_builder(credentials_builder b, reload_callback cb, reloadable_credentials_base* creds)
+        reloading_builder(credentials_builder b, reload_callback cb, reloadable_credentials_base* creds, delay_type delay)
             : credentials_builder(std::move(b))
             , _cb(std::move(cb))
             , _creds(creds)
+            , _delay(delay)
         {}
         future<> init() {
-            std::unordered_set<sstring> files;
             std::vector<future<>> futures;
             visit_blobs(_blobs, make_visitor(
                 [&](const sstring&, const x509_simple& info) {
-                    files.emplace(info.file.filename);
+                    _all_files.emplace(info.file.filename);
                 },
                 [&](const sstring&, const x509_key& info) {
-                    files.emplace(info.cert_file.filename);
-                    files.emplace(info.key_file.filename);
+                    _all_files.emplace(info.cert_file.filename);
+                    _all_files.emplace(info.key_file.filename);
                 },
                 [&](const sstring&, const pkcs12_simple& info) {
-                    files.emplace(info.file.filename);
+                    _all_files.emplace(info.file.filename);
                 }
             ));
-            return parallel_for_each(files, [this](auto& f) {
+            return parallel_for_each(_all_files, [this](auto& f) {
                 if (!f.empty()) {
                     return add_watch(f).discard_result();
                 }
@@ -735,9 +749,13 @@ public:
                         return;
                     }
                     rebuild(events);
+                    _timer.cancel();
                 } catch (...) {
-                    if (_cb) {
-                        _cb(_files, std::current_exception());
+                    if (!_timer.armed()) {
+                        _timer.set_callback([this, ep = std::current_exception()]() mutable {
+                            do_callback(std::move(ep));
+                        });
+                        _timer.arm(_delay);
                     }
                 }
             }
@@ -746,8 +764,11 @@ public:
             _creds = nullptr;
             _cb = {};
             _fsn.shutdown();
+            _timer.cancel();
         }
     private:
+        using fsnotifier = experimental::fsnotifier;
+
         // called from seastar::thread
         void rebuild(const std::vector<fsnotifier::event>& events) {
             for (auto& e : events) {
@@ -756,10 +777,19 @@ public:
                 // about one...
                 auto i = _watches.find(e.id);
                 if (i != _watches.end()) {
-                    _files.emplace(i->second.second);
+                    auto& filename = i->second.second;
+                    // only add actual file watches to 
+                    // query set. If this was a directory
+                    // watch, the file should already be 
+                    // in there.
+                    if (_all_files.count(filename)) {
+                        _files[filename] = e.mask;
+                    }
                     _watches.erase(i);
                 }
             }
+            auto num_changed = 0;
+
             auto maybe_reload = [&](const sstring& filename, buffer_type& dst) {
                 if (filename.empty() || !_files.count(filename)) {
                     return;
@@ -774,27 +804,19 @@ public:
                 // that have not been successfully replaced (and maybe more),
                 // repeating the process. At some point, we hopefully
                 // get new, current data.
-                std::optional<fsnotifier::watch_token> dw;
-                auto dir = std::filesystem::path(filename).parent_path();
-                while (!dw) {
-                    try {
-                        dw = add_watch(dir.native(), fsnotifier::flags::create_child | fsnotifier::flags::move).get0();
-                        break;
-                    } catch (...) {
-                        if (!dir.has_parent_path()) {
-                            throw;
-                        }
-                        dir = dir.parent_path();
-                        continue;
-                    }
-                }
+                add_dir_watch(filename);
                 // #756 add watch _first_. File could change while we are
                 // reading this.
-                add_watch(filename).get();
+                try {
+                    add_watch(filename).get();
+                } catch (...) {
+                    // let's just assume if this happens, it's because the file or folder was deleted.
+                    // just ignore for now, and hope the dir watch will tell us when it is back...
+                    return;
+                }
                 temporary_buffer<char> buf = read_fully(filename, "reloading").get0();
                 dst = to_buffer(buf);
-                // file was added ok. we can drop the dir watch.
-                _watches.erase(*dw);
+                ++num_changed;
             };
             visit_blobs(_blobs, make_visitor(
                 [&](const sstring&, x509_simple& info) {
@@ -808,20 +830,74 @@ public:
                     maybe_reload(info.file.filename, info.data);
                 }
             ));
-            if (_creds) {
-                _creds->rebuild(*this);
+            // only try this if anything was in fact successfully loaded.
+            // if files were missing, or pairs incomplete, we can just skip.
+            if (num_changed == 0) {
+                return;
+            }
+            try {
+                if (_creds) {
+                    _creds->rebuild(*this);
+                }
+            } catch (...) {
+                if (std::any_of(_files.begin(), _files.end(), [](auto& p) { return p.second == fsnotifier::flags::ignored; })) {
+                    // if any file in the reload set was deleted - i.e. we have not seen a "closed" yet - assume
+                    // this is a spurious reload and we'd better wait for next event - hopefully a "closed" - 
+                    // and try again
+                    return;
+                }
+                throw;
             }
             // if we got here, all files loaded, all watches were created,
             // and gnutls was ok with the content. success.
-            if (_cb) {
-                _cb(_files, {});
-            }
-            _files.clear();
+            do_callback();
+            on_success();
         }
-        future<fsnotifier::watch_token> add_watch(const sstring& filename, fsnotifier::flags flags = fsnotifier::flags::modify) {
+        void on_success() {
+            _files.clear();
+            // remove all directory watches, since we've successfully 
+            // reloaded -> the file watches themselves should suffice now
+            auto i = _watches.begin();
+            auto e = _watches.end();
+            while (i != e) {
+                if (!_all_files.count(i->second.second)) {
+                    i = _watches.erase(i);
+                    continue;
+                }
+                ++i;
+            }
+        }
+        void do_callback(std::exception_ptr ep = {}) {
+            if (_cb && !_files.empty()) {
+                _cb(boost::copy_range<std::unordered_set<sstring>>(_files | boost::adaptors::map_keys), std::move(ep));
+            }
+        }
+        // called from seastar::thread
+        fsnotifier::watch_token add_dir_watch(const sstring& filename) {
+            auto dir = std::filesystem::path(filename).parent_path();
+            for (;;) {
+                try {
+                    return add_watch(dir.native(), fsnotifier::flags::create_child | fsnotifier::flags::move).get0();
+                } catch (...) {
+                    auto parent = dir.parent_path();
+                    if (parent.empty() || dir == parent) {
+                        throw;
+                    }
+                    dir = std::move(parent);
+                    continue;
+                }
+            }
+        }
+        future<fsnotifier::watch_token> add_watch(const sstring& filename, fsnotifier::flags flags = fsnotifier::flags::close_write|fsnotifier::flags::delete_self) {
             return _fsn.create_watch(filename, flags).then([this, filename = filename](fsnotifier::watch w) {
                 auto t = w.token();
-                _watches.emplace(t, std::make_pair(std::move(w), filename));
+                // we might create multiple watches for same token in case of dirs, avoid deleting previously 
+                // created one
+                if (_watches.count(t)) {
+                    w.release();
+                } else {
+                    _watches.emplace(t, std::make_pair(std::move(w), filename));
+                }
                 return t;
             });
         }
@@ -830,10 +906,13 @@ public:
         reloadable_credentials_base* _creds;
         fsnotifier _fsn;
         std::unordered_map<fsnotifier::watch_token, std::pair<fsnotifier::watch, sstring>> _watches;
-        std::unordered_set<sstring> _files;
+        std::unordered_map<sstring, fsnotifier::flags> _files;
+        std::unordered_set<sstring> _all_files;
+        timer<> _timer;
+        delay_type _delay;
     };
-    reloadable_credentials_base(credentials_builder builder, reload_callback cb)
-        : _builder(seastar::make_shared<reloading_builder>(std::move(builder), std::move(cb), this))
+    reloadable_credentials_base(credentials_builder builder, reload_callback cb, delay_type delay = default_tolerance)
+        : _builder(seastar::make_shared<reloading_builder>(std::move(builder), std::move(cb), this, delay))
     {
         _builder->start();
     }
@@ -851,9 +930,9 @@ private:
 template<typename Base>
 class tls::reloadable_credentials : public Base, public tls::reloadable_credentials_base {
 public:
-    reloadable_credentials(credentials_builder builder, reload_callback cb, Base b)
+    reloadable_credentials(credentials_builder builder, reload_callback cb, Base b, delay_type delay = default_tolerance)
         : Base(std::move(b))
-        , tls::reloadable_credentials_base(std::move(builder), std::move(cb))
+        , tls::reloadable_credentials_base(std::move(builder), std::move(cb), delay)
     {}
     void rebuild(const credentials_builder&) override;
 };
@@ -870,15 +949,15 @@ void tls::reloadable_credentials<tls::server_credentials>::rebuild(const credent
     this->_impl = std::move(tmp->_impl);
 }
 
-future<shared_ptr<tls::certificate_credentials>> tls::credentials_builder::build_reloadable_certificate_credentials(reload_callback cb) const {
-    auto creds = seastar::make_shared<reloadable_credentials<tls::certificate_credentials>>(*this, std::move(cb), std::move(*build_certificate_credentials()));
+future<shared_ptr<tls::certificate_credentials>> tls::credentials_builder::build_reloadable_certificate_credentials(reload_callback cb, std::optional<std::chrono::milliseconds> tolerance) const {
+    auto creds = seastar::make_shared<reloadable_credentials<tls::certificate_credentials>>(*this, std::move(cb), std::move(*build_certificate_credentials()), tolerance.value_or(reloadable_credentials_base::default_tolerance));
     return creds->init().then([creds] {
         return make_ready_future<shared_ptr<tls::certificate_credentials>>(creds);
     });
 }
 
-future<shared_ptr<tls::server_credentials>> tls::credentials_builder::build_reloadable_server_credentials(reload_callback cb) const {
-    auto creds = seastar::make_shared<reloadable_credentials<tls::server_credentials>>(*this, std::move(cb), std::move(*build_server_credentials()));
+future<shared_ptr<tls::server_credentials>> tls::credentials_builder::build_reloadable_server_credentials(reload_callback cb, std::optional<std::chrono::milliseconds> tolerance) const {
+    auto creds = seastar::make_shared<reloadable_credentials<tls::server_credentials>>(*this, std::move(cb), std::move(*build_server_credentials()), tolerance.value_or(reloadable_credentials_base::default_tolerance));
     return creds->init().then([creds] {
         return make_ready_future<shared_ptr<tls::server_credentials>>(creds);
     });
@@ -969,6 +1048,28 @@ public:
         gnutls_free(out.data);
         return s;
     }
+
+    future<> send_alert(gnutls_alert_level_t level, gnutls_alert_description_t desc) {
+        return repeat([this, level, desc]() {
+            auto res = gnutls_alert_send(*this, level, desc);
+            switch(res) {
+            case GNUTLS_E_SUCCESS:
+                return wait_for_output().then([] {
+                    return make_ready_future<stop_iteration>(stop_iteration::yes);
+                });
+            case GNUTLS_E_AGAIN:
+            case GNUTLS_E_INTERRUPTED:
+                return wait_for_output().then([] {
+                    return make_ready_future<stop_iteration>(stop_iteration::no);
+                });
+            default:
+                return handle_output_error(res).then([] {
+                    return make_ready_future<stop_iteration>(stop_iteration::yes);
+                });
+            }
+        });
+    }
+
     future<> do_handshake() {
         if (_connected) {
             return make_ready_future<>();
@@ -1003,7 +1104,19 @@ public:
                     verify(); // should throw. otherwise, fallthrough
 #endif
                 default:
-                    return make_exception_future<>(std::system_error(res, glts_errorc));
+                    // Send the handshake error returned by gnutls_handshake()
+                    // to the client, as an alert. For example, if the protocol
+                    // version requested by the client is not supported, the
+                    // "protocol_version" alert is sent.
+                    auto alert = gnutls_alert_description_t(gnutls_error_to_alert(res, NULL));
+                    return handle_output_error(res).then_wrapped([this, alert = std::move(alert)] (future<> output_future) {
+                        return send_alert(GNUTLS_AL_FATAL, alert).then_wrapped([output_future = std::move(output_future)] (future<> f) mutable {
+                            // Return to the caller the original handshake error.
+                            // If send_alert() *also* failed, ignore that.
+                            f.ignore_ready_future();
+                            return std::move(output_future);
+                        });
+                    });
                 }
             }
             if (_type == type::CLIENT || _creds->get_client_auth() != client_auth::NONE) {
@@ -1027,7 +1140,12 @@ public:
         // acquire both semaphores to sync both read & write
         return with_semaphore(_in_sem, 1, [this] {
             return with_semaphore(_out_sem, 1, [this] {
-                return do_handshake();
+                return do_handshake().handle_exception([this](auto ep) {
+                    if (!_error) {
+                        _error = ep;
+                    }
+                    return make_exception_future<>(_error);
+                });
             });
         });
     }
@@ -1046,13 +1164,13 @@ public:
             _eof |= buf.empty();
            _input = std::move(buf);
         }).handle_exception([this](auto ep) {
-           _error = true;
+           _error = ep;
            return make_exception_future(ep);
         });
     }
     future<> wait_for_output() {
         return std::exchange(_output_pending, make_ready_future()).handle_exception([this](auto ep) {
-           _error = true;
+           _error = ep;
            return make_exception_future(ep);
         });
     }
@@ -1096,23 +1214,8 @@ public:
             // if the user registered a DN (Distinguished Name) callback
             // then extract subject and issuer from the (leaf) peer certificate and invoke the callback
 
-            unsigned int list_size;
-            const gnutls_datum_t* client_cert_list = gnutls_certificate_get_peers(*this, &list_size);
-            assert(list_size > 0); // otherwise we couldn't have gotten here
-
-            gnutls_x509_crt_t peer_leaf_cert;
-            gtls_chk(gnutls_x509_crt_init(&peer_leaf_cert));
-            gtls_chk(gnutls_x509_crt_import(peer_leaf_cert, &(client_cert_list[0]), GNUTLS_X509_FMT_DER));
-
-            // we need get_string to be noexcept because we need to manually de-init peer_leaf_cert afterwards
-            auto [ec, subject] = get_gtls_string(gnutls_x509_crt_get_dn, peer_leaf_cert);
-            auto [ec2, issuer] = get_gtls_string(gnutls_x509_crt_get_issuer_dn, peer_leaf_cert);
-
-            gnutls_x509_crt_deinit(peer_leaf_cert);
-
-            if (ec || ec2) {
-                throw std::runtime_error("error while extracting certificate DN strings");
-            }
+            auto dn = extract_dn_information();
+            assert(dn.has_value()); // otherwise we couldn't have gotten here
 
             // a switch here might look overelaborate, however,
             // the compiler will warn us if someone alters the definition of type
@@ -1126,13 +1229,13 @@ public:
                 break;
             }
 
-            _creds->_dn_callback(t, std::move(subject), std::move(issuer));
+            _creds->_dn_callback(t, std::move(dn->subject), std::move(dn->issuer));
         }
     }
 
     future<temporary_buffer<char>> get() {
         if (_error) {
-            return make_exception_future<temporary_buffer<char>>(std::system_error(EINVAL, std::system_category()));
+            return make_exception_future<temporary_buffer<char>>(_error);
         }
         if (_shutdown || eof()) {
             return make_ready_future<temporary_buffer<char>>();
@@ -1179,8 +1282,8 @@ public:
                     _connected = false;
                     return make_ready_future<temporary_buffer<char>>();
                 default:
-                    _error = true;
-                    return make_exception_future<temporary_buffer<char>>(std::system_error(n, glts_errorc));
+                    _error = std::make_exception_ptr(std::system_error(n, glts_errorc));
+                    return make_exception_future<temporary_buffer<char>>(_error);
                 }
             }
             buf.trim(n);
@@ -1223,8 +1326,11 @@ public:
         });
     }
     future<> put(net::packet p) {
-        if (_error || _shutdown) {
-            return make_exception_future<>(std::system_error(EINVAL, std::system_category()));
+        if (_error) {
+            return make_exception_future<>(_error);
+        }
+        if (_shutdown) {
+            return make_exception_future<>(std::system_error(ENOTCONN, std::system_category()));
         }
         if (!_connected) {
             return handshake().then([this, p = std::move(p)]() mutable {
@@ -1257,13 +1363,25 @@ public:
             return -1;
         }
         try {
-            scattered_message<char> msg;
-            for (int i = 0; i < iovcnt; ++i) {
-                msg.append(std::string_view(reinterpret_cast<const char *>(iov[i].iov_base), iov[i].iov_len));
+            ssize_t n; // Set on the good path and unused on the bad path
+
+            if (!_output_pending.failed()) {
+                scattered_message<char> msg;
+                for (int i = 0; i < iovcnt; ++i) {
+                    msg.append(std::string_view(reinterpret_cast<const char *>(iov[i].iov_base), iov[i].iov_len));
+                }
+                n = msg.size();
+                _output_pending = _out.put(std::move(msg).release());
             }
-            auto n = msg.size();
-            _output_pending = _out.put(std::move(msg).release());
+            if (_output_pending.failed()) {
+                // exception is copied back into _output_pending
+                // by the catch handlers below
+                std::rethrow_exception(_output_pending.get_exception());
+            }
             return n;
+        } catch (const std::system_error& e) {
+            gnutls_transport_set_errno(*this, e.code().value());
+            _output_pending = make_exception_future<>(std::current_exception());
         } catch (...) {
             gnutls_transport_set_errno(*this, EIO);
             _output_pending = make_exception_future<>(std::current_exception());
@@ -1277,12 +1395,12 @@ public:
 
     future<>
     handle_error(int res) {
-        _error = true;
-        return make_exception_future(std::system_error(res, glts_errorc));
+        _error = std::make_exception_ptr(std::system_error(res, glts_errorc));
+        return make_exception_future(_error);
     }
     future<>
     handle_output_error(int res) {
-        _error = true;
+        _error = std::make_exception_ptr(std::system_error(res, glts_errorc));
         // #453
         // defensively wait for output before generating the error.
         // if we have both error code and an exception in output
@@ -1291,7 +1409,7 @@ public:
             try {
                 f.get();
                 // output was ok/done, just generate error code exception
-                return handle_error(res);
+                return make_exception_future(_error);
             } catch (...) {
                 std::throw_with_nested(std::system_error(res, glts_errorc));
             }
@@ -1351,7 +1469,7 @@ public:
         // below, get pre-empted, have "close()" finish, get freed, and 
         // then call wait_for_eof on stale pointer.
     }
-    void close() {
+    void close() noexcept {
         // only do once.
         if (!std::exchange(_shutdown, true)) {
             auto me = shared_from_this();
@@ -1388,8 +1506,44 @@ public:
         return *_sock;
     }
 
+    future<std::optional<session_dn>> get_distinguished_name() {
+        using result_t = std::optional<session_dn>;
+        if (_error) {
+            return make_exception_future<result_t>(_error);
+        }
+        if (_shutdown) {
+            return make_exception_future<result_t>(std::system_error(ENOTCONN, std::system_category()));
+        }
+        if (!_connected) {
+            return handshake().then([this]() mutable {
+               return get_distinguished_name();
+            });
+        }
+        result_t dn = extract_dn_information();
+        return make_ready_future<result_t>(std::move(dn));
+    }
+
     struct session_ref;
 private:
+
+    std::optional<session_dn> extract_dn_information() const {
+        unsigned int list_size;
+        const gnutls_datum_t* client_cert_list = gnutls_certificate_get_peers(*this, &list_size);
+        if (list_size == 0) {
+            return std::nullopt;
+        }
+        gnutls_x509_crt_t peer_leaf_cert;
+        gtls_chk(gnutls_x509_crt_init(&peer_leaf_cert));
+        gtls_chk(gnutls_x509_crt_import(peer_leaf_cert, &(client_cert_list[0]), GNUTLS_X509_FMT_DER));
+        auto [ec, subject] = get_gtls_string(gnutls_x509_crt_get_dn, peer_leaf_cert);
+        auto [ec2, issuer] = get_gtls_string(gnutls_x509_crt_get_issuer_dn, peer_leaf_cert);
+        if (ec || ec2) {
+            throw std::runtime_error("error while extracting certificate DN strings");
+        }
+        gnutls_x509_crt_deinit(peer_leaf_cert);
+        return session_dn{.subject=subject, .issuer=issuer};
+    }
+
     type _type;
 
     std::unique_ptr<net::connected_socket_impl> _sock;
@@ -1403,7 +1557,7 @@ private:
     bool _eof = false;
     bool _shutdown = false;
     bool _connected = false;
-    bool _error = false;
+    std::exception_ptr _error;
 
     future<> _output_pending;
     buf_type _input;
@@ -1443,6 +1597,7 @@ public:
     class source_impl;
     class sink_impl;
 
+    using net::connected_socket_impl::source;
     data_source source() override;
     data_sink sink() override;
 
@@ -1475,6 +1630,15 @@ public:
     }
     int get_sockopt(int level, int optname, void* data, size_t len) const override {
         return _session->socket().get_sockopt(level, optname, data, len);
+    }
+    socket_address local_address() const noexcept override {
+        return _session->socket().local_address();
+    }
+    future<std::optional<session_dn>> get_distinguished_name() {
+        return _session->get_distinguished_name();
+    }
+    future<> wait_input_shutdown() override {
+        return _session->socket().wait_input_shutdown();
     }
 };
 
@@ -1535,6 +1699,7 @@ public:
         return _sock.local_address();
     }
 private:
+
     shared_ptr<server_credentials> _creds;
     server_socket _sock;
 };
@@ -1609,6 +1774,20 @@ server_socket tls::listen(shared_ptr<server_credentials> creds, socket_address s
 server_socket tls::listen(shared_ptr<server_credentials> creds, server_socket ss) {
     server_socket ssls(std::make_unique<server_session>(creds, std::move(ss)));
     return server_socket(std::move(ssls));
+}
+
+future<std::optional<session_dn>> tls::get_dn_information(connected_socket& socket) {
+    auto impl = net::get_impl::maybe_get_ptr(socket);
+    if (impl == nullptr) {
+        // the socket is not yet created or moved from
+        throw std::system_error(ENOTCONN, std::system_category());
+    }
+    auto tls_impl = dynamic_cast<tls_connected_socket_impl*>(impl);
+    if (!tls_impl) {
+        // bad cast here means that we're dealing with wrong socket type
+        throw std::invalid_argument("Not a TLS socket");
+    }
+    return tls_impl->get_distinguished_name();
 }
 
 }

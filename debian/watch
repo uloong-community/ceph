@@ -1,6 +1,6 @@
 version=3
 opts=repacksuffix=+ds,\
-repack,compression=xz,\
 uversionmangle=s/-/~/,\
 dversionmangle=s/\+(debian|dfsg|ds|deb)(\.\d+)?$// \
- http://download.ceph.com/tarballs/ceph-(\d.*)\.tar\.gz
+ http://download.ceph.com/tarballs/ceph-(\d.*)\.tar\.gz \
+debian debian/repack

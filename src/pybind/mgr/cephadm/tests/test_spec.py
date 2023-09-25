@@ -30,7 +30,8 @@ from orchestrator import DaemonDescription, OrchestratorError
   "placement": {
     "count": 1
   },
-  "service_type": "grafana"
+  "service_type": "grafana",
+  "protocol": "https"
 },
 {
   "placement": {
@@ -116,6 +117,7 @@ def test_spec_octopus(spec_json):
                 ]
         j_c.pop('objectstore', None)
         j_c.pop('filter_logic', None)
+        j_c.pop('anonymous_access', None)
         return j_c
 
     assert spec_json == convert_to_old_style_json(spec.to_json())
@@ -577,18 +579,6 @@ def test_dd_octopus(dd_json):
         True
     ),
 
-    (
-        # daemon_id only contains hostname
-        ServiceSpec(
-            service_type='cephadm-exporter',
-        ),
-        DaemonDescription(
-            daemon_type='cephadm-exporter',
-            daemon_id="testhost",
-            hostname="testhost",
-        ),
-        True
-    ),
 ])
 def test_daemon_description_service_name(spec: ServiceSpec,
                                          dd: DaemonDescription,

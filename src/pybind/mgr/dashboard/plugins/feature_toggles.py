@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
-from __future__ import absolute_import
 
 from enum import Enum
-from typing import List, Optional
+from typing import List, Optional, Set, no_type_check
 
 import cherrypy
 from mgr_module import CLICommand, Option
@@ -18,11 +17,6 @@ from . import PLUGIN_MANAGER as PM
 from . import interfaces as I  # noqa: E741,N812
 from .ttl_cache import ttl_cache
 
-try:
-    from typing import Set, no_type_check
-except ImportError:
-    no_type_check = object()  # Just for type checking
-
 
 class Features(Enum):
     RBD = 'rbd'
@@ -31,6 +25,7 @@ class Features(Enum):
     CEPHFS = 'cephfs'
     RGW = 'rgw'
     NFS = 'nfs'
+    DASHBOARD = 'dashboard'
 
 
 PREDISABLED_FEATURES = set()  # type: Set[str]
@@ -146,7 +141,8 @@ class FeatureToggles(I.CanMgr, I.Setupable, I.HasOptions,
             "iscsi": (bool, ''),
             "cephfs": (bool, ''),
             "rgw": (bool, ''),
-            "nfs": (bool, '')
+            "nfs": (bool, ''),
+            "dashboard": (bool, '')
         }
 
         @APIRouter('/feature_toggles')

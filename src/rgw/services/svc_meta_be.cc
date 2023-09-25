@@ -4,10 +4,11 @@
 
 #include "svc_meta_be.h"
 
-#include "rgw/rgw_mdlog.h"
+#include "rgw_mdlog.h"
 
 #define dout_subsys ceph_subsys_rgw
 
+using namespace std;
 
 RGWSI_MetaBackend::Context::~Context() {} // needed, even though destructor is pure virtual
 RGWSI_MetaBackend::Module::~Module() {} // ditto
@@ -114,9 +115,10 @@ int RGWSI_MetaBackend::get(Context *ctx,
 			   GetParams& params,
 			   RGWObjVersionTracker *objv_tracker,
                            optional_yield y,
-                           const DoutPrefixProvider *dpp)
+                           const DoutPrefixProvider *dpp,
+                           bool get_raw_attrs)
 {
-  return get_entry(ctx, key, params, objv_tracker, y, dpp);
+  return get_entry(ctx, key, params, objv_tracker, y, dpp, get_raw_attrs);
 }
 
 int RGWSI_MetaBackend::put(Context *ctx,

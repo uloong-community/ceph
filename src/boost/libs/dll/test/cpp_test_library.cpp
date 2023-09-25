@@ -1,5 +1,5 @@
 // Copyright 2016 Klemens Morgenstern
-// Copyright 2017-2019 Antony Polukhin
+// Copyright Antony Polukhin, 2017-2022
 //
 // Distributed under the Boost Software License, Version 1.0.
 // (See accompanying file LICENSE_1_0.txt
@@ -7,9 +7,9 @@
 
 // For more information, see http://www.boost.org
 
-#include <boost/predef.h>
+#include <boost/config.hpp>
 
-#if (__cplusplus >= 201402L) || (BOOST_COMP_MSVC >= BOOST_VERSION_NUMBER(14,0,0))
+#if (__cplusplus >= 201402L) || (defined(_MSVC_LANG) && _MSVC_LANG >= 201402L)
 
 #include <boost/dll/config.hpp>
 #include <boost/variant.hpp>
@@ -99,7 +99,7 @@ struct BOOST_SYMBOL_EXPORT some_class : some_father
 some_class::some_class(some_class &&){}
 
 
-some_class& some_class::operator=(some_class &&ref) {return ref;}
+some_class& some_class::operator=(some_class &&) {return *this;}
 
 
 BOOST_SYMBOL_EXPORT extern std::size_t size_of_some_class;

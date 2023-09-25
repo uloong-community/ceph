@@ -21,6 +21,8 @@ namespace librbd {
 namespace cache {
 namespace pwl {
 
+using namespace std;
+
 template <typename I>
 void ImageCacheState<I>::init_from_config() {
   ldout(m_image_ctx->cct, 20) << dendl;

@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-from __future__ import absolute_import
 
 import json
 import logging
 import re
+from enum import IntEnum
 from functools import partial
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, no_type_check
 
 import cherrypy
 import rbd
@@ -23,16 +23,24 @@ from . import APIDoc, APIRouter, BaseController, CreatePermission, Endpoint, \
     EndpointDoc, ReadPermission, RESTController, Task, UIRouter, \
     UpdatePermission, allow_empty_body
 
-try:
-    from typing import no_type_check
-except ImportError:
-    no_type_check = object()  # Just for type checking
-
-
 logger = logging.getLogger('controllers.rbd_mirror')
 
 
+class MirrorHealth(IntEnum):
+    # RBD defined mirroring health states in in src/tools/rbd/action/MirrorPool.cc where the order
+    # is relevant.
+    MIRROR_HEALTH_OK = 0
+    MIRROR_HEALTH_UNKNOWN = 1
+    MIRROR_HEALTH_WARNING = 2
+    MIRROR_HEALTH_ERROR = 3
+
+    # extra states for the dashboard
+    MIRROR_HEALTH_DISABLED = 4
+    MIRROR_HEALTH_INFO = 5
+
 # pylint: disable=not-callable
+
+
 def handle_rbd_mirror_error():
     def composed_decorator(func):
         func = handle_rados_error('rbd-mirroring')(func)
@@ -49,151 +57,178 @@ def RbdMirroringTask(name, metadata, wait_for):  # noqa: N802
     return composed_decorator
 
 
+def get_daemons():
+    daemons = []
+    for hostname, server in CephService.get_service_map('rbd-mirror').items():
+        for service in server['services']:
+            id = service['id']  # pylint: disable=W0622
+            metadata = service['metadata']
+            status = service['status'] or {}
+
+            try:
+                status = json.loads(status['json'])
+            except (ValueError, KeyError):
+                status = {}
+
+            instance_id = metadata['instance_id']
+            if id == instance_id:
+                # new version that supports per-cluster leader elections
+                id = metadata['id']
+
+            # extract per-daemon service data and health
+            daemon = {
+                'id': id,
+                'instance_id': instance_id,
+                'version': metadata['ceph_version'],
+                'server_hostname': hostname,
+                'service': service,
+                'server': server,
+                'metadata': metadata,
+                'status': status
+            }
+            daemon = dict(daemon, **get_daemon_health(daemon))
+            daemons.append(daemon)
+
+    return sorted(daemons, key=lambda k: k['instance_id'])
+
+
+def get_daemon_health(daemon):
+    health = {
+        'health': MirrorHealth.MIRROR_HEALTH_DISABLED
+    }
+    for _, pool_data in daemon['status'].items():
+        if (health['health'] != MirrorHealth.MIRROR_HEALTH_ERROR
+                and [k for k, v in pool_data.get('callouts', {}).items()
+                     if v['level'] == 'error']):
+            health = {
+                'health': MirrorHealth.MIRROR_HEALTH_ERROR
+            }
+        elif (health['health'] != MirrorHealth.MIRROR_HEALTH_ERROR
+                and [k for k, v in pool_data.get('callouts', {}).items()
+                     if v['level'] == 'warning']):
+            health = {
+                'health': MirrorHealth.MIRROR_HEALTH_WARNING
+            }
+        elif health['health'] == MirrorHealth.MIRROR_HEALTH_DISABLED:
+            health = {
+                'health': MirrorHealth.MIRROR_HEALTH_OK
+            }
+    return health
+
+
+def get_pools(daemons):  # pylint: disable=R0912, R0915
+    pool_names = [pool['pool_name'] for pool in CephService.get_pool_list('rbd')
+                  if pool.get('type', 1) == 1]
+    pool_stats = _get_pool_stats(pool_names)
+    _update_pool_stats(daemons, pool_stats)
+    return pool_stats
+
+
+def transform_mirror_health(stat):
+    health = 'OK'
+    health_color = 'success'
+    if stat['health'] == MirrorHealth.MIRROR_HEALTH_ERROR:
+        health = 'Error'
+        health_color = 'error'
+    elif stat['health'] == MirrorHealth.MIRROR_HEALTH_WARNING:
+        health = 'Warning'
+        health_color = 'warning'
+    elif stat['health'] == MirrorHealth.MIRROR_HEALTH_UNKNOWN:
+        health = 'Unknown'
+        health_color = 'warning'
+    elif stat['health'] == MirrorHealth.MIRROR_HEALTH_OK:
+        health = 'OK'
+        health_color = 'success'
+    elif stat['health'] == MirrorHealth.MIRROR_HEALTH_DISABLED:
+        health = 'Disabled'
+        health_color = 'info'
+    stat['health'] = health
+    stat['health_color'] = health_color
+
+
+def _update_pool_stats(daemons, pool_stats):
+    _update_pool_stats_with_daemons(daemons, pool_stats)
+    for pool_stat in pool_stats.values():
+        transform_mirror_health(pool_stat)
+
+
+def _update_pool_stats_with_daemons(daemons, pool_stats):
+    for daemon in daemons:
+        for _, pool_data in daemon['status'].items():
+            pool_stat = pool_stats.get(pool_data['name'], None)  # type: ignore
+            if pool_stat is None:
+                continue
+
+            if pool_data.get('leader', False):
+                # leader instance stores image counts
+                pool_stat['leader_id'] = daemon['metadata']['instance_id']
+                pool_stat['image_local_count'] = pool_data.get('image_local_count', 0)
+                pool_stat['image_remote_count'] = pool_data.get('image_remote_count', 0)
+
+            pool_stat['health'] = max(pool_stat['health'], daemon['health'])
+
+
+def _get_pool_stats(pool_names):
+    pool_stats = {}
+    rbdctx = rbd.RBD()
+    for pool_name in pool_names:
+        logger.debug("Constructing IOCtx %s", pool_name)
+        try:
+            ioctx = mgr.rados.open_ioctx(pool_name)
+        except TypeError:
+            logger.exception("Failed to open pool %s", pool_name)
+            continue
+
+        try:
+            mirror_mode = rbdctx.mirror_mode_get(ioctx)
+            peer_uuids = [x['uuid'] for x in rbdctx.mirror_peer_list(ioctx)]
+        except:  # noqa pylint: disable=W0702
+            logger.exception("Failed to query mirror settings %s", pool_name)
+            mirror_mode = None
+            peer_uuids = []
+
+        stats = {}
+        if mirror_mode == rbd.RBD_MIRROR_MODE_DISABLED:
+            mirror_mode = "disabled"
+            stats['health'] = MirrorHealth.MIRROR_HEALTH_DISABLED
+        elif mirror_mode == rbd.RBD_MIRROR_MODE_IMAGE:
+            mirror_mode = "image"
+        elif mirror_mode == rbd.RBD_MIRROR_MODE_POOL:
+            mirror_mode = "pool"
+        else:
+            mirror_mode = "unknown"
+
+        if mirror_mode != "disabled":
+            # In case of a pool being enabled we will infer the health like the RBD cli tool does
+            # in src/tools/rbd/action/MirrorPool.cc::execute_status
+            mirror_image_health: MirrorHealth = MirrorHealth.MIRROR_HEALTH_OK
+            for status, _ in rbdctx.mirror_image_status_summary(ioctx):
+                if (mirror_image_health < MirrorHealth.MIRROR_HEALTH_WARNING
+                    and status != rbd.MIRROR_IMAGE_STATUS_STATE_REPLAYING
+                        and status != rbd.MIRROR_IMAGE_STATUS_STATE_STOPPED):
+                    mirror_image_health = MirrorHealth.MIRROR_HEALTH_WARNING
+                if (mirror_image_health < MirrorHealth.MIRROR_HEALTH_ERROR
+                        and status == rbd.MIRROR_IMAGE_STATUS_STATE_ERROR):
+                    mirror_image_health = MirrorHealth.MIRROR_HEALTH_ERROR
+            stats['health'] = mirror_image_health
+
+        pool_stats[pool_name] = dict(stats, **{
+            'mirror_mode': mirror_mode,
+            'peer_uuids': peer_uuids
+        })
+    return pool_stats
+
+
 @ViewCache()
 def get_daemons_and_pools():  # pylint: disable=R0915
-    def get_daemons():
-        daemons = []
-        for hostname, server in CephService.get_service_map('rbd-mirror').items():
-            for service in server['services']:
-                id = service['id']  # pylint: disable=W0622
-                metadata = service['metadata']
-                status = service['status'] or {}
-
-                try:
-                    status = json.loads(status['json'])
-                except (ValueError, KeyError):
-                    status = {}
-
-                instance_id = metadata['instance_id']
-                if id == instance_id:
-                    # new version that supports per-cluster leader elections
-                    id = metadata['id']
-
-                # extract per-daemon service data and health
-                daemon = {
-                    'id': id,
-                    'instance_id': instance_id,
-                    'version': metadata['ceph_version'],
-                    'server_hostname': hostname,
-                    'service': service,
-                    'server': server,
-                    'metadata': metadata,
-                    'status': status
-                }
-                daemon = dict(daemon, **get_daemon_health(daemon))
-                daemons.append(daemon)
-
-        return sorted(daemons, key=lambda k: k['instance_id'])
-
-    def get_daemon_health(daemon):
-        health = {
-            'health_color': 'info',
-            'health': 'Unknown'
-        }
-        for _, pool_data in daemon['status'].items():
-            if (health['health'] != 'error'
-                    and [k for k, v in pool_data.get('callouts', {}).items()
-                         if v['level'] == 'error']):
-                health = {
-                    'health_color': 'error',
-                    'health': 'Error'
-                }
-            elif (health['health'] != 'error'
-                  and [k for k, v in pool_data.get('callouts', {}).items()
-                       if v['level'] == 'warning']):
-                health = {
-                    'health_color': 'warning',
-                    'health': 'Warning'
-                }
-            elif health['health_color'] == 'info':
-                health = {
-                    'health_color': 'success',
-                    'health': 'OK'
-                }
-        return health
-
-    def get_pools(daemons):  # pylint: disable=R0912, R0915
-        pool_names = [pool['pool_name'] for pool in CephService.get_pool_list('rbd')
-                      if pool.get('type', 1) == 1]
-        pool_stats = {}
-        rbdctx = rbd.RBD()
-        for pool_name in pool_names:
-            logger.debug("Constructing IOCtx %s", pool_name)
-            try:
-                ioctx = mgr.rados.open_ioctx(pool_name)
-            except TypeError:
-                logger.exception("Failed to open pool %s", pool_name)
-                continue
-
-            try:
-                mirror_mode = rbdctx.mirror_mode_get(ioctx)
-                peer_uuids = [x['uuid'] for x in rbdctx.mirror_peer_list(ioctx)]
-            except:  # noqa pylint: disable=W0702
-                logger.exception("Failed to query mirror settings %s", pool_name)
-                mirror_mode = None
-                peer_uuids = []
-
-            stats = {}
-            if mirror_mode == rbd.RBD_MIRROR_MODE_DISABLED:
-                mirror_mode = "disabled"
-                stats['health_color'] = "info"
-                stats['health'] = "Disabled"
-            elif mirror_mode == rbd.RBD_MIRROR_MODE_IMAGE:
-                mirror_mode = "image"
-            elif mirror_mode == rbd.RBD_MIRROR_MODE_POOL:
-                mirror_mode = "pool"
-            else:
-                mirror_mode = "unknown"
-                stats['health_color'] = "warning"
-                stats['health'] = "Warning"
-
-            pool_stats[pool_name] = dict(stats, **{
-                'mirror_mode': mirror_mode,
-                'peer_uuids': peer_uuids
-            })
-
-        for daemon in daemons:
-            for _, pool_data in daemon['status'].items():
-                stats = pool_stats.get(pool_data['name'], None)  # type: ignore
-                if stats is None:
-                    continue
-
-                if pool_data.get('leader', False):
-                    # leader instance stores image counts
-                    stats['leader_id'] = daemon['metadata']['instance_id']
-                    stats['image_local_count'] = pool_data.get('image_local_count', 0)
-                    stats['image_remote_count'] = pool_data.get('image_remote_count', 0)
-
-                if (stats.get('health_color', '') != 'error'
-                        and pool_data.get('image_error_count', 0) > 0):
-                    stats['health_color'] = 'error'
-                    stats['health'] = 'Error'
-                elif (stats.get('health_color', '') != 'error'
-                      and pool_data.get('image_warning_count', 0) > 0):
-                    stats['health_color'] = 'warning'
-                    stats['health'] = 'Warning'
-                elif stats.get('health', None) is None:
-                    stats['health_color'] = 'success'
-                    stats['health'] = 'OK'
-
-        for _, stats in pool_stats.items():
-            if stats['mirror_mode'] == 'disabled':
-                continue
-            if stats.get('health', None) is None:
-                # daemon doesn't know about pool
-                stats['health_color'] = 'error'
-                stats['health'] = 'Error'
-            elif stats.get('leader_id', None) is None:
-                # no daemons are managing the pool as leader instance
-                stats['health_color'] = 'warning'
-                stats['health'] = 'Warning'
-        return pool_stats
-
     daemons = get_daemons()
-    return {
+    daemons_and_pools = {
         'daemons': daemons,
         'pools': get_pools(daemons)
     }
+    for daemon in daemons:
+        transform_mirror_health(daemon)
+    return daemons_and_pools
 
 
 class ReplayingData(NamedTuple):
@@ -614,7 +649,7 @@ class RbdMirroringStatus(BaseController):
         # using dashboard.
         if not orch_status['available']:
             return status
-        if not CephService.get_service_list('rbd-mirror') or not CephService.get_pool_list('rbd'):
+        if not CephService.get_service_list('rbd-mirror') and not CephService.get_pool_list('rbd'):
             status['available'] = False
             status['message'] = 'RBD mirroring is not configured'  # type: ignore
         return status

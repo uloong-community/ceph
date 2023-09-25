@@ -14,6 +14,7 @@ the ``rbd`` command and several higher-level interfaces, including `QEMU`_,
 
 .. important:: To use RBD snapshots, you must have a running Ceph cluster.
 
+
 .. note:: Because RBD is unaware of any file system within an image (volume),
    snapshots are merely `crash-consistent` unless they are coordinated within
    the mounting (attaching) operating system. We therefore recommend that you

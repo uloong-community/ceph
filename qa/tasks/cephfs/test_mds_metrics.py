@@ -432,7 +432,7 @@ class TestMDSMetrics(CephFSTestCase):
                 raise
         else:
             raise RuntimeError("expected the 'fs perf stat' command to fail for invalid client_ip")
-    
+
     def test_perf_stats_stale_metrics(self):
         """
         That `ceph fs perf stats` doesn't output stale metrics after the rank0 MDS failover

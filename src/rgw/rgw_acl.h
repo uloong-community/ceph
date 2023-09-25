@@ -1,8 +1,7 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab ft=cpp
 
-#ifndef CEPH_RGW_ACL_H
-#define CEPH_RGW_ACL_H
+#pragma once
 
 #include <map>
 #include <string>
@@ -14,114 +13,19 @@
 
 #include "common/debug.h"
 
-#include "rgw_basic_types.h"
-
-#define RGW_PERM_NONE            0x00
-#define RGW_PERM_READ            0x01
-#define RGW_PERM_WRITE           0x02
-#define RGW_PERM_READ_ACP        0x04
-#define RGW_PERM_WRITE_ACP       0x08
-#define RGW_PERM_READ_OBJS       0x10
-#define RGW_PERM_WRITE_OBJS      0x20
-#define RGW_PERM_FULL_CONTROL    ( RGW_PERM_READ | RGW_PERM_WRITE | \
-                                  RGW_PERM_READ_ACP | RGW_PERM_WRITE_ACP )
-#define RGW_PERM_ALL_S3          RGW_PERM_FULL_CONTROL
-#define RGW_PERM_INVALID         0xFF00
-
-static constexpr char RGW_REFERER_WILDCARD[] = "*";
-
-enum ACLGranteeTypeEnum {
-/* numbers are encoded, should not change */
-  ACL_TYPE_CANON_USER = 0,
-  ACL_TYPE_EMAIL_USER = 1,
-  ACL_TYPE_GROUP      = 2,
-  ACL_TYPE_UNKNOWN    = 3,
-  ACL_TYPE_REFERER    = 4,
-};
-
-enum ACLGroupTypeEnum {
-/* numbers are encoded should not change */
-  ACL_GROUP_NONE                = 0,
-  ACL_GROUP_ALL_USERS           = 1,
-  ACL_GROUP_AUTHENTICATED_USERS = 2,
-};
-
-class ACLPermission
-{
-protected:
-  int flags;
-public:
-  ACLPermission() : flags(0) {}
-  ~ACLPermission() {}
-  uint32_t get_permissions() const { return flags; }
-  void set_permissions(uint32_t perm) { flags = perm; }
-
-  void encode(bufferlist& bl) const {
-    ENCODE_START(2, 2, bl);
-    encode(flags, bl);
-    ENCODE_FINISH(bl);
-  }
-  void decode(bufferlist::const_iterator& bl) {
-    DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
-    decode(flags, bl);
-    DECODE_FINISH(bl);
-  }
-  void dump(Formatter *f) const;
-  static void generate_test_instances(list<ACLPermission*>& o);
-
-  friend bool operator==(const ACLPermission& lhs, const ACLPermission& rhs);
-  friend bool operator!=(const ACLPermission& lhs, const ACLPermission& rhs);
-};
-WRITE_CLASS_ENCODER(ACLPermission)
-
-class ACLGranteeType
-{
-protected:
-  __u32 type;
-public:
-  ACLGranteeType() : type(ACL_TYPE_UNKNOWN) {}
-  virtual ~ACLGranteeType() {}
-//  virtual const char *to_string() = 0;
-  ACLGranteeTypeEnum get_type() const { return (ACLGranteeTypeEnum)type; }
-  void set(ACLGranteeTypeEnum t) { type = t; }
-//  virtual void set(const char *s) = 0;
-  void encode(bufferlist& bl) const {
-    ENCODE_START(2, 2, bl);
-    encode(type, bl);
-    ENCODE_FINISH(bl);
-  }
-  void decode(bufferlist::const_iterator& bl) {
-    DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
-    decode(type, bl);
-    DECODE_FINISH(bl);
-  }
-  void dump(Formatter *f) const;
-  static void generate_test_instances(list<ACLGranteeType*>& o);
-
-  friend bool operator==(const ACLGranteeType& lhs, const ACLGranteeType& rhs);
-  friend bool operator!=(const ACLGranteeType& lhs, const ACLGranteeType& rhs);
-};
-WRITE_CLASS_ENCODER(ACLGranteeType)
-
-class ACLGrantee
-{
-public:
-  ACLGrantee() {}
-  ~ACLGrantee() {}
-};
-
+#include "rgw_basic_types.h" //includes rgw_acl_types.h
 
 class ACLGrant
 {
 protected:
   ACLGranteeType type;
   rgw_user id;
-  string email;
+  std::string email;
   mutable rgw_user email_id;
   ACLPermission permission;
-  string name;
+  std::string name;
   ACLGroupTypeEnum group;
-  string url_spec;
+  std::string url_spec;
 
 public:
   ACLGrant() : group(ACL_GROUP_NONE) {}
@@ -161,15 +65,15 @@ public:
   ACLPermission& get_permission() { return permission; }
   const ACLPermission& get_permission() const { return permission; }
   ACLGroupTypeEnum get_group() const { return group; }
-  const string& get_referer() const { return url_spec; }
+  const std::string& get_referer() const { return url_spec; }
 
   void encode(bufferlist& bl) const {
     ENCODE_START(5, 3, bl);
     encode(type, bl);
-    string s;
+    std::string s;
     id.to_str(s);
     encode(s, bl);
-    string uri;
+    std::string uri;
     encode(uri, bl);
     encode(email, bl);
     encode(permission, bl);
@@ -182,10 +86,10 @@ public:
   void decode(bufferlist::const_iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN(5, 3, 3, bl);
     decode(type, bl);
-    string s;
+    std::string s;
     decode(s, bl);
     id.from_str(s);
-    string uri;
+    std::string uri;
     decode(uri, bl);
     decode(email, bl);
     decode(permission, bl);
@@ -205,11 +109,11 @@ public:
     DECODE_FINISH(bl);
   }
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<ACLGrant*>& o);
+  static void generate_test_instances(std::list<ACLGrant*>& o);
 
-  ACLGroupTypeEnum uri_to_group(string& uri);
+  ACLGroupTypeEnum uri_to_group(std::string& uri);
 
-  void set_canon(const rgw_user& _id, const string& _name, const uint32_t perm) {
+  void set_canon(const rgw_user& _id, const std::string& _name, const uint32_t perm) {
     type.set(ACL_TYPE_CANON_USER);
     id = _id;
     name = _name;
@@ -318,9 +222,9 @@ protected:
   CephContext *cct;
   /* FIXME: in the feature we should consider switching to uint32_t also
    * in data structures. */
-  map<string, int> acl_user_map;
-  map<uint32_t, int> acl_group_map;
-  list<ACLReferer> referer_list;
+  std::map<std::string, int> acl_user_map;
+  std::map<uint32_t, int> acl_group_map;
+  std::list<ACLReferer> referer_list;
   ACLGrantMap grant_map;
   void _add_grant(ACLGrant *grant);
 public:
@@ -337,7 +241,7 @@ public:
                     const rgw::auth::Identity& auth_identity,
                     uint32_t perm_mask);
   uint32_t get_group_perm(const DoutPrefixProvider *dpp, ACLGroupTypeEnum group, uint32_t perm_mask) const;
-  uint32_t get_referer_perm(uint32_t current_perm,
+  uint32_t get_referer_perm(const DoutPrefixProvider *dpp, uint32_t current_perm,
                             std::string http_referer,
                             uint32_t perm_mask);
   void encode(bufferlist& bl) const {
@@ -371,7 +275,7 @@ public:
     DECODE_FINISH(bl);
   }
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<RGWAccessControlList*>& o);
+  static void generate_test_instances(std::list<RGWAccessControlList*>& o);
 
   void add_grant(ACLGrant *grant);
   void remove_canon_user_grant(rgw_user& user_id);
@@ -379,7 +283,7 @@ public:
   ACLGrantMap& get_grant_map() { return grant_map; }
   const ACLGrantMap& get_grant_map() const { return grant_map; }
 
-  void create_default(const rgw_user& id, string name) {
+  void create_default(const rgw_user& id, std::string name) {
     acl_user_map.clear();
     acl_group_map.clear();
     referer_list.clear();
@@ -398,7 +302,7 @@ class ACLOwner
 {
 protected:
   rgw_user id;
-  string display_name;
+  std::string display_name;
 public:
   ACLOwner() {}
   ACLOwner(const rgw_user& _id) : id(_id) {}
@@ -406,7 +310,7 @@ public:
 
   void encode(bufferlist& bl) const {
     ENCODE_START(3, 2, bl);
-    string s;
+    std::string s;
     id.to_str(s);
     encode(s, bl);
     encode(display_name, bl);
@@ -414,7 +318,7 @@ public:
   }
   void decode(bufferlist::const_iterator& bl) {
     DECODE_START_LEGACY_COMPAT_LEN(3, 2, 2, bl);
-    string s;
+    std::string s;
     decode(s, bl);
     id.from_str(s);
     decode(display_name, bl);
@@ -422,14 +326,14 @@ public:
   }
   void dump(Formatter *f) const;
   void decode_json(JSONObj *obj);
-  static void generate_test_instances(list<ACLOwner*>& o);
+  static void generate_test_instances(std::list<ACLOwner*>& o);
   void set_id(const rgw_user& _id) { id = _id; }
-  void set_name(const string& name) { display_name = name; }
+  void set_name(const std::string& name) { display_name = name; }
 
   rgw_user& get_id() { return id; }
   const rgw_user& get_id() const { return id; }
-  string& get_display_name() { return display_name; }
-  const string& get_display_name() const { return display_name; }
+  std::string& get_display_name() { return display_name; }
+  const std::string& get_display_name() const { return display_name; }
   friend bool operator==(const ACLOwner& lhs, const ACLOwner& rhs);
   friend bool operator!=(const ACLOwner& lhs, const ACLOwner& rhs);
 };
@@ -477,7 +381,7 @@ public:
     DECODE_FINISH(bl);
   }
   void dump(Formatter *f) const;
-  static void generate_test_instances(list<RGWAccessControlPolicy*>& o);
+  static void generate_test_instances(std::list<RGWAccessControlPolicy*>& o);
   void decode_owner(bufferlist::const_iterator& bl) { // sometimes we only need that, should be faster
     DECODE_START_LEGACY_COMPAT_LEN(2, 2, 2, bl);
     decode(owner, bl);
@@ -489,7 +393,7 @@ public:
     return owner;
   }
 
-  void create_default(const rgw_user& id, string& name) {
+  void create_default(const rgw_user& id, std::string& name) {
     acl.create_default(id, name);
     owner.set_id(id);
     owner.set_name(name);
@@ -501,12 +405,10 @@ public:
     return acl;
   }
 
-  virtual bool compare_group_name(string& id, ACLGroupTypeEnum group) { return false; }
+  virtual bool compare_group_name(std::string& id, ACLGroupTypeEnum group) { return false; }
   bool is_public(const DoutPrefixProvider *dpp) const;
 
   friend bool operator==(const RGWAccessControlPolicy& lhs, const RGWAccessControlPolicy& rhs);
   friend bool operator!=(const RGWAccessControlPolicy& lhs, const RGWAccessControlPolicy& rhs);
 };
 WRITE_CLASS_ENCODER(RGWAccessControlPolicy)
-
-#endif

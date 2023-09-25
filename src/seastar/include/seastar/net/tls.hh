@@ -22,16 +22,17 @@
 
 #include <functional>
 #include <unordered_set>
+#include <map>
 
 #include <boost/any.hpp>
 
 #include <seastar/core/future.hh>
+#include <seastar/core/internal/api-level.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/net/socket_defs.hh>
 #include <seastar/util/std-compat.hh>
 #include <seastar/net/api.hh>
-#include "../core/internal/api-level.hh"
 
 namespace seastar {
 
@@ -289,8 +290,8 @@ namespace tls {
 
         // same as above, but any files used for certs/keys etc will be watched
         // for modification and reloaded if changed
-        future<shared_ptr<certificate_credentials>> build_reloadable_certificate_credentials(reload_callback = {}) const;
-        future<shared_ptr<server_credentials>> build_reloadable_server_credentials(reload_callback = {}) const;
+        future<shared_ptr<certificate_credentials>> build_reloadable_certificate_credentials(reload_callback = {}, std::optional<std::chrono::milliseconds> tolerance = {}) const;
+        future<shared_ptr<server_credentials>> build_reloadable_server_credentials(reload_callback = {}, std::optional<std::chrono::milliseconds> tolerance = {}) const;
     private:
         friend class reloadable_credentials_base;
 
@@ -341,6 +342,18 @@ namespace tls {
     // Wraps an existing server socket in SSL
     server_socket listen(shared_ptr<server_credentials>, server_socket);
     /// @}
+
+    /**
+     * Get distinguished name from the leaf certificate in the certificate chain that
+     * the connected peer is using.
+     * This function forces the TLS handshake. If the handshake didn't happen before the
+     * call to 'get_dn_information' it will be completed when the returned future will become
+     * ready.
+     * The function returns DN information on success. If the peer didn't send the certificate
+     * during the handshake the function returns nullopt. If the socket is not connected the
+     * system_error exception will be thrown.
+     */
+    future<std::optional<session_dn>> get_dn_information(connected_socket& socket);
 }
 }
 

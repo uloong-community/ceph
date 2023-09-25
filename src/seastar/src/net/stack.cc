@@ -46,7 +46,11 @@ net::udp_channel::udp_channel(udp_channel&&) noexcept = default;
 net::udp_channel& net::udp_channel::operator=(udp_channel&&) noexcept = default;
 
 socket_address net::udp_channel::local_address() const {
-    return _impl->local_address();
+    if (_impl) {
+        return _impl->local_address();
+    } else {
+        return {};
+    }
 }
 
 future<net::udp_datagram> net::udp_channel::receive() {
@@ -97,8 +101,10 @@ input_stream<char> connected_socket::input(connected_socket_input_stream_config 
 }
 
 output_stream<char> connected_socket::output(size_t buffer_size) {
+    output_stream_options opts;
+    opts.batch_flushes = true;
     // TODO: allow user to determine buffer size etc
-    return output_stream<char>(_csi->sink(), buffer_size, false, true);
+    return output_stream<char>(_csi->sink(), buffer_size, opts);
 }
 
 void connected_socket::set_nodelay(bool nodelay) {
@@ -127,12 +133,20 @@ int connected_socket::get_sockopt(int level, int optname, void* data, size_t len
     return _csi->get_sockopt(level, optname, data, len);
 }
 
+socket_address connected_socket::local_address() const noexcept {
+    return _csi->local_address();
+}
+
 void connected_socket::shutdown_output() {
     _csi->shutdown_output();
 }
 
 void connected_socket::shutdown_input() {
     _csi->shutdown_input();
+}
+
+future<> connected_socket::wait_input_shutdown() {
+    return _csi->wait_input_shutdown();
 }
 
 data_source
