@@ -1,3 +1,73 @@
+ceph (18.2.0+ds-1) experimental; urgency=medium
+
+  * New upstream release (Closes: #1037602).
+  * [5fd8d25] d/ceph-base.install: add usr/lib/*/ceph/extblkdev/*.
+  * [f537626] d/ceph-common.install: add in /usr/bin crushdiff, rgw-gap-list,
+    rgw-gap-list-comparator, rgw-restore-bucket-index, rgw-orphan-list, add in
+    manpages: crushdiff.8, rgw-policy-check.8
+  * [bedb3fe] d/ceph-common.postinst: clean-ups and re-indent. Remove obsolete
+    code handling /etc/default/ceph.
+  * [f342988] d/cephfs-mirror.install: add missing
+    lib/systemd/system/cephfs-mirror* and man page.
+  * [c02902c] debian/cephfs-shell.install: rewrite.
+  * [8b45e87] d/control: add missing Python3 packages depends for
+    ceph-mgr-cephadm.
+  * [55a4d0b] d/control: Package: ceph-mgr-dashboard: fix new Python3 depends
+    for this release.
+  * [a24b5bd] d/ceph-mgr.install: add usr/share/ceph/mgr/object_format.*
+  * [441ab14] d/control: Package: ceph-mgr-k8sevents, add python3-yaml depends.
+  * [b7da3ed] d/control: Package: ceph-mgr-modules-core, add missing depends
+    for this release.
+  * [9a73529] d/control: Package: ceph-mgr: add missing python3 depends.
+  * [1a22a83] d/control: Package: ceph-mgr-rook: add missing python3 depends.
+  * [a20e59b] Follow upstream and move all ceph-volume stuff into its own
+    package. To avoid any surprise, make ceph-osd Depends: on it.
+  * [7c18874] d/ceph-test.install: adopt upstream file.
+  * [196553b] d/control: add a lot of missing build-depends.
+  * [8e3577c] d/libcephfs-dev.install: adopt upstream file, listing all files
+    manually instead of wildcard matching.
+  * [d0bfce9] d/python3-cephfs.install: do not package ceph_volume_client.py,
+    gone from upstream.
+  * [7f373af] debian/radosgw.install: do not install usr/*/lib/libradosgw.so*,
+    add man page.
+  * [276f6dd] debian/control: add libutf8proc-dev as build-depends.
+  * [3803693] d/rules:
+    - include /usr/share/dpkg/default.mk
+    - Add extraopts += -DWITH_SYSTEM_UTF8PROC=ON
+    - always do extraopts += -DWITH_SYSTEM_PMDK=ON 
+    - do not install usr/sbin/cephadm from debian/rules, but with d/*.install
+    - dh_shlibdeps: add --exclude=ceph_crypto
+  * [c2b24a8] d/patches/*: rebase/refresh/delete for use with latest upstream
+    release.
+  * [5b701a8] d/control: build-depends on libboost >= 1.81.0~
+  * [67080ed] Add a repack file, to rework the upstream tarball a little bit.
+  * [5480c76] Add -fpermissive and extraopts += -DWITH_JAEGER=OFF
+  * [e544664] Using -DWITH_SYSTEM_LIBURING=OFF.
+  * [1ff48d1] Add ry-fix-fmt-call.patch.
+  * [fee3c3d] Remove bins from ceph-test.
+  * [e33a625] Fix debian/*.symbols files for this new upstream release.
+  * [20d9818] Fix tipoe in ceph-mgr-cephadm depends.
+  * [3dd09d1] ceph-volume: do not depends on util-linux which is essential.
+  * [73f11f3] Fix not-binnmuable-all-depends-any ceph-volume and ceph-osd.
+  * [476d6af] Add dh_python3 -p ceph-volume --shebang=/usr/bin/python3.
+  * [d708d5b] Fix for ceph-mgr.postinst
+  * [c09275a] ceph-volume doesn't depend on ceph-osd.
+  * [5352e15] source lintian-overrides: fix path to rapidjson license.txt and
+    dashboard path too.
+  * [6a35fbc] Remove Suggests: btrfs-tools, logrotate, as it's already in
+    depends.
+  * [1315241] Fix missing dots in d/copyright.
+  * [292de96] Cleans better.
+  * [ede3837] d/repack: Delete file removed by clean target from orig tarball.
+  * [2c3a7a6] No version in ceph-volume depends.
+  * [69d197e] Build ceph-test bins.
+  * [6cf1bd0] Tweak extraopts.
+  * [fb653fa] Install all binaries in the ceph-test package.
+  * [ef4a175] Add ceph-test-dbg package.
+  * [97eafc2] Add ceph-fuse-dbg.
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 25 Sep 2023 11:02:26 +0200
+
 ceph (16.2.11+ds-2) unstable; urgency=medium
 
   * Add missing python3-distutils runtime depends in ceph-common.

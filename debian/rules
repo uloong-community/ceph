@@ -3,6 +3,8 @@
 #export DH_VERBOSE=1
 export DESTDIR=$(CURDIR)/debian/tmp
 
+include /usr/share/dpkg/default.mk
+
 DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
 export DEB_BUILD_ARCH      ?= $(shell dpkg-architecture -qDEB_BUILD_ARCH)
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
@@ -46,7 +48,7 @@ export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic -Wl,--no-keep-memory
 endif
 
 # Fix build with fmt 9
-export DEB_CXXFLAGS_MAINT_APPEND += -DFMT_DEPRECATED_OSTREAM
+export DEB_CXXFLAGS_MAINT_APPEND += -DFMT_DEPRECATED_OSTREAM -fpermissive
 
 # Enable hardening
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all optimize=-lto
@@ -57,17 +59,19 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 ## Set JAVAC to prevent FTBFS due to incorrect use of 'gcj' if found (see "m4/ac_prog_javac.m4").
 export JAVAC=javac
 
-extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON
+extraopts += -DWITH_JAEGER=OFF
+extraopts += -DWITH_SYSTEM_UTF8PROC=ON
+extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON -DWITH_LTTNG=OFF
+extraopts += -DWITH_MGR_DASHBOARD_FRONTEND=OFF
 extraopts += -DWITH_PYTHON2=OFF -DMGR_PYTHON_VERSION=3
 extraopts += -DWITH_PYTHON3=3
 extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_CEPHFS_SHELL=ON
-extraopts += -DWITH_TESTS=OFF
-extraopts += -DWITH_SYSTEM_BOOST=ON
-extraopts += -DWITH_SYSTEM_LIBURING=ON
-extraopts += -DWITH_LTTNG=OFF -DWITH_EMBEDDED=OFF
+extraopts += -DWITH_TESTS=ON
+extraopts += -DWITH_SYSTEM_BOOST=OFF
+extraopts += -DWITH_SYSTEM_LIBURING=OFF
+extraopts += -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib
-extraopts += -DWITH_MGR_DASHBOARD_FRONTEND=OFF
 extraopts += -DWITH_SYSTEMD=ON -DCEPH_SYSTEMD_ENV_DIR=/etc/default
 extraopts += -DCMAKE_INSTALL_SYSCONFDIR=/etc
 extraopts += -DCMAKE_INSTALL_SYSTEMD_SERVICEDIR=/lib/systemd/system
@@ -76,11 +80,11 @@ extraopts += -DCMAKE_BUILD_TYPE=RelWithDebInfo
 extraopts += -DWITH_GRAFANA=ON
 extraopts += -DCMAKE_C_FLAGS_RELWITHDEBINFO="$(CFLAGS)"
 extraopts += -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="$(CXXFLAGS)"
+extraopts += -DWITH_SYSTEM_PMDK=ON
 
-ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el))
+ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el riscv64 mips64el mips64r6el))
 extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
-extraopts += -DWITH_SYSTEM_PMDK=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
 extraopts += -DWITH_SPDK=ON
 else
@@ -90,9 +94,10 @@ extraopts += -DWITH_SPDK=OFF
 endif
 
 # Enable crimson build on supported architectures
-ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el s390x))
-extraopts += -DWITH_SEASTAR=ON -DSeastar_CXX_FLAGS=-DSEASTAR_DEFAULT_ALLOCATOR
-endif
+#ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el s390x))
+#extraopts += -DWITH_SEASTAR=ON -DSeastar_CXX_FLAGS=-DSEASTAR_DEFAULT_ALLOCATOR
+#endif
+extraopts += -DWITH_SEASTAR=OFF
 
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
@@ -115,8 +120,21 @@ MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
 %:
 	dh $@ --buildsystem=cmake --with javahelper,python3 $(MAX_PARALLEL)
 
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -f src/common/options/global.yaml
+	rm -rf src/boost/b2 src/boost/bin.v2 src/boost/stage
+	rm -rf src/boost/tools/build/src/engine/b2
+	rm -f src/boost/project-config.jam src/liburing/config-host.h src/liburing/config-host.mak src/liburing/config.log
+	rm -f etc/sysctl/90-ceph-osd.conf src/boost/tools/build/src/engine/bjam
+	rm -f src/liburing/src/include/liburing/compat.h src/liburing/src/liburing.a
+	rm -f src/liburing/src/liburing.so.* src/liburing/src/queue.ol src/liburing/src/queue.os src/liburing/src/register.ol src/liburing/src/register.os
+	rm -f src/liburing/src/setup.ol src/liburing/src/setup.os src/liburing/src/syscall.ol src/liburing/src/syscall.os
+	rm -rf src/pybind/mgr/rook/rook_client/ceph
+
 override_dh_auto_configure:
 	env | sort
+	cp src/common/options/global.yaml.in src/common/options/global.yaml
 	dh_auto_configure --buildsystem=cmake -- $(extraopts)
 # after trying to patch the various places where HAVE_ARM_NEON is used
 # the easiest way to get rid of it on armel seems to be to patch the cmake
@@ -136,8 +154,6 @@ override_dh_auto_install:
 	install -D -m 644 etc/sysctl/90-ceph-osd.conf $(DESTDIR)/etc/sysctl.d/30-ceph-osd.conf
 	install -D -m 440 sudoers.d/ceph-smartctl $(DESTDIR)/etc/sudoers.d/ceph-smartctl
 	install -D -m 755 src/tools/rbd_nbd/rbd-nbd_quiesce $(DESTDIR)/usr/libexec/rbd-nbd/rbd-nbd_quiesce
-
-	install -m 755 src/cephadm/cephadm $(DESTDIR)/usr/sbin/cephadm
 
 	install -m 644 -D monitoring/ceph-mixin/prometheus_alerts.yml $(DESTDIR)/etc/prometheus/ceph/ceph_default_alerts.yml
 
@@ -178,7 +194,7 @@ override_dh_installsystemd:
 
 override_dh_strip:
 	dh_strip -pceph-mds --dbg-package=ceph-mds-dbg
-	dh_strip -pceph-fuse
+	dh_strip -pceph-fuse --dbg-package=ceph-fuse-dbg
 	dh_strip -pceph-mgr --dbg-package=ceph-mgr-dbg
 	dh_strip -pceph-mon --dbg-package=ceph-mon-dbg
 	dh_strip -pceph-osd --dbg-package=ceph-osd-dbg
@@ -196,7 +212,7 @@ override_dh_strip:
 	dh_strip -plibcephfs2 --dbg-package=libcephfs2-dbg
 	dh_strip -plibrgw2 --dbg-package=librgw2-dbg
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
-	dh_strip -pceph-test
+	dh_strip -pceph-test --dbg-package=ceph-test-dbg
 
 	# No -dbg packages for python3 bindings.
 	dh_strip -ppython3-cephfs
@@ -216,7 +232,7 @@ override_dh_auto_test:
 	# do not run tests
 
 override_dh_shlibdeps:
-	dh_shlibdeps -a --exclude=erasure-code --exclude=rados-classes --exclude=compressor
+	dh_shlibdeps -a --exclude=erasure-code --exclude=rados-classes --exclude=compressor --exclude=ceph_crypto
 
 override_dh_python3:
 	for binding in ceph ceph-argparse cephfs ceph-common rados rbd rgw; do \
@@ -229,6 +245,7 @@ override_dh_python3:
 	dh_python3 -p cephfs-shell --shebang=/usr/bin/python3
 	dh_python3 -p cephfs-top --shebang=/usr/bin/python3
 	dh_python3 -p cephadm --shebang=/usr/bin/python3
+	dh_python3 -p ceph-volume --shebang=/usr/bin/python3
 
 override_dh_builddeb:
 	dh_builddeb ${skip_packages}

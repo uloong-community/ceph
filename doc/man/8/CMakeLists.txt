@@ -9,7 +9,6 @@ set(client_srcs
   ceph-dencoder.rst)
 
 set(server_srcs
-  ceph-deploy.rst
   crushtool.rst
   ceph-run.rst
   mount.ceph.rst
@@ -25,6 +24,7 @@ set(osd_srcs
   ceph-volume.rst
   ceph-volume-systemd.rst
   ceph-osd.rst
+  crushdiff.rst
   osdmaptool.rst
   ceph-bluestore-tool.rst)
 
@@ -43,6 +43,11 @@ list(APPEND man_srcs
   cephadm.rst
   cephfs-mirror.rst)
 
+if(WITH_CEPHFS_SHELL)
+  list(APPEND man_srcs
+    cephfs-shell.rst)
+endif()
+
 if(HAVE_LIBFUSE)
   list(APPEND man_srcs
     ceph-fuse.rst
@@ -54,6 +59,7 @@ if(WITH_RADOSGW)
 	radosgw.rst
 	radosgw-admin.rst
 	rgw-orphan-list.rst
+	rgw-policy-check.rst
 	ceph-diff-sorted.rst)
 endif()
 

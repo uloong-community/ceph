@@ -12,7 +12,6 @@
 #include "db_stress_tool/db_stress_shared_state.h"
 
 namespace ROCKSDB_NAMESPACE {
-const uint32_t SharedState::UNKNOWN_SENTINEL = 0xfffffffe;
-const uint32_t SharedState::DELETION_SENTINEL = 0xffffffff;
+thread_local bool SharedState::ignore_read_error;
 }  // namespace ROCKSDB_NAMESPACE
 #endif  // GFLAGS

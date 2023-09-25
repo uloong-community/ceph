@@ -6,7 +6,7 @@
 #include "svc_rados.h"
 #include "svc_zone.h"
 
-#include "rgw/rgw_zone.h"
+#include "rgw_zone.h"
 
 #include "cls/otp/cls_otp_client.h"
 #include "cls/log/cls_log_client.h"
@@ -14,6 +14,8 @@
 
 
 #define dout_subsys ceph_subsys_rgw
+
+using namespace std;
 
 static string log_lock_name = "rgw_log_lock";
 

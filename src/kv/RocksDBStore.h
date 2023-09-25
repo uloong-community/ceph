@@ -31,7 +31,6 @@
 
 enum {
   l_rocksdb_first = 34300,
-  l_rocksdb_gets,
   l_rocksdb_get_latency,
   l_rocksdb_submit_latency,
   l_rocksdb_submit_sync_latency,
@@ -101,12 +100,12 @@ class RocksDBStore : public KeyValueDB {
    */
 public:
   struct ColumnFamily {
-    string name;      //< name of this individual column family
+    std::string name;      //< name of this individual column family
     size_t shard_cnt; //< count of shards
-    string options;   //< configure option string for this CF
+    std::string options;   //< configure option string for this CF
     uint32_t hash_l;  //< first character to take for hash calc.
     uint32_t hash_h;  //< last character to take for hash calc.
-    ColumnFamily(const string &name, size_t shard_cnt, const string &options,
+    ColumnFamily(const std::string &name, size_t shard_cnt, const std::string &options,
 		 uint32_t hash_l, uint32_t hash_h)
       : name(name), shard_cnt(shard_cnt), options(options), hash_l(hash_l), hash_h(hash_h) {}
   };
@@ -123,6 +122,7 @@ private:
     std::vector<rocksdb::ColumnFamilyHandle *> handles;
   };
   std::unordered_map<std::string, prefix_shards> cf_handles;
+  typedef decltype(cf_handles)::iterator cf_handles_iterator;
   std::unordered_map<uint32_t, std::string> cf_ids_to_prefix;
   std::unordered_map<std::string, rocksdb::BlockBasedTableOptions> cf_bbt_opts;
   
@@ -133,7 +133,7 @@ private:
   rocksdb::ColumnFamilyHandle *get_key_cf(const prefix_shards& shards, const char* key, const size_t keylen);
   rocksdb::ColumnFamilyHandle *get_cf_handle(const std::string& prefix, const std::string& key);
   rocksdb::ColumnFamilyHandle *get_cf_handle(const std::string& prefix, const char* key, size_t keylen);
-  rocksdb::ColumnFamilyHandle *get_cf_handle(const std::string& prefix, const IteratorBounds& bounds);
+  rocksdb::ColumnFamilyHandle *check_cf_handle_bounds(const cf_handles_iterator& it, const IteratorBounds& bounds);
 
   int submit_common(rocksdb::WriteOptions& woptions, KeyValueDB::Transaction t);
   int install_cf_mergeop(const std::string &cf_name, rocksdb::ColumnFamilyOptions *cf_opt);
@@ -154,7 +154,7 @@ private:
   static void sharding_def_to_columns(const std::vector<ColumnFamily>& sharding_def,
 				      std::vector<std::string>& columns);
   int create_shards(const rocksdb::Options& opt,
-		    const vector<ColumnFamily>& sharding_def);
+		    const std::vector<ColumnFamily>& sharding_def);
   int apply_sharding(const rocksdb::Options& opt,
 		     const std::string& sharding_text);
   int verify_sharding(const rocksdb::Options& opt,
@@ -200,7 +200,10 @@ public:
   /// compact the underlying rocksdb store
   bool compact_on_mount;
   bool disableWAL;
-  const uint64_t delete_range_threshold;
+  uint64_t get_delete_range_threshold() const {
+    return cct->_conf.get_val<uint64_t>("rocksdb_delete_range_threshold");
+  }
+
   void compact() override;
 
   void compact_async() override {
@@ -245,8 +248,7 @@ public:
     compact_queue_stop(false),
     compact_thread(this),
     compact_on_mount(false),
-    disableWAL(false),
-    delete_range_threshold(cct->_conf.get_val<uint64_t>("rocksdb_delete_range_threshold"))
+    disableWAL(false)
   {}
 
   ~RocksDBStore() override;
@@ -388,7 +390,9 @@ public:
   Iterator get_iterator(const std::string& prefix, IteratorOpts opts = 0, IteratorBounds = IteratorBounds()) override;
 private:
   /// this iterator spans single cf
-  rocksdb::Iterator* new_shard_iterator(rocksdb::ColumnFamilyHandle* cf);
+  WholeSpaceIterator new_shard_iterator(rocksdb::ColumnFamilyHandle* cf);
+  Iterator new_shard_iterator(rocksdb::ColumnFamilyHandle* cf,
+			      const std::string& prefix, IteratorBounds bound);
 public:
   /// Utility
   static std::string combine_strings(const std::string &prefix, const std::string &value) {
@@ -488,7 +492,7 @@ err:
     return static_cast<int64_t>(bbt_opts.block_cache->GetUsage());
   }
 
-  virtual int64_t get_cache_usage(string prefix) const override {
+  virtual int64_t get_cache_usage(std::string prefix) const override {
     auto it = cf_bbt_opts.find(prefix);
     if (it != cf_bbt_opts.end() && it->second.block_cache) {
       return static_cast<int64_t>(it->second.block_cache->GetUsage());
@@ -504,15 +508,15 @@ err:
 
   virtual std::shared_ptr<PriorityCache::PriCache>
       get_priority_cache() const override {
-    return dynamic_pointer_cast<PriorityCache::PriCache>(
+    return std::dynamic_pointer_cast<PriorityCache::PriCache>(
         bbt_opts.block_cache);
   }
 
   virtual std::shared_ptr<PriorityCache::PriCache>
-      get_priority_cache(string prefix) const override {
+      get_priority_cache(std::string prefix) const override {
     auto it = cf_bbt_opts.find(prefix);
     if (it != cf_bbt_opts.end()) {
-      return dynamic_pointer_cast<PriorityCache::PriCache>(
+      return std::dynamic_pointer_cast<PriorityCache::PriCache>(
           it->second.block_cache);
     }
     return nullptr;

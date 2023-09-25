@@ -14,11 +14,13 @@
 #include <boost/beast/core/buffers_prefix.hpp>
 #include <boost/beast/core/file_stdio.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/core/static_string.hpp>
 #include <boost/beast/http/parser.hpp>
 #include <boost/beast/http/serializer.hpp>
 #include <boost/beast/_experimental/unit_test/suite.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/asio/error.hpp>
+#include <fstream>
 
 namespace boost {
 namespace beast {
@@ -153,7 +155,7 @@ public:
             std::size_t to_write = 4097;
             while (written < to_write)
             {
-                auto size = std::min(ten.size(), to_write - written);
+                auto size = (std::min)(ten.size(), to_write - written);
                 fstemp << ten.substr(0, size);
                 BEAST_EXPECT(fstemp.good());
                 written += size;
@@ -174,7 +176,7 @@ public:
             header.version(11);
             header.result(status::accepted);
             header.set(field::server, "test");
-            header.set(field::content_length, 4097);
+            header.set(field::content_length, to_static_string(4097));
 
             typename file_body_type::writer w(header, value);
             auto maybe_range = w.get(ec);

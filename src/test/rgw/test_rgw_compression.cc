@@ -2,7 +2,7 @@
 // vim: ts=8 sw=2 smarttab
 #include "gtest/gtest.h"
 
-#include "rgw/rgw_compression.h"
+#include "rgw_compression.h"
 
 class ut_get_sink : public RGWGetObj_Filter {
   bufferlist sink;
@@ -48,7 +48,7 @@ public:
   }
 };
 
-class ut_put_sink: public rgw::putobj::DataProcessor
+class ut_put_sink: public rgw::sal::DataProcessor
 {
   bufferlist sink;
 public:

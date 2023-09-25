@@ -1,19 +1,7 @@
 set(libos_srcs
   ObjectStore.cc
   Transaction.cc
-  filestore/chain_xattr.cc
-  filestore/BtrfsFileStoreBackend.cc
-  filestore/DBObjectMap.cc
-  filestore/FileJournal.cc
-  filestore/FileStore.cc
-  filestore/JournalThrottle.cc
-  filestore/GenericFileStoreBackend.cc
-  filestore/JournalingObjectStore.cc
-  filestore/HashIndex.cc
-  filestore/IndexManager.cc
-  filestore/LFNIndex.cc
-  filestore/WBThrottle.cc
-  filestore/os_xattr.c
+  DBObjectMap.cc
   memstore/MemStore.cc
   kstore/KStore.cc
   kstore/kstore_types.cc
@@ -27,19 +15,20 @@ if(WITH_BLUESTORE)
     bluestore/bluefs_types.cc
     bluestore/BlueRocksEnv.cc
     bluestore/BlueStore.cc
+    bluestore/simple_bitmap.cc
     bluestore/bluestore_types.cc
     bluestore/fastbmap_allocator_impl.cc
     bluestore/FreelistManager.cc
     bluestore/StupidAllocator.cc
     bluestore/BitmapAllocator.cc
     bluestore/AvlAllocator.cc
+    bluestore/BtreeAllocator.cc
     bluestore/HybridAllocator.cc
   )
 endif(WITH_BLUESTORE)
 
 if(WITH_ZBD)
   list(APPEND libos_srcs
-    bluestore/zoned_types.cc
     bluestore/ZonedFreelistManager.cc
     bluestore/ZonedAllocator.cc)
 endif()
@@ -51,7 +40,6 @@ endif(WITH_FUSE)
 
 if(HAVE_LIBXFS)
   list(APPEND libos_srcs
-    filestore/XfsFileStoreBackend.cc
     fs/XFS.cc)
 endif()
 
@@ -92,7 +80,8 @@ if(WITH_LTTNG)
 endif()
 
 if(WITH_JAEGER)
-  target_link_libraries(os jaeger-base)
+  add_dependencies(os jaeger_base)
+  target_link_libraries(os jaeger_base)
 endif()
 
 target_link_libraries(os kv)

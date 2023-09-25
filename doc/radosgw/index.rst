@@ -42,8 +42,8 @@ Storage Cluster with one API and then retrieve that data with the other API.
    :maxdepth: 1
 
    HTTP Frontends <frontends>
-   Pool Placement and Storage Classes <placement>
    Multisite Configuration <multisite>
+   Pool Placement and Storage Classes <placement>
    Multisite Sync Policy Configuration <multisite-sync-policy>
    Configuring Pools <pools>
    Config Reference <config-ref>
@@ -82,4 +82,6 @@ Storage Cluster with one API and then retrieve that data with the other API.
    QAT Acceleration for Encryption and Compression <qat-accel>
    S3-select <s3select>
    Lua Scripting <lua-scripting>
+   D3N Data Cache <d3n_datacache>
+   Cloud Transition <cloud-transition>
 

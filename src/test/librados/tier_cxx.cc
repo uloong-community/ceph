@@ -10,6 +10,7 @@
 #include "include/types.h"
 #include "global/global_context.h"
 #include "common/Cond.h"
+#include "common/ceph_crypto.h"
 #include "test/librados/test_cxx.h"
 #include "test/librados/testcase_cxx.h"
 #include "json_spirit/json_spirit.h"
@@ -25,11 +26,11 @@
 
 #include "cls/cas/cls_cas_client.h"
 #include "cls/cas/cls_cas_internal.h"
+#include "crimson_utils.h"
 
+using namespace std;
 using namespace librados;
-using std::map;
-using std::ostringstream;
-using std::string;
+using ceph::crypto::SHA1;
 
 typedef RadosTestPP LibRadosTierPP;
 typedef RadosTestECPP LibRadosTierECPP;
@@ -109,9 +110,14 @@ void manifest_set_chunk(Rados& cluster, librados::IoCtx& src_ioctx,
   completion->release();
 }
 
-#include "common/ceph_crypto.h"
-using ceph::crypto::SHA1;
-#include "rgw/rgw_common.h"
+static inline void buf_to_hex(const unsigned char *buf, int len, char *str)
+{
+  int i;
+  str[0] = '\0';
+  for (i = 0; i < len; i++) {
+    sprintf(&str[i*2], "%02x", (int)buf[i]);
+  }
+}
 
 void check_fp_oid_refcount(librados::IoCtx& ioctx, std::string foid, uint64_t count,
 			   std::string fp_algo = NULL)
@@ -185,7 +191,7 @@ void is_intended_refcount_state(librados::IoCtx& src_ioctx,
     if (r == -ENOENT || r == -ENOLINK) {
       src_refcount = 0;
     } else if (r == -EBUSY) {
-      sleep(15);
+      sleep(20);
       continue;
     } else {
       src_refcount = r;
@@ -214,6 +220,7 @@ protected:
   static std::string cache_pool_name;
 
   void SetUp() override {
+    SKIP_IF_CRIMSON();
     cache_pool_name = get_temp_pool_name();
     ASSERT_EQ(0, s_cluster.pool_create(cache_pool_name.c_str()));
     RadosTestPP::SetUp();
@@ -223,6 +230,7 @@ protected:
     cache_ioctx.set_namespace(nspace);
   }
   void TearDown() override {
+    SKIP_IF_CRIMSON();
     // flush + evict cache
     flush_evict_all(cluster, cache_ioctx);
 
@@ -276,6 +284,7 @@ Completions completions;
 std::string LibRadosTwoPoolsPP::cache_pool_name;
 
 TEST_F(LibRadosTierPP, Dirty) {
+  SKIP_IF_CRIMSON();
   {
     ObjectWriteOperation op;
     op.undirty();
@@ -331,6 +340,7 @@ TEST_F(LibRadosTierPP, Dirty) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, Overlay) {
+  SKIP_IF_CRIMSON();
   // create objects
   {
     bufferlist bl;
@@ -391,6 +401,7 @@ TEST_F(LibRadosTwoPoolsPP, Overlay) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, Promote) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -445,6 +456,7 @@ TEST_F(LibRadosTwoPoolsPP, Promote) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, PromoteSnap) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -588,6 +600,7 @@ TEST_F(LibRadosTwoPoolsPP, PromoteSnap) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, PromoteSnapScrub) {
+  SKIP_IF_CRIMSON();
   int num = 100;
 
   // create objects
@@ -696,6 +709,7 @@ TEST_F(LibRadosTwoPoolsPP, PromoteSnapScrub) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, PromoteSnapTrimRace) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -755,6 +769,7 @@ TEST_F(LibRadosTwoPoolsPP, PromoteSnapTrimRace) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, Whiteout) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -850,6 +865,7 @@ TEST_F(LibRadosTwoPoolsPP, Whiteout) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, WhiteoutDeleteCreate) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -895,6 +911,7 @@ TEST_F(LibRadosTwoPoolsPP, WhiteoutDeleteCreate) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, Evict) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -1044,6 +1061,7 @@ TEST_F(LibRadosTwoPoolsPP, Evict) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, EvictSnap) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -1283,6 +1301,7 @@ TEST_F(LibRadosTwoPoolsPP, EvictSnap) {
 
 // this test case reproduces http://tracker.ceph.com/issues/8629
 TEST_F(LibRadosTwoPoolsPP, EvictSnap2) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -1359,6 +1378,7 @@ TEST_F(LibRadosTwoPoolsPP, EvictSnap2) {
 
 //This test case reproduces http://tracker.ceph.com/issues/17445
 TEST_F(LibRadosTwoPoolsPP, ListSnap){
+  SKIP_IF_CRIMSON();
   // Create object
   {
     bufferlist bl;
@@ -1508,7 +1528,120 @@ TEST_F(LibRadosTwoPoolsPP, ListSnap){
   ioctx.selfmanaged_snap_remove(my_snaps[0]);
 }
 
+// This test case reproduces https://tracker.ceph.com/issues/49409
+TEST_F(LibRadosTwoPoolsPP, EvictSnapRollbackReadRace) {
+  SKIP_IF_CRIMSON();
+  // create object
+  {
+    bufferlist bl;
+    int len = string("hi there").length() * 2;
+    // append more chrunk data make sure the second promote
+    // op coming before the first promote op finished
+    for (int i=0; i<4*1024*1024/len; ++i)
+      bl.append("hi therehi there");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, ioctx.operate("foo", &op));
+  }
+
+  // create two snapshot, a clone
+  vector<uint64_t> my_snaps(2);
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[1]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[0]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_set_write_ctx(my_snaps[0],
+                                                         my_snaps));
+  {
+    bufferlist bl;
+    bl.append("ciao!");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, ioctx.operate("foo", &op));
+  }
+
+  // configure cache
+  bufferlist inbl;
+  ASSERT_EQ(0, cluster.mon_command(
+    "{\"prefix\": \"osd tier add\", \"pool\": \"" + pool_name +
+    "\", \"tierpool\": \"" + cache_pool_name +
+    "\", \"force_nonempty\": \"--force-nonempty\" }",
+    inbl, NULL, NULL));
+  ASSERT_EQ(0, cluster.mon_command(
+    "{\"prefix\": \"osd tier set-overlay\", \"pool\": \"" + pool_name +
+    "\", \"overlaypool\": \"" + cache_pool_name + "\"}",
+    inbl, NULL, NULL));
+  ASSERT_EQ(0, cluster.mon_command(
+    "{\"prefix\": \"osd tier cache-mode\", \"pool\": \"" + cache_pool_name +
+    "\", \"mode\": \"writeback\"}",
+    inbl, NULL, NULL));
+
+  // wait for maps to settle
+  cluster.wait_for_latest_osdmap();
+
+  // read, trigger a promote on the head
+  {
+    bufferlist bl;
+    ASSERT_EQ(1, ioctx.read("foo", bl, 1, 0));
+    ASSERT_EQ('c', bl[0]);
+  }
+
+  // try more times
+  int retries = 50;
+  for (int i=0; i<retries; ++i)
+  {
+    {
+      librados::AioCompletion * completion = cluster.aio_create_completion();
+      librados::AioCompletion * completion1 = cluster.aio_create_completion();
+
+      // send a snap rollback op and a snap read op parallel
+      // trigger two promote(copy) to the same snap clone obj
+      // the second snap read op is read-ordered make sure
+      // op not wait for objects_blocked_on_snap_promotion
+      ObjectWriteOperation op;
+      op.selfmanaged_snap_rollback(my_snaps[0]);
+      ASSERT_EQ(0, ioctx.aio_operate(
+        "foo", completion, &op));
+
+      ioctx.snap_set_read(my_snaps[1]);
+      std::map<uint64_t, uint64_t> extents;
+      bufferlist read_bl;
+      int rval = -1;
+      ObjectReadOperation op1;
+      op1.sparse_read(0, 8, &extents, &read_bl, &rval);
+      ASSERT_EQ(0, ioctx.aio_operate("foo", completion1, &op1, &read_bl));
+      ioctx.snap_set_read(librados::SNAP_HEAD);
+
+      completion->wait_for_complete();
+      ASSERT_EQ(0, completion->get_return_value());
+      completion->release();
+
+      completion1->wait_for_complete();
+      ASSERT_EQ(0, completion1->get_return_value());
+      completion1->release();
+    }
+
+    // evict foo snap
+    ioctx.snap_set_read(my_snaps[0]);
+    {
+      ObjectReadOperation op;
+      op.cache_evict();
+      librados::AioCompletion *completion = cluster.aio_create_completion();
+      ASSERT_EQ(0, ioctx.aio_operate(
+        "foo", completion, &op,
+        librados::OPERATION_IGNORE_CACHE, NULL));
+      completion->wait_for_complete();
+      ASSERT_EQ(0, completion->get_return_value());
+      completion->release();
+    }
+    ioctx.snap_set_read(librados::SNAP_HEAD);
+  }
+
+  // cleanup
+  ioctx.selfmanaged_snap_remove(my_snaps[0]);
+  ioctx.selfmanaged_snap_remove(my_snaps[1]);
+}
+
 TEST_F(LibRadosTwoPoolsPP, TryFlush) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -1653,6 +1786,7 @@ TEST_F(LibRadosTwoPoolsPP, TryFlush) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, Flush) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -1849,6 +1983,7 @@ TEST_F(LibRadosTwoPoolsPP, Flush) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, FlushSnap) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -2044,6 +2179,7 @@ TEST_F(LibRadosTwoPoolsPP, FlushSnap) {
 }
 
 TEST_F(LibRadosTierPP, FlushWriteRaces) {
+  SKIP_IF_CRIMSON();
   Rados cluster;
   std::string pool_name = get_temp_pool_name();
   std::string cache_pool_name = pool_name + "-cache";
@@ -2163,6 +2299,7 @@ TEST_F(LibRadosTierPP, FlushWriteRaces) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, FlushTryFlushRaces) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -2360,6 +2497,7 @@ void flush_read_race_cb(completion_t cb, void *arg)
 }
 
 TEST_F(LibRadosTwoPoolsPP, TryFlushReadRace) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -2420,6 +2558,7 @@ TEST_F(LibRadosTwoPoolsPP, TryFlushReadRace) {
 }
 
 TEST_F(LibRadosTierPP, HitSetNone) {
+  SKIP_IF_CRIMSON();
   {
     list< pair<time_t,time_t> > ls;
     AioCompletion *c = librados::Rados::aio_create_completion();
@@ -2454,6 +2593,7 @@ string set_pool_str(string pool, string var, int val)
 }
 
 TEST_F(LibRadosTwoPoolsPP, HitSetRead) {
+  SKIP_IF_CRIMSON();
   // make it a tier
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -2591,6 +2731,7 @@ int make_hitset(Rados& cluster, librados::IoCtx& cache_ioctx, int num_pg,
 }
 
 TEST_F(LibRadosTwoPoolsPP, HitSetWrite) {
+  SKIP_IF_CRIMSON();
   int num_pg = _get_pg_num(cluster, pool_name);
   ceph_assert(num_pg > 0);
 
@@ -2649,6 +2790,7 @@ TEST_F(LibRadosTwoPoolsPP, HitSetWrite) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, HitSetTrim) {
+  SKIP_IF_CRIMSON();
   unsigned count = 3;
   unsigned period = 3;
 
@@ -2717,6 +2859,7 @@ TEST_F(LibRadosTwoPoolsPP, HitSetTrim) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, PromoteOn2ndRead) {
+  SKIP_IF_CRIMSON();
   // create object
   for (int i=0; i<20; ++i) {
     bufferlist bl;
@@ -2841,6 +2984,7 @@ TEST_F(LibRadosTwoPoolsPP, PromoteOn2ndRead) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ProxyRead) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -2899,6 +3043,7 @@ TEST_F(LibRadosTwoPoolsPP, ProxyRead) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, CachePin) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -3050,6 +3195,7 @@ TEST_F(LibRadosTwoPoolsPP, CachePin) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, SetRedirectRead) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -3090,6 +3236,7 @@ TEST_F(LibRadosTwoPoolsPP, SetRedirectRead) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestPromoteRead) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet mimic
   if (_get_required_osd_release(cluster) < "mimic") {
     GTEST_SKIP() << "cluster is not yet mimic, skipping test";
@@ -3179,6 +3326,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestPromoteRead) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestRefRead) {
+  SKIP_IF_CRIMSON();
   // note: require >= mimic
 
   // create object
@@ -3267,6 +3415,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestRefRead) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestUnset) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet nautilus
   if (_get_required_osd_release(cluster) < "nautilus") {
     GTEST_SKIP() << "cluster is not yet nautilus, skipping test";
@@ -3407,10 +3556,8 @@ TEST_F(LibRadosTwoPoolsPP, ManifestUnset) {
   cluster.wait_for_latest_osdmap();
 }
 
-#include "common/ceph_crypto.h"
-using ceph::crypto::SHA1;
-#include "rgw/rgw_common.h"
 TEST_F(LibRadosTwoPoolsPP, ManifestDedupRefRead) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet nautilus
   if (_get_required_osd_release(cluster) < "nautilus") {
     GTEST_SKIP() << "cluster is not yet nautilus, skipping test";
@@ -3474,6 +3621,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestDedupRefRead) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestSnapRefcount) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -3781,6 +3929,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestSnapRefcount) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestSnapRefcount2) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -4004,6 +4153,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestSnapRefcount2) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestTestSnapCreate) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     GTEST_SKIP() << "cluster is not yet octopus, skipping test";
@@ -4100,6 +4250,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestTestSnapCreate) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestRedirectAfterPromote) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus 
   if (_get_required_osd_release(cluster) < "octopus") {
     GTEST_SKIP() << "cluster is not yet octopus, skipping test";
@@ -4166,6 +4317,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestRedirectAfterPromote) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestCheckRefcountWhenModification) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus 
   if (_get_required_osd_release(cluster) < "octopus") {
     GTEST_SKIP() << "cluster is not yet octopus, skipping test";
@@ -4387,6 +4539,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestCheckRefcountWhenModification) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestSnapIncCount) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -4503,6 +4656,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestSnapIncCount) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestEvict) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -4646,8 +4800,105 @@ TEST_F(LibRadosTwoPoolsPP, ManifestEvict) {
 
 }
 
+TEST_F(LibRadosTwoPoolsPP, ManifestEvictPromote) {
+  SKIP_IF_CRIMSON();
+  // skip test if not yet octopus
+  if (_get_required_osd_release(cluster) < "octopus") {
+    cout << "cluster is not yet octopus, skipping test" << std::endl;
+    return;
+  }
+
+  // create object
+  {
+    bufferlist bl;
+    bl.append("there hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, ioctx.operate("foo", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("EREHT hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk1", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("there hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk2", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("THERE HIHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk3", &op));
+  }
+
+  // wait for maps to settle
+  cluster.wait_for_latest_osdmap();
+
+  // create a snapshot, clone
+  vector<uint64_t> my_snaps(1);
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[0]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_set_write_ctx(my_snaps[0],
+	my_snaps));
+
+  {
+    bufferlist bl;
+    bl.append("there");
+    ASSERT_EQ(0, ioctx.write("foo", bl, bl.length(), 0));
+  }
+
+  // set-chunk 
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 0, 2, "chunk1", "foo");
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 8, 2, "chunk2", "foo");
+  // foo snap[0]:  
+  // foo head   :  [chunk1]                           [chunk2]
+
+  ioctx.snap_set_read(my_snaps[0]);
+  // set-chunk 
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 0, 10, "chunk3", "foo");
+  // foo snap[0]: [                  chunk3                   ] 
+  // foo head   : [chunk1]                             [chunk2]
+ 
+
+  {
+    ObjectReadOperation op, stat_op;
+    uint64_t size;
+    op.tier_evict();
+    librados::AioCompletion *completion = cluster.aio_create_completion();
+    ASSERT_EQ(0, ioctx.aio_operate(
+	"foo", completion, &op,
+	librados::OPERATION_IGNORE_OVERLAY, NULL));
+    completion->wait_for_complete();
+    ASSERT_EQ(0, completion->get_return_value());
+
+    stat_op.stat(&size, NULL, NULL);
+    ASSERT_EQ(0, ioctx.operate("foo", &stat_op, NULL));
+    ASSERT_EQ(10, size);
+    
+  }
+  {
+    bufferlist bl;
+    ASSERT_EQ(1, ioctx.read("foo", bl, 1, 0));
+    ASSERT_EQ('T', bl[0]);
+  }
+
+  ioctx.snap_set_read(librados::SNAP_HEAD);
+  {
+    bufferlist bl;
+    ASSERT_EQ(10, ioctx.read("foo", bl, 10, 0));
+    ASSERT_EQ('H', bl[8]);
+  }
+}
+
 
 TEST_F(LibRadosTwoPoolsPP, ManifestSnapSizeMismatch) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -4759,6 +5010,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestSnapSizeMismatch) {
 
 #include <common/CDC.h>
 TEST_F(LibRadosTwoPoolsPP, DedupFlushRead) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     GTEST_SKIP() << "cluster is not yet octopus, skipping test";
@@ -5013,6 +5265,7 @@ TEST_F(LibRadosTwoPoolsPP, DedupFlushRead) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestFlushSnap) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -5056,6 +5309,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestFlushSnap) {
 
   // set-chunk (dedup)
   manifest_set_chunk(cluster, ioctx, cache_ioctx, 2, 2, "bar", "foo");
+  manifest_set_chunk(cluster, ioctx, cache_ioctx, 6, 2, "bar", "foo");
 
   // create a snapshot, clone
   vector<uint64_t> my_snaps(1);
@@ -5195,6 +5449,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestFlushSnap) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestFlushDupCount) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -5412,6 +5667,7 @@ TEST_F(LibRadosTwoPoolsPP, ManifestFlushDupCount) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, TierFlushDuringFlush) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -5492,6 +5748,7 @@ TEST_F(LibRadosTwoPoolsPP, TierFlushDuringFlush) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, ManifestSnapHasChunk) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;
@@ -5669,6 +5926,337 @@ TEST_F(LibRadosTwoPoolsPP, ManifestSnapHasChunk) {
   }
 }
 
+TEST_F(LibRadosTwoPoolsPP, ManifestRollback) {
+  SKIP_IF_CRIMSON();
+  // skip test if not yet pacific
+  if (_get_required_osd_release(cluster) < "pacific") {
+    cout << "cluster is not yet pacific, skipping test" << std::endl;
+    return;
+  }
+
+  // create object
+  {
+    bufferlist bl;
+    bl.append("CDere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, ioctx.operate("foo", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("ABere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk1", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("CDere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk2", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("EFere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk3", &op));
+  }
+
+  // wait for maps to settle
+  cluster.wait_for_latest_osdmap();
+
+  // create a snapshot, clone
+  vector<uint64_t> my_snaps(1);
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[0]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_set_write_ctx(my_snaps[0],
+	my_snaps));
+
+  {
+    bufferlist bl;
+    bl.append("there hiHI");
+    ASSERT_EQ(0, ioctx.write("foo", bl, bl.length(), 0));
+  }
+
+  my_snaps.resize(2);
+  my_snaps[1] = my_snaps[0];
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[0]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_set_write_ctx(my_snaps[0],
+	my_snaps));
+
+  {
+    bufferlist bl;
+    bl.append("thABe hiEF");
+    ASSERT_EQ(0, ioctx.write("foo", bl, bl.length(), 0));
+  }
+
+  // set-chunk 
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 2, 2, "chunk1", "foo");
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 8, 2, "chunk3", "foo");
+  // foo snap[1]: 
+  // foo snap[0]:  
+  // foo head   :          [chunk1]                    [chunk3]
+
+  ioctx.snap_set_read(my_snaps[1]);
+  // set-chunk 
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 0, 10, "chunk2", "foo");
+  // foo snap[1]: [                  chunk2                   ] 
+  // foo snap[0]:      
+  // foo head   :          [chunk1]                    [chunk3]
+ 
+  // foo snap[1]: [                  chunk2                   ] 
+  // foo snap[0]:                             
+  // foo head   :           [chunk1]                   [chunk3]
+  
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_rollback("foo", my_snaps[0]));
+
+  ioctx.snap_set_read(librados::SNAP_HEAD);
+  {
+    bufferlist bl;
+    ASSERT_EQ(1, ioctx.read("foo", bl, 1, 0));
+    ASSERT_EQ('t', bl[0]);
+  }
+
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_rollback("foo", my_snaps[1]));
+
+  {
+    bufferlist bl;
+    ASSERT_EQ(1, ioctx.read("foo", bl, 1, 0));
+    ASSERT_EQ('C', bl[0]);
+  }
+
+}
+
+TEST_F(LibRadosTwoPoolsPP, ManifestRollbackRefcount) {
+  SKIP_IF_CRIMSON();
+  // skip test if not yet pacific
+  if (_get_required_osd_release(cluster) < "pacific") {
+    cout << "cluster is not yet pacific, skipping test" << std::endl;
+    return;
+  }
+
+  // create object
+  {
+    bufferlist bl;
+    bl.append("CDere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, ioctx.operate("foo", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("ABere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk1", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("CDere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk2", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("EFere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk3", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("DDDDD hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk4", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("EEEEE hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk5", &op));
+  }
+
+  // wait for maps to settle
+  cluster.wait_for_latest_osdmap();
+
+  // create a snapshot, clone
+  vector<uint64_t> my_snaps(1);
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[0]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_set_write_ctx(my_snaps[0],
+	my_snaps));
+
+  {
+    bufferlist bl;
+    bl.append("there hiHI");
+    ASSERT_EQ(0, ioctx.write("foo", bl, bl.length(), 0));
+  }
+
+  my_snaps.resize(2);
+  my_snaps[1] = my_snaps[0];
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[0]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_set_write_ctx(my_snaps[0],
+	my_snaps));
+
+  {
+    bufferlist bl;
+    bl.append("thABe hiEF");
+    ASSERT_EQ(0, ioctx.write("foo", bl, bl.length(), 0));
+  }
+
+  // set-chunk 
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 2, 2, "chunk1", "foo");
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 8, 2, "chunk3", "foo");
+  // foo snap[1]: 
+  // foo snap[0]:  
+  // foo head   :          [chunk1]                    [chunk3]
+
+  ioctx.snap_set_read(my_snaps[1]);
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 2, 2, "chunk4", "foo");
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 6, 2, "chunk5", "foo");
+  // foo snap[1]:           [chunk4]          [chunk5]       
+  // foo snap[0]:  
+  // foo head   :           [chunk1]                   [chunk3]
+  
+  ioctx.snap_set_read(my_snaps[0]);
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 0, 10, "chunk2", "foo");
+  // foo snap[1]:           [chunk4]          [chunk5]       
+  // foo snap[0]: [                  chunk2                   ] 
+  // foo head   :          [chunk1]                    [chunk3]
+  
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_rollback("foo", my_snaps[1]));
+  // foo snap[1]:          [chunk4]          [chunk5]       
+  // foo snap[0]: [                  chunk2                   ] 
+  // foo head   :          [chunk4]          [chunk5] <-- will contain these contents
+
+  sleep(10);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk1", 0);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk3", 0);
+
+  ioctx.selfmanaged_snap_remove(my_snaps[1]);
+  sleep(10);
+  // foo snap[1]:          
+  // foo snap[0]: [                  chunk2                   ] 
+  // foo head   :          [chunk4]          [chunk5] 
+  ioctx.snap_set_read(librados::SNAP_HEAD);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk4", 1);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk5", 1);
+
+  {
+    bufferlist bl;
+    bl.append("thABe hiEF");
+    ASSERT_EQ(0, ioctx.write("foo", bl, bl.length(), 0));
+  }
+  // foo snap[1]:          
+  // foo snap[0]: [                  chunk2                   ] 
+  // foo head   :          
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk1", 0);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk3", 0);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk4", 0);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk5", 0);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk2", 1);
+}
+
+TEST_F(LibRadosTwoPoolsPP, ManifestEvictRollback) {
+  SKIP_IF_CRIMSON();
+  // skip test if not yet pacific
+  if (_get_required_osd_release(cluster) < "pacific") {
+    cout << "cluster is not yet pacific, skipping test" << std::endl;
+    return;
+  }
+
+  // create object
+  {
+    bufferlist bl;
+    bl.append("CDere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, ioctx.operate("foo", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("ABere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk1", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("CDere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk2", &op));
+  }
+  {
+    bufferlist bl;
+    bl.append("EFere hiHI");
+    ObjectWriteOperation op;
+    op.write_full(bl);
+    ASSERT_EQ(0, cache_ioctx.operate("chunk3", &op));
+  }
+
+  // wait for maps to settle
+  cluster.wait_for_latest_osdmap();
+
+  // create a snapshot, clone
+  vector<uint64_t> my_snaps(1);
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_create(&my_snaps[0]));
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_set_write_ctx(my_snaps[0],
+	my_snaps));
+
+  {
+    bufferlist bl;
+    bl.append("there hiHI");
+    ASSERT_EQ(0, ioctx.write("foo", bl, bl.length(), 0));
+  }
+
+
+  // set-chunk 
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 2, 2, "chunk1", "foo");
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 8, 2, "chunk3", "foo");
+  // foo snap[0]:  
+  // foo head   :          [chunk1]                    [chunk3]
+
+  ioctx.snap_set_read(my_snaps[0]);
+  manifest_set_chunk(cluster, cache_ioctx, ioctx, 0, 10, "chunk2", "foo");
+  // foo snap[0]: [                  chunk2                   ] 
+  // foo head   :          [chunk1]                    [chunk3]
+  
+  sleep(10);
+  ioctx.snap_set_read(librados::SNAP_HEAD);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk1", 1);
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk3", 1);
+
+
+  ioctx.snap_set_read(my_snaps[0]);
+  // evict--this makes the chunk missing state
+  {
+    ObjectReadOperation op, stat_op;
+    op.tier_evict();
+    librados::AioCompletion *completion = cluster.aio_create_completion();
+    ASSERT_EQ(0, ioctx.aio_operate(
+	"foo", completion, &op,
+	librados::OPERATION_IGNORE_OVERLAY, NULL));
+    completion->wait_for_complete();
+    ASSERT_EQ(0, completion->get_return_value());
+  }
+
+  // rollback to my_snaps[0]
+  ASSERT_EQ(0, ioctx.selfmanaged_snap_rollback("foo", my_snaps[0]));
+
+  ioctx.snap_set_read(librados::SNAP_HEAD);
+  {
+    bufferlist bl;
+    ASSERT_EQ(1, ioctx.read("foo", bl, 1, 0));
+    ASSERT_EQ('C', bl[0]);
+  }
+
+  is_intended_refcount_state(ioctx, "foo", cache_ioctx, "chunk2", 1);
+}
+
 class LibRadosTwoPoolsECPP : public RadosTestECPP
 {
 public:
@@ -5676,15 +6264,18 @@ public:
   ~LibRadosTwoPoolsECPP() override {};
 protected:
   static void SetUpTestCase() {
+    SKIP_IF_CRIMSON();
     pool_name = get_temp_pool_name();
     ASSERT_EQ("", create_one_ec_pool_pp(pool_name, s_cluster));
   }
   static void TearDownTestCase() {
+    SKIP_IF_CRIMSON();
     ASSERT_EQ(0, destroy_one_ec_pool_pp(pool_name, s_cluster));
   }
   static std::string cache_pool_name;
 
   void SetUp() override {
+    SKIP_IF_CRIMSON();
     cache_pool_name = get_temp_pool_name();
     ASSERT_EQ(0, s_cluster.pool_create(cache_pool_name.c_str()));
     RadosTestECPP::SetUp();
@@ -5694,6 +6285,7 @@ protected:
     cache_ioctx.set_namespace(nspace);
   }
   void TearDown() override {
+    SKIP_IF_CRIMSON();
     // flush + evict cache
     flush_evict_all(cluster, cache_ioctx);
 
@@ -5726,6 +6318,7 @@ protected:
 std::string LibRadosTwoPoolsECPP::cache_pool_name;
 
 TEST_F(LibRadosTierECPP, Dirty) {
+  SKIP_IF_CRIMSON();
   {
     ObjectWriteOperation op;
     op.undirty();
@@ -5781,6 +6374,7 @@ TEST_F(LibRadosTierECPP, Dirty) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, Overlay) {
+  SKIP_IF_CRIMSON();
   // create objects
   {
     bufferlist bl;
@@ -5841,6 +6435,7 @@ TEST_F(LibRadosTwoPoolsECPP, Overlay) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, Promote) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -5895,6 +6490,7 @@ TEST_F(LibRadosTwoPoolsECPP, Promote) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, PromoteSnap) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -6067,6 +6663,7 @@ TEST_F(LibRadosTwoPoolsECPP, PromoteSnap) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, PromoteSnapTrimRace) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -6126,6 +6723,7 @@ TEST_F(LibRadosTwoPoolsECPP, PromoteSnapTrimRace) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, Whiteout) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -6221,6 +6819,7 @@ TEST_F(LibRadosTwoPoolsECPP, Whiteout) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, Evict) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -6370,6 +6969,7 @@ TEST_F(LibRadosTwoPoolsECPP, Evict) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, EvictSnap) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -6608,6 +7208,7 @@ TEST_F(LibRadosTwoPoolsECPP, EvictSnap) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, TryFlush) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -6752,6 +7353,7 @@ TEST_F(LibRadosTwoPoolsECPP, TryFlush) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, FailedFlush) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -6889,6 +7491,7 @@ TEST_F(LibRadosTwoPoolsECPP, FailedFlush) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, Flush) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -7085,6 +7688,7 @@ TEST_F(LibRadosTwoPoolsECPP, Flush) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, FlushSnap) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -7281,6 +7885,7 @@ TEST_F(LibRadosTwoPoolsECPP, FlushSnap) {
 }
 
 TEST_F(LibRadosTierECPP, FlushWriteRaces) {
+  SKIP_IF_CRIMSON();
   Rados cluster;
   std::string pool_name = get_temp_pool_name();
   std::string cache_pool_name = pool_name + "-cache";
@@ -7400,6 +8005,7 @@ TEST_F(LibRadosTierECPP, FlushWriteRaces) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, FlushTryFlushRaces) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -7566,6 +8172,7 @@ TEST_F(LibRadosTwoPoolsECPP, FlushTryFlushRaces) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, TryFlushReadRace) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -7626,6 +8233,7 @@ TEST_F(LibRadosTwoPoolsECPP, TryFlushReadRace) {
 }
 
 TEST_F(LibRadosTierECPP, CallForcesPromote) {
+  SKIP_IF_CRIMSON();
   Rados cluster;
   std::string pool_name = get_temp_pool_name();
   std::string cache_pool_name = pool_name + "-cache";
@@ -7743,6 +8351,7 @@ TEST_F(LibRadosTierECPP, CallForcesPromote) {
 }
 
 TEST_F(LibRadosTierECPP, HitSetNone) {
+  SKIP_IF_CRIMSON();
   {
     list< pair<time_t,time_t> > ls;
     AioCompletion *c = librados::Rados::aio_create_completion();
@@ -7763,6 +8372,7 @@ TEST_F(LibRadosTierECPP, HitSetNone) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, HitSetRead) {
+  SKIP_IF_CRIMSON();
   // make it a tier
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -7902,6 +8512,7 @@ TEST_F(LibRadosTierECPP, HitSetWrite) {
 #endif
 
 TEST_F(LibRadosTwoPoolsECPP, HitSetTrim) {
+  SKIP_IF_CRIMSON();
   unsigned count = 3;
   unsigned period = 3;
 
@@ -7975,6 +8586,7 @@ TEST_F(LibRadosTwoPoolsECPP, HitSetTrim) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, PromoteOn2ndRead) {
+  SKIP_IF_CRIMSON();
   // create object
   for (int i=0; i<20; ++i) {
     bufferlist bl;
@@ -8099,6 +8711,7 @@ TEST_F(LibRadosTwoPoolsECPP, PromoteOn2ndRead) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, ProxyRead) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -8157,6 +8770,7 @@ TEST_F(LibRadosTwoPoolsECPP, ProxyRead) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, CachePin) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -8307,6 +8921,7 @@ TEST_F(LibRadosTwoPoolsECPP, CachePin) {
   cluster.wait_for_latest_osdmap();
 }
 TEST_F(LibRadosTwoPoolsECPP, SetRedirectRead) {
+  SKIP_IF_CRIMSON();
   // create object
   {
     bufferlist bl;
@@ -8360,6 +8975,7 @@ TEST_F(LibRadosTwoPoolsECPP, SetRedirectRead) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, SetChunkRead) {
+  SKIP_IF_CRIMSON();
   // note: require >= mimic
 
   {
@@ -8407,6 +9023,7 @@ TEST_F(LibRadosTwoPoolsECPP, SetChunkRead) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, ManifestPromoteRead) {
+  SKIP_IF_CRIMSON();
   // note: require >= mimic
 
   // create object
@@ -8489,6 +9106,7 @@ TEST_F(LibRadosTwoPoolsECPP, ManifestPromoteRead) {
 }
 
 TEST_F(LibRadosTwoPoolsECPP, TrySetDedupTier) {
+  SKIP_IF_CRIMSON();
   // note: require >= mimic
   
   bufferlist inbl;
@@ -8498,6 +9116,7 @@ TEST_F(LibRadosTwoPoolsECPP, TrySetDedupTier) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, PropagateBaseTierError) {
+  SKIP_IF_CRIMSON();
   // write object  to base tier
   bufferlist omap_bl;
   encode(static_cast<uint32_t>(0U), omap_bl);
@@ -8550,6 +9169,7 @@ TEST_F(LibRadosTwoPoolsPP, PropagateBaseTierError) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, HelloWriteReturn) {
+  SKIP_IF_CRIMSON();
   // configure cache
   bufferlist inbl;
   ASSERT_EQ(0, cluster.mon_command(
@@ -8618,6 +9238,7 @@ TEST_F(LibRadosTwoPoolsPP, HelloWriteReturn) {
 }
 
 TEST_F(LibRadosTwoPoolsPP, TierFlushDuringUnsetDedupTier) {
+  SKIP_IF_CRIMSON();
   // skip test if not yet octopus
   if (_get_required_osd_release(cluster) < "octopus") {
     cout << "cluster is not yet octopus, skipping test" << std::endl;

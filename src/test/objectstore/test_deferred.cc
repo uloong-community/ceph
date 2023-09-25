@@ -45,10 +45,10 @@ void create_deferred_and_terminate() {
   ghobject_t hoid;
   ObjectStore::CollectionHandle ch;
   ceph_assert(::mkdir("bluestore.test_temp_dir", 0777) == 0);
-  store.reset(ObjectStore::create(g_ceph_context,
-				  "bluestore",
-				  "bluestore.test_temp_dir",
-				  "store_test_temp_journal"));
+  store = ObjectStore::create(g_ceph_context,
+                              "bluestore",
+                              "bluestore.test_temp_dir",
+                              "store_test_temp_journal");
   ceph_assert(store->mkfs() == 0);
   ceph_assert(store->mount() == 0);
 
@@ -134,9 +134,8 @@ void create_deferred_and_terminate() {
   ceph_assert(0 && "should not reach here");
 }
 
-int main(int argc, const char **argv) {
-  std::vector<const char*> args;
-  argv_to_vec(argc, argv, args);
+int main(int argc, char **argv) {
+  auto args = argv_to_vec(argc, argv);
   auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
 			 CODE_ENVIRONMENT_UTILITY,
 			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);

@@ -21,13 +21,14 @@
 #include "rgw_compression.h"
 
 #include "rgw_auth.h"
+#include "rgw_auth_registry.h"
 #include "rgw_swift_auth.h"
 
 #include "rgw_request.h"
 #include "rgw_process.h"
 
 #include "rgw_zone.h"
-#include "rgw_sal_rados.h"
+#include "rgw_sal.h"
 
 #include "services/svc_zone.h"
 
@@ -38,6 +39,8 @@
 
 #define dout_context g_ceph_context
 #define dout_subsys ceph_subsys_rgw
+
+using namespace std;
 
 int RGWListBuckets_ObjStore_SWIFT::get_params(optional_yield y)
 {
@@ -83,7 +86,7 @@ int RGWListBuckets_ObjStore_SWIFT::get_params(optional_yield y)
   return 0;
 }
 
-static void dump_account_metadata(struct req_state * const s,
+static void dump_account_metadata(req_state * const s,
                                   const RGWUsageStats& global_stats,
                                   const std::map<std::string, RGWUsageStats> &policies_stats,
                                   /* const */map<string, bufferlist>& attrs,
@@ -165,7 +168,7 @@ void RGWListBuckets_ObjStore_SWIFT::send_response_begin(bool has_buckets)
 {
   if (op_ret) {
     set_req_state_err(s, op_ret);
-  } else if (!has_buckets && s->format == RGW_FORMAT_PLAIN) {
+  } else if (!has_buckets && s->format == RGWFormat::PLAIN) {
     op_ret = STATUS_NO_CONTENT;
     set_req_state_err(s, op_ret);
   }
@@ -175,8 +178,8 @@ void RGWListBuckets_ObjStore_SWIFT::send_response_begin(bool has_buckets)
     dump_account_metadata(s,
             global_stats,
             policies_stats,
-            attrs,
-            s->user->get_info().user_quota,
+            s->user->get_attrs(),
+            s->user->get_info().quota.user_quota,
             static_cast<RGWAccessControlPolicy_SWIFTAcct&>(*s->user_acl));
     dump_errno(s);
     dump_header(s, "Accept-Ranges", "bytes");
@@ -192,7 +195,7 @@ void RGWListBuckets_ObjStore_SWIFT::send_response_begin(bool has_buckets)
   }
 }
 
-void RGWListBuckets_ObjStore_SWIFT::handle_listing_chunk(rgw::sal::RGWBucketList&& buckets)
+void RGWListBuckets_ObjStore_SWIFT::handle_listing_chunk(rgw::sal::BucketList&& buckets)
 {
   if (wants_reversed) {
     /* Just store in the reversal buffer. Its content will be handled later,
@@ -203,7 +206,7 @@ void RGWListBuckets_ObjStore_SWIFT::handle_listing_chunk(rgw::sal::RGWBucketList
   }
 }
 
-void RGWListBuckets_ObjStore_SWIFT::send_response_data(rgw::sal::RGWBucketList& buckets)
+void RGWListBuckets_ObjStore_SWIFT::send_response_data(rgw::sal::BucketList& buckets)
 {
   if (! sent_data) {
     return;
@@ -221,14 +224,14 @@ void RGWListBuckets_ObjStore_SWIFT::send_response_data(rgw::sal::RGWBucketList& 
   }
 }
 
-void RGWListBuckets_ObjStore_SWIFT::dump_bucket_entry(const rgw::sal::RGWBucket& obj)
+void RGWListBuckets_ObjStore_SWIFT::dump_bucket_entry(const rgw::sal::Bucket& bucket)
 {
   s->formatter->open_object_section("container");
-  s->formatter->dump_string("name", obj.get_name());
+  s->formatter->dump_string("name", bucket.get_name());
 
   if (need_stats) {
-    s->formatter->dump_int("count", obj.get_count());
-    s->formatter->dump_int("bytes", obj.get_size());
+    s->formatter->dump_int("count", bucket.get_count());
+    s->formatter->dump_int("bytes", bucket.get_size());
   }
 
   s->formatter->close_section();
@@ -238,7 +241,7 @@ void RGWListBuckets_ObjStore_SWIFT::dump_bucket_entry(const rgw::sal::RGWBucket&
   }
 }
 
-void RGWListBuckets_ObjStore_SWIFT::send_response_data_reversed(rgw::sal::RGWBucketList& buckets)
+void RGWListBuckets_ObjStore_SWIFT::send_response_data_reversed(rgw::sal::BucketList& buckets)
 {
   if (! sent_data) {
     return;
@@ -281,8 +284,8 @@ void RGWListBuckets_ObjStore_SWIFT::send_response_end()
     dump_account_metadata(s,
             global_stats,
             policies_stats,
-            attrs,
-            s->user->get_info().user_quota,
+            s->user->get_attrs(),
+            s->user->get_info().quota.user_quota,
             static_cast<RGWAccessControlPolicy_SWIFTAcct&>(*s->user_acl));
     dump_errno(s);
     end_header(s, nullptr, nullptr, s->formatter->get_len(), true);
@@ -339,8 +342,8 @@ int RGWListBucket_ObjStore_SWIFT::get_params(optional_yield y)
   return 0;
 }
 
-static void dump_container_metadata(struct req_state *,
-                                    const rgw::sal::RGWBucket*,
+static void dump_container_metadata(req_state *,
+                                    const rgw::sal::Bucket*,
                                     const RGWQuotaInfo&,
                                     const RGWBucketWebsiteConf&);
 
@@ -350,7 +353,7 @@ void RGWListBucket_ObjStore_SWIFT::send_response()
   map<string, bool>::iterator pref_iter = common_prefixes.begin();
 
   dump_start(s);
-  dump_container_metadata(s, s->bucket.get(), bucket_quota,
+  dump_container_metadata(s, s->bucket.get(), quota.bucket_quota,
                           s->bucket->get_info().website_conf);
 
   s->formatter->open_array_section_with_attrs("container",
@@ -399,7 +402,7 @@ void RGWListBucket_ObjStore_SWIFT::send_response()
         }
         s->formatter->dump_string("content_type", single_content_type);
       }
-      dump_time(s, "last_modified", &iter->meta.mtime);
+      dump_time(s, "last_modified", iter->meta.mtime);
       s->formatter->close_section();
     }
 
@@ -412,7 +415,7 @@ void RGWListBucket_ObjStore_SWIFT::send_response()
 
       /* swift is a bit inconsistent here */
       switch (s->format) {
-        case RGW_FORMAT_XML:
+        case RGWFormat::XML:
           s->formatter->dump_string("name", name);
           break;
         default:
@@ -449,8 +452,8 @@ next:
   rgw_flush_formatter_and_reset(s, s->formatter);
 } // RGWListBucket_ObjStore_SWIFT::send_response
 
-static void dump_container_metadata(struct req_state *s,
-                                    const rgw::sal::RGWBucket* bucket,
+static void dump_container_metadata(req_state *s,
+                                    const rgw::sal::Bucket* bucket,
                                     const RGWQuotaInfo& quota,
                                     const RGWBucketWebsiteConf& ws_conf)
 {
@@ -461,7 +464,7 @@ static void dump_container_metadata(struct req_state *s,
   dump_header(s, "X-Container-Bytes-Used", bucket->get_size());
   dump_header(s, "X-Container-Bytes-Used-Actual", bucket->get_size_rounded());
 
-  if (rgw::sal::RGWObject::empty(s->object.get())) {
+  if (rgw::sal::Object::empty(s->object.get())) {
     auto swift_policy = \
       static_cast<RGWAccessControlPolicy_SWIFT*>(s->bucket_acl.get());
     std::string read_acl, write_acl;
@@ -545,7 +548,8 @@ static void dump_container_metadata(struct req_state *s,
 void RGWStatAccount_ObjStore_SWIFT::execute(optional_yield y)
 {
   RGWStatAccount_ObjStore::execute(y);
-  op_ret = store->ctl()->user->get_attrs_by_uid(s, s->user->get_id(), &attrs, s->yield);
+  op_ret = s->user->read_attrs(s, s->yield);
+  attrs = s->user->get_attrs();
 }
 
 void RGWStatAccount_ObjStore_SWIFT::send_response()
@@ -556,7 +560,7 @@ void RGWStatAccount_ObjStore_SWIFT::send_response()
             global_stats,
             policies_stats,
             attrs,
-            s->user->get_info().user_quota,
+            s->user->get_info().quota.user_quota,
             static_cast<RGWAccessControlPolicy_SWIFTAcct&>(*s->user_acl));
   }
 
@@ -572,7 +576,7 @@ void RGWStatBucket_ObjStore_SWIFT::send_response()
 {
   if (op_ret >= 0) {
     op_ret = STATUS_NO_CONTENT;
-    dump_container_metadata(s, bucket.get(), bucket_quota,
+    dump_container_metadata(s, bucket.get(), quota.bucket_quota,
                             s->bucket->get_info().website_conf);
   }
 
@@ -584,7 +588,7 @@ void RGWStatBucket_ObjStore_SWIFT::send_response()
 }
 
 static int get_swift_container_settings(req_state * const s,
-                                        rgw::sal::RGWRadosStore * const store,
+                                        rgw::sal::Driver*  const driver,
                                         RGWAccessControlPolicy * const policy,
                                         bool * const has_policy,
                                         uint32_t * rw_mask,
@@ -598,7 +602,7 @@ static int get_swift_container_settings(req_state * const s,
 
   if (read_list || write_list) {
     RGWAccessControlPolicy_SWIFT swift_policy(s->cct);
-    const auto r = swift_policy.create(s, store->ctl()->user,
+    const auto r = swift_policy.create(s, driver,
                                        s->user->get_id(),
                                        s->user->get_display_name(),
                                        read_list,
@@ -701,7 +705,7 @@ int RGWCreateBucket_ObjStore_SWIFT::get_params(optional_yield y)
   bool has_policy;
   uint32_t policy_rw_mask = 0;
 
-  int r = get_swift_container_settings(s, store, &policy, &has_policy,
+  int r = get_swift_container_settings(s, driver, &policy, &has_policy,
 				       &policy_rw_mask, &cors_config, &has_cors);
   if (r < 0) {
     return r;
@@ -711,7 +715,7 @@ int RGWCreateBucket_ObjStore_SWIFT::get_params(optional_yield y)
     policy.create_default(s->user->get_id(), s->user->get_display_name());
   }
 
-  location_constraint = store->svc()->zone->get_zonegroup().api_name;
+  location_constraint = driver->get_zone()->get_zonegroup().get_api_name();
   get_rmattrs_from_headers(s, CONT_PUT_ATTR_PREFIX,
                            CONT_REMOVE_ATTR_PREFIX, rmattr_names);
   placement_rule.init(s->info.env->get("HTTP_X_STORAGE_POLICY", ""), s->info.storage_class);
@@ -844,49 +848,37 @@ int RGWPutObj_ObjStore_SWIFT::update_slo_segment_size(rgw_slo_entry& entry) {
   string bucket_name = path.substr(pos_init, pos_sep - pos_init);
   string obj_name = path.substr(pos_sep + 1);
 
-  rgw_bucket bucket;
+  std::unique_ptr<rgw::sal::Bucket> bucket;
 
   if (bucket_name.compare(s->bucket->get_name()) != 0) {
-    RGWBucketInfo bucket_info;
-    map<string, bufferlist> bucket_attrs;
-    r = store->getRados()->get_bucket_info(store->svc(), s->user->get_id().tenant,
-			       bucket_name, bucket_info, nullptr,
-			       s->yield, s, &bucket_attrs);
+    r = driver->get_bucket(s, s->user.get(), s->user->get_id().tenant, bucket_name, &bucket, s->yield);
     if (r < 0) {
       ldpp_dout(this, 0) << "could not get bucket info for bucket="
 			 << bucket_name << dendl;
       return r;
     }
-    bucket = bucket_info.bucket;
   } else {
-    bucket = s->bucket->get_key();
+    bucket = s->bucket->clone();
   }
 
   /* fetch the stored size of the seg (or error if not valid) */
-  rgw_obj_key slo_key(obj_name);
-  rgw_obj slo_seg(bucket, slo_key);
+  std::unique_ptr<rgw::sal::Object> slo_seg = bucket->get_object(rgw_obj_key(obj_name));
 
   /* no prefetch */
-  RGWObjectCtx obj_ctx(store);
-  obj_ctx.set_atomic(slo_seg);
-
-  RGWRados::Object op_target(store->getRados(), s->bucket->get_info(), obj_ctx, slo_seg);
-  RGWRados::Object::Read read_op(&op_target);
+  slo_seg->set_atomic();
 
   bool compressed;
   RGWCompressionInfo cs_info;
-  map<std::string, buffer::list> attrs;
   uint64_t size_bytes{0};
 
-  read_op.params.attrs = &attrs;
-  read_op.params.obj_size = &size_bytes;
-
-  r = read_op.prepare(s->yield, s);
+  r = slo_seg->get_obj_attrs(s->yield, s);
   if (r < 0) {
     return r;
   }
 
-  r = rgw_compression_info_from_attrset(attrs, compressed, cs_info);
+  size_bytes = slo_seg->get_obj_size();
+
+  r = rgw_compression_info_from_attrset(slo_seg->get_attrs(), compressed, cs_info);
   if (r < 0) {
     return -EIO;
   }
@@ -1053,8 +1045,8 @@ void RGWPutObj_ObjStore_SWIFT::send_response()
 }
 
 static int get_swift_account_settings(req_state * const s,
-                                      rgw::sal::RGWRadosStore * const store,
-                                      RGWAccessControlPolicy_SWIFTAcct * const policy,
+                                      rgw::sal::Driver*  const driver,
+                                      RGWAccessControlPolicy_SWIFTAcct*  const policy,
                                       bool * const has_policy)
 {
   *has_policy = false;
@@ -1062,7 +1054,7 @@ static int get_swift_account_settings(req_state * const s,
   const char * const acl_attr = s->info.env->get("HTTP_X_ACCOUNT_ACCESS_CONTROL");
   if (acl_attr) {
     RGWAccessControlPolicy_SWIFTAcct swift_acct_policy(s->cct);
-    const bool r = swift_acct_policy.create(s, store->ctl()->user,
+    const bool r = swift_acct_policy.create(s, driver,
                                      s->user->get_id(),
                                      s->user->get_display_name(),
                                      string(acl_attr));
@@ -1084,7 +1076,7 @@ int RGWPutMetadataAccount_ObjStore_SWIFT::get_params(optional_yield y)
   }
 
   int ret = get_swift_account_settings(s,
-                                       store,
+                                       driver,
                                        // FIXME: we need to carry unique_ptr in generic class
                                        // and allocate appropriate ACL class in the ctor
                                        static_cast<RGWAccessControlPolicy_SWIFTAcct *>(&policy),
@@ -1121,7 +1113,7 @@ int RGWPutMetadataBucket_ObjStore_SWIFT::get_params(optional_yield y)
     return -EINVAL;
   }
 
-  int r = get_swift_container_settings(s, store, &policy, &has_policy,
+  int r = get_swift_container_settings(s, driver, &policy, &has_policy,
 				       &policy_rw_mask, &cors_config, &has_cors);
   if (r < 0) {
     return r;
@@ -1320,7 +1312,7 @@ static void get_contype_from_attrs(map<string, bufferlist>& attrs,
   }
 }
 
-static void dump_object_metadata(const DoutPrefixProvider* dpp, struct req_state * const s,
+static void dump_object_metadata(const DoutPrefixProvider* dpp, req_state * const s,
 				 const map<string, bufferlist>& attrs)
 {
   map<string, string> response_attrs;
@@ -1390,13 +1382,6 @@ int RGWCopyObj_ObjStore_SWIFT::get_params(optional_yield y)
   if_match = s->info.env->get("HTTP_COPY_IF_MATCH");
   if_nomatch = s->info.env->get("HTTP_COPY_IF_NONE_MATCH");
 
-  src_tenant_name = s->src_tenant_name;
-  src_bucket_name = s->src_bucket_name;
-  src_object = s->src_object->clone();
-  dest_tenant_name = s->bucket_tenant;
-  dest_bucket_name = s->bucket_name;
-  dest_obj_name = s->object->get_name();
-
   const char * const fresh_meta = s->info.env->get("HTTP_X_FRESH_METADATA");
   if (fresh_meta && strcasecmp(fresh_meta, "TRUE") == 0) {
     attrs_mod = rgw::sal::ATTRSMOD_REPLACE;
@@ -1439,7 +1424,7 @@ void RGWCopyObj_ObjStore_SWIFT::dump_copy_info()
 {
   /* Dump X-Copied-From. */
   dump_header(s, "X-Copied-From", url_encode(src_bucket->get_name()) +
-              "/" + url_encode(src_object->get_name()));
+              "/" + url_encode(s->src_object->get_name()));
 
   /* Dump X-Copied-From-Account. */
   /* XXX tenant */
@@ -1860,7 +1845,7 @@ void RGWInfo_ObjStore_SWIFT::execute(optional_yield y)
       s->formatter->close_section();
     }
     else {
-      pair.second.list_data(*(s->formatter), s->cct->_conf, *store->getRados());
+      pair.second.list_data(*(s->formatter), s->cct->_conf, driver);
     }
   }
 
@@ -1880,7 +1865,7 @@ void RGWInfo_ObjStore_SWIFT::send_response()
 
 void RGWInfo_ObjStore_SWIFT::list_swift_data(Formatter& formatter,
                                               const ConfigProxy& config,
-                                              RGWRados& store)
+                                              rgw::sal::Driver* driver)
 {
   formatter.open_object_section("swift");
   formatter.dump_int("max_file_size", config->rgw_max_put_size);
@@ -1909,14 +1894,17 @@ void RGWInfo_ObjStore_SWIFT::list_swift_data(Formatter& formatter,
   }
 
   formatter.open_array_section("policies");
-  const RGWZoneGroup& zonegroup = store.svc.zone->get_zonegroup();
+  const rgw::sal::ZoneGroup& zonegroup = driver->get_zone()->get_zonegroup();
 
-  for (const auto& placement_targets : zonegroup.placement_targets) {
-    formatter.open_object_section("policy");
-    if (placement_targets.second.name.compare(zonegroup.default_placement.name) == 0)
-      formatter.dump_bool("default", true);
-    formatter.dump_string("name", placement_targets.second.name.c_str());
-    formatter.close_section();
+  std::set<std::string> targets;
+  if (zonegroup.get_placement_target_names(targets)) {
+    for (const auto& placement_targets : targets) {
+      formatter.open_object_section("policy");
+      if (placement_targets.compare(zonegroup.get_default_placement_name()) == 0)
+	formatter.dump_bool("default", true);
+      formatter.dump_string("name", placement_targets.c_str());
+      formatter.close_section();
+    }
   }
   formatter.close_section();
 
@@ -1928,7 +1916,7 @@ void RGWInfo_ObjStore_SWIFT::list_swift_data(Formatter& formatter,
 
 void RGWInfo_ObjStore_SWIFT::list_tempauth_data(Formatter& formatter,
                                                  const ConfigProxy& config,
-                                                 RGWRados& store)
+                                                 rgw::sal::Driver* driver)
 {
   formatter.open_object_section("tempauth");
   formatter.dump_bool("account_acls", true);
@@ -1936,7 +1924,7 @@ void RGWInfo_ObjStore_SWIFT::list_tempauth_data(Formatter& formatter,
 }
 void RGWInfo_ObjStore_SWIFT::list_tempurl_data(Formatter& formatter,
                                                 const ConfigProxy& config,
-                                                RGWRados& store)
+                                                rgw::sal::Driver* driver)
 {
   formatter.open_object_section("tempurl");
   formatter.open_array_section("methods");
@@ -1951,7 +1939,7 @@ void RGWInfo_ObjStore_SWIFT::list_tempurl_data(Formatter& formatter,
 
 void RGWInfo_ObjStore_SWIFT::list_slo_data(Formatter& formatter,
                                             const ConfigProxy& config,
-                                            RGWRados& store)
+                                            rgw::sal::Driver* driver)
 {
   formatter.open_object_section("slo");
   formatter.dump_int("max_manifest_segments", config->rgw_max_slo_entries);
@@ -1978,14 +1966,16 @@ bool RGWInfo_ObjStore_SWIFT::is_expired(const std::string& expires, const DoutPr
 }
 
 
-void RGWFormPost::init(rgw::sal::RGWRadosStore* const store,
+void RGWFormPost::init(rgw::sal::Driver* const driver,
                        req_state* const s,
                        RGWHandler* const dialect_handler)
 {
-  prefix = std::move(s->object->get_name());
-  s->object->set_key(rgw_obj_key());
+  if (!rgw::sal::Object::empty(s->object)) {
+    prefix = std::move(s->object->get_name());
+    s->object->set_key(rgw_obj_key());
+  }
 
-  return RGWPostObj_ObjStore::init(store, s, dialect_handler);
+  return RGWPostObj_ObjStore::init(driver, s, dialect_handler);
 }
 
 std::size_t RGWFormPost::get_max_file_size() /*const*/
@@ -2019,7 +2009,7 @@ bool RGWFormPost::is_non_expired()
   }
 
   const utime_t now = ceph_clock_now();
-  if (expires_timestamp <= static_cast<uint64_t>(now.sec())) {
+  if (std::cmp_less_equal(expires_timestamp, now.sec())) {
     ldpp_dout(this, 5) << "FormPost form expired: "
             << expires_timestamp << " <= " << now.sec() << dendl;
     return false;
@@ -2079,14 +2069,13 @@ void RGWFormPost::get_owner_info(const req_state* const s,
    * now. It will be initialized in RGWHandler_REST_SWIFT::postauth_init(). */
   const string& bucket_name = s->init_state.url_bucket;
 
-  auto user_ctl = store->ctl()->user;
+  std::unique_ptr<rgw::sal::User> user;
 
   /* TempURL in Formpost only requires that bucket name is specified. */
   if (bucket_name.empty()) {
     throw -EPERM;
   }
 
-  string bucket_tenant;
   if (!s->account_name.empty()) {
     RGWUserInfo uinfo;
     bool found = false;
@@ -2094,36 +2083,38 @@ void RGWFormPost::get_owner_info(const req_state* const s,
     const rgw_user uid(s->account_name);
     if (uid.tenant.empty()) {
       const rgw_user tenanted_uid(uid.id, uid.id);
+      user = driver->get_user(tenanted_uid);
 
-      if (user_ctl->get_info_by_uid(s, tenanted_uid, &uinfo, s->yield) >= 0) {
+      if (user->load_user(s, s->yield) >= 0) {
         /* Succeeded. */
-        bucket_tenant = uinfo.user_id.tenant;
         found = true;
       }
     }
 
-    if (!found && user_ctl->get_info_by_uid(s, uid, &uinfo, s->yield) < 0) {
-      throw -EPERM;
-    } else {
-      bucket_tenant = uinfo.user_id.tenant;
+    if (!found) {
+      user = driver->get_user(uid);
+      if (user->load_user(s, s->yield) < 0) {
+	throw -EPERM;
+      }
     }
   }
 
   /* Need to get user info of bucket owner. */
-  RGWBucketInfo bucket_info;
-  int ret = store->getRados()->get_bucket_info(store->svc(),
-                                   bucket_tenant, bucket_name,
-                                   bucket_info, nullptr, s->yield, s);
+  std::unique_ptr<rgw::sal::Bucket> bucket;
+  int ret = driver->get_bucket(s, user.get(), user->get_tenant(), bucket_name, &bucket, s->yield);
   if (ret < 0) {
     throw ret;
   }
 
-  ldpp_dout(this, 20) << "temp url user (bucket owner): " << bucket_info.owner
+  ldpp_dout(this, 20) << "temp url user (bucket owner): " << bucket->get_info().owner
                  << dendl;
 
-  if (user_ctl->get_info_by_uid(s, bucket_info.owner, &owner_info, s->yield) < 0) {
+  user = driver->get_user(bucket->get_info().owner);
+  if (user->load_user(s, s->yield) < 0) {
     throw -EPERM;
   }
+
+  owner_info = user->get_info();
 }
 
 int RGWFormPost::get_params(optional_yield y)
@@ -2178,7 +2169,7 @@ int RGWFormPost::get_params(optional_yield y)
        * only. They will be picked up by ::get_data(). */
       break;
     } else {
-      /* Control part ahead. Receive, parse and store for later usage. */
+      /* Control part ahead. Receive, parse and driver for later usage. */
       bool boundary;
       ret = read_data(part.data, s->cct->_conf->rgw_max_chunk_size,
                       boundary, stream_done);
@@ -2355,13 +2346,13 @@ int RGWSwiftWebsiteHandler::serve_errordoc(const int http_ret,
 
   class RGWGetErrorPage : public RGWGetObj_ObjStore_SWIFT {
   public:
-    RGWGetErrorPage(rgw::sal::RGWRadosStore* const store,
+    RGWGetErrorPage(rgw::sal::Driver* const driver,
                     RGWHandler_REST* const handler,
                     req_state* const s,
                     const int http_ret) {
       /* Calling a virtual from the base class is safe as the subobject should
        * be properly initialized and we haven't overridden the init method. */
-      init(store, s, handler);
+      init(driver, s, handler);
       set_get_data(true);
       set_custom_http_response(http_ret);
     }
@@ -2373,17 +2364,20 @@ int RGWSwiftWebsiteHandler::serve_errordoc(const int http_ret,
        * fault situation by sending the original message. */
       return 0;
     }
-  } get_errpage_op(store, handler, s, http_ret);
+  } get_errpage_op(driver, handler, s, http_ret);
 
-  if (!rgw::sal::RGWBucket::empty(s->bucket.get())) {
+  /* This is okay.  It's an error, so nothing will run after this, and it can be
+   * called by abort_early(), which can be called before s->object or s->bucket
+   * are set up. */
+  if (!rgw::sal::Bucket::empty(s->bucket.get())) {
     s->object = s->bucket->get_object(rgw_obj_key(std::to_string(http_ret) + error_doc));
   } else {
-    s->object = store->get_object(rgw_obj_key(std::to_string(http_ret) + error_doc));
+    s->object = driver->get_object(rgw_obj_key(std::to_string(http_ret) + error_doc));
   }
 
   RGWOp* newop = &get_errpage_op;
   RGWRequest req(0);
-  return rgw_process_authenticated(handler, newop, &req, s, y, true);
+  return rgw_process_authenticated(handler, newop, &req, s, y, driver, true);
 }
 
 int RGWSwiftWebsiteHandler::error_handler(const int err_no,
@@ -2479,7 +2473,6 @@ RGWOp* RGWSwiftWebsiteHandler::get_ws_index_op()
   } else {
     s->object->set_name(s->bucket->get_info().website_conf.get_index_doc());
   }
-  s->object->set_bucket(s->bucket.get());
 
   auto getop = new RGWGetObj_ObjStore_SWIFT;
   getop->set_get_data(boost::algorithm::equals("GET", s->info.method));
@@ -2503,7 +2496,7 @@ RGWOp* RGWSwiftWebsiteHandler::get_ws_listing_op()
       /* Generate the header now. */
       set_req_state_err(s, op_ret);
       dump_errno(s);
-      dump_container_metadata(s, s->bucket.get(), bucket_quota,
+      dump_container_metadata(s, s->bucket.get(), quota.bucket_quota,
                               s->bucket->get_info().website_conf);
       end_header(s, this, "text/html");
       if (op_ret < 0) {
@@ -2568,15 +2561,14 @@ bool RGWSwiftWebsiteHandler::is_web_dir() const
     }
   }
 
-  rgw::sal::RGWRadosObject obj(store, rgw_obj_key(std::move(subdir_name)), s->bucket.get());
+  std::unique_ptr<rgw::sal::Object> obj = s->bucket->get_object(rgw_obj_key(std::move(subdir_name)));
 
   /* First, get attrset of the object we'll try to retrieve. */
-  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
-  obj.set_atomic(&obj_ctx);
-  obj.set_prefetch_data(&obj_ctx);
+  obj->set_atomic();
+  obj->set_prefetch_data();
 
   RGWObjState* state = nullptr;
-  if (obj.get_obj_state(s, &obj_ctx, *s->bucket, &state, s->yield, false)) {
+  if (obj->get_obj_state(s, &state, s->yield, false)) {
     return false;
   }
 
@@ -2599,14 +2591,13 @@ bool RGWSwiftWebsiteHandler::is_web_dir() const
 
 bool RGWSwiftWebsiteHandler::is_index_present(const std::string& index) const
 {
-  rgw::sal::RGWRadosObject obj(store, rgw_obj_key(index), s->bucket.get());
+  std::unique_ptr<rgw::sal::Object> obj = s->bucket->get_object(rgw_obj_key(index));
 
-  RGWObjectCtx& obj_ctx = *static_cast<RGWObjectCtx *>(s->obj_ctx);
-  obj.set_atomic(&obj_ctx);
-  obj.set_prefetch_data(&obj_ctx);
+  obj->set_atomic();
+  obj->set_prefetch_data();
 
   RGWObjState* state = nullptr;
-  if (obj.get_obj_state(s, &obj_ctx, *s->bucket, &state, s->yield, false)) {
+  if (obj->get_obj_state(s, &state, s->yield, false)) {
     return false;
   }
 
@@ -2637,7 +2628,7 @@ int RGWSwiftWebsiteHandler::retarget_bucket(RGWOp* op, RGWOp** new_op)
 
   if (op_override) {
     handler->put_op(op);
-    op_override->init(store, s, handler);
+    op_override->init(driver, s, handler);
 
     *new_op = op_override;
   } else {
@@ -2676,7 +2667,7 @@ int RGWSwiftWebsiteHandler::retarget_object(RGWOp* op, RGWOp** new_op)
 
   if (op_override) {
     handler->put_op(op);
-    op_override->init(store, s, handler);
+    op_override->init(driver, s, handler);
 
     *new_op = op_override;
   } else {
@@ -2821,7 +2812,7 @@ int RGWHandler_REST_SWIFT::postauth_init(optional_yield y)
 
   if (!s->object) {
     /* Need an object, even an empty one */
-    s->object = store->get_object(rgw_obj_key());
+    s->object = driver->get_object(rgw_obj_key());
   }
 
   ldpp_dout(s, 10) << "s->object=" <<
@@ -2876,10 +2867,6 @@ int RGWHandler_REST_SWIFT::validate_bucket_name(const string& bucket)
     return -ERR_INVALID_BUCKET_NAME;
   }
 
-  const auto ret = RGWHandler_REST::validate_bucket_name(bucket);
-  if (ret < 0) {
-    return ret;
-  }
 
   if (len == 0)
     return 0;
@@ -2918,8 +2905,8 @@ static void next_tok(string& str, string& tok, char delim)
   }
 }
 
-int RGWHandler_REST_SWIFT::init_from_header(rgw::sal::RGWRadosStore* store,
-					    struct req_state* const s,
+int RGWHandler_REST_SWIFT::init_from_header(rgw::sal::Driver* driver,
+					    req_state* const s,
                                             const std::string& frontend_prefix)
 {
   string req;
@@ -2993,7 +2980,7 @@ int RGWHandler_REST_SWIFT::init_from_header(rgw::sal::RGWRadosStore* store,
     return -ENOENT;
   }
 
-  int ret = allocate_formatter(s, RGW_FORMAT_PLAIN, true);
+  int ret = allocate_formatter(s, RGWFormat::PLAIN, true);
   if (ret < 0)
     return ret;
 
@@ -3036,7 +3023,7 @@ int RGWHandler_REST_SWIFT::init_from_header(rgw::sal::RGWRadosStore* store,
   s->init_state.url_bucket = first;
 
   if (req.size()) {
-    s->object = store->get_object(
+    s->object = driver->get_object(
       rgw_obj_key(req, s->info.env->get("HTTP_X_OBJECT_VERSION_ID", ""))); /* rgw swift extension */
     s->info.effective_uri.append("/" + s->object->get_name());
   }
@@ -3044,7 +3031,7 @@ int RGWHandler_REST_SWIFT::init_from_header(rgw::sal::RGWRadosStore* store,
   return 0;
 }
 
-int RGWHandler_REST_SWIFT::init(rgw::sal::RGWRadosStore* store, struct req_state* s,
+int RGWHandler_REST_SWIFT::init(rgw::sal::Driver* driver, req_state* s,
 				rgw::io::BasicClient *cio)
 {
   struct req_init_state *t = &s->init_state;
@@ -3057,7 +3044,7 @@ int RGWHandler_REST_SWIFT::init(rgw::sal::RGWRadosStore* store, struct req_state
     bool result = RGWCopyObj::parse_copy_location(copy_source, t->src_bucket, key, s);
     if (!result)
       return -ERR_BAD_URL;
-    s->src_object = store->get_object(key);
+    s->src_object = driver->get_object(key);
     if (!s->src_object)
       return -ERR_BAD_URL;
   }
@@ -3087,16 +3074,16 @@ int RGWHandler_REST_SWIFT::init(rgw::sal::RGWRadosStore* store, struct req_state
 
   s->info.storage_class = s->info.env->get("HTTP_X_OBJECT_STORAGE_CLASS", "");
 
-  return RGWHandler_REST::init(store, s, cio);
+  return RGWHandler_REST::init(driver, s, cio);
 }
 
 RGWHandler_REST*
-RGWRESTMgr_SWIFT::get_handler(rgw::sal::RGWRadosStore* store,
-			      struct req_state* const s,
+RGWRESTMgr_SWIFT::get_handler(rgw::sal::Driver* driver,
+			      req_state* const s,
                               const rgw::auth::StrategyRegistry& auth_registry,
                               const std::string& frontend_prefix)
 {
-  int ret = RGWHandler_REST_SWIFT::init_from_header(store, s, frontend_prefix);
+  int ret = RGWHandler_REST_SWIFT::init_from_header(driver, s, frontend_prefix);
   if (ret < 0) {
     ldpp_dout(s, 10) << "init_from_header returned err=" << ret <<  dendl;
     return nullptr;
@@ -3108,7 +3095,7 @@ RGWRESTMgr_SWIFT::get_handler(rgw::sal::RGWRadosStore* store,
     return new RGWHandler_REST_Service_SWIFT(auth_strategy);
   }
 
-  if (rgw::sal::RGWObject::empty(s->object.get())) {
+  if (rgw::sal::Object::empty(s->object.get())) {
     return new RGWHandler_REST_Bucket_SWIFT(auth_strategy);
   }
 
@@ -3116,8 +3103,8 @@ RGWRESTMgr_SWIFT::get_handler(rgw::sal::RGWRadosStore* store,
 }
 
 RGWHandler_REST* RGWRESTMgr_SWIFT_Info::get_handler(
-  rgw::sal::RGWRadosStore* store,
-  struct req_state* const s,
+  rgw::sal::Driver* driver,
+  req_state* const s,
   const rgw::auth::StrategyRegistry& auth_registry,
   const std::string& frontend_prefix)
 {

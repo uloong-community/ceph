@@ -155,7 +155,7 @@ seastar::net::inet_address::operator ::in_addr() const {
 seastar::net::inet_address::operator ::in6_addr() const noexcept {
     if (_in_family == family::INET) {
         in6_addr in6 = IN6ADDR_ANY_INIT;
-        in6.s6_addr32[2] = ::htonl(0xffff);
+        in6.s6_addr32[2] = htonl(0xffff);
         in6.s6_addr32[3] = _in.s_addr;
         return in6;
     }
@@ -179,6 +179,28 @@ size_t seastar::net::inet_address::size() const noexcept {
 
 const void * seastar::net::inet_address::data() const noexcept {
     return &_in;
+}
+
+bool seastar::net::inet_address::is_loopback() const noexcept {
+    switch (_in_family) {
+    case family::INET:
+        return (net::ntoh(_in.s_addr) & 0xff000000) == 0x7f000000;
+    case family::INET6:
+        return std::equal(std::begin(_in6.s6_addr), std::end(_in6.s6_addr), std::begin(::in6addr_loopback.s6_addr));
+    default:
+        return false;
+    }
+}
+
+bool seastar::net::inet_address::is_addr_any() const noexcept {
+    switch (_in_family) {
+    case family::INET:
+        return _in.s_addr == INADDR_ANY;
+    case family::INET6:
+        return std::equal(std::begin(_in6.s6_addr), std::end(_in6.s6_addr), std::begin(::in6addr_any.s6_addr));
+    default:
+        return false;
+    }
 }
 
 seastar::net::ipv6_address::ipv6_address(const ::in6_addr& in) noexcept {
@@ -232,11 +254,12 @@ bool seastar::net::ipv6_address::is_unspecified() const noexcept {
 
 std::ostream& seastar::net::operator<<(std::ostream& os, const ipv4_address& a) {
     auto ip = a.ip;
-    return fmt_print(os, "{:d}.{:d}.{:d}.{:d}",
+    fmt::print(os, "{:d}.{:d}.{:d}.{:d}",
             (ip >> 24) & 0xff,
             (ip >> 16) & 0xff,
             (ip >> 8) & 0xff,
             (ip >> 0) & 0xff);
+    return os;
 }
 
 std::ostream& seastar::net::operator<<(std::ostream& os, const ipv6_address& a) {

@@ -25,6 +25,8 @@
    man/8/cephadm
    man/8/cephfs-top
    man/8/cephfs-mirror
+   man/8/cephfs-shell
+   man/8/crushdiff
    man/8/crushtool
    man/8/librados-config
    man/8/monmaptool
@@ -45,3 +47,4 @@
    man/8/rgw-orphan-list
    man/8/ceph-immutable-object-cache
    man/8/ceph-diff-sorted
+   man/8/rgw-policy-check

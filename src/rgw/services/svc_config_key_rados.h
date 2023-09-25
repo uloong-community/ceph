@@ -20,7 +20,7 @@
 
 #include <atomic>
 
-#include "rgw/rgw_service.h"
+#include "rgw_service.h"
 
 #include "svc_config_key.h"
 
@@ -46,7 +46,9 @@ public:
 
   RGWSI_ConfigKey_RADOS(CephContext *cct) : RGWSI_ConfigKey(cct) {}
 
-  int get(const string& key, bool secure, bufferlist *result) override;
+  virtual ~RGWSI_ConfigKey_RADOS() override;
+
+  int get(const std::string& key, bool secure, bufferlist *result) override;
 };
 
 

@@ -1,11 +1,13 @@
+#!/usr/bin/env python3
+
 # Copyright 2019 Hans Dembinski, Henry Schreiner
 #
 # Distributed under the Boost Software License, Version 1.0.
-# (See accompanying file LICENSE_1_0.txt
-# or copy at http://www.boost.org/LICENSE_1_0.txt)
+# See accompanying file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt
 
 """
-This test makes sure that all boost.histogram headers are included in the ODR test carried out in odr_main_test.cpp. See that file for details on why this test needed.
+This test makes sure that all boost.histogram headers are included in the ODR test
+carried out in odr_main_test.cpp. See that file for details on why this test needed.
 """
 
 import os
@@ -29,12 +31,15 @@ for root, dirs, files in os.walk(include_path):
     for fn in files:
         fn = os.path.join(root, fn)
         fn = fn[len(root_include_path) :]
+        if fn.endswith("debug.hpp"):  # is never included
+            continue
         all_headers.add(fn)
 
 
 def get_headers(filename):
-    with open(filename) as f:
-        for hdr in re.findall('^#include [<"]([^>"]+)[>"]', f.read(), re.MULTILINE):
+    with open(filename, "rb") as f:
+        for hdr in re.findall(b'^#include [<"]([^>"]+)[>"]', f.read(), re.MULTILINE):
+            hdr = hdr.decode()
             if not hdr.startswith("boost/histogram"):
                 continue
             yield hdr.replace("/", os.path.sep)  # adapt the paths for Windows

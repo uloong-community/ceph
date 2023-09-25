@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 # pylint: disable=too-many-arguments,too-many-return-statements
 # pylint: disable=too-many-branches, too-many-locals, too-many-statements
-from __future__ import absolute_import
 
 import errno
 import json
@@ -15,6 +14,7 @@ from typing import List, Optional, Sequence
 
 import bcrypt
 from mgr_module import CLICheckNonemptyFileInput, CLIReadCommand, CLIWriteCommand
+from mgr_util import password_hash
 
 from .. import mgr
 from ..exceptions import PasswordPolicyException, PermissionNotValid, \
@@ -26,17 +26,6 @@ from ..settings import Settings
 
 logger = logging.getLogger('access_control')
 DEFAULT_FILE_DESC = 'password/secret'
-
-
-# password hashing algorithm
-def password_hash(password, salt_password=None):
-    if not password:
-        return None
-    if not salt_password:
-        salt_password = bcrypt.gensalt()
-    else:
-        salt_password = salt_password.encode('utf8')
-    return bcrypt.hashpw(password.encode('utf8'), salt_password).decode('utf8')
 
 
 _P = Permission  # short alias
@@ -570,7 +559,7 @@ class AccessControlDB(object):
 
 
 def load_access_control_db():
-    mgr.ACCESS_CTRL_DB = AccessControlDB.load()
+    mgr.ACCESS_CTRL_DB = AccessControlDB.load()  # type: ignore
 
 
 # CLI dashboard access control scope commands

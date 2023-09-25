@@ -2,6 +2,7 @@ librbd.so.1 librbd1 #MINVER#
  (regex|c++)"^_.*" 0.87
  rbd_aio_close@Base 10.1.0
  rbd_aio_compare_and_write@Base 12.1.4
+ rbd_aio_compare_and_writev@Base 18.2.0+ds
  rbd_aio_create_completion@Base 0.72.2
  rbd_aio_discard@Base 0.72.2
  rbd_aio_flush@Base 0.72.2
@@ -57,6 +58,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_diff_iterate@Base 0.72.2
  rbd_discard@Base 0.72.2
  rbd_encryption_format@Base 16.2.6+ds
+ rbd_encryption_load2@Base 18.2.0+ds
  rbd_encryption_load@Base 16.2.6+ds
  rbd_features_from_string@Base 16.2.6+ds
  rbd_features_to_string@Base 16.2.6+ds
@@ -213,6 +215,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_pool_stats_destroy@Base 14.2.0
  rbd_pool_stats_get@Base 14.2.0
  rbd_pool_stats_option_add_uint64@Base 14.2.0
+ rbd_quiesce_complete@Base 18.2.0+ds
  rbd_quiesce_unwatch@Base 16.2.6+ds
  rbd_quiesce_watch@Base 16.2.6+ds
  rbd_read2@Base 0.93

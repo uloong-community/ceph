@@ -14,8 +14,11 @@ set(dencoder_srcs
   ../../include/utime.cc
   $<TARGET_OBJECTS:common_texttable_obj>)
 add_executable(ceph-dencoder ${dencoder_srcs})
+set_target_properties(ceph-dencoder PROPERTIES
+  JOB_POOL_COMPILE heavy_compile_job_pool
+  JOB_POOL_LINK heavy_link_job_pool)
 
-set(denc_plugin_dir ${CEPH_INSTALL_PKGLIBDIR}/denc)
+set(denc_plugin_dir ${CEPH_INSTALL_FULL_PKGLIBDIR}/denc)
 add_custom_target(ceph-dencoder-modules)
 
 function(add_denc_mod name)
@@ -47,12 +50,15 @@ target_link_libraries(denc-mod-osd
   os
   osd
   mon
-  erasure_code)
+  erasure_code
+  global)
 
 if(WITH_RADOSGW)
   add_denc_mod(denc-mod-rgw
     rgw_types.cc
     ${CMAKE_SOURCE_DIR}/src/rgw/rgw_dencoder.cc)
+  target_include_directories(denc-mod-rgw
+    SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/src/rgw")
   target_link_libraries(denc-mod-rgw
     rgw_a
     cls_rgw_client
@@ -64,10 +70,6 @@ if(WITH_RADOSGW)
   if(WITH_RADOSGW_KAFKA_ENDPOINT)
     target_link_libraries(denc-mod-rgw
       rdkafka)
-  endif()
-  if(WITH_RADOSGW_LUA_PACKAGES)
-    target_link_libraries(denc-mod-rgw
-      Boost::filesystem)
   endif()
 endif()
 
@@ -103,7 +105,7 @@ target_link_libraries(ceph-dencoder
   cls_version_client
   cls_user_client
   cls_cas_client
-  ${ALLOC_LIBS}
   ${EXTRALIBS}
-  ${CMAKE_DL_LIBS})
+  ${CMAKE_DL_LIBS}
+  ${ALLOC_LIBS})
 install(TARGETS ceph-dencoder DESTINATION bin)

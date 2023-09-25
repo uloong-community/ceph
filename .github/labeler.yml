@@ -31,6 +31,15 @@ documentation:
   - man/**
   - "**/*.+(rst|md)"
 
+libcephsqlite:
+  - doc/rados/api/libcephsqlite.rst
+  - qa/suites/rados/basic/tasks/libcephsqlite.yaml
+  - qa/workunits/rados/test_libcephsqlite.sh
+  - src/SimpleRADOSStriper.*
+  - src/include/libcephsqlite.h
+  - src/libcephsqlite.cc
+  - src/test/libcephsqlite/**
+
 mon:
   - doc/man/8/ceph-mon.rst
   - doc/man/8/monmaptool.rst
@@ -45,6 +54,7 @@ mgr:
   - src/pybind/mgr/ceph_module.pyi
   - src/pybind/mgr/mgr_module.py
   - src/pybind/mgr/mgr_util.py
+  - src/pybind/mgr/object_format.py
   - src/pybind/mgr/requirements.txt
   - src/pybind/mgr/tox.ini
   - src/test/mgr/**
@@ -67,9 +77,11 @@ cephadm:
   - doc/cephadm/**
   - doc/dev/cephadm/**
   - doc/man/8/cephadm.rst
-  - qa/suites/rados/cephadm/**
+  - qa/suites/orch/cephadm/**
   - qa/tasks/cephadm.py
+  - qa/tasks/cephadm_cases
   - qa/tasks/mgr/test_cephadm_orchestrator.py
+  - qa/tasks/mgr/test_orchestrator_cli.py
   - qa/workunits/cephadm/**
   - src/cephadm/**
   - src/pybind/mgr/cephadm/**
@@ -82,6 +94,12 @@ orchestrator:
   - src/pybind/mgr/rook/**
   - src/pybind/mgr/test_orchestrator/**
   - qa/tasks/mgr/test_orchestrator_cli.py
+
+rook:
+  - doc/mgr/rook.rst
+  - src/pybind/mgr/rook/**
+  - qa/tasks/rook.py
+  - qa/suites/orch/rook/smoke/**
 
 bluestore:
   - src/os/bluestore/**
@@ -119,7 +137,16 @@ core:
   - src/msg/**
   - src/os/**
   - src/osd/**
+  - src/tools/ceph_dedup_tool.cc
+  - src/tools/ceph_kvstore_tool.cc
+  - src/tools/ceph_monstore_tool.cc
+  - src/tools/ceph_objectstore_tool.*
+  - src/tools/crushtool.cc
+  - src/tools/kvstore_tool.*
+  - src/tools/monmaptool.cc
+  - src/tools/osdmaptool.cc
   - src/tools/rados/**
+  - src/test/librados/**
   - src/test/osd/**
 
 crimson:
@@ -167,7 +194,6 @@ cephfs:
   - src/mds/**
   - src/mon/MDSMonitor.*
   - src/mon/FSCommands.*
-  - src/pybind/ceph_volume_client.py
   - src/pybind/cephfs/**
   - src/pybind/mgr/mds_autoscaler/**
   - src/pybind/mgr/status/**
@@ -248,4 +274,13 @@ monitoring:
   - src/pybind/mgr/dashboard/ci/check_grafana_dashboards.py
   - src/pybind/mgr/prometheus/**
   - monitoring/**  
-  
+ 
+telemetry:
+  - doc/mgr/telemetry.rst
+  - qa/suites/upgrade/telemetry-upgrade/**
+  - qa/workunits/test_telemetry_pacific.sh
+  - qa/workunits/test_telemetry_pacific_x.sh
+  - qa/workunits/test_telemetry_quincy.sh
+  - qa/workunits/test_telemetry_quincy_x.sh
+  - src/pybind/mgr/telemetry/**
+  - src/telemetry/**

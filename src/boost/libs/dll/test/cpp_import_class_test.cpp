@@ -7,9 +7,9 @@
 // For more information, see http://www.boost.org
 
 
-#include <boost/predef.h>
+#include <boost/config.hpp>
 
-#if (__cplusplus >= 201402L) || (BOOST_COMP_MSVC >= BOOST_VERSION_NUMBER(14,0,0))
+#if (__cplusplus >= 201402L) || (defined(_MSVC_LANG) && _MSVC_LANG >= 201402L)
 
 #include "../example/b2_workarounds.hpp"
 
@@ -86,7 +86,7 @@ int main(int argc, char* argv[])
         BOOST_TEST((cl->*func)(3.,2.) == 6.);
         BOOST_TEST((cl->*func)(1 ,2 ) == 3 );
 
-        auto fun2 = cl.import<double(double, double), int(int, int)>("func");
+        auto fun2 = cl.import_symbol<double(double, double), int(int, int)>("func");
 
         BOOST_TEST((cl->*fun2)(3.,2.) == 6.);
         BOOST_TEST((cl->*fun2)(5 ,2 ) == 7 );

@@ -19,8 +19,8 @@
 
 #include "svc_meta_be_params.h"
 
-#include "rgw/rgw_service.h"
-#include "rgw/rgw_mdlog_types.h"
+#include "rgw_service.h"
+#include "rgw_mdlog_types.h"
 
 class RGWMetadataLogData;
 
@@ -145,7 +145,8 @@ public:
                         RGWSI_MetaBackend::GetParams& params,
                         RGWObjVersionTracker *objv_tracker,
                         optional_yield y,
-                        const DoutPrefixProvider *dpp) = 0;
+                        const DoutPrefixProvider *dpp,
+                        bool get_raw_attrs=false) = 0;
   virtual int put_entry(const DoutPrefixProvider *dpp, 
                         RGWSI_MetaBackend::Context *ctx,
                         const std::string& key,
@@ -159,15 +160,16 @@ public:
                            RGWObjVersionTracker *objv_tracker,
                            optional_yield y) = 0;
 
-  virtual int list_init(const DoutPrefixProvider *dpp, RGWSI_MetaBackend::Context *ctx, const string& marker) = 0;
-  virtual int list_next(RGWSI_MetaBackend::Context *ctx,
-                        int max, list<string> *keys,
+  virtual int list_init(const DoutPrefixProvider *dpp, RGWSI_MetaBackend::Context *ctx, const std::string& marker) = 0;
+  virtual int list_next(const DoutPrefixProvider *dpp,
+                        RGWSI_MetaBackend::Context *ctx,
+                        int max, std::list<std::string> *keys,
                         bool *truncated)  = 0;
   virtual int list_get_marker(RGWSI_MetaBackend::Context *ctx,
-                              string *marker) = 0;
+                              std::string *marker) = 0;
 
   int call(std::function<int(RGWSI_MetaBackend::Context *)> f) {
-    return call(nullopt, f);
+    return call(std::nullopt, f);
   }
 
   virtual int call(std::optional<RGWSI_MetaBackend_CtxParams> opt,
@@ -183,7 +185,8 @@ public:
                   GetParams &params,
                   RGWObjVersionTracker *objv_tracker,
                   optional_yield y,
-                  const DoutPrefixProvider *dpp);
+                  const DoutPrefixProvider *dpp,
+                  bool get_raw_attrs=false);
 
   virtual int put(Context *ctx,
                   const std::string& key,
@@ -256,14 +259,14 @@ public:
       return be->mutate(be_ctx, key, params, objv_tracker, y, f, dpp);
     }
 
-    int list_init(const DoutPrefixProvider *dpp, const string& marker) {
+    int list_init(const DoutPrefixProvider *dpp, const std::string& marker) {
       return be->list_init(dpp, be_ctx, marker);
     }
-    int list_next(int max, list<string> *keys,
+    int list_next(const DoutPrefixProvider *dpp, int max, std::list<std::string> *keys,
                   bool *truncated) {
-      return be->list_next(be_ctx, max, keys, truncated);
+      return be->list_next(dpp, be_ctx, max, keys, truncated);
     }
-    int list_get_marker(string *marker) {
+    int list_get_marker(std::string *marker) {
       return be->list_get_marker(be_ctx, marker);
     }
 
@@ -282,7 +285,7 @@ public:
   virtual ~RGWSI_MetaBackend_Handler() {}
 
   int call(std::function<int(Op *)> f) {
-    return call(nullopt, f);
+    return call(std::nullopt, f);
   }
 
   virtual int call(std::optional<RGWSI_MetaBackend_CtxParams> bectx_params,

@@ -15,13 +15,8 @@
 
 #include <errno.h>
 
-#if __has_include(<filesystem>)
 #include <filesystem>
-namespace fs = std::filesystem;
-#else
-#include <experimental/filesystem>
-namespace fs = std::experimental::filesystem;
-#endif
+#include <iomanip>
 
 #include "ceph_ver.h"
 #include "include/types.h"
@@ -32,6 +27,10 @@ namespace fs = std::experimental::filesystem;
 #include "denc_registry.h"
 
 #define MB(m) ((m) * 1024 * 1024)
+
+namespace fs = std::filesystem;
+
+using namespace std;
 
 void usage(ostream &out)
 {
@@ -69,7 +68,13 @@ vector<DencoderPlugin> load_plugins()
   if (auto ceph_lib = getenv("CEPH_LIB"); ceph_lib) {
     mod_dir = ceph_lib;
   } else if (fs::is_regular_file("CMakeCache.txt")) {
-    mod_dir = fs::canonical("lib");
+    mod_dir = std::filesystem::canonical("lib");
+  }
+  if (!fs::is_directory(mod_dir)) {
+    std::cerr << "unable to load dencoders from "
+	      << std::quoted(mod_dir.native()) << ". "
+	      << "it is not a directory." << std::endl;
+    return {};
   }
   vector<DencoderPlugin> dencoder_plugins;
   for (auto& entry : fs::directory_iterator(mod_dir)) {
@@ -97,8 +102,7 @@ int main(int argc, const char **argv)
     }
   }
 
-  vector<const char*> args;
-  argv_to_vec(argc, argv, args);
+  auto args = argv_to_vec(argc, argv);
   env_to_vec(args);
 
   Dencoder *den = NULL;

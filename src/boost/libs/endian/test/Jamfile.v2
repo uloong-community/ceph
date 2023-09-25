@@ -70,8 +70,10 @@ run-ni endian_store_test.cpp ;
 run endian_ld_st_roundtrip_test.cpp ;
 run-ni endian_ld_st_roundtrip_test.cpp ;
 
-run endian_arithmetic_test.cpp ;
-run-ni endian_arithmetic_test.cpp ;
+run endian_arithmetic_test.cpp
+    : : : "<toolset>gcc,<address-model>32:<cxxflags>-ffloat-store" ;
+run endian_arithmetic_test.cpp : : :
+    "<toolset>gcc,<address-model>32:<cxxflags>-ffloat-store" <define>BOOST_ENDIAN_NO_INTRINSICS : endian_arithmetic_test_ni ;
 
 run deprecated_test.cpp ;
 
@@ -96,3 +98,19 @@ run-ni endian_hpp_test.cpp ;
 run order_test.cpp ;
 
 run endian_reverse_test2.cpp ;
+run-ni endian_reverse_test2.cpp ;
+
+run is_scoped_enum_test.cpp ;
+
+run endian_reverse_test3.cpp ;
+run-ni endian_reverse_test3.cpp ;
+
+run endian_reverse_test4.cpp ;
+run-ni endian_reverse_test4.cpp ;
+
+run endian_reverse_test5.cpp ;
+run-ni endian_reverse_test5.cpp ;
+
+run packed_buffer_test.cpp ;
+run arithmetic_buffer_test.cpp ;
+run packed_arithmetic_test.cpp ;

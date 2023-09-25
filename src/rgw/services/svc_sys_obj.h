@@ -5,7 +5,7 @@
 
 #include "common/static_ptr.h"
 
-#include "rgw/rgw_service.h"
+#include "rgw_service.h"
 
 #include "svc_rados.h"
 #include "svc_sys_obj_types.h"
@@ -14,7 +14,6 @@
 
 class RGWSI_Zone;
 class RGWSI_SysObj;
-class RGWSysObjectCtx;
 
 struct rgw_cache_entry_info;
 
@@ -27,21 +26,11 @@ public:
     friend class ROp;
 
     RGWSI_SysObj_Core *core_svc;
-    RGWSysObjectCtx& ctx;
     rgw_raw_obj obj;
 
   public:
-    Obj(RGWSI_SysObj_Core *_core_svc,
-        RGWSysObjectCtx& _ctx,
-        const rgw_raw_obj& _obj) : core_svc(_core_svc),
-                                   ctx(_ctx),
-                                   obj(_obj) {}
-
-    void invalidate();
-
-    RGWSysObjectCtx& get_ctx() {
-      return ctx;
-    }
+    Obj(RGWSI_SysObj_Core *_core_svc, const rgw_raw_obj& _obj)
+        : core_svc(_core_svc), obj(_obj) {}
 
     rgw_raw_obj& get_obj() {
       return obj;
@@ -53,7 +42,7 @@ public:
       ceph::static_ptr<RGWSI_SysObj_Obj_GetObjState, sizeof(RGWSI_SysObj_Core_GetObjState)> state;
       
       RGWObjVersionTracker *objv_tracker{nullptr};
-      map<string, bufferlist> *attrs{nullptr};
+      std::map<std::string, bufferlist> *attrs{nullptr};
       bool raw_attrs{false};
       boost::optional<obj_version> refresh_version{boost::none};
       ceph::real_time *lastmod{nullptr};
@@ -75,7 +64,7 @@ public:
         return *this;
       }
 
-      ROp& set_attrs(map<string, bufferlist> *_attrs) {
+      ROp& set_attrs(std::map<std::string, bufferlist> *_attrs) {
         attrs = _attrs;
         return *this;
       }
@@ -109,7 +98,7 @@ public:
       Obj& source;
 
       RGWObjVersionTracker *objv_tracker{nullptr};
-      map<string, bufferlist> attrs;
+      std::map<std::string, bufferlist> attrs;
       ceph::real_time mtime;
       ceph::real_time *pmtime{nullptr};
       bool exclusive{false};
@@ -119,12 +108,12 @@ public:
         return *this;
       }
 
-      WOp& set_attrs(map<string, bufferlist>& _attrs) {
+      WOp& set_attrs(std::map<std::string, bufferlist>& _attrs) {
         attrs = _attrs;
         return *this;
       }
 
-      WOp& set_attrs(map<string, bufferlist>&& _attrs) {
+      WOp& set_attrs(std::map<std::string, bufferlist>&& _attrs) {
         attrs = _attrs;
         return *this;
       }
@@ -167,12 +156,12 @@ public:
 
       OmapOp(Obj& _source) : source(_source) {}
 
-      int get_all(const DoutPrefixProvider *dpp, std::map<string, bufferlist> *m, optional_yield y);
-      int get_vals(const DoutPrefixProvider *dpp, const string& marker, uint64_t count,
-                   std::map<string, bufferlist> *m,
+      int get_all(const DoutPrefixProvider *dpp, std::map<std::string, bufferlist> *m, optional_yield y);
+      int get_vals(const DoutPrefixProvider *dpp, const std::string& marker, uint64_t count,
+                   std::map<std::string, bufferlist> *m,
                    bool *pmore, optional_yield y);
       int set(const DoutPrefixProvider *dpp, const std::string& key, bufferlist& bl, optional_yield y);
-      int set(const DoutPrefixProvider *dpp, const map<std::string, bufferlist>& m, optional_yield y);
+      int set(const DoutPrefixProvider *dpp, const std::map<std::string, bufferlist>& m, optional_yield y);
       int del(const DoutPrefixProvider *dpp, const std::string& key, optional_yield y);
     };
 
@@ -231,16 +220,16 @@ public:
       Op(Pool& _source) : source(_source) {}
 
       int init(const DoutPrefixProvider *dpp, const std::string& marker, const std::string& prefix);
-      int get_next(int max, std::vector<string> *oids, bool *is_truncated);
-      int get_marker(string *marker);
+      int get_next(const DoutPrefixProvider *dpp, int max, std::vector<std::string> *oids, bool *is_truncated);
+      int get_marker(std::string *marker);
     };
 
-    int list_prefixed_objs(const DoutPrefixProvider *dpp, const std::string& prefix, std::function<void(const string&)> cb);
+    int list_prefixed_objs(const DoutPrefixProvider *dpp, const std::string& prefix, std::function<void(const std::string&)> cb);
 
     template <typename Container>
-    int list_prefixed_objs(const DoutPrefixProvider *dpp, const string& prefix,
+    int list_prefixed_objs(const DoutPrefixProvider *dpp, const std::string& prefix,
                            Container *result) {
-      return list_prefixed_objs(dpp, prefix, [&](const string& val) {
+      return list_prefixed_objs(dpp, prefix, [&](const std::string& val) {
         result->push_back(val);
       });
     }
@@ -269,8 +258,7 @@ protected:
 public:
   RGWSI_SysObj(CephContext *cct): RGWServiceInstance(cct) {}
 
-  RGWSysObjectCtx init_obj_ctx();
-  Obj get_obj(RGWSysObjectCtx& obj_ctx, const rgw_raw_obj& obj);
+  Obj get_obj(const rgw_raw_obj& obj);
 
   Pool get_pool(const rgw_pool& pool) {
     return Pool(core_svc, pool);
@@ -280,14 +268,3 @@ public:
 };
 
 using RGWSysObj = RGWSI_SysObj::Obj;
-
-class RGWSysObjectCtx : public RGWSysObjectCtxBase
-{
-  RGWSI_SysObj *sysobj_svc;
-public:
-  RGWSysObjectCtx(RGWSI_SysObj *_sysobj_svc) : sysobj_svc(_sysobj_svc) {}
-
-  RGWSI_SysObj::Obj get_obj(const rgw_raw_obj& obj) {
-    return sysobj_svc->get_obj(*this, obj);
-  }
-};

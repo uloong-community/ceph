@@ -20,6 +20,7 @@
     "target": "es2015",
     "module": "es2020",
     "baseUrl": "./",
+    "resolveJsonModule": true,
     "paths": {
       "~/*": ["src/*"]
     },
@@ -30,8 +31,7 @@
       "es2017",
       "dom"
     ],
-    "allowJs": true,
-    "skipLibCheck": true
+    "allowJs": true
   },
   "exclude": [
     "coverage",

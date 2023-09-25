@@ -1,14 +1,10 @@
 #include <dlfcn.h>
-#if __has_include(<filesystem>)
 #include <filesystem>
-namespace fs = std::filesystem;
-#else
-#include <experimental/filesystem>
-namespace fs = std::experimental::filesystem;
-#endif
 #include <vector>
 
 #include "denc_registry.h"
+
+namespace fs = std::filesystem;
 
 class DencoderPlugin {
   using dencoders_t = std::vector<std::pair<std::string, Dencoder*>>;
@@ -34,7 +30,7 @@ public:
 #endif
   }
   const dencoders_t& register_dencoders() {
-    static constexpr string_view REGISTER_DENCODERS_FUNCTION = "register_dencoders\0";
+    static constexpr std::string_view REGISTER_DENCODERS_FUNCTION = "register_dencoders\0";
 
     assert(mod);
     using register_dencoders_t = void (*)(DencoderPlugin*);

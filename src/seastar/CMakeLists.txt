@@ -20,7 +20,7 @@
 # Copyright (C) 2018 Scylladb, Ltd.
 #
 
-cmake_minimum_required (VERSION 3.5)
+cmake_minimum_required (VERSION 3.13)
 
 list (APPEND CMAKE_MODULE_PATH
   ${CMAKE_CURRENT_SOURCE_DIR}/cmake
@@ -39,6 +39,11 @@ set (Seastar_DPDK_MACHINE
 project (Seastar
   VERSION 1.0
   LANGUAGES CXX)
+
+cmake_policy (SET CMP0090 NEW)
+if (POLICY CMP0135)
+  cmake_policy (SET CMP0135 NEW)
+endif ()
 
 # generic boolean values passed as string, potentially from configure.py
 set (True_STRING_VALUES "ON" "yes" "Yes" "YES" "true" "True" "TRUE")
@@ -73,6 +78,16 @@ set_property (CACHE Seastar_API_LEVEL
   PROPERTY
   STRINGS 2 3 4 5 6)
 
+set (Seastar_SCHEDULING_GROUPS_COUNT
+  "16"
+  CACHE
+  STRING
+  "A positive number to set Seastar's reactor number of allowed different scheduling groups.")
+
+if (NOT Seastar_SCHEDULING_GROUPS_COUNT MATCHES "^[1-9][0-9]*")
+  message(FATAL_ERROR "Seastar_SCHEDULING_GROUPS_COUNT must be a positive number (${Seastar_SCHEDULING_GROUPS_COUNT})")
+endif()
+
 #
 # Add a dev build type.
 #
@@ -81,8 +96,14 @@ set_property (CACHE Seastar_API_LEVEL
 # fast build/test iteration.
 #
 
+if (CMAKE_CXX_COMPILER_ID MATCHES Clang)
+  set (CMAKE_CXX_FLAGS_DEV_OPT_LEVEL "-O2")
+else ()
+  set (CMAKE_CXX_FLAGS_DEV_OPT_LEVEL "-O1")
+endif ()
+
 set (CMAKE_CXX_FLAGS_DEV
-  "-O1"
+  "${CMAKE_CXX_FLAGS_DEV_OPT_LEVEL}"
   CACHE
   STRING
   "Flags used by the C++ compiler during dev builds."
@@ -121,6 +142,12 @@ set (CMAKE_CXX_FLAGS_SANITIZE
   STRING
   "Flags used by the C++ compiler during sanitize builds."
   FORCE)
+
+set (CMAKE_CXX_STANDARD
+  "20"
+  CACHE
+  STRING
+  "C++ standard to build with.")
 
 set (CMAKE_C_FLAGS_SANITIZE
   "-Os -g"
@@ -166,15 +193,28 @@ set (Seastar_ALLOC_PAGE_SIZE
   STRING
   "Override the Seastar allocator page size, in bytes.")
 
+function (set_option_if_package_is_found option_name package_name)
+  # if the package is found, set the option on behalf of user unless it is
+  # explicitly specified,
+  if (DEFINED ${option_name})
+    return ()
+  endif ()
+  if (${package_name}_FOUND)
+    set (${option_name} ON CACHE BOOL "")
+  endif ()
+endfunction ()
+
+# When Seastar is a top-level project, enable the non-library targets by default.
+# If it is embedded with `add_subdirectory`, disable them.
+if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set (Seastar_MASTER_PROJECT ON)
+else ()
+  set (Seastar_MASTER_PROJECT OFF)
+endif ()
+
 option (Seastar_APPS
   "Enable application targets."
-  ON)
-
-set (Seastar_CXX_DIALECT
-  "gnu++17"
-  CACHE
-  STRING
-  "Compile Seastar according to the named C++ standard.")
+  ${Seastar_MASTER_PROJECT})
 
 set (Seastar_CXX_FLAGS
   ""
@@ -184,11 +224,11 @@ set (Seastar_CXX_FLAGS
 
 option (Seastar_DEMOS
   "Enable demonstration targets."
-  ON)
+  ${Seastar_MASTER_PROJECT})
 
 option (Seastar_DOCS
   "Enable documentation targets."
-  ON)
+  ${Seastar_MASTER_PROJECT})
 
 option (Seastar_DPDK
   "Enable DPDK support."
@@ -214,6 +254,12 @@ option (Seastar_HWLOC
   "Enable hwloc support."
   ON)
 
+if (DEFINED Seastar_IO_URING)
+  option (Seastar_IO_URING
+    "Enable io_uring support."
+    ON)
+endif ()
+
 set (Seastar_JENKINS
   ""
   CACHE
@@ -228,7 +274,7 @@ set (Seastar_LD_FLAGS
 
 option (Seastar_INSTALL
   "Install targets."
-  ON)
+  ${Seastar_MASTER_PROJECT})
 
 option (Seastar_NUMA
   "Enable NUMA support."
@@ -236,7 +282,12 @@ option (Seastar_NUMA
 
 option (Seastar_TESTING
   "Enable testing targets."
-  ON)
+  ${Seastar_MASTER_PROJECT})
+
+include (CMakeDependentOption)
+cmake_dependent_option (Seastar_ENABLE_TESTS_ACCESSING_INTERNET
+  "Enable tests accessing internet." ON
+  "Seastar_TESTING" OFF)
 
 option (Seastar_COMPRESS_DEBUG
   "Compress debug info."
@@ -249,6 +300,10 @@ option (Seastar_SPLIT_DWARF
 option (Seastar_HEAP_PROFILING
     "Enable heap profiling. No effect when Seastar is compiled with the default allocator."
     OFF)
+
+option (Seastar_DEFERRED_ACTION_REQUIRE_NOEXCEPT
+    "Enable noexcept requirement for deferred actions."
+    ON)
 
 set (Seastar_TEST_TIMEOUT
   "300"
@@ -305,15 +360,6 @@ set (Seastar_DEBUG_SHARED_PTR
   STRING
   "Enable shared_ptr debugging. Can be ON, OFF or DEFAULT (which enables it for Debug and Sanitize)")
 
-# When Seastar is embedded with `add_subdirectory`, disable the non-library targets.
-if (NOT (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR))
-  set (Seastar_APPS OFF)
-  set (Seastar_DEMOS OFF)
-  set (Seastar_DOCS OFF)
-  set (Seastar_INSTALL OFF)
-  set (Seastar_TESTING OFF)
-endif ()
-
 #
 # Useful (non-cache) variables.
 #
@@ -333,32 +379,11 @@ seastar_find_dependencies ()
 find_package (ragel 6.10 REQUIRED)
 find_package (Threads REQUIRED)
 find_package (PthreadSetName REQUIRED)
+find_package (Valgrind REQUIRED)
 
 #
 # Code generation helpers.
 #
-
-function (seastar_generate_protobuf)
-  set (one_value_args TARGET VAR IN_FILE OUT_DIR)
-  cmake_parse_arguments (args "" "${one_value_args}" "" ${ARGN})
-  get_filename_component (in_file_name ${args_IN_FILE} NAME_WE)
-  get_filename_component (in_file_dir ${args_IN_FILE} DIRECTORY)
-  set (header_out ${args_OUT_DIR}/${in_file_name}.pb.h)
-  set (source_out ${args_OUT_DIR}/${in_file_name}.pb.cc)
-
-  add_custom_command (
-    DEPENDS ${args_IN_FILE}
-    OUTPUT ${header_out} ${source_out}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${args_OUT_DIR}
-    COMMAND ${Protobuf_PROTOC_EXECUTABLE} --cpp_out=${args_OUT_DIR} -I${in_file_dir} ${args_IN_FILE})
-
-  add_custom_target (${args_TARGET}
-    DEPENDS
-      ${header_out}
-      ${source_out})
-
-  set (${args_VAR} ${header_out} ${source_out} PARENT_SCOPE)
-endfunction ()
 
 function (seastar_generate_ragel)
   set (one_value_args TARGET VAR IN_FILE OUT_FILE)
@@ -407,6 +432,12 @@ endfunction ()
 #
 
 seastar_generate_ragel (
+  TARGET seastar_http_chunk_parsers
+  VAR http_chunk_parsers_file
+  IN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/src/http/chunk_parsers.rl
+  OUT_FILE ${Seastar_GEN_BINARY_DIR}/include/seastar/http/chunk_parsers.hh)
+
+seastar_generate_ragel (
   TARGET seastar_http_request_parser
   VAR http_request_parser_file
   IN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/src/http/request_parser.rl
@@ -418,26 +449,19 @@ seastar_generate_ragel (
   IN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/src/http/response_parser.rl
   OUT_FILE ${Seastar_GEN_BINARY_DIR}/include/seastar/http/response_parser.hh)
 
-seastar_generate_protobuf (
-  TARGET seastar_proto_metrics2
-  VAR proto_metrics2_files
-  IN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/src/proto/metrics2.proto
-  OUT_DIR ${Seastar_GEN_BINARY_DIR}/src/proto)
-
 if (Seastar_DPDK)
   set (seastar_dpdk_obj seastar-dpdk.o)
 endif ()
 
 add_library (seastar STATIC
+  ${http_chunk_parsers_file}
   ${http_request_parser_file}
-  ${proto_metrics2_files}
   ${seastar_dpdk_obj}
   include/seastar/core/abort_source.hh
   include/seastar/core/alien.hh
   include/seastar/core/align.hh
   include/seastar/core/aligned_buffer.hh
   include/seastar/core/app-template.hh
-  include/seastar/core/apply.hh
   include/seastar/core/array_map.hh
   include/seastar/core/bitops.hh
   include/seastar/core/bitset-iter.hh
@@ -540,7 +564,9 @@ add_library (seastar STATIC
   include/seastar/http/reply.hh
   include/seastar/http/request.hh
   include/seastar/http/routes.hh
+  include/seastar/http/short_streams.hh
   include/seastar/http/transformers.hh
+  include/seastar/http/client.hh
   include/seastar/json/formatter.hh
   include/seastar/json/json_elements.hh
   include/seastar/net/api.hh
@@ -596,6 +622,7 @@ add_library (seastar STATIC
   include/seastar/util/noncopyable_function.hh
   include/seastar/util/optimized_optional.hh
   include/seastar/util/print_safe.hh
+  include/seastar/util/process.hh
   include/seastar/util/program-options.hh
   include/seastar/util/read_first_line.hh
   include/seastar/util/reference_wrapper.hh
@@ -604,6 +631,10 @@ add_library (seastar STATIC
   include/seastar/util/transform_iterator.hh
   include/seastar/util/tuple_utils.hh
   include/seastar/util/variant_utils.hh
+  include/seastar/util/closeable.hh
+  include/seastar/util/source_location-compat.hh
+  include/seastar/util/short_streams.hh
+  include/seastar/websocket/server.hh
   src/core/alien.cc
   src/core/file.cc
   src/core/fair_queue.cc
@@ -625,6 +656,7 @@ add_library (seastar STATIC
   src/core/on_internal_error.cc
   src/core/posix.cc
   src/core/prometheus.cc
+  src/core/program_options.cc
   src/core/reactor.cc
   src/core/resource.cc
   src/core/sharded.cc
@@ -649,6 +681,9 @@ add_library (seastar STATIC
   src/http/reply.cc
   src/http/routes.cc
   src/http/transformers.cc
+  src/http/url.cc
+  src/http/client.cc
+  src/http/request.cc
   src/json/formatter.cc
   src/json/json_elements.cc
   src/net/arp.cc
@@ -682,16 +717,20 @@ add_library (seastar STATIC
   src/util/exceptions.cc
   src/util/file.cc
   src/util/log.cc
+  src/util/process.cc
   src/util/program-options.cc
   src/util/read_first_line.cc
-  src/util/tmp_file.cc)
+  src/util/tmp_file.cc
+  src/util/short_streams.cc
+  src/websocket/server.cc
+  )
 
 add_library (Seastar::seastar ALIAS seastar)
 
 add_dependencies (seastar
+  seastar_http_chunk_parsers
   seastar_http_request_parser
-  seastar_http_response_parser
-  seastar_proto_metrics2)
+  seastar_http_response_parser)
 
 target_include_directories (seastar
   PUBLIC
@@ -699,8 +738,7 @@ target_include_directories (seastar
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${Seastar_GEN_BINARY_DIR}/include>
   PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${Seastar_GEN_BINARY_DIR}/src)
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 set (Seastar_PRIVATE_CXX_FLAGS
   -fvisibility=hidden
@@ -721,18 +759,19 @@ target_link_libraries (seastar
     Boost::boost
     Boost::program_options
     Boost::thread
-    c-ares::c-ares
+    c-ares::cares
     cryptopp::cryptopp
     fmt::fmt
     lz4::lz4
+    SourceLocation::source_location
   PRIVATE
     ${CMAKE_DL_LIBS}
     GnuTLS::gnutls
     StdAtomic::atomic
     lksctp-tools::lksctp-tools
-    protobuf::libprotobuf
     rt::rt
     yaml-cpp::yaml-cpp
+    "$<BUILD_INTERFACE:Valgrind::valgrind>"
     Threads::Threads)
 
 set (Seastar_SANITIZE_MODES "Debug" "Sanitize")
@@ -768,17 +807,20 @@ include (CTest)
 
 target_compile_options (seastar
   PUBLIC
-    $<$<COMPILE_LANGUAGE:CXX>:-std=${Seastar_CXX_DIALECT}>
     -U_FORTIFY_SOURCE)
 
 target_compile_definitions(seastar
   PUBLIC
   SEASTAR_API_LEVEL=${Seastar_API_LEVEL})
 
+target_compile_features(seastar
+  PUBLIC
+    cxx_std_${CMAKE_CXX_STANDARD})
+
 function (seastar_supports_flag flag var)
-  set (CMAKE_REQUIRED_FLAGS ${flag})
-  check_cxx_source_compiles ("int main() { return 0; }" result)
-  set (${var} ${result} PARENT_SCOPE)
+  set (CMAKE_REQUIRED_FLAGS "${flag}")
+  check_cxx_source_compiles ("int main() { return 0; }" tmp_${var})
+  set (${var} ${tmp_${var}} PARENT_SCOPE)
 endfunction ()
 
 seastar_supports_flag ("-Wno-maybe-uninitialized -Werror" MaybeUninitialized_FOUND)
@@ -830,6 +872,9 @@ if (Seastar_ALLOC_PAGE_SIZE)
     PUBLIC SEASTAR_OVERRIDE_ALLOCATOR_PAGE_SIZE=${Seastar_ALLOC_PAGE_SIZE})
 endif ()
 
+target_compile_definitions (seastar
+  PUBLIC SEASTAR_SCHEDULING_GROUPS_COUNT=${Seastar_SCHEDULING_GROUPS_COUNT})
+
 if (Seastar_CXX_FLAGS)
   list (APPEND Seastar_PRIVATE_CXX_FLAGS ${Seastar_CXX_FLAGS})
 endif ()
@@ -850,13 +895,17 @@ if (Seastar_HEAP_PROFILING)
       SOURCE "src/core/memory.cc"
       PROPERTY
       COMPILE_DEFINITIONS SEASTAR_HEAPPROF)
+    set_property (
+      SOURCE "src/core/reactor.cc"
+      PROPERTY
+      COMPILE_DEFINITIONS SEASTAR_HEAPPROF)
+endif ()
+
+if (Seastar_DEFERRED_ACTION_REQUIRE_NOEXCEPT)
+  list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_DEFERRED_ACTION_REQUIRE_NOEXCEPT)
 endif ()
 
 if (Seastar_DPDK)
-  if (NOT dpdk_FOUND)
-    message (FATAL_ERROR "dpdk support is enabled but it is not available!")
-  endif ()
-
   #
   # The DPDK architecture needs to be transitively applied to consumers of Seastar as well.
   #
@@ -893,27 +942,25 @@ if (Seastar_DPDK)
 endif ()
 
 if (Seastar_HWLOC)
-  if (NOT hwloc_FOUND)
-    message (FATAL_ERROR "`hwloc` support is enabled but it is not available!")
-  endif ()
-
   list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_HAVE_HWLOC)
 
   target_link_libraries (seastar
     PRIVATE hwloc::hwloc)
 endif ()
 
-if (Seastar_LD_FLAGS)
-  # In newer versions of CMake, there is `target_link_options`.
+set_option_if_package_is_found (Seastar_IO_URING LibUring)
+if (Seastar_IO_URING)
+  list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_HAVE_URING)
   target_link_libraries (seastar
+    PRIVATE URING::uring)
+endif ()
+
+if (Seastar_LD_FLAGS)
+  target_link_options (seastar
     PRIVATE ${Seastar_LD_FLAGS})
 endif ()
 
 if (Seastar_NUMA)
-  if (NOT numactl_FOUND)
-    message (FATAL_ERROR "NUMA support is enabled but `numactl` is not available!")
-  endif ()
-
   list (APPEND Seastar_PRIVATE_COMPILE_DEFINITIONS SEASTAR_HAVE_NUMA)
 
   target_link_libraries (seastar
@@ -933,6 +980,12 @@ if (ErrorUnused_FOUND)
     target_compile_options (seastar
       PUBLIC -Wno-error=unused-result)
   endif ()
+endif ()
+
+seastar_supports_flag ("-Wno-error=#warnings" ErrorWarnings_FOUND)
+if (ErrorWarnings_FOUND)
+  target_compile_options (seastar
+      PUBLIC "-Wno-error=#warnings")
 endif ()
 
 if ((CMAKE_BUILD_TYPE STREQUAL "Debug") OR (CMAKE_BUILD_TYPE STREQUAL "Sanitize"))
@@ -956,7 +1009,9 @@ set (Seastar_STACK_GUARD_MODES "Debug" "Sanitize" "Dev")
 if ((Seastar_STACK_GUARDS STREQUAL "ON") OR
     ((Seastar_STACK_GUARDS STREQUAL "DEFAULT") AND
      (CMAKE_BUILD_TYPE IN_LIST Seastar_STACK_GUARD_MODES)))
-  seastar_supports_flag ("-fstack-clash-protection" StackClashProtection_FOUND)
+  # check for -fstack-clash-protection together with -Werror, because
+  # otherwise clang can soft-fail (return 0 but emit a warning) instead.
+  seastar_supports_flag ("-fstack-clash-protection -Werror" StackClashProtection_FOUND)
   if (StackClashProtection_FOUND)
     target_compile_options (seastar
       PUBLIC
@@ -979,6 +1034,11 @@ target_compile_definitions (seastar
 target_compile_options (seastar
   PRIVATE ${Seastar_PRIVATE_CXX_FLAGS})
 
+set_target_properties (seastar
+  PROPERTIES
+    CXX_STANDARD ${CMAKE_CXX_STANDARD}
+    CXX_EXTENSIONS ON)
+
 add_library (seastar_private INTERFACE)
 
 target_compile_definitions (seastar_private
@@ -998,11 +1058,13 @@ if (Seastar_INSTALL OR Seastar_TESTING)
   add_library (seastar_testing
     include/seastar/testing/entry_point.hh
     include/seastar/testing/exchanger.hh
+    include/seastar/testing/random.hh
     include/seastar/testing/seastar_test.hh
     include/seastar/testing/test_case.hh
     include/seastar/testing/test_runner.hh
     include/seastar/testing/thread_test_case.hh
     src/testing/entry_point.cc
+    src/testing/random.cc
     src/testing/seastar_test.cc
     src/testing/test_runner.cc)
 
@@ -1021,8 +1083,10 @@ if (Seastar_INSTALL OR Seastar_TESTING)
       seastar)
 
   add_library(seastar_perf_testing
+    src/testing/random.cc
     include/seastar/testing/perf_tests.hh
-    tests/perf/perf_tests.cc)
+    tests/perf/perf_tests.cc
+    tests/perf/linux_perf_event.cc)
   add_library (Seastar::seastar_perf_testing ALIAS seastar_perf_testing)
   target_compile_definitions (seastar_perf_testing
     PRIVATE ${Seastar_PRIVATE_COMPILE_DEFINITIONS})
@@ -1195,11 +1259,10 @@ if (Seastar_INSTALL)
 
   install (
     FILES
-      ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindConcepts.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindGnuTLS.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindLinuxMembarrier.cmake
-      ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindProtobuf.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindSanitizers.cmake
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindSourceLocation.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindStdAtomic.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Findc-ares.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Findcryptopp.cmake
@@ -1212,6 +1275,7 @@ if (Seastar_INSTALL)
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Findrt.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/Findyaml-cpp.cmake
       ${CMAKE_CURRENT_SOURCE_DIR}/cmake/SeastarDependencies.cmake
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmake/FindLibUring.cmake
     DESTINATION ${install_cmakedir})
 
   install (

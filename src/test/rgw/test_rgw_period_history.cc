@@ -11,14 +11,15 @@
  * Foundation. See file COPYING.
  *
  */
-#include "rgw/rgw_period_history.h"
-#include "rgw/rgw_rados.h"
-#include "rgw/rgw_zone.h"
+#include "rgw_period_history.h"
+#include "rgw_rados.h"
+#include "rgw_zone.h"
 #include "global/global_init.h"
 #include "common/ceph_argparse.h"
 #include <boost/lexical_cast.hpp>
 #include <gtest/gtest.h>
 
+using namespace std;
 namespace {
 
 // construct a period with the given fields
@@ -324,9 +325,7 @@ TEST(PeriodHistory, AttachAfter)
 
 int main(int argc, char** argv)
 {
-  vector<const char*> args;
-  argv_to_vec(argc, (const char **)argv, args);
-
+  auto args = argv_to_vec(argc, argv);
   auto cct = global_init(NULL, args, CEPH_ENTITY_TYPE_CLIENT,
 			 CODE_ENVIRONMENT_UTILITY,
 			 CINIT_FLAG_NO_DEFAULT_CONFIG_FILE);

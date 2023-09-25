@@ -25,6 +25,10 @@
 #include <seastar/util/std-compat.hh>
 #include <exception>
 
+#ifdef SEASTAR_DEBUG
+#define SEASTAR_GATE_HOLDER_DEBUG
+#endif
+
 namespace seastar {
 
 /// \addtogroup fiber-module
@@ -47,7 +51,41 @@ public:
 class gate {
     size_t _count = 0;
     std::optional<promise<>> _stopped;
+
+#ifdef SEASTAR_GATE_HOLDER_DEBUG
+    size_t _holders = 0;
+
+    void assert_not_held_when_moved() const noexcept {
+        assert(!_holders && "gate moved with outstanding holders");
+    }
+    void assert_not_held_when_destroyed() const noexcept {
+        assert(!_holders && "gate destroyed with outstanding holders");
+    }
+#else   // SEASTAR_GATE_HOLDER_DEBUG
+    void assert_not_held_when_moved() const noexcept {}
+    void assert_not_held_when_destroyed() const noexcept {}
+#endif  // SEASTAR_GATE_HOLDER_DEBUG
+
 public:
+    gate() = default;
+    gate(const gate&) = delete;
+    gate(gate&& x) noexcept
+        : _count(std::exchange(x._count, 0)), _stopped(std::exchange(x._stopped, std::nullopt)) {
+        x.assert_not_held_when_moved();
+    }
+    gate& operator=(gate&& x) noexcept {
+        if (this != &x) {
+            assert(!_count && "gate reassigned with outstanding requests");
+            x.assert_not_held_when_moved();
+            _count = std::exchange(x._count, 0);
+            _stopped = std::exchange(x._stopped, std::nullopt);
+        }
+        return *this;
+    }
+    ~gate() {
+        assert(!_count && "gate destroyed with outstanding requests");
+        assert_not_held_when_destroyed();
+    }
     /// Tries to register an in-progress request.
     ///
     /// If the gate is not closed, the request is registered and the function returns `true`,
@@ -115,6 +153,112 @@ public:
     bool is_closed() const noexcept {
         return bool(_stopped);
     }
+
+    /// Facility to hold a gate opened using RAII.
+    ///
+    /// A \ref gate::holder is usually obtained using \ref gate::get_holder.
+    ///
+    /// The \c gate is entered when the \ref gate::holder is constructed,
+    /// And the \c gate is left when the \ref gate::holder is destroyed.
+    ///
+    /// Copying the \ref gate::holder reenters the \c gate to keep an extra reference on it.
+    /// Moving the \ref gate::holder is supported and has no effect on the \c gate itself.
+    class holder {
+        gate* _g;
+
+    public:
+        /// Construct a default \ref holder, referencing no \ref gate.
+        /// Never throws.
+        holder() noexcept : _g(nullptr) { }
+
+        /// Construct a \ref holder by entering the \c gate.
+        /// May throw \ref gate_closed_exception if the gate is already closed.
+        explicit holder(gate& g) : _g(&g) {
+            _g->enter();
+            debug_hold_gate();
+        }
+
+        /// Construct a \ref holder by copying another \c holder.
+        /// Copying a holder never throws: The original holder has already entered the gate,
+        /// so even if later the gate was \ref close "close()d", the copy of the holder is also allowed to enter too.
+        /// Note that the fiber waiting for the close(), which until now was waiting for the one holder to leave,
+        /// will now wait for both copies to leave.
+        holder(const holder& x) noexcept : _g(x._g) {
+            if (_g) {
+                _g->_count++;
+                debug_hold_gate();
+            }
+        }
+
+        /// Construct a \ref holder by moving another \c holder.
+        /// The referenced \ref gate is unaffected, and so the
+        /// move-constructor must never throw.
+        holder(holder&& x) noexcept : _g(std::exchange(x._g, nullptr)) { }
+
+        /// Destroy a \ref holder and leave the referenced \ref gate.
+        ~holder() {
+            release();
+        }
+
+        /// Copy-assign another \ref holder.
+        /// \ref leave "Leave()" the current \ref gate before assigning the other one, if they are different.
+        /// Copying a holder never throws: The original holder has already entered the gate,
+        /// so even if later the gate was \ref close "close()d", the copy of the holder is also allowed to enter too.
+        /// Note that the fiber waiting for the close(), which until now was waiting for the one holder to leave,
+        /// will now wait for both copies to leave.
+        holder& operator=(const holder& x) noexcept {
+            if (x._g != _g) {
+                release();
+                _g = x._g;
+                if (_g) {
+                    _g->_count++;
+                    debug_hold_gate();
+                }
+            }
+            return *this;
+        }
+
+        /// Move-assign another \ref holder.
+        /// The other \ref gate is unaffected,
+        /// and so the move-assign operator must always succeed.
+        /// Leave the current \ref gate before assigning the other one.
+        holder& operator=(holder&& x) noexcept {
+            if (&x != this) {
+                release();
+                _g = std::exchange(x._g, nullptr);
+            }
+            return *this;
+        }
+
+        /// Leave the held \c gate
+        void release() noexcept {
+            if (_g) {
+                _g->leave();
+                debug_release_gate();
+                _g = nullptr;
+            }
+        }
+
+    private:
+#ifdef SEASTAR_GATE_HOLDER_DEBUG
+        void debug_hold_gate() noexcept {
+            ++_g->_holders;
+        }
+
+        void debug_release_gate() noexcept {
+            --_g->_holders;
+        }
+#else   // SEASTAR_GATE_HOLDER_DEBUG
+        void debug_hold_gate() noexcept {}
+        void debug_release_gate() noexcept {}
+#endif  // SEASTAR_GATE_HOLDER_DEBUG
+    };
+
+    /// Get a RAII-based gate::holder object that \ref enter "enter()s"
+    /// the gate when constructed and \ref leave "leave()s" it when destroyed.
+    holder hold() {
+        return holder(*this);
+    }
 };
 
 namespace internal {
@@ -160,7 +304,7 @@ inline
 auto
 try_with_gate(gate& g, Func&& func) noexcept {
     if (!g.try_enter()) {
-        using futurator = futurize<std::result_of_t<Func()>>;
+        using futurator = futurize<std::invoke_result_t<Func>>;
         return futurator::make_exception_future(gate_closed_exception());
     }
     return internal::invoke_func_with_gate(g, std::forward<Func>(func));

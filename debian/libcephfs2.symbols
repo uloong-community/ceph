@@ -7,6 +7,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  _ZTINSt6thread11_State_implINS_8_InvokerISt5tupleIJZ17make_named_threadIZN4ceph5async15io_context_pool5startEsEUlvE_JEES_St17basic_string_viewIcSt11char_traitsIcEEOT_DpOT0_EUlSD_SG_E_S7_EEEEEE@Base 16.2.6+ds
  _ZTSNSt6thread11_State_implINS_8_InvokerISt5tupleIJZ17make_named_threadIZN4ceph5async15io_context_pool5startEsEUlvE_JEES_St17basic_string_viewIcSt11char_traitsIcEEOT_DpOT0_EUlSD_SG_E_S7_EEEEEE@Base 16.2.6+ds
  _ZTVNSt6thread11_State_implINS_8_InvokerISt5tupleIJZ17make_named_threadIZN4ceph5async15io_context_pool5startEsEUlvE_JEES_St17basic_string_viewIcSt11char_traitsIcEEOT_DpOT0_EUlSD_SG_E_S7_EEEEEE@Base 16.2.6+ds
+ boost_asio_detail_posix_thread_function@Base 18.2.0+ds
  ceph_abort_conn@Base 14.2.0
  ceph_buffer_free@Base 12.0.3
  ceph_chdir@Base 12.0.3
@@ -122,6 +123,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_ll_read_block@Base 12.0.3
  ceph_ll_readlink@Base 12.0.3
  ceph_ll_readv@Base 12.0.3
+ ceph_ll_register_callbacks2@Base 18.2.0+ds
  ceph_ll_register_callbacks@Base 14.2.15
  ceph_ll_releasedir@Base 12.0.3
  ceph_ll_removexattr@Base 12.0.3

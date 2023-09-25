@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <typeindex>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/function_traits.hh>
@@ -30,7 +31,7 @@
 
 namespace seastar {
 
-constexpr unsigned max_scheduling_groups() { return 16; }
+constexpr unsigned max_scheduling_groups() { return SEASTAR_SCHEDULING_GROUPS_COUNT; }
 
 #if SEASTAR_API_LEVEL < 6
 #define SEASTAR_ELLIPSIS ...
@@ -45,6 +46,8 @@ class reactor;
 
 class scheduling_group;
 class scheduling_group_key;
+
+using sched_clock = std::chrono::steady_clock;
 
 namespace internal {
 
@@ -194,7 +197,7 @@ inline unsigned long scheduling_group_key_id(scheduling_group_key key) noexcept 
  * for suporting \ref make_scheduling_group_key_config
  */
 template<typename ConstructorType, typename Tuple, size_t...Idx>
-void apply_constructor(void* pre_alocated_mem, Tuple args, std::index_sequence<Idx...> idx_seq) {
+void apply_constructor(void* pre_alocated_mem, Tuple args, std::index_sequence<Idx...>) {
     new (pre_alocated_mem) ConstructorType(std::get<Idx>(args)...);
 }
 }
