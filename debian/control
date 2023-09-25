@@ -90,7 +90,6 @@ Build-Depends:
  libyaml-cpp-dev,
  libzstd-dev,
  lsb-release,
- nasm [amd64 arm64 mips64el ppc64el],
  nasm [amd64],
  ninja-build,
  nlohmann-json3-dev,

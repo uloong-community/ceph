@@ -1,3 +1,10 @@
+ceph (18.2.0+ds-2) experimental; urgency=medium
+
+  * [2031a0e] Allow more threads to build on bigger systems.
+  * [8990221] Fix nasm build-depends on non-amd64.
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 25 Sep 2023 21:05:34 +0200
+
 ceph (18.2.0+ds-1) experimental; urgency=medium
 
   * New upstream release (Closes: #1037602).
