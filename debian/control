@@ -206,6 +206,10 @@ Depends:
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
+Breaks:
+ radosgw (<< 18),
+Replaces:
+ radosgw (<< 18),
 Conflicts:
  ceph-client-tools,
 Suggests:

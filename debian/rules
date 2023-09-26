@@ -60,6 +60,11 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 export JAVAC=javac
 
 extraopts += -DWITH_JAEGER=OFF
+# This makes it so that we don't need arrow. This removes
+# some features, but arrow is downloading xsimd at build time,
+# so we have no choice, unless we package arrow 9.0.0, which
+# is in the TODO list.
+extraopts += -DWITH_RADOSGW_SELECT_PARQUET=OFF
 extraopts += -DWITH_SYSTEM_UTF8PROC=ON
 extraopts += -DWITH_OCF=ON -DWITH_NSS=ON -DWITH_PYTHON3=ON -DWITH_DEBUG=ON -DWITH_LTTNG=OFF
 extraopts += -DWITH_MGR_DASHBOARD_FRONTEND=OFF
