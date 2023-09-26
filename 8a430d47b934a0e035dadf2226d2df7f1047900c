@@ -1,0 +1,6 @@
+  * Fix gcc-13 FTBFS. (Closes: #1037602):
+    - fix-gcc-13-issue.patch (thanks to Bo YU).
+    - Add -fpermissive to DEB_CXXFLAGS_MAINT_APPEND.
+    - include-cstdint-in-subsys_types.h.patch.
+  * Fix debian/calc-max-parallel.sh to allow building on more core on
+    (very) big systems.
