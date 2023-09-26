@@ -23,3 +23,5 @@ fix-CheckCxxAtomic-riscv64.patch
 CVE-2022-3650_1_ceph-crash_drop_privleges_to_run_as_ceph_user_rather_than_root.patch
 CVE-2022-3650_2_ceph-crash_fix_stderr_handling.patch
 CVE-2022-3854_1_rgw_Guard_against_malformed_bucket_URLs.patch
+include-cstdint-in-subsys_types.h.patch
+fix-gcc-13-issue.patch
