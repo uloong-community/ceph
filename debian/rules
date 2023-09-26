@@ -74,6 +74,7 @@ extraopts += -DWITH_RADOSGW_KAFKA_ENDPOINT=OFF
 extraopts += -DCMAKE_BUILD_TYPE=RelWithDebInfo
 extraopts += -DWITH_GRAFANA=ON
 extraopts += -DWITH_RADOSGW_SELECT_PARQUET=OFF
+extraopts += -DWITH_JAEGER=OFF
 
 ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el))
 extraopts += -DWITH_RBD_RWL=ON

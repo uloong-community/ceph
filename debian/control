@@ -78,7 +78,6 @@ Build-Depends:
  libsnappy-dev,
  libsqlite3-dev,
  libssl-dev,
- libthrift-dev,
  libtool,
  libudev-dev,
  libxml2-dev,
