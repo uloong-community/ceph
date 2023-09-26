@@ -1,0 +1,2 @@
+  * [2031a0e] Allow more threads to build on bigger systems.
+  * [8990221] Fix nasm build-depends on non-amd64.
