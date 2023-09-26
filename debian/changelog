@@ -1,3 +1,9 @@
+ceph (18.2.0-0ubuntu3) mantic; urgency=medium
+
+  * d/control: Upgrade lua build dependency to 5.4
+
+ -- Lena Voytek <lena.voytek@canonical.com>  Tue, 26 Sep 2023 11:00:39 -0700
+
 ceph (18.2.0-0ubuntu2) mantic; urgency=medium
 
   * d/control,rules: Disable Jaeger support to avoid dependency on Thrift

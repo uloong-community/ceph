@@ -60,7 +60,7 @@ Build-Depends:
  libkeyutils-dev,
  libldap2-dev,
  libleveldb-dev,
- liblua5.3-dev,
+ liblua5.4-dev,
  liblz4-dev (>= 0.0~r131),
  libncurses-dev,
  libnl-3-dev,
