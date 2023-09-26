@@ -1,0 +1,4 @@
+  * d/control,rules: Disable Jaeger support to avoid dependency on Thrift
+    which is not in Ubuntu main. 
+  * d/cephadm.postinst: Switch back to default location for system user
+    cephadm and update all references to /home -> /var/lib.
