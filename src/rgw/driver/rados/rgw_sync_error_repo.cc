@@ -12,6 +12,8 @@
  * Foundation.  See file COPYING.
  */
 
+#include <utility>
+
 #include "rgw_sync_error_repo.h"
 #include "rgw_coroutine.h"
 #include "rgw_sal.h"
