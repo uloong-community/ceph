@@ -1,3 +1,12 @@
+ceph (18.2.0-0ubuntu2) mantic; urgency=medium
+
+  * d/control,rules: Disable Jaeger support to avoid dependency on Thrift
+    which is not in Ubuntu main. 
+  * d/cephadm.postinst: Switch back to default location for system user
+    cephadm and update all references to /home -> /var/lib.
+
+ -- James Page <james.page@ubuntu.com>  Tue, 26 Sep 2023 16:25:14 +0100
+
 ceph (18.2.0-0ubuntu1) mantic; urgency=medium
 
   * New upstream release (LP: #2033428).
