@@ -1,0 +1,3 @@
+  * [1b72d20] Add extraopts += -DWITH_RADOSGW_SELECT_PARQUET=OFF to avoid
+    download at build time when building arrow.
+  * [ee65aa1] reaks: + Replaces: radosgw (<< 18) (Closes: #1052762).
