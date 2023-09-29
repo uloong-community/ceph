@@ -45,6 +45,10 @@ ifeq (32,$(DEB_HOST_ARCH_BITS))
 export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic -Wl,--no-keep-memory
 endif
 
+ifneq (,$(filter $(DEB_HOST_ARCH), riscv64))
+export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic
+endif
+
 # Fix build with fmt 9
 export DEB_CXXFLAGS_MAINT_APPEND += -DFMT_DEPRECATED_OSTREAM -fpermissive
 

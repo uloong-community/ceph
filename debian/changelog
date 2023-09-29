@@ -1,3 +1,11 @@
+ceph (16.2.11+ds-4) unstable; urgency=medium
+
+  * [5e0eaf6] Add -latomic for riscv.
+  * [44ebe5f] Modify fix-CheckCxxAtomic-riscv64.patch so that it works as
+    expected.
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 29 Sep 2023 10:36:19 +0200
+
 ceph (16.2.11+ds-3) unstable; urgency=medium
 
   * Fix gcc-13 FTBFS. (Closes: #1037602):
