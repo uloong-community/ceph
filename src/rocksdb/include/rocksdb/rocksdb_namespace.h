@@ -8,3 +8,5 @@
 #ifndef ROCKSDB_NAMESPACE
 #define ROCKSDB_NAMESPACE rocksdb
 #endif
+
+#include <cstdint>
