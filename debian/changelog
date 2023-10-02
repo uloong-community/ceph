@@ -1,3 +1,13 @@
+ceph (18.2.0+ds-4) experimental; urgency=medium
+
+  * [d5eff11] Add libpmem-dev build-depends on riscv64.
+  * [90b7ddd] ceph-volume: replaced breaks+replaces by Conflicts: ceph-osd (<< 18), as suggested by helmut and http://subdivi.de/~helmut/dep17.html M17.
+  * [8b0ecf2] And libpmemobj-dev build-depends on riscv64.
+  * [016e0b2] Add -latomic for riscv.
+  * [56c5945] Add architecture-is-64-bit as build-depends.
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 02 Oct 2023 08:57:16 +0200
+
 ceph (18.2.0+ds-3) experimental; urgency=medium
 
   * [1b72d20] Add extraopts += -DWITH_RADOSGW_SELECT_PARQUET=OFF to avoid
