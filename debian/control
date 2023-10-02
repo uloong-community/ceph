@@ -8,6 +8,7 @@ Uploaders:
  Bernd Zeimetz <bzed@debian.org>,
  Thomas Goirand <zigo@debian.org>,
 Build-Depends:
+ architecture-is-64-bit,
  cmake,
  cython3,
  debhelper-compat (= 11),
@@ -71,8 +72,8 @@ Build-Depends:
  libnuma-dev,
  liboath-dev,
  libpciaccess-dev,
- libpmem-dev [amd64 arm64 ppc64el],
- libpmemobj-dev [amd64 arm64 ppc64el],
+ libpmem-dev [amd64 arm64 ppc64el riscv64],
+ libpmemobj-dev [amd64 arm64 ppc64el riscv64],
  libprotobuf-dev,
  librabbitmq-dev,
  librdmacm-dev,
@@ -642,9 +643,7 @@ Depends:
  xfsprogs,
  ${misc:Depends},
  ${python3:Depends},
-Breaks:
- ceph-osd (<< 18),
-Replaces:
+Conflicts:
  ceph-osd (<< 18),
 Description: tool to facilidate OSD deployment
  Ceph is a distributed storage and network file system designed to provide
