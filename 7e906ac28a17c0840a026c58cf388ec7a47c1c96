@@ -1,0 +1,2 @@
+  * [997d930] mipsel64: use -DWITH_SPDK=OFF, as libpmem-dev and libpmemobj-dev
+    aren't available.
