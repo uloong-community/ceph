@@ -91,7 +91,7 @@ extraopts += -DCMAKE_C_FLAGS_RELWITHDEBINFO="$(CFLAGS)"
 extraopts += -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="$(CXXFLAGS)"
 extraopts += -DWITH_SYSTEM_PMDK=ON
 
-ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el riscv64 mips64el mips64r6el))
+ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el riscv64))
 extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
