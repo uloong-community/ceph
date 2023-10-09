@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_set>
 #include <vector>
+#include <cstdint>
 
 #include "db/compaction/compaction.h"
 #include "db/compaction/compaction_iteration_stats.h"
