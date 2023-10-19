@@ -1,0 +1,3 @@
+   * d/p/bluestore-leak-fix.patch: Fix leak in bluestore cache (LP: #1996010).
+   * d/p/bail-after-error.patch: Bail after exception in mon (LP: #1969000).
+   * d/p/relax-epoch.patch: Relax epoch-based assertions (LP: #2019293).
