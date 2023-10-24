@@ -1,3 +1,9 @@
+ceph (18.2.0+ds-8) experimental; urgency=medium
+
+  * [0d064de] Relaxed back the dependencies to Boost 1.81.
+
+ -- Thomas Goirand <zigo@debian.org>  Tue, 24 Oct 2023 09:19:43 +0200
+
 ceph (18.2.0+ds-7) experimental; urgency=medium
 
   * [1627149] Do not build bools on mips64el with context.
