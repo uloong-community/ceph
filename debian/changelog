@@ -1,3 +1,9 @@
+ceph (18.2.0-0ubuntu4) noble; urgency=medium
+
+  * No-change rebuild for ICU soname change.
+
+ -- Matthias Klose <doko@ubuntu.com>  Tue, 19 Dec 2023 11:59:43 +0100
+
 ceph (18.2.0-0ubuntu3) mantic; urgency=medium
 
   * d/control: Upgrade lua build dependency to 5.4
