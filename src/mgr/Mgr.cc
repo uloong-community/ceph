@@ -11,6 +11,8 @@
  * Foundation.  See file COPYING.
  */
 
+#include <utility>
+
 #include <Python.h>
 
 #include "osdc/Objecter.h"

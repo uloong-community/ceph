@@ -14,6 +14,7 @@
  */
 
 #include <exception>
+#include <utility>
 
 #include "common/error_code.h"
 
