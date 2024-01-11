@@ -20,3 +20,4 @@ bug1978913.patch
 relax-epoch.patch
 bail-after-error.patch
 bluestore-leak-fix.patch
+CVE-2023-43040.patch
