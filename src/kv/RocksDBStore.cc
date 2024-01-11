@@ -1008,6 +1008,8 @@ void RocksDBStore::RocksDBTransactionImpl::rm_range_keys(const string &prefix,
                                                          const string &start,
                                                          const string &end)
 {
+  ldout(db->cct, 10) << __func__ << " enter start=" << start
+                    << " end=" << end << dendl;
   auto cf = db->get_cf_handle(prefix);
 
   uint64_t cnt = db->delete_range_threshold;
@@ -1021,8 +1023,12 @@ void RocksDBStore::RocksDBTransactionImpl::rm_range_keys(const string &prefix,
     if (!cnt) {
       bat.RollbackToSavePoint();
       if (cf) {
+        ldout(db->cct, 10) << __func__ << " p_iter == end(), resorting to DeleteRange"
+                        << dendl;
         bat.DeleteRange(cf, rocksdb::Slice(start), rocksdb::Slice(end));
       } else {
+       ldout(db->cct, 10) << __func__ << " p_iter == end(), resorting to DeleteRange"
+                        << dendl;
         bat.DeleteRange(db->default_cf,
                         rocksdb::Slice(combine_strings(prefix, start)),
                         rocksdb::Slice(combine_strings(prefix, end)));
@@ -1038,6 +1044,7 @@ void RocksDBStore::RocksDBTransactionImpl::rm_range_keys(const string &prefix,
     --cnt;
   }
   bat.PopSavePoint();
+  ldout(db->cct, 10) << __func__ << " end" << dendl;
 }
 
 void RocksDBStore::RocksDBTransactionImpl::merge(
