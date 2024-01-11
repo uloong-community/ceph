@@ -2735,10 +2735,6 @@ int RGWPostObj_ObjStore_S3::get_params()
 
   map_qs_metadata(s);
 
-  ldpp_dout(this, 20) << "adding bucket to policy env: " << s->bucket.name
-		    << dendl;
-  env.add_var("bucket", s->bucket.name);
-
   bool done;
   do {
     struct post_form_part part;
@@ -2788,6 +2784,10 @@ int RGWPostObj_ObjStore_S3::get_params()
     string part_str(part.data.c_str(), part.data.length());
     env.add_var(part.name, part_str);
   } while (!done);
+
+  ldpp_dout(this, 20) << "adding bucket to policy env: " << s->bucket.name
+		    << dendl;
+  env.add_var("bucket", s->bucket.name);
 
   string object_str;
   if (!part_str(parts, "key", &object_str)) {
