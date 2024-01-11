@@ -16,3 +16,4 @@ fix-CheckCxxAtomic-riscv64.patch
 patch-out-exporter.patch
 fix-boost-reef.patch
 fix-mantic-misc.patch
+CVE-2023-43040.patch
