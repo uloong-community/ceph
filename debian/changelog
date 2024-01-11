@@ -1,3 +1,11 @@
+ceph (17.2.6-0ubuntu0.22.04.3) jammy-security; urgency=medium
+
+  * SECURITY UPDATE: Improper bucket validation in POST requests
+    - debian/patches/CVE-2023-43040.patch: rgw: Fix bucket validation against POST policies
+    - CVE-2023-43040
+
+ -- Nick Galanis <nick.galanis@canonical.com>  Thu, 11 Jan 2024 12:26:46 +0000
+
 ceph (17.2.6-0ubuntu0.22.04.2) jammy; urgency=medium
 
   [ Peter Sabaini]
