@@ -14,5 +14,6 @@ spdk_top-string-format.patch
 spdk-fix-make-exe.patch
 fix-CheckCxxAtomic-riscv64.patch
 patch-out-exporter.patch
-fix-boost-reef.patch
 fix-mantic-misc.patch
+cmake-allow-empty-submodules.patch
+fix-boost-1.82-build.patch
