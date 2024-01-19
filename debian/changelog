@@ -1,3 +1,17 @@
+ceph (18.2.0-0ubuntu5) noble; urgency=medium
+
+  * d/control: depend on resource-agents-common. The transitional
+    resource-agents package has been removed.
+  * d/p/cmake-allow-empty-submodules.patch: use quotes to allow empty
+    submodules variable during the cmake build configuration. This is
+    a FTBFS fix for noble.
+  * d/control: switch to cython3-legacy. Thanks to Bas Couwenberg.
+    (Closes: #1056793)
+  * d/p/fix-boost-reef.patch: drop boost 1.74 changes.
+  * d/p/fix-boost-1.82-build.patch: fix build for boost >= 1.82.
+
+ -- Athos Ribeiro <athos.ribeiro@canonical.com>  Fri, 19 Jan 2024 16:36:49 -0300
+
 ceph (18.2.0-0ubuntu4) noble; urgency=medium
 
   * No-change rebuild for ICU soname change.

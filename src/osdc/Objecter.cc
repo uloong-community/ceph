@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <cerrno>
-#include <utility>
 
 #include "Objecter.h"
 #include "osd/OSDMap.h"

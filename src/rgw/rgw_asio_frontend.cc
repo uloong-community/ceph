@@ -4,7 +4,6 @@
 #include <atomic>
 #include <ctime>
 #include <thread>
-#include <utility>
 #include <vector>
 
 #include <boost/asio.hpp>

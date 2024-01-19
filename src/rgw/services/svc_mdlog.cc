@@ -137,7 +137,7 @@ public:
   ~SysObjReadCR() override {
     try {
       request_cleanup();
-    } catch (const std::length_error& e) {
+    } catch (const boost::container::length_error_t& e) {
       ldpp_dout(dpp, 0) << "ERROR: " << __func__ <<
 	": reference counted object mismatched, \"" << e.what() <<
 	"\"" << dendl;
@@ -218,7 +218,7 @@ public:
   ~SysObjWriteCR() override {
     try {
       request_cleanup();
-    } catch (const std::length_error& e) {
+    } catch (const boost::container::length_error_t& e) {
       ldpp_dout(dpp, 0) << "ERROR: " << __func__ <<
 	": reference counted object mismatched, \"" << e.what() <<
 	"\"" << dendl;

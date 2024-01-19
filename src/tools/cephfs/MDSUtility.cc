@@ -11,8 +11,6 @@
  * Foundation.  See file COPYING.
  */
 
-#include <utility>
-
 #include "MDSUtility.h"
 #include "mon/MonClient.h"
 

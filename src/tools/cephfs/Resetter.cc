@@ -12,7 +12,6 @@
  * 
  */
 #include <memory>
-#include <utility>
 #include "common/errno.h"
 #include "osdc/Journaler.h"
 #include "mds/JournalPointer.h"
