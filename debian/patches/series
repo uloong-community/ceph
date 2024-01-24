@@ -17,3 +17,4 @@ patch-out-exporter.patch
 fix-mantic-misc.patch
 cmake-allow-empty-submodules.patch
 fix-boost-1.82-build.patch
+CVE-2023-43040.patch
