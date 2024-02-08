@@ -42,14 +42,6 @@ Forwarded: not-needed
  endif()
  
  set(librados_config_srcs
-@@ -873,7 +872,6 @@
-     ceph-mon
-     ceph-authtool
-     ceph-conf
--    ceph-exporter
-     monmaptool
-     crushtool
-     rados)
 @@ -886,7 +884,6 @@
  
  if (WITH_MGR)

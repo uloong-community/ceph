@@ -13,4 +13,4 @@ spdk_top-string-format.patch
 compress-common-depends.patch
 spdk-fix-make-exe.patch
 patch-out-exporter.patch
-CVE-2023-43040.patch
+fix-lvm-devices.patch
