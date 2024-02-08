@@ -1,0 +1,64 @@
+Description: Fix for bug that prevented OSDs to be backed by PVs or LVs.
+Author: Guillaume Abrioux <gabrioux@redhat.com>
+Forwarded: No
+
+diff --git a/src/ceph-volume/ceph_volume/devices/raw/list.py b/src/ceph-volume/ceph_volume/devices/raw/list.py
+index 0f801701b..dacd980fa 100644
+--- a/src/ceph-volume/ceph_volume/devices/raw/list.py
++++ b/src/ceph-volume/ceph_volume/devices/raw/list.py
+@@ -69,7 +69,7 @@ class List(object):
+     def generate(self, devs=None):
+         logger.debug('Listing block devices via lsblk...')
+         info_devices = disk.lsblk_all(abspath=True)
+-        if devs is None or devs == []:
++        if not devs or not any(devs):
+             # If no devs are given initially, we want to list ALL devices including children and
+             # parents. Parent disks with child partitions may be the appropriate device to return if
+             # the parent disk has a bluestore header, but children may be the most appropriate
+@@ -88,10 +88,11 @@ class List(object):
+             # parent isn't bluestore, then the child could be a valid bluestore OSD. If we fail to
+             # determine whether a parent is bluestore, we should err on the side of not reporting
+             # the child so as not to give a false negative.
+-            info_device = [info for info in info_devices if info['NAME'] == dev][0]
+-            if info_device['TYPE'] == 'lvm':
+-                # lvm devices are not raw devices
++            matched_info_devices = [info for info in info_devices if info['NAME'] == dev]
++            if not matched_info_devices:
++                logger.warning('device {} does not exist'.format(dev))
+                 continue
++            info_device = matched_info_devices[0]
+             if 'PKNAME' in info_device and info_device['PKNAME'] != "":
+                 parent = info_device['PKNAME']
+                 try:
+diff --git a/src/osd/SnapMapper.cc b/src/osd/SnapMapper.cc
+index 4feabcda4..1ec6c45fe 100644
+--- a/src/osd/SnapMapper.cc
++++ b/src/osd/SnapMapper.cc
+@@ -270,8 +270,8 @@ std::set<std::string> SnapMapper::to_raw_keys(
+     keys.insert(to_raw_key(snap, clone));
+   }
+   dout(20) << fmt::format(
+-		"{}: clone:{} snaps:{} -> keys: {}", __func__, clone, snaps,
+-		keys)
++		"{}: clone:{} snaps:{} -> keys: {}", __func__, clone,
++		fmt::join(snaps, ", "), keys)
+ 	   << dendl;
+   return keys;
+ }
+@@ -320,12 +320,14 @@ SnapMapper::get_snaps_check_consistency(const hobject_t &hoid) const
+   if (snaps_from_mapping != *obj_snaps) {
+     dout(10) << fmt::format(
+ 		  "{}: hoid:{} -> mapper internal inconsistency ({} vs {})",
+-		  __func__, hoid, *obj_snaps, snaps_from_mapping)
++		  __func__, hoid, fmt::join(*obj_snaps, ", "),
++		  fmt::join(snaps_from_mapping, ", "))
+ 	     << dendl;
+     return tl::unexpected(result_t{code_t::inconsistent});
+   }
+   dout(10) << fmt::format(
+-		"{}: snaps for {}: {}", __func__, hoid, snaps_from_mapping)
++		"{}: snaps for {}: {}", __func__, hoid,
++		fmt::join(snaps_from_mapping, ", "))
+ 	   << dendl;
+   return obj_snaps;
+ }
