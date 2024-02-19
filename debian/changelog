@@ -1,3 +1,9 @@
+ceph (18.2.0-0ubuntu7) noble; urgency=medium
+
+  * d/rules, d/patches: Use java_compat_level to set --release (LP: #2054332)
+
+ -- Pushkar Kulkarni <pushkar.kulkarni@canonical.com>  Mon, 19 Feb 2024 22:28:18 +0530
+
 ceph (18.2.0-0ubuntu6) noble; urgency=medium
 
   * SECURITY UPDATE: Improper bucket validation in POST requests
