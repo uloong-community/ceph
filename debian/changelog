@@ -1,3 +1,15 @@
+ceph (18.2.1+ds-1) unstable; urgency=medium
+
+  * Uploading to unstable.
+  * New upstream release:
+    - Fixes FTBFS (Closes: #1058543, #1056085).
+  * Add pybind-rbd-make-cdef-functions-not-propagate-excepti.patch from
+    upstream master branch to fix FTBFS of rbd.pyx with Cython 3.0.
+    (Closes: #1056793).
+  * Manually install systemd services in each package.
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 19 Feb 2024 08:55:30 +0100
+
 ceph (18.2.0+ds-8) experimental; urgency=medium
 
   * [0d064de] Relaxed back the dependencies to Boost 1.81.
