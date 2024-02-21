@@ -1,0 +1,1 @@
+  * d/rules, d/patches: Use java_compat_level to set --release (LP: #2054332)
