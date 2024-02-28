@@ -1,4 +1,4 @@
-librbd.so.1 librbd1 #MINVER#
+librbd.so.1 librbd1t64 #MINVER#
  (regex|c++)"^_.*" 0.87
  rbd_aio_close@Base 10.1.0
  rbd_aio_compare_and_write@Base 12.1.4
