@@ -1,3 +1,10 @@
+ceph (16.2.11+ds-5.1) unstable; urgency=medium
+
+  * Non-maintainer upload.
+  * Rename libraries for 64-bit time_t transition.  Closes: #1062065
+
+ -- Steve Langasek <vorlon@debian.org>  Wed, 28 Feb 2024 18:21:22 +0000
+
 ceph (16.2.11+ds-5) unstable; urgency=high
 
   * CVE-2023-43040: security issue with RGW with improperly verified POST keys.
