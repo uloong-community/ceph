@@ -84,7 +84,7 @@ extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
 extraopts += -DWITH_SYSTEM_PMDK=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
-extraopts += -DWITH_SPDK=ON
+extraopts += -DWITH_SPDK=OFF
 else
 extraopts += -DWITH_SPDK=OFF
 endif

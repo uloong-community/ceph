@@ -12,7 +12,7 @@ Description: spdk_top: always use "%s"-style format for printf()-style functions
 Origin: https://review.spdk.io/gerrit/c/spdk/spdk/+/10300
 --- a/src/spdk/app/spdk_top/spdk_top.c
 +++ b/src/spdk/app/spdk_top/spdk_top.c
-@@ -655,7 +655,7 @@ print_max_len(WINDOW *win, int row, uint
+@@ -655,7 +655,7 @@
  		snprintf(&tmp_str[max_str - DOTS_STR_LEN - 2], DOTS_STR_LEN, "%s", dots);
  	}
  
@@ -21,7 +21,7 @@ Origin: https://review.spdk.io/gerrit/c/spdk/spdk/+/10300
  
  	refresh();
  	wrefresh(win);
-@@ -1861,13 +1861,13 @@ show_stats(void)
+@@ -1861,13 +1861,13 @@
  			time_last = time_now.tv_sec;
  			rc = get_data();
  			if (rc) {

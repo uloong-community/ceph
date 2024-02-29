@@ -5,7 +5,7 @@ Author: Eric Long <i@hack3r.moe>
 Last-Update: 2022-08-30
 --- a/cmake/modules/CheckCxxAtomic.cmake
 +++ b/cmake/modules/CheckCxxAtomic.cmake
-@@ -32,7 +32,7 @@
+@@ -47,7 +47,7 @@
    std::atomic<uint16_t> w2;
    std::atomic<uint32_t> w4;
    std::atomic<uint64_t> w8;

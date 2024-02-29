@@ -184,20 +184,19 @@
    fun:*GetStackTrace*
 }
 {
-   tcmalloc: param points to uninit bytes under call_init (jammy)
+   tcmalloc: param points to uninit bytes under call_init (centos9) or call_init.part.0 (jammy)
    Memcheck:Param
    write(buf)
    fun:syscall
    obj:*libunwind*
-   obj:*libunwind*
-   obj:*libunwind*
+   ...
    obj:*libunwind*
    fun:_ULx86_64_step
    obj:*tcmalloc*
    obj:*tcmalloc*
    obj:*tcmalloc*
    obj:*tcmalloc*
-   fun:call_init.part.0
+   fun:call_init*
 }
 {
 	tcmalloc: string
@@ -212,20 +211,6 @@
 	Memcheck:Leak
 	...
 	fun:*set_flush_on_exit*
-	...
-}
-{
-	libleveldb: ignore all static leveldb leaks
-	Memcheck:Leak
-	...
-	fun:*leveldb*
-	...
-}
-{
-	libleveldb: ignore all dynamic libleveldb leaks
-	Memcheck:Leak
-	...
-	obj:*libleveldb.so*
 	...
 }
 {
@@ -689,3 +674,15 @@
   fun:EVP_DecryptFinal_ex
   ...
 }
+{
+   tracker #62141 : valgrind: UninitCondition under __run_exit_handlers
+   Memcheck:Cond
+   fun:free
+   fun:free_res
+   fun:__libc_freeres
+   fun:_vgnU_freeres
+   fun:__run_exit_handlers
+   fun:exit
+   fun:(below main)
+}
+
