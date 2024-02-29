@@ -1,0 +1,17 @@
+  [ Luciano Lo Giudice ]
+  * New snapshot in preparation for Ceph Squid release.
+  * d/p/enable-python311.patch: Removed, no longer needed.
+  * d/p/cmake-allow-empty-submodules.patch: Removed, no longer needed.
+  * d/p/CVE-2023-43040.patch: Removed, included in snapshot.
+  * d/p/32bit-fixes.patch: Refresh.
+  * d/p/patch-out-exporter.patch: Refresh.
+  * d/p/fix-mantic-misc.patch: Refresh.
+  * d/p/bug1914584.patch: Refresh.
+  * d/p/fix-fmt-check.patch: Fix CMake check for libfmt.
+  * d/p/fix-cephadm-build.patch: Fix build and install for cephadm.
+  * d/p/fix-qat-build.patch: Only build QAT libs on AMD64.
+  * d/rules: Temporarily disable SPDK support.
+  [ James Page ]
+  * d/p/*: Refresh.
+  * d/p/ppc64el-fix-linking.patch: Tweak linking to resolve build
+    failure on ppc64el.
