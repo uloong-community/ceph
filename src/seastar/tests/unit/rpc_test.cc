@@ -32,10 +32,12 @@
 #include <seastar/core/sleep.hh>
 #include <seastar/core/distributed.hh>
 #include <seastar/core/loop.hh>
+#include <seastar/core/metrics_api.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/util/log.hh>
 #include <seastar/util/closeable.hh>
 #include <seastar/util/noncopyable_function.hh>
+#include <seastar/util/later.hh>
 
 using namespace seastar;
 
@@ -45,14 +47,14 @@ struct serializer {
 template <typename T, typename Output>
 inline
 void write_arithmetic_type(Output& out, T v) {
-    static_assert(std::is_arithmetic<T>::value, "must be arithmetic type");
+    static_assert(std::is_arithmetic_v<T>, "must be arithmetic type");
     return out.write(reinterpret_cast<const char*>(&v), sizeof(T));
 }
 
 template <typename T, typename Input>
 inline
 T read_arithmetic_type(Input& in) {
-    static_assert(std::is_arithmetic<T>::value, "must be arithmetic type");
+    static_assert(std::is_arithmetic_v<T>, "must be arithmetic type");
     T v;
     in.read(reinterpret_cast<char*>(&v), sizeof(T));
     return v;
@@ -110,6 +112,7 @@ public:
             }
         } server_rcv = {}, server_snd = {}, client_rcv = {}, client_snd = {};
         error connect_kind = error::none;
+        std::chrono::microseconds connect_delay = std::chrono::microseconds(0);
     };
 private:
     config _cfg;
@@ -134,6 +137,10 @@ public:
 
     error connect_error() override {
         return _cfg.connect_kind;
+    }
+
+    std::chrono::microseconds connect_delay() override {
+        return _cfg.connect_delay;
     }
 };
 
@@ -345,7 +352,7 @@ SEASTAR_TEST_CASE(test_rpc_connect) {
                     return make_ready_future<int>(a+b);
                 }).get();
                 auto sum = env.proto().make_client<int (int, int)>(1);
-                auto result = sum(c1, 2, 3).get0();
+                auto result = sum(c1, 2, 3).get();
                 BOOST_REQUIRE_EQUAL(result, 2 + 3);
             }).handle_exception([] (auto ep) {
                 BOOST_FAIL("No exception expected");
@@ -378,7 +385,7 @@ SEASTAR_TEST_CASE(test_rpc_connect_multi_compression_algo) {
             return make_ready_future<int>(a+b);
         }).get();
         auto sum = env.proto().make_client<int (int, int)>(1);
-        auto result = sum(c1, 2, 3).get0();
+        auto result = sum(c1, 2, 3).get();
         BOOST_REQUIRE_EQUAL(result, 2 + 3);
     }).finally([factory1 = std::move(factory1), factory2 = std::move(factory2)] {
         BOOST_REQUIRE_EQUAL(factory1->use_compression, 0);
@@ -396,13 +403,13 @@ SEASTAR_TEST_CASE(test_rpc_connect_abort) {
         env.register_handler(1, []() { return make_ready_future<>(); }).get();
         auto f = env.proto().make_client<void ()>(1);
         auto fut = f(c1);
-        c1.stop().get0();
+        c1.stop().get();
         try {
-            fut.get0();
+            fut.get();
             BOOST_REQUIRE(false);
         } catch (...) {}
         try {
-            f(c1).get0();
+            f(c1).get();
             BOOST_REQUIRE(false);
         } catch (...) {}
     });
@@ -471,8 +478,8 @@ SEASTAR_TEST_CASE(test_rpc_remote_verb_error) {
         test_rpc_proto::client c1(env.proto(), {}, env.make_socket(), ipv4_addr());
         env.register_handler(1, []() { throw std::runtime_error("error"); }).get();
         auto f = env.proto().make_client<void ()>(1);
-        BOOST_REQUIRE_THROW(f(c1).get0(), rpc::remote_verb_error);
-        c1.stop().get0();
+        BOOST_REQUIRE_THROW(f(c1).get(), rpc::remote_verb_error);
+        c1.stop().get();
     });
 }
 
@@ -484,12 +491,13 @@ struct stream_test_result {
     bool source_done_exception = false;
     bool server_done_exception = false;
     bool client_stop_exception = false;
+    bool server_stop_exception = false;
     int server_sum = 0;
     bool exception_while_creating_sink = false;
 };
 
-future<stream_test_result> stream_test_func(rpc_test_env<>& env, bool stop_client, bool expect_connection_error = false) {
-    return seastar::async([&env, stop_client, expect_connection_error] {
+future<stream_test_result> stream_test_func(rpc_test_env<>& env, bool stop_client, bool stop_server, bool expect_connection_error = false) {
+    return seastar::async([&env, stop_client, stop_server, expect_connection_error] {
         stream_test_result r;
         test_rpc_proto::client c(env.proto(), {}, env.make_socket(), ipv4_addr());
         future<> server_done = make_ready_future();
@@ -509,7 +517,7 @@ future<stream_test_result> stream_test_func(rpc_test_env<>& env, bool stop_clien
 
             auto source_loop = seastar::async([source, &r] () mutable {
                 while (!r.server_source_closed) {
-                    auto data = source().get0();
+                    auto data = source().get();
                     if (data) {
                         r.server_sum += std::get<0>(*data);
                     } else {
@@ -533,7 +541,7 @@ future<stream_test_result> stream_test_func(rpc_test_env<>& env, bool stop_clien
         struct failed_to_create_sync{};
         auto x = [&] {
             try {
-                return c.make_stream_sink<serializer, int>(env.make_socket()).get0();
+                return c.make_stream_sink<serializer, int>(env.make_socket()).get();
             } catch (...) {
                 c.stop().get();
                 throw failed_to_create_sync{};
@@ -541,10 +549,10 @@ future<stream_test_result> stream_test_func(rpc_test_env<>& env, bool stop_clien
         };
         try {
             auto sink = x();
-            auto source = call(c, 666, sink).get0();
+            auto source = call(c, 666, sink).get();
             auto source_done = seastar::async([&] {
                 while (!r.client_source_closed) {
-                    auto data = source().get0();
+                    auto data = source().get();
                     if (data) {
                         BOOST_REQUIRE_EQUAL(std::get<0>(*data), "seastar");
                     } else {
@@ -561,13 +569,20 @@ future<stream_test_result> stream_test_func(rpc_test_env<>& env, bool stop_clien
                 return false;
             };
             future<> stop_client_future = make_ready_future();
+            future<> stop_server_future = make_ready_future();
             // With a connection error sink() will eventually fail, but we
             // cannot guarantee when.
             int max = expect_connection_error ? std::numeric_limits<int>::max()  : 101;
             for (int i = 1; i < max; i++) {
-                if (stop_client && i == 50) {
-                    // stop client while stream is in use
-                    stop_client_future = c.stop();
+                if (i == 50) {
+                    if (stop_client) {
+                        // stop client while stream is in use
+                        stop_client_future = c.stop();
+                    }
+                    if (stop_server) {
+                        // stop server while stream is in use
+                        stop_server_future = env.server().shutdown();
+                    }
                 }
                 sleep(std::chrono::milliseconds(1)).get();
                 r.sink_exception = check_exception(sink(i));
@@ -579,6 +594,7 @@ future<stream_test_result> stream_test_func(rpc_test_env<>& env, bool stop_clien
             r.source_done_exception = check_exception(std::move(source_done));
             r.server_done_exception = check_exception(std::move(server_done));
             r.client_stop_exception = check_exception(!stop_client ? c.stop() : std::move(stop_client_future));
+            r.server_stop_exception = check_exception(!stop_server ? make_ready_future<>() : std::move(stop_server_future));
             return r;
         } catch(failed_to_create_sync&) {
             r.exception_while_creating_sink = true;
@@ -593,7 +609,7 @@ SEASTAR_TEST_CASE(test_stream_simple) {
     rpc_test_config cfg;
     cfg.server_options = so;
     return rpc_test_env<>::do_with(cfg, [] (rpc_test_env<>& env) {
-        return stream_test_func(env, false).then([] (stream_test_result r) {
+        return stream_test_func(env, false, false).then([] (stream_test_result r) {
             BOOST_REQUIRE(r.client_source_closed);
             BOOST_REQUIRE(r.server_source_closed);
             BOOST_REQUIRE(r.server_sum == 5050);
@@ -612,7 +628,7 @@ SEASTAR_TEST_CASE(test_stream_stop_client) {
     rpc_test_config cfg;
     cfg.server_options = so;
     return rpc_test_env<>::do_with(cfg, [] (rpc_test_env<>& env) {
-        return stream_test_func(env, true).then([] (stream_test_result r) {
+        return stream_test_func(env, true, false).then([] (stream_test_result r) {
             BOOST_REQUIRE(!r.client_source_closed);
             BOOST_REQUIRE(!r.server_source_closed);
             BOOST_REQUIRE(r.sink_exception);
@@ -624,6 +640,24 @@ SEASTAR_TEST_CASE(test_stream_stop_client) {
     });
 }
 
+SEASTAR_TEST_CASE(test_stream_stop_server) {
+    rpc::server_options so;
+    so.streaming_domain = rpc::streaming_domain_type(1);
+    rpc_test_config cfg;
+    cfg.server_options = so;
+    return rpc_test_env<>::do_with(cfg, [] (rpc_test_env<>& env) {
+        return stream_test_func(env, false, true).then([] (stream_test_result r) {
+            BOOST_REQUIRE(!r.client_source_closed);
+            BOOST_REQUIRE(!r.server_source_closed);
+            BOOST_REQUIRE(r.sink_exception);
+            BOOST_REQUIRE(r.sink_close_exception);
+            BOOST_REQUIRE(r.source_done_exception);
+            BOOST_REQUIRE(r.server_done_exception);
+            BOOST_REQUIRE(!r.client_stop_exception);
+            BOOST_REQUIRE(!r.server_stop_exception);
+        });
+    });
+}
 
 SEASTAR_TEST_CASE(test_stream_connection_error) {
     rpc::server_options so;
@@ -635,7 +669,7 @@ SEASTAR_TEST_CASE(test_stream_connection_error) {
     ecfg.server_rcv.kind = loopback_error_injector::error::abort;
     cfg.inject_error = ecfg;
     return rpc_test_env<>::do_with(cfg, [] (rpc_test_env<>& env) {
-        return stream_test_func(env, false, true).then([] (stream_test_result r) {
+        return stream_test_func(env, false, false, true).then([] (stream_test_result r) {
             BOOST_REQUIRE(!r.client_source_closed);
             BOOST_REQUIRE(!r.server_source_closed);
             BOOST_REQUIRE(r.sink_exception);
@@ -657,28 +691,88 @@ SEASTAR_TEST_CASE(test_stream_negotiation_error) {
     ecfg.server_rcv.kind = loopback_error_injector::error::abort;
     cfg.inject_error = ecfg;
     return rpc_test_env<>::do_with(cfg, [] (rpc_test_env<>& env) {
-        return stream_test_func(env, false, true).then([] (stream_test_result r) {
+        return stream_test_func(env, false, false, true).then([] (stream_test_result r) {
             BOOST_REQUIRE(r.exception_while_creating_sink);
         });
     });
 }
 
+static future<> test_rpc_connection_send_glitch(bool on_client) {
+    struct context {
+        int limit;
+        bool no_failures;
+        bool on_client;
+    };
+
+    return do_with(context{0, false, on_client}, [] (auto& ctx) {
+        return do_until([&ctx] {
+            return ctx.no_failures;
+        }, [&ctx] {
+            fmt::print("======== 8< ========\n");
+            fmt::print("  Checking {} limit\n", ctx.limit);
+            rpc_test_config cfg;
+            rpc_loopback_error_injector::config ecfg;
+            if (ctx.on_client) {
+                ecfg.client_snd.limit = ctx.limit;
+                ecfg.client_snd.kind = loopback_error_injector::error::one_shot;
+            } else {
+                ecfg.server_snd.limit = ctx.limit;
+                ecfg.server_snd.kind = loopback_error_injector::error::one_shot;
+            }
+            cfg.inject_error = ecfg;
+            return rpc_test_env<>::do_with_thread(cfg, [&ctx] (rpc_test_env<>& env, test_rpc_proto::client& c1) {
+                env.register_handler(1, [] {
+                    fmt::print("  reply\n");
+                    return seastar::sleep(std::chrono::milliseconds(100)).then([] {
+                        return make_ready_future<unsigned>(13);
+                    });
+                }).get();
+
+                ctx.no_failures = true;
+
+                for (int i = 0; i < 4; i++) {
+                    auto call = env.proto().make_client<unsigned ()>(1);
+                    fmt::print("  call {}\n", i);
+                    try {
+                        auto id = call(c1).get();
+                        fmt::print("    response: {}\n", id);
+                    } catch (...) {
+                        fmt::print("    responce: ex {}\n", std::current_exception());
+                        ctx.no_failures = false;
+                        ctx.limit++;
+                        break;
+                    }
+                    seastar::yield().get();
+                }
+            });
+        });
+    });
+}
+
+SEASTAR_TEST_CASE(test_rpc_client_send_glitch) {
+    return test_rpc_connection_send_glitch(true);
+}
+
+SEASTAR_TEST_CASE(test_rpc_server_send_glitch) {
+    return test_rpc_connection_send_glitch(false);
+}
+
 SEASTAR_TEST_CASE(test_rpc_scheduling) {
     return rpc_test_env<>::do_with_thread(rpc_test_config(), [] (rpc_test_env<>& env, test_rpc_proto::client& c1) {
-        auto sg = create_scheduling_group("rpc", 100).get0();
+        auto sg = create_scheduling_group("rpc", 100).get();
         env.register_handler(1, sg, [] () {
             return make_ready_future<unsigned>(internal::scheduling_group_index(current_scheduling_group()));
         }).get();
         auto call_sg_id = env.proto().make_client<unsigned ()>(1);
-        auto id = call_sg_id(c1).get0();
+        auto id = call_sg_id(c1).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg));
     });
 }
 
 SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based) {
-    auto sg1 = create_scheduling_group("sg1", 100).get0();
+    auto sg1 = create_scheduling_group("sg1", 100).get();
     auto sg1_kill = defer([&] () noexcept { destroy_scheduling_group(sg1).get(); });
-    auto sg2 = create_scheduling_group("sg2", 100).get0();
+    auto sg2 = create_scheduling_group("sg2", 100).get();
     auto sg2_kill = defer([&] () noexcept { destroy_scheduling_group(sg2).get(); });
     rpc::resource_limits limits;
     limits.isolate_connection = [sg1, sg2] (sstring cookie) {
@@ -706,9 +800,9 @@ SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based) {
         }).get();
         auto call_sg_id = env.proto().make_client<unsigned ()>(1);
         unsigned id;
-        id = call_sg_id(c1).get0();
+        id = call_sg_id(c1).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg1));
-        id = call_sg_id(c2).get0();
+        id = call_sg_id(c2).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg2));
         c1.stop().get();
         c2.stop().get();
@@ -716,9 +810,9 @@ SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based) {
 }
 
 SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based_compatibility) {
-    auto sg1 = create_scheduling_group("sg1", 100).get0();
+    auto sg1 = create_scheduling_group("sg1", 100).get();
     auto sg1_kill = defer([&] () noexcept { destroy_scheduling_group(sg1).get(); });
-    auto sg2 = create_scheduling_group("sg2", 100).get0();
+    auto sg2 = create_scheduling_group("sg2", 100).get();
     auto sg2_kill = defer([&] () noexcept { destroy_scheduling_group(sg2).get(); });
     rpc::resource_limits limits;
     limits.isolate_connection = [sg1, sg2] (sstring cookie) {
@@ -750,11 +844,11 @@ SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based_compatibility) {
         }).get();
         auto call_sg_id = env.proto().make_client<unsigned ()>(1);
         unsigned id;
-        id = call_sg_id(c1).get0();
+        id = call_sg_id(c1).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg1));
-        id = call_sg_id(c2).get0();
+        id = call_sg_id(c2).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg2));
-        id = call_sg_id(c3).get0();
+        id = call_sg_id(c3).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg1));
         c1.stop().get();
         c2.stop().get();
@@ -820,9 +914,9 @@ SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based_async) {
         }).get();
         auto call_sg_id = env.proto().make_client<unsigned ()>(1);
         unsigned id;
-        id = call_sg_id(c1).get0();
+        id = call_sg_id(c1).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg1));
-        id = call_sg_id(c2).get0();
+        id = call_sg_id(c2).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg2));
         c1.stop().get();
         c2.stop().get();
@@ -832,7 +926,7 @@ SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based_async) {
 SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based_compatibility_async) {
     scheduling_group sg1 = default_scheduling_group();
     scheduling_group sg2 = default_scheduling_group();
-    scheduling_group sg3 = create_scheduling_group("sg3", 100).get0();
+    scheduling_group sg3 = create_scheduling_group("sg3", 100).get();
     auto sg1_kill = defer([&] () noexcept {
         if (sg1 != default_scheduling_group())  {
             destroy_scheduling_group(sg1).get();
@@ -893,11 +987,11 @@ SEASTAR_THREAD_TEST_CASE(test_rpc_scheduling_connection_based_compatibility_asyn
         }).get();
         auto call_sg_id = env.proto().make_client<unsigned ()>(1);
         unsigned id;
-        id = call_sg_id(c1).get0();
+        id = call_sg_id(c1).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg1));
-        id = call_sg_id(c2).get0();
+        id = call_sg_id(c2).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg2));
-        id = call_sg_id(c3).get0();
+        id = call_sg_id(c3).get();
         BOOST_REQUIRE(id == internal::scheduling_group_index(sg3));
         c1.stop().get();
         c2.stop().get();
@@ -1199,7 +1293,7 @@ SEASTAR_TEST_CASE(test_max_absolute_timeout) {
         // catch the bug in #671 virtually every time.
         auto until = seastar::lowres_clock::now() + std::chrono::milliseconds(200);
         while (seastar::lowres_clock::now() <= until) {
-            auto result = sum(c1, rpc::rpc_clock_type::time_point::max(), 2, 3).get0();
+            auto result = sum(c1, rpc::rpc_clock_type::time_point::max(), 2, 3).get();
             BOOST_REQUIRE_EQUAL(result, 2 + 3);
         }
     }).then([success, done, abrt] {
@@ -1233,7 +1327,7 @@ SEASTAR_TEST_CASE(test_max_relative_timeout) {
         auto sum = env.proto().make_client<int (int, int)>(1);
         // The following call used to always hang, when max()+now()
         // overflowed and appeared to be a negative timeout.
-        auto result = sum(c1, rpc::rpc_clock_type::duration::max(), 2, 3).get0();
+        auto result = sum(c1, rpc::rpc_clock_type::duration::max(), 2, 3).get();
         BOOST_REQUIRE_EQUAL(result, 2 + 3);
     }).then([success, done, abrt] {
         *success = true;
@@ -1251,7 +1345,7 @@ SEASTAR_TEST_CASE(test_rpc_tuple) {
             return make_ready_future<rpc::tuple<int, long>>(rpc::tuple<int, long>(1, 0x7'0000'0000L));
         }).get();
         auto f1 = env.proto().make_client<rpc::tuple<int, long> ()>(1);
-        auto result = f1(c1).get0();
+        auto result = f1(c1).get();
         BOOST_REQUIRE_EQUAL(std::get<0>(result), 1);
         BOOST_REQUIRE_EQUAL(std::get<1>(result), 0x7'0000'0000L);
     });
@@ -1265,7 +1359,7 @@ SEASTAR_TEST_CASE(test_rpc_nonvariadic_client_variadic_server) {
         }).get();
         // Client is non-variadic
         auto f1 = env.proto().make_client<future<rpc::tuple<int, long>> ()>(1);
-        auto result = f1(c1).get0();
+        auto result = f1(c1).get();
         BOOST_REQUIRE_EQUAL(std::get<0>(result), 1);
         BOOST_REQUIRE_EQUAL(std::get<1>(result), 0x7'0000'0000L);
     });
@@ -1279,7 +1373,7 @@ SEASTAR_TEST_CASE(test_rpc_variadic_client_nonvariadic_server) {
         }).get();
         // Client is variadic
         auto f1 = env.proto().make_client<future<rpc::tuple<int, long>> ()>(1);
-        auto result = f1(c1).get0();
+        auto result = f1(c1).get();
         BOOST_REQUIRE_EQUAL(std::get<0>(result), 1);
         BOOST_REQUIRE_EQUAL(std::get<1>(result), 0x7'0000'0000L);
     });
@@ -1399,6 +1493,29 @@ SEASTAR_TEST_CASE(test_unregister_handler) {
             std::cerr << "call failed in an unexpected way: " << std::current_exception() << std::endl;
             BOOST_REQUIRE(false);
         }
+
+        // verify that unregister_handler waits for pending requests to finish
+        {
+            promise<> handler_reached_promise;
+            promise<> handler_go_promise;
+            sstring value_to_return = "before_unregister";
+            env.register_handler(1, [&]() -> future<sstring> {
+                handler_reached_promise.set_value();
+                return handler_go_promise.get_future().then([&] { return value_to_return; });
+            }).get();
+            auto f = env.proto().make_client<future<sstring>()>(1);
+            auto response_future = f(c1);
+            handler_reached_promise.get_future().get();
+            auto unregister_future = env.unregister_handler(1).then([&] {
+                value_to_return = "after_unregister";
+            });
+            BOOST_REQUIRE(!unregister_future.available());
+            sleep(1ms).get();
+            BOOST_REQUIRE(!unregister_future.available());
+            handler_go_promise.set_value();
+            unregister_future.get();
+            BOOST_REQUIRE_EQUAL(response_future.get(), "before_unregister");
+        }
     });
 }
 
@@ -1439,19 +1556,119 @@ SEASTAR_TEST_CASE(test_connection_id_format) {
 static_assert(std::is_same_v<decltype(rpc::tuple(1U, 1L)), rpc::tuple<unsigned, long>>, "rpc::tuple deduction guid not working");
 
 SEASTAR_TEST_CASE(test_client_info) {
-    rpc::client_info info;
-    const rpc::client_info& const_info = *const_cast<rpc::client_info*>(&info);
+    return rpc_test_env<>::do_with(rpc_test_config(), [] (rpc_test_env<>& env) {
+        rpc::client_info info{.server{env.server()}, .conn_id{0}};
+        const rpc::client_info& const_info = *const_cast<rpc::client_info*>(&info);
 
-    info.attach_auxiliary("key", 0);
-    BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary<int>("key"), 0);
-    info.retrieve_auxiliary<int>("key") = 1;
-    BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary<int>("key"), 1);
+        info.attach_auxiliary("key", 0);
+        BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary<int>("key"), 0);
+        info.retrieve_auxiliary<int>("key") = 1;
+        BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary<int>("key"), 1);
 
-    BOOST_REQUIRE_EQUAL(info.retrieve_auxiliary_opt<int>("key"), &info.retrieve_auxiliary<int>("key"));
-    BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary_opt<int>("key"), &const_info.retrieve_auxiliary<int>("key"));
+        BOOST_REQUIRE_EQUAL(info.retrieve_auxiliary_opt<int>("key"), &info.retrieve_auxiliary<int>("key"));
+        BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary_opt<int>("key"), &const_info.retrieve_auxiliary<int>("key"));
 
-    BOOST_REQUIRE_EQUAL(info.retrieve_auxiliary_opt<int>("missing"), nullptr);
-    BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary_opt<int>("missing"), nullptr);
+        BOOST_REQUIRE_EQUAL(info.retrieve_auxiliary_opt<int>("missing"), nullptr);
+        BOOST_REQUIRE_EQUAL(const_info.retrieve_auxiliary_opt<int>("missing"), nullptr);
 
-    return make_ready_future<>();
+        return make_ready_future<>();
+    });
+}
+
+void send_messages_and_check_timeouts(rpc_test_env<>& env, test_rpc_proto::client& cln) {
+    env.register_handler(1, [](int v) {
+        return seastar::sleep(std::chrono::seconds(v)).then([v] {
+            return make_ready_future<int>(v);
+        });
+    }).get();
+
+    auto call = env.proto().template make_client<int(int)>(1);
+    auto start = std::chrono::steady_clock::now();
+    auto f1 = call(cln, std::chrono::milliseconds(400), 3).finally([start] {
+        auto end = std::chrono::steady_clock::now();
+        BOOST_REQUIRE(end - start < std::chrono::seconds(1));
+    });
+    auto f2 = call(cln, std::chrono::milliseconds(600), 3).finally([start] {
+        auto end = std::chrono::steady_clock::now();
+        BOOST_REQUIRE(end - start < std::chrono::seconds(1));
+    });
+    BOOST_REQUIRE_THROW(f1.get(), seastar::rpc::timeout_error);
+    BOOST_REQUIRE_THROW(f2.get(), seastar::rpc::timeout_error);
+}
+
+SEASTAR_TEST_CASE(test_rpc_send_timeout) {
+    rpc_test_config cfg;
+    return rpc_test_env<>::do_with_thread(cfg, [] (auto& env, auto& cln) {
+        send_messages_and_check_timeouts(env, cln);
+    });
+}
+
+SEASTAR_TEST_CASE(test_rpc_send_timeout_on_connect) {
+    rpc_test_config cfg;
+    rpc_loopback_error_injector::config ecfg;
+    ecfg.connect_delay = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::seconds(5));
+    cfg.inject_error = ecfg;
+    return rpc_test_env<>::do_with_thread(cfg, [] (auto& env, auto& cln) {
+        send_messages_and_check_timeouts(env, cln);
+    });
+}
+
+SEASTAR_TEST_CASE(test_rpc_abort_connection) {
+    return rpc_test_env<>::do_with_thread(rpc_test_config(), [] (rpc_test_env<>& env) {
+        test_rpc_proto::client c1(env.proto(), {}, env.make_socket(), ipv4_addr());
+        int arrived = 0;
+        env.register_handler(1, [&arrived] (rpc::client_info& cinfo, int x) {
+            BOOST_REQUIRE_EQUAL(x, arrived++);
+            if (arrived == 2) {
+                cinfo.server.abort_connection(cinfo.conn_id);
+            }
+            // The third message won't arrive because we abort the connection.
+
+            return 0;
+        }).get();
+        auto f = env.proto().make_client<int (int)>(1);
+        BOOST_REQUIRE_EQUAL(f(c1, 0).get(), 0);
+        BOOST_REQUIRE_THROW(f(c1, 1).get(), rpc::closed_error);
+        BOOST_REQUIRE_THROW(f(c1, 2).get(), rpc::closed_error);
+        BOOST_REQUIRE_EQUAL(arrived, 2);
+        c1.stop().get();
+    });
+}
+
+SEASTAR_THREAD_TEST_CASE(test_rpc_metric_domains) {
+    auto do_one_echo = [] (rpc_test_env<>& env, test_rpc_proto::client& cln, int nr_calls) {
+        env.register_handler(1, [] (int v) { return make_ready_future<int>(v); }).get();
+        auto call = env.proto().template make_client<int(int)>(1);
+        for (int i = 0; i < nr_calls; i++) {
+            call(cln, i).get();
+        }
+    };
+
+    rpc::client_options client_opt;
+
+    client_opt.metrics_domain = "dom1";
+    auto p1 = rpc_test_env<>::do_with_thread(rpc_test_config(), client_opt, [&] (auto& env, auto& cln) { do_one_echo(env, cln, 3); });
+    client_opt.metrics_domain = "dom2";
+    auto p2 = rpc_test_env<>::do_with_thread(rpc_test_config(), client_opt, [&] (auto& env, auto& cln) { do_one_echo(env, cln, 2); });
+    auto p3 = rpc_test_env<>::do_with_thread(rpc_test_config(), client_opt, [&] (auto& env, auto& cln) { do_one_echo(env, cln, 5); });
+    when_all(std::move(p1), std::move(p2), std::move(p3)).discard_result().get();
+
+    auto get_metrics = [] (std::string name, std::string domain) -> int {
+        const auto& values = seastar::metrics::impl::get_value_map();
+        const auto& mf = values.find(name);
+        BOOST_REQUIRE(mf != values.end());
+        for (auto&& mi : mf->second) {
+            for (auto&&li : mi.first) {
+                if (li.first == "domain" && li.second == domain) {
+                    return mi.second->get_function()().i();
+                }
+            }
+        }
+        BOOST_FAIL("cannot find requested metrics");
+        return 0;
+    };
+
+    // Negotiation messages also count, so +1 for default domain and +2 for "dom" one
+    BOOST_CHECK_EQUAL(get_metrics("rpc_client_sent_messages", "dom1"), 4);
+    BOOST_CHECK_EQUAL(get_metrics("rpc_client_sent_messages", "dom2"), 9);
 }

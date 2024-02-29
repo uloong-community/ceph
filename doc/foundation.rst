@@ -45,14 +45,12 @@ General
 * `Cloudbase Solutions <https://cloudbase.it/>`_
 * `CloudFerro <https://cloudferro.com/>`_
 * `croit <http://www.croit.io/>`_
-* `EasyStack <https://www.easystack.io/>`_
 * `ISS <http://iss-integration.com/>`_
 * `Koor <http://koor.tech/>`_
 * `Linode <https://linode.com/>`_
 * `OSNexus <https://osnexus.com/>`_
 * `Seagate <https://seagate.com/>`_
 * `SinoRail <http://www.sinorail.com/>`_
-* `Vexxhost <https://vexxhost.com>`_
 
 Associate
 ---------
@@ -97,9 +95,7 @@ Members
 
 * Anjaneya "Reddy" Chagam (Intel)
 * Carlos Maltzahn (UCSC) - Associate member representative
-* Dan van der Ster (CERN) - Ceph Council representative
-* Haomai Wang (XSKY)
-* James Page (Canonical)
+* Dan van der Ster (Clyso) - Ceph Council representative
 * Joachim Kraftmayer (Clyso)
 * Josh Durgin (IBM) - Ceph Council representative
 * Matias Bjorling (Western Digital)

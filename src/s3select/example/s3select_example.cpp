@@ -154,7 +154,7 @@ public:
 
   //std::string get_error_description(){}
 
-  std::string get_result()
+  std::string& get_result()
   {
     return m_result;
   }
@@ -385,11 +385,14 @@ int process_json_query(const char* input_query,const char* fname)
   std::string buff(BUFFER_SIZE,0);
   std::string result;
 
-  size_t read_sz = input_file_stream.readsome(buff.data(),BUFFER_SIZE);
 
+  size_t read_sz = input_file_stream.read(buff.data(),BUFFER_SIZE).gcount();
+  int chunk_count=0;
+  size_t bytes_read=0;
   while(read_sz)
   {
-    std::cout << "read next chunk " << read_sz << std::endl;
+    bytes_read += read_sz;
+    std::cout << "read next chunk " << chunk_count++ << ":" << read_sz << ":" << bytes_read << "\r";
     result.clear();
 
     try{
@@ -403,7 +406,10 @@ int process_json_query(const char* input_query,const char* fname)
       }
   }
 
-    std::cout << result << std::endl;
+    if(result.size())
+    {
+	std::cout << result << std::endl;
+    }
  
     if(status<0)
     {
@@ -415,7 +421,7 @@ int process_json_query(const char* input_query,const char* fname)
       std::cout << "json processing reached limit " << std::endl;
       break;
     }
-    read_sz = input_file_stream.readsome(buff.data(),BUFFER_SIZE);  
+    read_sz = input_file_stream.read(buff.data(),BUFFER_SIZE).gcount();  
   }
   try{
     	result.clear();
@@ -430,7 +436,6 @@ int process_json_query(const char* input_query,const char* fname)
   }
 
   std::cout << result << std::endl;
-
   return 0;
 }
 
@@ -580,6 +585,14 @@ int run_on_localFile(char* input_query)
     return 0;
 }
 
+std::string get_ranged_string(std::string& inp)
+{
+    size_t startPos = inp.find("<Payload>");
+    size_t endPos = inp.find("</Payload>");
+
+    return inp.substr(startPos,endPos-startPos);
+}
+
 int run_on_single_query(const char* fname, const char* query)
 {
 
@@ -621,17 +634,18 @@ int run_on_single_query(const char* fname, const char* query)
   std::string buff(BUFFER_SIZE,0);
   while (1)
   {
-    size_t read_sz = input_file_stream.readsome(buff.data(),BUFFER_SIZE);
+    size_t read_sz = input_file_stream.read(buff.data(),BUFFER_SIZE).gcount();
 
     status = awscli->run_s3select(query, buff.data(), read_sz, file_sz);
     if(status<0)
     {
       std::cout << "failure on execution " << std::endl;
+      std::cout << get_ranged_string( awscli->get_result() ) << std::endl;
       break;
     }
     else 
     {
-    	std::cout << awscli->get_result() << std::endl;
+    	std::cout << get_ranged_string( awscli->get_result() ) << std::endl;
     }
 
     if(!read_sz || input_file_stream.eof())

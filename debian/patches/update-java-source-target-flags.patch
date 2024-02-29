@@ -1,8 +1,8 @@
-Description: use --release 7 instead of -source/-target
+Description: use --release 8 instead of -source/-target
  Instead of -source/-target ceph should be build with --release for OpenJDK 9
  or later so that the bootclasspath is also set, as per JEP-247, otherwise it
  risks incurring into binary incompatibility when run with an earlier OpenJDK.
- OpenJDK 11 minimum compatibility release has been updated to 7.
+ OpenJDK minimum compatibility release has been updated to 8.
 Author: Tiago Stürmer Daitx <tiago.daitx@ubuntu.com>
 Bug-Ubuntu: https://launchpad.net/bugs/1756854
 Bug-Ubuntu: https://launchpad.net/bugs/1766998

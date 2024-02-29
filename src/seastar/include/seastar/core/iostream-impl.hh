@@ -111,7 +111,7 @@ output_stream<CharType>::zero_copy_split_and_put(net::packet p) noexcept {
 
 template<typename CharType>
 future<> output_stream<CharType>::write(net::packet p) noexcept {
-    static_assert(std::is_same<CharType, char>::value, "packet works on char");
+    static_assert(std::is_same_v<CharType, char>, "packet works on char");
   try {
     if (p.len() != 0) {
         assert(!_end && "Mixing buffered writes and zero-copy writes not supported yet");
@@ -408,7 +408,9 @@ output_stream<CharType>::slow_write(const char_type* buf, size_t n) noexcept {
   }
 }
 
+namespace internal {
 void add_to_flush_poller(output_stream<char>& x) noexcept;
+}
 
 template <typename CharType>
 future<> output_stream<CharType>::do_flush() noexcept {
@@ -423,7 +425,7 @@ future<> output_stream<CharType>::do_flush() noexcept {
             return _fd.flush();
         });
     } else {
-        return make_ready_future<>();
+        return _fd.flush();
     }
 }
 
@@ -439,7 +441,7 @@ output_stream<CharType>::flush() noexcept {
         } else {
             _flush = true;
             if (!_in_batch) {
-                add_to_flush_poller(*this);
+                internal::add_to_flush_poller(*this);
                 _in_batch = promise<>();
             }
         }
@@ -482,6 +484,7 @@ output_stream<CharType>::poll_flush() noexcept {
             f.get();
         } catch (...) {
             _ex = std::current_exception();
+            _fd.on_batch_flush_error();
         }
         // if flush() was called while flushing flush once more
         poll_flush();

@@ -21,12 +21,16 @@
 
 #pragma once
 
+#include <seastar/core/abort_source.hh>
 #include <seastar/core/future.hh>
 #include <seastar/core/chunked_fifo.hh>
-#include <stdexcept>
-#include <exception>
+#include <seastar/util/modules.hh>
+
+#ifndef SEASTAR_MODULE
 #include <memory>
-#include <seastar/core/abort_source.hh>
+#include <optional>
+#include <type_traits>
+#endif
 
 namespace seastar {
 
@@ -34,9 +38,7 @@ namespace internal {
 
 SEASTAR_CONCEPT(
     template <typename Aborter, typename T>
-    concept aborter = requires (Aborter abort, T& t) {
-        { abort(t) } noexcept -> std::same_as<void>;
-    };
+    concept aborter = std::is_nothrow_invocable_r_v<void, Aborter, T&>;
 )
 
 // This class satisfies 'aborter' concept and is used by default

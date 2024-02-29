@@ -38,6 +38,10 @@
 #include <vector>
 #include <boost/range/irange.hpp>
 #include <boost/algorithm/string.hpp>
+
+#pragma GCC diagnostic push
+// see https://github.com/boostorg/accumulators/pull/54
+#pragma GCC diagnostic ignored "-Wuninitialized"
 #include <boost/accumulators/accumulators.hpp>
 #include <boost/accumulators/statistics/stats.hpp>
 #include <boost/accumulators/statistics/max.hpp>
@@ -45,6 +49,7 @@
 #include <boost/accumulators/statistics/p_square_quantile.hpp>
 #include <boost/accumulators/statistics/extended_p_square.hpp>
 #include <boost/accumulators/statistics/extended_p_square_quantile.hpp>
+#pragma GCC diagnostic pop
 #include <boost/range/adaptor/filtered.hpp>
 #include <boost/range/adaptor/map.hpp>
 #include <boost/array.hpp>
@@ -57,7 +62,7 @@ using namespace std::chrono_literals;
 using namespace boost::accumulators;
 
 static auto random_seed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-static std::default_random_engine random_generator(random_seed);
+static thread_local std::default_random_engine random_generator(random_seed);
 
 class context;
 enum class request_type { seqread, seqwrite, randread, randwrite, append, cpu };
@@ -71,6 +76,16 @@ struct hash<request_type> {
     }
 };
 
+}
+
+auto allocate_and_fill_buffer(size_t buffer_size) {
+    constexpr size_t alignment{4096u};
+    auto buffer = allocate_aligned_buffer<char>(buffer_size, alignment);
+
+    std::uniform_int_distribution<int> fill('@', '~');
+    memset(buffer.get(), fill(random_generator), buffer_size);
+
+    return buffer;
 }
 
 future<> busyloop_sleep(std::chrono::steady_clock::time_point until, std::chrono::steady_clock::time_point now) {
@@ -165,7 +180,9 @@ public:
 struct shard_info {
     unsigned parallelism = 0;
     unsigned rps = 0;
+    unsigned limit = std::numeric_limits<unsigned>::max();
     unsigned shares = 10;
+    std::string sched_class = "";
     uint64_t request_size = 4 << 10;
     uint64_t bandwidth = 0;
     std::chrono::duration<float> think_time = 0ms;
@@ -199,6 +216,10 @@ struct job_config {
 std::array<double, 4> quantiles = { 0.5, 0.95, 0.99, 0.999};
 static bool keep_files = false;
 
+future<> maybe_remove_file(sstring fname) {
+    return keep_files ? make_ready_future<>() : remove_file(fname);
+}
+
 class class_data {
 protected:
     using accumulator_type = accumulator_set<double, stats<tag::extended_p_square_quantile(quadratic), tag::mean, tag::max>>;
@@ -208,7 +229,6 @@ protected:
     uint64_t _last_pos = 0;
     uint64_t _offset = 0;
 
-    io_priority_class _iop;
     seastar::scheduling_group _sg;
 
     size_t _data = 0;
@@ -229,7 +249,6 @@ public:
     class_data(job_config cfg)
         : _config(std::move(cfg))
         , _alignment(_config.shard_info.request_size >= 4096 ? 4096 : 512)
-        , _iop(io_priority_class::register_one(name(), _config.shard_info.shares))
         , _sg(cfg.shard_info.scheduling_group)
         , _latencies(extended_p_square_probabilities = quantiles)
         , _pos_distribution(0,  _config.file_size / _config.shard_info.request_size)
@@ -261,7 +280,7 @@ private:
         return parallel_for_each(boost::irange(0u, parallelism), [this, stop] (auto dummy) mutable {
             auto bufptr = allocate_aligned_buffer<char>(this->req_size(), _alignment);
             auto buf = bufptr.get();
-            return do_until([stop] { return std::chrono::steady_clock::now() > stop; }, [this, buf, stop] () mutable {
+            return do_until([this, stop] { return std::chrono::steady_clock::now() > stop || requests() > limit(); }, [this, buf, stop] () mutable {
                 auto start = std::chrono::steady_clock::now();
                 return issue_request(buf, nullptr).then([this, start, stop] (auto size) {
                     auto now = std::chrono::steady_clock::now();
@@ -282,13 +301,13 @@ private:
                 auto pause = std::chrono::duration_cast<std::chrono::microseconds>(1s) / rps;
                 auto pause_dist = _config.options.pause_fn(pause);
                 return seastar::sleep((pause / parallelism) * dummy).then([this, buf, stop, pause = pause_dist.get(), &intent, &in_flight] () mutable {
-                    return do_until([stop] { return std::chrono::steady_clock::now() > stop; }, [this, buf, stop, pause, &intent, &in_flight] () mutable {
+                    return do_until([this, stop] { return std::chrono::steady_clock::now() > stop || requests() > limit(); }, [this, buf, stop, pause, &intent, &in_flight] () mutable {
                         auto start = std::chrono::steady_clock::now();
                         in_flight++;
                         return issue_request(buf, &intent).then_wrapped([this, start, pause, stop, &in_flight] (auto size_f) {
                             size_t size;
                             try {
-                                size = size_f.get0();
+                                size = size_f.get();
                             } catch (...) {
                                 // cancelled
                                 in_flight--;
@@ -353,7 +372,7 @@ public:
     future<> start(sstring dir, directory_entry_type type) {
         return do_start(dir, type).then([this] {
             if (this_shard_id() == 0 && _config.shard_info.bandwidth != 0) {
-                return _iop.update_bandwidth(_config.shard_info.bandwidth);
+                return make_ready_future<>(); // FIXME _iop.update_bandwidth(_config.shard_info.bandwidth);
             } else {
                 return make_ready_future<>();
             }
@@ -405,6 +424,10 @@ protected:
 
     unsigned rps() const {
         return _config.shard_info.rps;
+    }
+
+    unsigned limit() const noexcept {
+        return _config.shard_info.limit;
     }
 
     unsigned shares() const {
@@ -515,9 +538,6 @@ private:
         options.append_is_unlikely = true;
         return open_file_dma(fname, flags, options).then([this, fname] (auto f) {
             _file = f;
-            auto maybe_remove_file = [] (sstring fname) {
-                return keep_files ? make_ready_future<>() : remove_file(fname);
-            };
             return maybe_remove_file(fname).then([this] {
                 return _file.size().then([this] (uint64_t size) {
                     return _file.truncate(_config.file_size).then([this, size] {
@@ -526,12 +546,10 @@ private:
                         }
 
                         auto bufsize = 256ul << 10;
-                        return do_with(boost::irange(0ul, (_config.file_size / bufsize) + 1), [this, bufsize] (auto& pos) mutable {
+                        return do_with(boost::irange(UINT64_C(0), (_config.file_size / bufsize) + 1), [this, bufsize] (auto& pos) mutable {
                             return max_concurrent_for_each(pos.begin(), pos.end(), 64, [this, bufsize] (auto pos) mutable {
-                                auto bufptr = allocate_aligned_buffer<char>(bufsize, 4096);
+                                auto bufptr = allocate_and_fill_buffer(bufsize);
                                 auto buf = bufptr.get();
-                                std::uniform_int_distribution<int> fill('@', '~');
-                                memset(buf, fill(random_generator), bufsize);
                                 pos = pos * bufsize;
                                 return _file.dma_write(pos, buf, bufsize).finally([this, bufptr = std::move(bufptr), pos] {
                                     if ((this->req_type() == request_type::append) && (pos > _last_pos)) {
@@ -624,7 +642,7 @@ public:
     read_io_class_data(job_config cfg) : io_class_data(std::move(cfg)) {}
 
     future<size_t> issue_request(char *buf, io_intent* intent) override {
-        auto f = _file.dma_read(this->get_pos(), buf, this->req_size(), _iop, intent);
+        auto f = _file.dma_read(this->get_pos(), buf, this->req_size(), intent);
         return on_io_completed(std::move(f));
     }
 };
@@ -634,7 +652,7 @@ public:
     write_io_class_data(job_config cfg) : io_class_data(std::move(cfg)) {}
 
     future<size_t> issue_request(char *buf, io_intent* intent) override {
-        auto f = _file.dma_write(this->get_pos(), buf, this->req_size(), _iop, intent);
+        auto f = _file.dma_write(this->get_pos(), buf, this->req_size(), intent);
         return on_io_completed(std::move(f));
     }
 };
@@ -766,9 +784,14 @@ struct convert<shard_info> {
         if (node["rps"]) {
             sl.rps = node["rps"].as<unsigned>();
         }
+        if (node["limit"]) {
+            sl.limit = node["limit"].as<unsigned>();
+        }
 
         if (node["shares"]) {
             sl.shares = node["shares"].as<unsigned>();
+        } else if (node["class"]) {
+            sl.sched_class = node["class"].as<std::string>();
         }
         if (node["bandwidth"]) {
             sl.bandwidth = node["bandwidth"].as<byte_size>().size;
@@ -936,16 +959,16 @@ int main(int ac, char** av) {
             auto& opts = app.configuration();
             auto& storage = opts["storage"].as<sstring>();
 
-            auto st_type = engine().file_type(storage).get0();
+            auto st_type = engine().file_type(storage).get();
 
             if (!st_type) {
                 throw std::runtime_error(format("Unknown storage {}", storage));
             }
 
             if (*st_type == directory_entry_type::directory) {
-                auto fs = file_system_at(storage).get0();
+                auto fs = file_system_at(storage).get();
                 if (fs != fs_type::xfs) {
-                    throw std::runtime_error(format("This is a performance test. {} is not on XFS", storage));
+                    std::cout << "WARNING!!! This is a performance test. " << storage << " is not on XFS" << std::endl;
                 }
             }
 
@@ -955,11 +978,29 @@ int main(int ac, char** av) {
             YAML::Node doc = YAML::LoadFile(yaml);
             auto reqs = doc.as<std::vector<job_config>>();
 
-            parallel_for_each(reqs, [] (auto& r) {
-                return seastar::create_scheduling_group(r.name, r.shard_info.shares).then([&r] (seastar::scheduling_group sg) {
-                    r.shard_info.scheduling_group = sg;
+            struct sched_class {
+                seastar::scheduling_group sg;
+            };
+            std::unordered_map<std::string, sched_class> sched_classes;
+
+            parallel_for_each(reqs, [&sched_classes] (auto& r) {
+                if (r.shard_info.sched_class != "") {
+                    return make_ready_future<>();
+                }
+
+                return seastar::create_scheduling_group(r.name, r.shard_info.shares).then([&r, &sched_classes] (seastar::scheduling_group sg) {
+                    sched_classes.insert(std::make_pair(r.name, sched_class {
+                        .sg = sg,
+                    }));
                 });
             }).get();
+
+            for (job_config& r : reqs) {
+                auto cname = r.shard_info.sched_class != "" ? r.shard_info.sched_class : r.name;
+                fmt::print("Job {} -> sched class {}\n", r.name, cname);
+                auto& sc = sched_classes.at(cname);
+                r.shard_info.scheduling_group = sc.sg;
+            }
 
             if (*st_type == directory_entry_type::block_device) {
                 uint64_t off = 0;
@@ -969,7 +1010,7 @@ int main(int ac, char** av) {
                 }
             }
 
-            ctx.start(storage, *st_type, reqs, duration).get0();
+            ctx.start(storage, *st_type, reqs, duration).get();
             engine().at_exit([&ctx] {
                 return ctx.stop();
             });
@@ -982,7 +1023,7 @@ int main(int ac, char** av) {
                 return c.issue_requests();
             }).get();
             show_results(ctx);
-            ctx.stop().get0();
+            ctx.stop().get();
         }).or_terminate();
     });
 }

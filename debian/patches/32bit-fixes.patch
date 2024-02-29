@@ -2,11 +2,9 @@ Description: Misc fixes for 32 bit architecture builds.
 Author: James Page <james.page@ubuntu.com>
 Forwarded: no
 
-diff --git a/src/SimpleRADOSStriper.cc b/src/SimpleRADOSStriper.cc
-index bbbf155279..cd54dd58cc 100644
 --- a/src/SimpleRADOSStriper.cc
 +++ b/src/SimpleRADOSStriper.cc
-@@ -140,7 +140,7 @@ int SimpleRADOSStriper::remove()
+@@ -140,7 +140,7 @@
    return 0;
  }
  
@@ -15,11 +13,9 @@ index bbbf155279..cd54dd58cc 100644
  {
    d(5) << size << dendl;
  
-diff --git a/src/os/bluestore/BlueFS.cc b/src/os/bluestore/BlueFS.cc
-index 8454ddaf80..a96fe2c463 100644
 --- a/src/os/bluestore/BlueFS.cc
 +++ b/src/os/bluestore/BlueFS.cc
-@@ -4602,11 +4602,11 @@ void BlueFS::_check_vselector_LNF() {
+@@ -4720,11 +4720,11 @@
  
  size_t BlueFS::probe_alloc_avail(int dev, uint64_t alloc_size)
  {
@@ -35,11 +31,9 @@ index 8454ddaf80..a96fe2c463 100644
      if (offset_in_block == 0)
        dist_to_alignment = 0;
      else
-diff --git a/src/tools/cephfs_mirror/FSMirror.cc b/src/tools/cephfs_mirror/FSMirror.cc
-index 7ea798e6be..93e3d1358a 100644
 --- a/src/tools/cephfs_mirror/FSMirror.cc
 +++ b/src/tools/cephfs_mirror/FSMirror.cc
-@@ -348,7 +348,7 @@ void FSMirror::handle_acquire_directory(string_view dir_path) {
+@@ -348,7 +348,7 @@
      std::scoped_lock locker(m_lock);
      m_directories.emplace(dir_path);
      m_service_daemon->add_or_update_fs_attribute(m_filesystem.fscid, SERVICE_DAEMON_DIR_COUNT_KEY,
@@ -48,7 +42,7 @@ index 7ea798e6be..93e3d1358a 100644
  
      for (auto &[peer, peer_replayer] : m_peer_replayers) {
        dout(10) << ": peer=" << peer << dendl;
-@@ -366,7 +366,7 @@ void FSMirror::handle_release_directory(string_view dir_path) {
+@@ -366,7 +366,7 @@
      if (it != m_directories.end()) {
        m_directories.erase(it);
        m_service_daemon->add_or_update_fs_attribute(m_filesystem.fscid, SERVICE_DAEMON_DIR_COUNT_KEY,
@@ -57,20 +51,18 @@ index 7ea798e6be..93e3d1358a 100644
        for (auto &[peer, peer_replayer] : m_peer_replayers) {
          dout(10) << ": peer=" << peer << dendl;
          peer_replayer->remove_directory(dir_path);
-diff --git a/src/tools/neorados.cc b/src/tools/neorados.cc
-index 24966d2aee..73b60e91df 100644
 --- a/src/tools/neorados.cc
 +++ b/src/tools/neorados.cc
-@@ -146,7 +146,7 @@ void create(R::RADOS& r, const std::vector<std::string>& p,
- 			     obj, pname));
+@@ -149,7 +149,7 @@
+   co_return;
  }
  
 -inline constexpr std::size_t io_size = 4 << 20;
 +inline constexpr std::uint64_t io_size = 4 << 20;
  
- void write(R::RADOS& r, const std::vector<std::string>& p, s::yield_context y)
+ ba::awaitable<void> write(R::RADOS& r, const std::vector<std::string>& p)
  {
-@@ -156,7 +156,7 @@ void write(R::RADOS& r, const std::vector<std::string>& p, s::yield_context y)
+@@ -159,7 +159,7 @@
  
    bs::error_code ec;
    std::unique_ptr<char[]> buf = std::make_unique<char[]>(io_size);
@@ -79,11 +71,9 @@ index 24966d2aee..73b60e91df 100644
    boost::io::ios_exception_saver ies(std::cin);
  
    std::cin.exceptions(std::istream::badbit);
-diff --git a/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc b/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
-index 3561f6fc69..efe6ec0d23 100644
 --- a/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
 +++ b/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
-@@ -255,7 +255,8 @@ bool Replayer<I>::get_replay_status(std::string* description,
+@@ -255,7 +255,8 @@
  
    json_spirit::mObject root_obj;
    root_obj["replay_state"] = replay_state;
@@ -93,7 +83,7 @@ index 3561f6fc69..efe6ec0d23 100644
    if (m_perf_counters) {
      m_perf_counters->tset(l_rbd_mirror_snapshot_remote_timestamp,
                            remote_snap_info->timestamp);
-@@ -273,8 +274,8 @@ bool Replayer<I>::get_replay_status(std::string* description,
+@@ -273,8 +274,8 @@
      // use the timestamp from the matching remote image since
      // the local snapshot would just be the time the snapshot was
      // synced and not the consistency point in time.
@@ -104,7 +94,7 @@ index 3561f6fc69..efe6ec0d23 100644
      if (m_perf_counters) {
        m_perf_counters->tset(l_rbd_mirror_snapshot_local_timestamp,
                              matching_remote_snap_it->second.timestamp);
-@@ -286,7 +287,8 @@ bool Replayer<I>::get_replay_status(std::string* description,
+@@ -286,7 +287,8 @@
    if (m_remote_snap_id_end != CEPH_NOSNAP &&
        matching_remote_snap_it !=
          m_state_builder->remote_image_ctx->snap_info.end()) {
@@ -114,11 +104,9 @@ index 3561f6fc69..efe6ec0d23 100644
  
      if (m_local_object_count > 0) {
        root_obj["syncing_percent"] =
-diff --git a/src/cls/rgw/cls_rgw_types.h b/src/cls/rgw/cls_rgw_types.h
-index f94bf114f..6a746759a 100644
 --- a/src/cls/rgw/cls_rgw_types.h
 +++ b/src/cls/rgw/cls_rgw_types.h
-@@ -1226,7 +1226,7 @@ struct cls_rgw_lc_obj_head
+@@ -1227,7 +1227,7 @@
      uint64_t t = start_date;
      encode(t, bl);
      encode(marker, bl);
@@ -127,11 +115,9 @@ index f94bf114f..6a746759a 100644
      ENCODE_FINISH(bl);
    }
  
-diff --git a/src/osd/OSDMap.cc b/src/osd/OSDMap.cc
-index 710e39b21..755f7dfc5 100644
 --- a/src/osd/OSDMap.cc
 +++ b/src/osd/OSDMap.cc
-@@ -6145,14 +6145,14 @@ int OSDMap::calc_read_balance_score(CephContext *cct, int64_t pool_id,
+@@ -6492,14 +6492,14 @@
      }
      if (prim_pgs_by_osd.count(osd)) {
        auto n_prims = prim_pgs_by_osd.at(osd).size();
@@ -148,11 +134,9 @@ index 710e39b21..755f7dfc5 100644
        if (osd_pa != 0.) {
          max_osd_score = std::max(max_osd_score, float(n_aprims) / osd_pa);
        }
-diff --git a/src/rocksdb/utilities/transactions/lock/range/range_tree/lib/portability/toku_time.h b/src/rocksdb/utilities/transactions/lock/range/range_tree/lib/portability/toku_time.h
-index 46111e7f0..8603d865c 100644
 --- a/src/rocksdb/utilities/transactions/lock/range/range_tree/lib/portability/toku_time.h
 +++ b/src/rocksdb/utilities/transactions/lock/range/range_tree/lib/portability/toku_time.h
-@@ -155,7 +155,9 @@ static inline tokutime_t toku_time_now(void) {
+@@ -155,7 +155,9 @@
    asm volatile("rdcycle %0" : "=r"(cycles));
    return cycles;
  #else
@@ -163,3 +147,20 @@ index 46111e7f0..8603d865c 100644
  #endif
  }
  
+--- a/src/include/utime.h
++++ b/src/include/utime.h
+@@ -64,12 +64,12 @@
+   }
+ 
+   static inline constexpr utime_t max() {
+-    return utime_t{time_t{std::numeric_limits<uint32_t>::max()}, 999'999'999ul};
++    return utime_t{__s64{std::numeric_limits<uint32_t>::max()}, 999'999'999ul};
+   }
+ 
+   // cons
+   constexpr utime_t() { tv.tv_sec = 0; tv.tv_nsec = 0; }
+-  constexpr utime_t(time_t s, int n) { tv.tv_sec = s; tv.tv_nsec = n; normalize(); }
++  constexpr utime_t(__s64 s, int n) { tv.tv_sec = s; tv.tv_nsec = n; normalize(); }
+   constexpr utime_t(const struct ceph_timespec &v) {
+     decode_timeval(&v);
+   }
