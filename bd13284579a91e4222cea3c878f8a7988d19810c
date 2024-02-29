@@ -1,0 +1,5 @@
+  * New upstream point release (LP: #2043336):
+    - d/p/fix-lvm-devices.patch: Cherry pick committed fix for issues
+      using LVM PV/LV for OSDs introduced in 17.2.7 release.
+    - d/p/patch-out-exporter.patch: Refresh for new release.
+    - d/p/CVE-2023-43040.patch: Drop, included in release.
