@@ -1,3 +1,9 @@
+ceph (19.2.0~git20240228.cb81931-0ubuntu2) noble; urgency=medium
+
+  * No-change rebuild for python3.12 t64.
+
+ -- Matthias Klose <doko@debian.org>  Sun, 03 Mar 2024 05:50:01 +0100
+
 ceph (19.2.0~git20240228.cb81931-0ubuntu1) noble; urgency=medium
 
   [ Luciano Lo Giudice ]
