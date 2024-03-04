@@ -1,0 +1,6 @@
+  * d/rules: Add helper for generating snapshots.
+  * New upstream snapshot for Ceph Squid.
+  * d/rules: Re-enable SPDK support.
+  * d/control: Bump versioned boost depends to >= 1.82.0.
+  * d/p/py310-py-ssize-t-compat.patch: Drop, no longer used.
+  * d/p/disable-crypto.patch: Drop, no longer required.
