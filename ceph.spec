@@ -176,8 +176,8 @@
 # main package definition
 #################################################################################
 Name:		ceph
-Version:	19.0.0
-Release:	1557.gcb81931d128%{?dist}
+Version:	19.2.0~git20240301.4c76c50
+Release:	0%{?dist}
 %if 0%{?fedora} || 0%{?rhel}
 Epoch:		2
 %endif
@@ -192,7 +192,7 @@ License:	LGPL-2.1 and LGPL-3.0 and CC-BY-SA-3.0 and GPL-2.0 and BSL-1.0 and BSD-
 Group:		System/Filesystems
 %endif
 URL:		http://ceph.com/
-Source0:	%{?_remote_tarball_prefix}ceph-19.0.0-1557-gcb81931d128.tar.bz2
+Source0:	%{?_remote_tarball_prefix}ceph-19.2.0~git20240301.4c76c50.tar.bz2
 %if 0%{?suse_version}
 # _insert_obs_source_lines_here
 ExclusiveArch:  x86_64 aarch64 ppc64le s390x riscv64
@@ -1326,7 +1326,7 @@ This package provides a Ceph hardware monitoring agent.
 # common
 #################################################################################
 %prep
-%autosetup -p1 -n ceph-19.0.0-1557-gcb81931d128
+%autosetup -p1 -n ceph-19.2.0~git20240301.4c76c50
 
 %build
 # Disable lto on systems that do not support symver attribute

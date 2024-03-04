@@ -1,7 +1,6 @@
 lp1986747-fix-osd-class-dir.patch
 enable-strsignal.patch
 update-java-source-target-flags.patch
-disable-crypto.patch
 # Debian misc fixes
 debian-armel-armhf-buildflags.patch
 fix-bash-completion-location

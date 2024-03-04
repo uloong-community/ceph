@@ -84,7 +84,7 @@ extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
 extraopts += -DWITH_SYSTEM_PMDK=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
-extraopts += -DWITH_SPDK=OFF
+extraopts += -DWITH_SPDK=ON
 else
 extraopts += -DWITH_SPDK=OFF
 endif
@@ -207,3 +207,19 @@ override_dh_builddeb:
 override_dh_gencontrol:
 	dh_gencontrol ${skip_packages}
 
+
+# Helper target for creating snapshots from upstream git
+DATE=$(shell date +%Y%m%d)
+# Upstream branch to track
+BRANCH=squid
+VERSION=19.2.0
+
+get-orig-snapshot:
+	rm -Rf ceph-upstream
+	git clone --branch $(BRANCH) --depth 1 https://github.com/ceph/ceph ceph-upstream
+	cd ceph-upstream && \
+		export COMMIT=`git rev-parse --short HEAD` && \
+		./make-dist $(VERSION)~git$(DATE).$$COMMIT && \
+		cd .. && \
+		mk-origtargz --version $(VERSION)~git$(DATE).$$COMMIT ceph-upstream/ceph-$(VERSION)~git$(DATE).$$COMMIT.tar.bz2
+	rm -Rf ceph-upstream
