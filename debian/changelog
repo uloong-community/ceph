@@ -1,3 +1,14 @@
+ceph (19.2.0~git20240301.4c76c50-0ubuntu1) noble; urgency=medium
+
+  * d/rules: Add helper for generating snapshots.
+  * New upstream snapshot for Ceph Squid.
+  * d/rules: Re-enable SPDK support.
+  * d/control: Bump versioned boost depends to >= 1.82.0.
+  * d/p/py310-py-ssize-t-compat.patch: Drop, no longer used.
+  * d/p/disable-crypto.patch: Drop, no longer required.
+
+ -- James Page <james.page@ubuntu.com>  Mon, 04 Mar 2024 11:03:31 +0000
+
 ceph (19.2.0~git20240228.cb81931-0ubuntu1) noble; urgency=medium
 
   [ Luciano Lo Giudice ]
