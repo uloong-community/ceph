@@ -1,3 +1,13 @@
+ceph (18.2.1+ds-2) unstable; urgency=medium
+
+  [ Adrian Bunk ]
+  * Use system liburing again
+  * Use system boost again
+  * Remove obsolete WITH_BOOST_CONTEXT setting. The variable is no longer used
+    upstream, and the build dependency is already unconditional.
+
+ -- Thomas Goirand <zigo@debian.org>  Wed, 06 Mar 2024 23:20:09 +0100
+
 ceph (18.2.1+ds-1) unstable; urgency=medium
 
   * Uploading to unstable.

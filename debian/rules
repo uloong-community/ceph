@@ -77,8 +77,8 @@ extraopts += -DWITH_PYTHON3=3
 extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_CEPHFS_SHELL=ON
 extraopts += -DWITH_TESTS=ON
-extraopts += -DWITH_SYSTEM_BOOST=OFF
-extraopts += -DWITH_SYSTEM_LIBURING=OFF
+extraopts += -DWITH_SYSTEM_BOOST=ON
+extraopts += -DWITH_SYSTEM_LIBURING=ON
 extraopts += -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib/${DEB_HOST_MULTIARCH}
 extraopts += -DWITH_SYSTEMD=ON -DCEPH_SYSTEMD_ENV_DIR=/etc/default
@@ -111,13 +111,6 @@ extraopts += -DWITH_SEASTAR=OFF
 ifneq (,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   NUMJOBS = $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
   extraopts += -DBOOST_J=$(NUMJOBS)
-endif
-
-ifneq (,$(filter $(DEB_HOST_ARCH),ia64 m68k ppc64 sh4 sparc64 x32 alpha mips64el))
-  # beast depends on libboost_{context,coroutine} which is not supported on s390x
-  extraopts += -DWITH_BOOST_CONTEXT=OFF
-else
-  extraopts += -DWITH_BOOST_CONTEXT=ON
 endif
 
 # Disable SPDK as it generates a build which is no compatible
