@@ -1,3 +1,11 @@
+ceph (18.2.1+ds-3) unstable; urgency=medium
+
+  * Increase --max-parallel to 12 if having 32 GB of RAM.
+  * Temporarily revert using system's liburing, as it broke on ppc64el,
+    possibly because of a race condition also affecting other arch.
+
+ -- Thomas Goirand <zigo@debian.org>  Thu, 07 Mar 2024 13:35:40 +0100
+
 ceph (18.2.1+ds-2) unstable; urgency=medium
 
   [ Adrian Bunk ]
@@ -141,6 +149,33 @@ ceph (18.2.0+ds-1) experimental; urgency=medium
   * [97eafc2] Add ceph-fuse-dbg.
 
  -- Thomas Goirand <zigo@debian.org>  Mon, 25 Sep 2023 11:02:26 +0200
+
+ceph (16.2.11+ds-5) unstable; urgency=high
+
+  * CVE-2023-43040: security issue with RGW with improperly verified POST keys.
+    Applied upstream fix: rgw: Fix bucket validation against POST policies
+    (Closes: #1053690).
+
+ -- Thomas Goirand <zigo@debian.org>  Mon, 09 Oct 2023 08:53:31 +0200
+
+ceph (16.2.11+ds-4) unstable; urgency=medium
+
+  * [5e0eaf6] Add -latomic for riscv.
+  * [44ebe5f] Modify fix-CheckCxxAtomic-riscv64.patch so that it works as
+    expected.
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 29 Sep 2023 10:36:19 +0200
+
+ceph (16.2.11+ds-3) unstable; urgency=medium
+
+  * Fix gcc-13 FTBFS. (Closes: #1037602):
+    - fix-gcc-13-issue.patch (thanks to Bo YU).
+    - Add -fpermissive to DEB_CXXFLAGS_MAINT_APPEND.
+    - include-cstdint-in-subsys_types.h.patch.
+  * Fix debian/calc-max-parallel.sh to allow building on more core on
+    (very) big systems.
+
+ -- Thomas Goirand <zigo@debian.org>  Tue, 26 Sep 2023 09:41:32 +0200
 
 ceph (16.2.11+ds-2) unstable; urgency=medium
 
