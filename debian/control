@@ -85,7 +85,7 @@ Build-Depends:
  libthrift-dev,
  libtool,
  libudev-dev,
- liburing-dev,
+# liburing-dev,
  libutf8proc-dev,
  libxml2-dev,
  libyaml-cpp-dev,
