@@ -1,0 +1,5 @@
+  [ Adrian Bunk ]
+  * Use system liburing again
+  * Use system boost again
+  * Remove obsolete WITH_BOOST_CONTEXT setting. The variable is no longer used
+    upstream, and the build dependency is already unconditional.
