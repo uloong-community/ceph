@@ -78,7 +78,7 @@ extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_CEPHFS_SHELL=ON
 extraopts += -DWITH_TESTS=ON
 extraopts += -DWITH_SYSTEM_BOOST=ON
-extraopts += -DWITH_SYSTEM_LIBURING=OFF
+extraopts += -DWITH_SYSTEM_LIBURING=ON
 extraopts += -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib/${DEB_HOST_MULTIARCH}
 extraopts += -DWITH_SYSTEMD=ON -DCEPH_SYSTEMD_ENV_DIR=/etc/default
@@ -133,6 +133,14 @@ override_dh_auto_clean:
 	rm -f src/liburing/src/liburing.so.* src/liburing/src/queue.ol src/liburing/src/queue.os src/liburing/src/register.ol src/liburing/src/register.os
 	rm -f src/liburing/src/setup.ol src/liburing/src/setup.os src/liburing/src/syscall.ol src/liburing/src/syscall.os
 	rm -rf src/pybind/mgr/rook/rook_client/ceph
+
+override_dh_auto_build:
+	# Generate headers first, as it seems there's a race condition
+	# that appears on slower build hosts where the build happens
+	# before the headers are built.
+	dh_auto_build --buildsystem=cmake -- legacy-option-headers
+	# Start the actual build
+	dh_auto_build --buildsystem=cmake 
 
 override_dh_auto_configure:
 	env | sort
