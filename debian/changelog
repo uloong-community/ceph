@@ -1,3 +1,12 @@
+ceph (18.2.1+ds-4) unstable; urgency=medium
+
+  * Re-enable system's liburing as it doesn't fix anything, and instead,
+    use dh_auto_build --buildsystem=cmake -- legacy-option-headers before
+    building to avoid a race condition where build happens before generating
+    headers.
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 08 Mar 2024 13:21:05 +0100
+
 ceph (18.2.1+ds-3) unstable; urgency=medium
 
   * Increase --max-parallel to 12 if having 32 GB of RAM.
