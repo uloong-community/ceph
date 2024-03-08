@@ -1,0 +1,3 @@
+  * Increase --max-parallel to 12 if having 32 GB of RAM.
+  * Temporarily revert using system's liburing, as it broke on ppc64el,
+    possibly because of a race condition also affecting other arch.
