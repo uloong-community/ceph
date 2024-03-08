@@ -1,0 +1,4 @@
+  * Re-enable system's liburing as it doesn't fix anything, and instead,
+    use dh_auto_build --buildsystem=cmake -- legacy-option-headers before
+    building to avoid a race condition where build happens before generating
+    headers.
