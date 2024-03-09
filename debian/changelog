@@ -1,3 +1,9 @@
+ceph (19.2.0~git20240301.4c76c50-0ubuntu2) noble; urgency=medium
+
+  * Drop dependency on python3-distutils.
+
+ -- Matthias Klose <doko@ubuntu.com>  Sat, 09 Mar 2024 11:41:46 +0100
+
 ceph (19.2.0~git20240301.4c76c50-0ubuntu1) noble; urgency=medium
 
   * d/rules: Add helper for generating snapshots.
