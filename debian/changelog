@@ -1,3 +1,10 @@
+ceph (18.2.1+ds-5) unstable; urgency=medium
+
+  * Removed python3-distutils from depends (Closes: #1065838).
+  * Refreshed 0001-cmake-promote-uring-package-search-to-top-level.patch.
+
+ -- Thomas Goirand <zigo@debian.org>  Sun, 10 Mar 2024 15:52:49 +0100
+
 ceph (18.2.1+ds-4) unstable; urgency=medium
 
   * Re-enable system's liburing as it doesn't fix anything, and instead,
