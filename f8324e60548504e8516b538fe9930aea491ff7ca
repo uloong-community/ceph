@@ -1,0 +1,2 @@
+  * Removed python3-distutils from depends (Closes: #1065838).
+  * Refreshed 0001-cmake-promote-uring-package-search-to-top-level.patch.
