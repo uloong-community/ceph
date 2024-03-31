@@ -1,3 +1,9 @@
+ceph (19.2.0~git20240301.4c76c50-0ubuntu4) noble; urgency=medium
+
+  * No-change rebuild for CVE-2024-3094
+
+ -- Steve Langasek <steve.langasek@ubuntu.com>  Sun, 31 Mar 2024 00:27:39 +0000
+
 ceph (19.2.0~git20240301.4c76c50-0ubuntu3) noble; urgency=medium
 
   * No-change rebuild against libcurl3t64-gnutls
