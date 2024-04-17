@@ -1,0 +1,6 @@
+  * Drop support for anything other than 64 bit architectures (LP: #2061815):
+    - d/control: Add BD on architecture-is-64-bit.
+    - d/control: Remove direct references to 32 bit architectures and
+      use linux-any where appropriate.
+    - d/p/32bit-fixes.patch,debian-armel-armhf-buildflags.patch: Drop, no
+      longer needed.
