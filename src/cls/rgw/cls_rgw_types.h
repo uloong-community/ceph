@@ -1227,7 +1227,7 @@ struct cls_rgw_lc_obj_head
     uint64_t t = start_date;
     encode(t, bl);
     encode(marker, bl);
-    encode(static_cast<uint64_t>(shard_rollover_date), bl);
+    encode(shard_rollover_date, bl);
     ENCODE_FINISH(bl);
   }
 

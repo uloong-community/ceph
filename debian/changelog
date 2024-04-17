@@ -1,3 +1,14 @@
+ceph (19.2.0~git20240301.4c76c50-0ubuntu5) noble; urgency=medium
+
+  * Drop support for anything other than 64 bit architectures (LP: #2061815):
+    - d/control: Add BD on architecture-is-64-bit.
+    - d/control: Remove direct references to 32 bit architectures and
+      use linux-any where appropriate.
+    - d/p/32bit-fixes.patch,debian-armel-armhf-buildflags.patch: Drop, no
+      longer needed.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 17 Apr 2024 05:28:54 +0100
+
 ceph (19.2.0~git20240301.4c76c50-0ubuntu4) noble; urgency=medium
 
   * No-change rebuild for CVE-2024-3094

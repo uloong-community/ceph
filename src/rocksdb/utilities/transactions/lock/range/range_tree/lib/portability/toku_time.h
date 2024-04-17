@@ -155,9 +155,7 @@ static inline tokutime_t toku_time_now(void) {
   asm volatile("rdcycle %0" : "=r"(cycles));
   return cycles;
 #else
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (ts.tv_sec * 1000000000UL + ts.tv_nsec);
+#error No timer implementation for this platform
 #endif
 }
 
