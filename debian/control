@@ -308,7 +308,6 @@ Depends:
  ceph-mgr (>= ${binary:Version}),
  python3-bcrypt,
  python3-cherrypy3,
- python3-distutils,
  python3-jwt,
  python3-openssl,
  python3-routes,
