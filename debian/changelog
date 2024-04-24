@@ -1,3 +1,9 @@
+ceph (18.2.1+ds-6) unstable; urgency=medium
+
+  * Add patch to fix removal of python3-distutils.
+
+ -- Thomas Goirand <zigo@debian.org>  Wed, 24 Apr 2024 14:24:31 +0200
+
 ceph (18.2.1+ds-5) unstable; urgency=medium
 
   * Removed python3-distutils from depends (Closes: #1065838).
