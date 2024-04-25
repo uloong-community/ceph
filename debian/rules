@@ -250,6 +250,7 @@ override_dh_installinit:
 	install -m0644 systemd/ceph-osd@.service.in debian/ceph-osd/lib/systemd/system
 	mv debian/ceph-osd/lib/systemd/system/ceph-osd@.service.in debian/ceph-osd/lib/systemd/system/ceph-osd@.service
 	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-osd/lib/systemd/system/ceph-osd@.service
+	sed -i 's#@CMAKE_INSTALL_FULL_LIBEXECDIR@#/usr/lib#' debian/ceph-osd/lib/systemd/system/ceph-osd@.service
 	install -m0644 systemd/ceph-osd.target debian/ceph-osd/lib/systemd/system/
 
 	# ceph-volume
@@ -345,3 +346,6 @@ override_dh_builddeb:
 override_dh_gencontrol:
 	dh_gencontrol ${skip_packages}
 
+override_dh_fixperms:
+	dh_fixperms
+	chmod +x $(CURDIR)/debian/ceph-osd/usr/lib/ceph/ceph-osd-prestart.sh
