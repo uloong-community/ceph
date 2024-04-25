@@ -353,6 +353,8 @@ Depends:
  ceph-base (= ${binary:Version}),
  ceph-mgr-modules-core (<< ${source:Version}.1~),
  ceph-mgr-modules-core (>= ${source:Version}),
+ libsqlite3-mod-ceph (<< ${source:Version}.1~),
+ libsqlite3-mod-ceph (>= ${source:Version}),
  python3-bcrypt,
  python3-ceph-argparse (= ${binary:Version}),
  python3-cephfs (= ${binary:Version}),
