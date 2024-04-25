@@ -1,0 +1,4 @@
+  * Add missing depends: libsqlite3-mod-ceph for ceph-mgr.
+  * Fix executable rights of /usr/lib/ceph/ceph-osd-prestart.sh that was
+    preventing osd to start.
+  * Fix prefix of path of ceph-osd-prestart.sh.
