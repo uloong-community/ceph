@@ -24,3 +24,4 @@ pybind-rbd-make-cdef-functions-not-propagate-excepti.patch
 0001-cmake-promote-uring-package-search-to-top-level.patch
 0001-cmake-rocksdb-make-sure-dependencies-build-before-ro.patch
 remove-usage-of-distutils.patch
+fix-for-cmake-3.29.2.patch

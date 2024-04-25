@@ -1,3 +1,9 @@
+ceph (18.2.1+ds-7) unstable; urgency=medium
+
+  * Add fix-for-cmake-3.29.2.patch.
+
+ -- Thomas Goirand <zigo@debian.org>  Thu, 25 Apr 2024 08:57:27 +0200
+
 ceph (18.2.1+ds-6) unstable; urgency=medium
 
   * Add patch to fix removal of python3-distutils.
