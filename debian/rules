@@ -348,4 +348,8 @@ override_dh_gencontrol:
 
 override_dh_fixperms:
 	dh_fixperms
-	chmod +x $(CURDIR)/debian/ceph-osd/usr/lib/ceph/ceph-osd-prestart.sh
+	# If the package builds on buildd, the file will not exists for arch:all,
+	# so we must make this a conditional.
+	if [ -e $(CURDIR)/debian/ceph-osd/usr/lib/ceph/ceph-osd-prestart.sh ] ; then \
+		chmod +x $(CURDIR)/debian/ceph-osd/usr/lib/ceph/ceph-osd-prestart.sh ; \
+	fi
