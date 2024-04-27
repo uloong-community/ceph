@@ -1,0 +1,1 @@
+  * Do not chmod +x ceph-osd-prestart.sh if we're building arch:all.
