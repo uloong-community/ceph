@@ -15,3 +15,4 @@ fix-fmt-check.patch
 fix-cephadm-build.patch
 fix-qat-build.patch
 ppc64el-fix-linking.patch
+mgr-distutils.patch
