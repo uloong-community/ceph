@@ -39,13 +39,13 @@ Signed-off-by: Casey Bodley <cbodley@redhat.com>
  cmake/modules/BuildRocksDB.cmake | 3 +++
  1 file changed, 3 insertions(+)
 
-diff --git a/cmake/modules/BuildRocksDB.cmake b/cmake/modules/BuildRocksDB.cmake
-index 97a101edfec..f9a28274c40 100644
---- a/cmake/modules/BuildRocksDB.cmake
-+++ b/cmake/modules/BuildRocksDB.cmake
-@@ -91,6 +91,9 @@ function(build_rocksdb)
-     INSTALL_COMMAND ""
-     LIST_SEPARATOR !)
+Index: ceph/cmake/modules/BuildRocksDB.cmake
+===================================================================
+--- ceph.orig/cmake/modules/BuildRocksDB.cmake
++++ ceph/cmake/modules/BuildRocksDB.cmake
+@@ -102,6 +102,9 @@ function(build_rocksdb)
+   # make sure all the link libraries are built first
+   add_dependencies(rocksdb_ext ${rocksdb_INTERFACE_LINK_LIBRARIES})
  
 +  # make sure all the link libraries are built first
 +  add_dependencies(rocksdb_ext ${rocksdb_INTERFACE_LINK_LIBRARIES})
@@ -53,6 +53,3 @@ index 97a101edfec..f9a28274c40 100644
    add_library(RocksDB::RocksDB STATIC IMPORTED)
    add_dependencies(RocksDB::RocksDB rocksdb_ext)
    set(rocksdb_INCLUDE_DIR "${rocksdb_SOURCE_DIR}/include")
--- 
-2.30.2
-
