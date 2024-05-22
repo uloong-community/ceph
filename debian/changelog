@@ -1,3 +1,23 @@
+ceph (18.2.3+ds-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Add fix-ftbfs-with-newer-snappy.patch (Closes: #1071300).
+  * Fix d/copyright syntax.
+  * Fix some scripts flags (they were not executable).
+  * debian/repack: fix deleting files from upstream.
+  * Rebase, refresh, drop applied upstream, rework patches:
+    - pybind-rbd-make-cdef-functions-not-propagate-excepti.patch: drop.
+    - remove-usage-of-distutils.patch drop cephfs-shell part.
+    - 0001-cmake-promote-uring-package-search-to-top-level.patch partially
+      dropped (partially applied upstream).
+    - 0001-cmake-populate-liburing-include-and-library-paths-do.patch refresh.
+    - 0001-cmake-promote-uring-package-search-to-top-level.patch refresh.
+    - 0001-cmake-rocksdb-make-sure-dependencies-build-before-ro.patch refresh.
+    - 32bit-fixes.patch refresh.
+    - enable-strsignal.patch refresh.
+
+ -- Thomas Goirand <zigo@debian.org>  Wed, 22 May 2024 08:12:10 +0200
+
 ceph (18.2.1+ds-9) unstable; urgency=medium
 
   * Do not chmod +x ceph-osd-prestart.sh if we're building arch:all.

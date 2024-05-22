@@ -16,9 +16,9 @@ Index: ceph/CMakeLists.txt
 ===================================================================
 --- ceph.orig/CMakeLists.txt
 +++ ceph/CMakeLists.txt
-@@ -248,6 +248,15 @@ set(HAVE_LIBURING ${WITH_LIBURING})
- CMAKE_DEPENDENT_OPTION(WITH_SYSTEM_LIBURING "Require and build with system liburing" OFF
-   "HAVE_LIBAIO;WITH_BLUESTORE" OFF)
+@@ -257,6 +257,15 @@ if(WITH_LIBURING)
+   endif()
+ endif()
  
 +if(WITH_LIBURING)
 +  if(WITH_SYSTEM_LIBURING)
@@ -32,19 +32,3 @@ Index: ceph/CMakeLists.txt
  CMAKE_DEPENDENT_OPTION(WITH_BLUESTORE_PMEM "Enable PMDK libraries" OFF
    "WITH_BLUESTORE" OFF)
  if(WITH_BLUESTORE_PMEM)
-Index: ceph/src/blk/CMakeLists.txt
-===================================================================
---- ceph.orig/src/blk/CMakeLists.txt
-+++ ceph/src/blk/CMakeLists.txt
-@@ -57,11 +57,5 @@ if(WITH_EVENTTRACE)
- endif()
- 
- if(WITH_LIBURING)
--  if(WITH_SYSTEM_LIBURING)
--    find_package(uring REQUIRED)
--  else()
--    include(Builduring)
--    build_uring()
--  endif()
-   target_link_libraries(blk PRIVATE uring::uring)
- endif()

@@ -353,3 +353,19 @@ override_dh_fixperms:
 	if [ -e $(CURDIR)/debian/ceph-osd/usr/lib/ceph/ceph-osd-prestart.sh ] ; then \
 		chmod +x $(CURDIR)/debian/ceph-osd/usr/lib/ceph/ceph-osd-prestart.sh ; \
 	fi
+	for i in 	$(CURDIR)/debian/ceph-base/usr/lib/ceph/ceph_common.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/ci/cephadm/bootstrap-cluster.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/ci/cephadm/run-cephadm-e2e-tests.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/ci/cephadm/start-cluster.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/run-backend-api-request.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/run-backend-api-tests.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/run-backend-rook-api-request.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/run-frontend-e2e-tests.sh \
+			$(CURDIR)/debian/ceph-mgr-dashboard/usr/share/ceph/mgr/dashboard/run-frontend-unittests.sh \
+			$(CURDIR)/debian/ceph-mgr-rook/usr/share/ceph/mgr/rook/ci/run-rook-e2e-tests.sh \
+			$(CURDIR)/debian/ceph-mgr-rook/usr/share/ceph/mgr/rook/ci/scripts/bootstrap-rook-cluster.sh \
+			$(CURDIR)/debian/ceph-mgr-rook/usr/share/ceph/mgr/rook/generate_rook_ceph_client.sh ; do \
+		if [ -e $$i ] ; then \
+			chmod +x $$i ; \
+		fi ; \
+	done
