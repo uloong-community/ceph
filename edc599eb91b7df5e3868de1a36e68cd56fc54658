@@ -1,0 +1,12 @@
+  [ Luciano Lo Giudice]
+  * d/control: Add python3-{packaging,ceph-common} to (Build-)Depends
+    as these are undocumented/detected runtime dependencies in
+    ceph-volume (LP: #2064717).
+  [ James Page ]
+  * d/cephadm.install: Install cephadmlib Python module which the
+    cephadm script uses (LP: #2063456).
+  * d/control: cephadm linux-any -> all.
+  * d/gbp.conf: Update for ubuntu/oracular packaging branch.
+  * d/control: Update Vcs-* to point to Launchpad for Ubuntu packaging.
+  * d/p/mgr-distutils.patch: Directly use vendored distutils from
+    setuptools for Python that runs in the mgr daemon (LP: #2065867).
