@@ -51,6 +51,15 @@ ifneq (,$(filter $(DEB_HOST_ARCH), riscv64))
 export DEB_LDFLAGS_MAINT_APPEND= -Wl,--as-needed -latomic
 endif
 
+# This avoids:
+# d: not enough GOT space for local GOT entries
+# /usr/bin/ld: BFD (GNU Binutils for Debian) 2.42 internal error, aborting at ../../bfd/elfxx-mips.c:10719 in _bfd_mips_elf_relocate_section
+# /usr/bin/ld: Please report this bug.
+# collect2: error: ld returned 1 exit status
+ifneq (,$(filter $(DEB_HOST_ARCH), mips64el))
+export DEB_LDFLAGS_MAINT_APPEND= -mxgot
+endif
+
 # Fix build with fmt 9
 export DEB_CXXFLAGS_MAINT_APPEND += -DFMT_DEPRECATED_OSTREAM -fpermissive
 
