@@ -1,3 +1,10 @@
+ceph (18.2.3+ds-2) unstable; urgency=medium
+
+  * Up the max number of build processes on computers with more than 48 GB.
+  * Add "export DEB_LDFLAGS_MAINT_APPEND= -mxgot" for mips64el to avoid FTBFS.
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 24 May 2024 21:23:32 +0200
+
 ceph (18.2.3+ds-1) unstable; urgency=medium
 
   * New upstream release.
