@@ -1,3 +1,10 @@
+ceph (18.2.3+ds-3) unstable; urgency=medium
+
+  * mips64el: Use -mxgot on CFLAGS, not LDFLAGS, thanks to Adrian Bunk for the
+    tip.
+
+ -- Thomas Goirand <zigo@debian.org>  Sun, 26 May 2024 11:07:21 +0200
+
 ceph (18.2.3+ds-2) unstable; urgency=medium
 
   * Up the max number of build processes on computers with more than 48 GB.
