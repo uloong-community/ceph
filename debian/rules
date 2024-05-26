@@ -57,7 +57,8 @@ endif
 # /usr/bin/ld: Please report this bug.
 # collect2: error: ld returned 1 exit status
 ifneq (,$(filter $(DEB_HOST_ARCH), mips64el))
-export DEB_LDFLAGS_MAINT_APPEND= -mxgot
+export DEB_CFLAGS_MAINT_APPEND = -mxgot
+export DEB_CXXFLAGS_MAINT_APPEND = -mxgot
 endif
 
 # Fix build with fmt 9
