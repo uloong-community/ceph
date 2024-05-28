@@ -1,0 +1,2 @@
+  * mips64el: Use -mxgot on CFLAGS, not LDFLAGS, thanks to Adrian Bunk for the
+    tip.
