@@ -1,0 +1,2 @@
+  * Up the max number of build processes on computers with more than 48 GB.
+  * Add "export DEB_LDFLAGS_MAINT_APPEND= -mxgot" for mips64el to avoid FTBFS.
