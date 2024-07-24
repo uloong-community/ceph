@@ -10,7 +10,7 @@ Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/1986747
 
 --- a/src/common/options/osd.yaml.in
 +++ b/src/common/options/osd.yaml.in
-@@ -557,7 +557,7 @@
+@@ -534,7 +534,7 @@
  - name: osd_class_dir
    type: str
    level: advanced

@@ -9,10 +9,15 @@ bug1914584.patch
 spdk_top-string-format.patch
 spdk-fix-make-exe.patch
 fix-CheckCxxAtomic-riscv64.patch
-patch-out-exporter.patch
+#patch-out-exporter.patch
 fix-mantic-misc.patch
 fix-fmt-check.patch
 fix-cephadm-build.patch
-fix-qat-build.patch
+#fix-qat-build.patch
 ppc64el-fix-linking.patch
 mgr-distutils.patch
+boost-url.patch
+qat-supported-archs.patch
+logentry-c++23-compat.patch
+snapmapper-c++23-compat.patch
+ceph-exporter-systemd.patch

@@ -577,7 +577,7 @@ struct _fn_sum : public base_function
     {
       if (e.severity() == base_s3select_exception::s3select_exp_en_t::FATAL)
       {
-        throw;
+        throw e;
       }
     }
 
@@ -2264,6 +2264,10 @@ struct _fn_engine_version : public base_function {
 -- the scripts use the dsdgen application resides on https://github.com/galsalomon66/tpc-ds-datagen-to-aws-s3
 the whole system resides in a container [ docker pull galsl/fedora_38:tpcds_v2 ] #146
 -- upon logical_operand(and/or) the parser-builder does not use case-insensitive compare function, resulting in wrong evaluation #147
+
+-- avoid timeout upon long processing #152
+-- replace assert with an exception to avoid crashing the process #151
+-- fix for the use-case of not-operator on a string #153
 )";
 
   _fn_engine_version()
@@ -2592,6 +2596,17 @@ bool base_statement::is_column_reference() const
   }
 
   return false;
+}
+
+std::string base_statement::get_key_from_projection()
+{
+  variable* v_name = dynamic_cast<variable*>(this);
+
+  if(v_name)  {
+    return v_name->get_name();
+  } else {
+    throw base_s3select_exception("key not present");
+  }
 }
 
 bool base_statement::is_nested_aggregate(bool &aggr_flow) const
