@@ -365,7 +365,7 @@ struct binop_div
       if( std::isnan(a)) {
         return a;
       } else {
-        throw base_s3select_exception("division by zero is not allowed");
+        throw base_s3select_exception("division by zero is not allowed",base_s3select_exception::s3select_exp_en_t::FATAL);
       } 
     } else {
       return a / b;
@@ -387,9 +387,22 @@ struct binop_modulo
   {
     if (b == 0)
     {
-      throw base_s3select_exception("Mod zero is not allowed");
+      throw base_s3select_exception("Mod zero is not allowed",base_s3select_exception::s3select_exp_en_t::FATAL);
     } else {
-      return a % b;
+      return a % b;     
+    }
+  }
+};
+
+struct binop_float_modulo
+{
+  double operator()(double a, double b)
+  {
+    if (b == 0)
+    {
+      throw base_s3select_exception("Mod zero is not allowed",base_s3select_exception::s3select_exp_en_t::FATAL);
+    } else {
+      return fmod(a, b);     
     }
   }
 };
@@ -857,7 +870,7 @@ public:
       return false;
     } 
 
-    throw base_s3select_exception("operands not of the same type(numeric , string), while comparision");
+    throw base_s3select_exception("operands not of the same type(numeric , string), while comparision",base_s3select_exception::s3select_exp_en_t::FATAL);
   }
 
   bool operator>(const value& v) //basic compare operator , most itensive runtime operation
@@ -906,7 +919,7 @@ public:
       return false;
     }
 
-    throw base_s3select_exception("operands not of the same type(numeric , string), while comparision");
+    throw base_s3select_exception("operands not of the same type(numeric , string), while comparision",base_s3select_exception::s3select_exp_en_t::FATAL);
   }
 
   friend bool operator==(const value& lhs, const value& rhs) //basic compare operator , most itensive runtime operation
@@ -973,7 +986,7 @@ public:
       return false;
     }
     
-    throw base_s3select_exception("operands not of the same type(numeric , string), while comparision");
+    throw base_s3select_exception("operands not of the same type(numeric , string), while comparision",base_s3select_exception::s3select_exp_en_t::FATAL);
   }
   bool operator<=(const value& v)
   { 
@@ -1009,11 +1022,11 @@ public:
 
     if (l.is_string() || r.is_string())
     {
-      throw base_s3select_exception("illegal binary operation with string");
+      throw base_s3select_exception("illegal binary operation with string",base_s3select_exception::s3select_exp_en_t::FATAL);
     }
     if (l.is_bool() || r.is_bool())
     {
-      throw base_s3select_exception("illegal binary operation with bool type");
+      throw base_s3select_exception("illegal binary operation with bool type",base_s3select_exception::s3select_exp_en_t::FATAL);
     }
 
     if (l.is_number() && r.is_number())
@@ -1098,10 +1111,12 @@ public:
 
   value & operator%(const value &v)
   {
-    if(v.type == value_En_t::DECIMAL) {
+    if(v.type == value_En_t::DECIMAL && this->type == value_En_t::DECIMAL) {
       return compute<binop_modulo>(*this,v);
+    } else if(v.type == value_En_t::FLOAT || this->type == value_En_t::FLOAT) {
+      return compute<binop_float_modulo>(*this,v);
     } else {
-      throw base_s3select_exception("wrong use of modulo operation!");
+      throw base_s3select_exception("wrong use of modulo operation!",base_s3select_exception::s3select_exp_en_t::FATAL);
     }
   }
 };
@@ -1478,6 +1493,7 @@ public:
   const base_statement* get_aggregate() const;
   bool is_nested_aggregate(bool&) const;
   bool is_column_reference() const;
+  std::string get_key_from_projection();
   bool mark_aggreagtion_subtree_to_execute();
   bool is_statement_contain_star_operation() const;
   void push_for_cleanup(std::set<base_statement*>&);
@@ -1714,7 +1730,7 @@ public:
 
   virtual bool is_column() const //is reference to column.
   {
-    if(m_var_type == var_t::VARIABLE_NAME || m_var_type == var_t::POS || m_var_type == var_t::STAR_OPERATION)
+    if(m_var_type == var_t::VARIABLE_NAME || m_var_type == var_t::POS || m_var_type == var_t::STAR_OPERATION || m_var_type == var_t::JSON_VARIABLE)
     {
       return true;
     }
@@ -1817,7 +1833,7 @@ public:
         }
       }
 
-    }
+    } 
 
     if (m_projection_alias)
     {
@@ -2243,6 +2259,10 @@ class negate_function_operation : public base_statement
       {
         res = (bool)1;
       }
+    }
+    else if(res.is_string())
+    {
+      res = (bool)false;
     }
 
     return res;

@@ -1,3 +1,22 @@
+ceph (19.2.0~is.really.19.1.0-0ubuntu1) oracular; urgency=medium
+
+  * New upstream release candidate (LP: #2065515):
+    - d/p/patch-out-exporter.patch: Drop, enable exporter.
+    - d/p/fix-qat-build.patch: Drop, equivalent upstream.
+    - d/p/*: Refresh.
+    - d/p/boost-url.patch,control: Fix compatibility with Boost >= 1.83.
+    - d/p/qat-supported-archs.patch: Only enable QAT on amd64
+      architecture.
+    - d/p/*: Drop patches no longer in-use.
+    - d/control,ceph-exporter.install: Enable ceph-exporter binary
+      package.
+    - d/p/ceph-exporter-systemd.patch: Cherry pick commit for ceph-
+      exporter systemd configuration.
+    - d/p/{snapmapper,logentry}-c++23-compat.patch: Cherry pick fixes for
+      C++23 compatibility.
+
+ -- James Page <james.page@ubuntu.com>  Wed, 24 Jul 2024 05:15:39 +0100
+
 ceph (19.2.0~git20240301.4c76c50-0ubuntu7) oracular; urgency=medium
 
   [ Luciano Lo Giudice]
