@@ -1,0 +1,6 @@
+  * Removing unneeded depends in ceph-mds for shorter dependency chains.
+  * Removing unneeded depends in ceph-mgr for shorter dependency chains.
+  * Removing unneeded depends in ceph-mon for shorter dependency chains.
+  * Moving systemd units to /usr (Closes: #1073640)
+  * Adding udev rules for rbd to activate LUKS volumes, thanks to Daniel
+    Schreiber <daniel.schreiber@hrz.tu-chemnitz.de> (Closes: #1064970).
