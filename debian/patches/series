@@ -21,3 +21,4 @@ qat-supported-archs.patch
 logentry-c++23-compat.patch
 snapmapper-c++23-compat.patch
 ceph-exporter-systemd.patch
+dout-fix.patch
