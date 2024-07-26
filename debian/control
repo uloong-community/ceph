@@ -319,8 +319,7 @@ Description: debugging symbols for ceph-immutable-object-cache
 Package: ceph-mds
 Architecture: linux-any
 Depends:
- ceph,
- ceph-base (= ${binary:Version}),
+ ceph-common (= ${binary:Version}),
  ${misc:Depends},
  ${shlibs:Depends},
 Recommends:
@@ -350,7 +349,7 @@ Description: debugging symbols for ceph-mds
 Package: ceph-mgr
 Architecture: linux-any
 Depends:
- ceph-base (= ${binary:Version}),
+ ceph-common (= ${binary:Version}),
  ceph-mgr-modules-core (<< ${source:Version}.1~),
  ceph-mgr-modules-core (>= ${source:Version}),
  libsqlite3-mod-ceph (<< ${source:Version}.1~),
@@ -514,7 +513,7 @@ Description: rook plugin for ceph-mgr
 Package: ceph-mon
 Architecture: linux-any
 Depends:
- ceph-base (= ${binary:Version}),
+ ceph-common (= ${binary:Version}),
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
