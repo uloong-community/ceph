@@ -25,3 +25,6 @@ add-mips-support-to-toku-time.patch
 remove-usage-of-distutils.patch
 fix-for-cmake-3.29.2.patch
 fix-ftbfs-with-newer-snappy.patch
+fix-ftbfs-with-gcc-14_1.patch
+fix-ftbfs-with-gcc-14_2.patch
+fix-ftbfs-with-gcc-14_3.patch
