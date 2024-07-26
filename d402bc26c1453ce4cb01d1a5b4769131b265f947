@@ -1,0 +1,6 @@
+  [ Thomas Goirand ]
+  * Add Daniel as uploader. Remove Gaudenz (not active anymore).
+  [ Daniel Baumann ]
+  * Merging upstream version 18.2.4+ds.
+  * Cherry-picking patches from upstream to fix FTBFS with gcc-14 (Closes:
+    #1074874).
