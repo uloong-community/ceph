@@ -28,3 +28,4 @@ fix-ftbfs-with-newer-snappy.patch
 fix-ftbfs-with-gcc-14_1.patch
 fix-ftbfs-with-gcc-14_2.patch
 fix-ftbfs-with-gcc-14_3.patch
+udev-luks-on-rbd.patch
