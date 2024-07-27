@@ -1,5 +1,7 @@
-Index: ceph/src/os/CMakeLists.txt
-===================================================================
+Author: James Page <james.page@ubuntu.com>
+Description: Using qat/isal optimizations on amd64 architecture only.
+
+diff -Naurp ceph.orig/src/os/CMakeLists.txt ceph/src/os/CMakeLists.txt
 --- ceph.orig/src/os/CMakeLists.txt
 +++ ceph/src/os/CMakeLists.txt
 @@ -87,8 +87,9 @@ endif()
