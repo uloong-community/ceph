@@ -1,0 +1,11 @@
+  * Renumbering patches sequentially.
+  * Removing unused do-not-include-mgr_legacy_options.h.patch.
+  * Rediffing and harmonizing enable-strsignal.patch.
+  * Rediffing and harmonizing update-java-source-target-flags.patch.
+  * Rediffing and harmonizing disable-crypto.patch.
+  * Adding patch to avoid cephadm writing its own logrotate configuration
+    (Closes: #1041092).
+  * Adding patch from Dandan Zhang <zhangdandan@loongson.cn> to fix FTBFS
+    on loong64 (Closes: #1055047, #1069022).
+  * Trimming whitespaces in debian changelog.
+  * Wrap-and-sorting debian packaging files.
