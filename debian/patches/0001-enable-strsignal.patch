@@ -1,10 +1,8 @@
+Author: James Page <james.page@ubuntu.com>
 Description: This defines HAVE_REENTRANT_STRSIGNAL as sys_siglist no longer
-  exists with glibc 2.32 and all programs should use strsignal instead.
-Forwarded: no
-Last-Update: 2020-09-21
+ exists with glibc 2.32 and all programs should use strsignal instead.
 
-Index: ceph/CMakeLists.txt
-===================================================================
+diff -Naurp ceph.orig/CMakeLists.txt ceph/CMakeLists.txt
 --- ceph.orig/CMakeLists.txt
 +++ ceph/CMakeLists.txt
 @@ -531,7 +531,7 @@ if(WITH_THREAD_SAFE_RES_QUERY)

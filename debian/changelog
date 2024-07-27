@@ -1,3 +1,19 @@
+ceph (18.2.4+ds-3) unstable; urgency=medium
+
+  * Renumbering patches sequentially.
+  * Removing unused do-not-include-mgr_legacy_options.h.patch.
+  * Rediffing and harmonizing enable-strsignal.patch.
+  * Rediffing and harmonizing update-java-source-target-flags.patch.
+  * Rediffing and harmonizing disable-crypto.patch.
+  * Adding patch to avoid cephadm writing its own logrotate configuration
+    (Closes: #1041092).
+  * Adding patch from Dandan Zhang <zhangdandan@loongson.cn> to fix FTBFS
+    on loong64 (Closes: #1055047, #1069022).
+  * Trimming whitespaces in debian changelog.
+  * Wrap-and-sorting debian packaging files.
+
+ -- Daniel Baumann <mail@daniel-baumann.ch>  Sat, 27 Jul 2024 07:25:47 +0200
+
 ceph (18.2.4+ds-2) unstable; urgency=medium
 
   * Removing unneeded depends in ceph-mds for shorter dependency chains.
@@ -216,7 +232,7 @@ ceph (18.2.0+ds-1) experimental; urgency=medium
   * [3803693] d/rules:
     - include /usr/share/dpkg/default.mk
     - Add extraopts += -DWITH_SYSTEM_UTF8PROC=ON
-    - always do extraopts += -DWITH_SYSTEM_PMDK=ON 
+    - always do extraopts += -DWITH_SYSTEM_PMDK=ON
     - do not install usr/sbin/cephadm from debian/rules, but with d/*.install
     - dh_shlibdeps: add --exclude=ceph_crypto
   * [c2b24a8] d/patches/*: rebase/refresh/delete for use with latest upstream
@@ -793,7 +809,7 @@ ceph (14.2.5-3) unstable; urgency=medium
  -- Bernd Zeimetz <bzed@debian.org>  Tue, 07 Jan 2020 20:50:28 +0100
 
 ceph (14.2.5-2) experimental; urgency=medium
-  
+
   * [8c74414] lower --max-parallel for >=16GB
     g++ loves to eat ram
   * [b15dcdd] Build-dep. on python3-dev instead python3-all-dev.
@@ -970,7 +986,7 @@ ceph (14.2.4-1) unstable; urgency=medium
       * d/p/issue37490.patch: Cherry pick fix to optimize LVM queries in
         ceph-volume, resolving performance issues in systems under heavy load
         or with large numbers of disks (LP: #1850754).
-    
+
       [ James Page ]
       * d/p/issue40114.patch: Cherry pick endian fixes to resolve issues
         using Ceph on big-endian architectures such as s390x (LP: #1851290).
@@ -984,31 +1000,31 @@ ceph (14.2.4-1) unstable; urgency=medium
         compatible with older CPU's (LP: #1842020).
       * d/p/issue40781.patch: Cherry pick fix for py3 compatibility in ceph-
         crash.
-    
+
       [ Eric Desrochers ]
       * Ensure that daemons are not automatically restarted during package
         upgrades (LP: #1840347):
         - d/rules: Use "--no-restart-after-upgrade" and "--no-stop-on-upgrade"
           instead of "--no-restart-on-upgrade".
         - d/rules: Drop exclusion for ceph-[osd,mon,mds] for restarts.
-    
+
       [ Jesse Williamson ]
       * d/p/civetweb-755-1.8-somaxconn-configurable*.patch: Backport changes
         to civetweb to allow tuning of SOMAXCONN in Ceph RADOS Gateway
         deployments (LP: #1838109).
-    
+
       [ James Page ]
       * d/p/ceph-volume-wait-for-lvs.patch: Cherry pick inflight fix to
         ensure that required wal and db devices are present before
         activating OSD's (LP: #1828617).
-    
+
       [ Steve Beattie ]
       * SECURITY UPDATE: RADOS gateway remote denial of service
         - d/p/CVE-2019-10222.patch: rgw: asio: check the remote endpoint
           before processing requests.
         - CVE-2019-10222
         - Closes: #936015
-    
+
       [ James Page ]
       * New upstream release.
       * d/p/fix-py3-encoding-fsid.patch: Drop, no longer required.
@@ -1018,7 +1034,7 @@ ceph (14.2.4-1) unstable; urgency=medium
       * d/p/pybind-auto-encode-decode-cstr.patch: Cherry pick fix to ensure
         that encoding/decoding of strings is correctly performed under
         Python 3 (LP: #1833079).
-    
+
       * New upstream release.
       * d/p/misc-32-bit-fixes.patch: Drop, included upstream.
       * d/p/py37-compat.patch: Drop, included upstream.
@@ -1034,17 +1050,17 @@ ceph (14.2.4-1) unstable; urgency=medium
         compilation failures on armhf and i386 architectures.
       * d/control: Add Breaks/Replaces on ceph-common for ceph-argparse to
         deal with move of Python module.
-    
+
       * New upstream release (LP: #1810766).
       * d/p/*: Refresh.
-    
+
       * d/p/more-py3-compat.patch: Add more py3 fixes.
-    
+
       * d/p/more-py3-compat.patch: Misc Python 3 fixes in ceph-create-keys.
-    
+
       * d/tests/python-ceph: Fix python3 test support resolving
         autopkgtest failure.
-    
+
       * New upstream point release.
       * d/p/*: Refresh.
       * d/control,python-*.install,rules: Drop Python 2 support.
@@ -1056,10 +1072,10 @@ ceph (14.2.4-1) unstable; urgency=medium
       * d/p/collections.abc-compat.patch: Selective cherry-pick of upstream
         fix for future compatibility with Python 3.8, avoiding deprecation
         warnings under Python 3.7.
-    
+
       * d/ceph-mds.install: Install missing systemd configuration
         (LP: #1789927).
-    
+
       * Re-instate 32bit architectures.
         - d/control: Switch back to linux-any
         - d/p/misc-32-bit-fixes.patch: Misc fixes for compilation
@@ -1072,12 +1088,12 @@ ceph (14.2.4-1) unstable; urgency=medium
       * d/control,rules: Drop requirement for gcc-7 for arm64.
       * d/ceph-osd.udev: Add udev rules for sample LVM layout for OSD's,
         ensuring that LV's have ceph:ceph ownership (LP: #1767087).
-    
+
       * d/copyright,source.lintian-overrides: Exclude jsonchecker component
         of rapidjson avoiding license-problem-json-evil non-free issue.
       * New upstream point release.
       * d/control: Remove obsolete X{S}-* fields.
-    
+
       * New upstream release.
       * Sync with changes in upstream packaging:
         - d/*.install,rules: Use generated systemd unit files for install
@@ -1816,7 +1832,7 @@ ceph (0.72.2-1) unstable; urgency=medium
 
 ceph (0.72.1-3) unstable; urgency=low
 
-  * d/rules,ceph.install: Correct install paths for ceph-* helpers. 
+  * d/rules,ceph.install: Correct install paths for ceph-* helpers.
   * d/p/modules: Mark libcls_kvs.so as module.
   * d/rules: Rename radosgw upstart configuration to radosgw-instance to
     avoid namespace conflict with init script which breaks backwards
@@ -1866,7 +1882,7 @@ ceph (0.67.3-1) unstable; urgency=low
   * d/librbd-dev.install: Pickup new features.h file.
   * Remove manual calls to ldconfig:
     - d/lib{rados2|rbd1|cephfs1}.post*: Dropped - all these do is call
-      ldconfig which will automatically be done. 
+      ldconfig which will automatically be done.
     - d/rules: Let dh_makeshlibs do its magic with postinst/postrm.
   * d/tests/*: Added autopkgtests for librbd, librados, python-ceph
     and the ceph CLI.
