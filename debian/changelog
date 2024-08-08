@@ -1,3 +1,13 @@
+ceph (18.2.4+ds-4) unstable; urgency=medium
+
+  * Correcting execution order of dh_movetousr, thanks to Helmut Grohne
+    <helmut@subdivi.de> (Closes: #1073640).
+  * Updating update-java-source-target-flags.patch for openjdk 21.
+  * Correcting accidentally wrong email address in previous changelog
+    entry.
+
+ -- Daniel Baumann <daniel@debian.org>  Thu, 08 Aug 2024 17:01:36 +0200
+
 ceph (18.2.4+ds-3) unstable; urgency=medium
 
   * Renumbering patches sequentially.
@@ -12,7 +22,7 @@ ceph (18.2.4+ds-3) unstable; urgency=medium
   * Trimming whitespaces in debian changelog.
   * Wrap-and-sorting debian packaging files.
 
- -- Daniel Baumann <mail@daniel-baumann.ch>  Sat, 27 Jul 2024 07:25:47 +0200
+ -- Daniel Baumann <daniel@debian.org>  Sat, 27 Jul 2024 07:25:47 +0200
 
 ceph (18.2.4+ds-2) unstable; urgency=medium
 
