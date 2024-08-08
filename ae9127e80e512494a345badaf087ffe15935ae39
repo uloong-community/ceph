@@ -1,0 +1,5 @@
+  * Correcting execution order of dh_movetousr, thanks to Helmut Grohne
+    <helmut@subdivi.de> (Closes: #1073640).
+  * Updating update-java-source-target-flags.patch for openjdk 21.
+  * Correcting accidentally wrong email address in previous changelog
+    entry.
