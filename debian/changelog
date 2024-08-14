@@ -1,3 +1,14 @@
+ceph (18.2.4+ds-5) unstable; urgency=medium
+
+  * Uploading to unstable.
+  * Updating libcephfs2.symbols.
+  * Using fuse3 instead of fuse.
+  * Trying to fix FTBFS on mips64el (#1078446) since openjdk-21 became
+    default-jdk by manually specifing the zero jvm as there's no hotspot
+    jvm anymore on this architecture.
+
+ -- Daniel Baumann <daniel@debian.org>  Wed, 14 Aug 2024 18:45:20 +0200
+
 ceph (18.2.4+ds-4) unstable; urgency=medium
 
   * Correcting execution order of dh_movetousr, thanks to Helmut Grohne

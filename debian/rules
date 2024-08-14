@@ -73,6 +73,11 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 ## Set JAVAC to prevent FTBFS due to incorrect use of 'gcj' if found (see "m4/ac_prog_javac.m4").
 export JAVAC=javac
 
+# let cmake find zero jvm on architectures that have no hotspot jvm
+ifneq (,$(filter $(DEB_HOST_ARCH), mips64el))
+export JAVA_JVM_LIBRARY=/usr/lib/jvm/default-java/lib/zero/libjvm.so
+endif
+
 extraopts += -DWITH_JAEGER=OFF
 # This makes it so that we don't need arrow. This removes
 # some features, but arrow is downloading xsimd at build time,
