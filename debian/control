@@ -52,7 +52,7 @@ Build-Depends:
  libevent-dev,
  libexpat1-dev,
  libfmt-dev,
- libfuse-dev,
+ libfuse3-dev,
  libgf-complete-dev,
  libgnutls28-dev,
  libgoogle-perftools-dev [amd64 arm64 armel armhf i386 loong64 mips64el mipsel ppc64 ppc64el riscv64 powerpc s390x],
@@ -241,7 +241,7 @@ Depends:
  ${python3:Depends},
  ${shlibs:Depends},
 Recommends:
- fuse,
+ fuse3,
 Description: FUSE-based client for the Ceph distributed file system
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
@@ -262,7 +262,7 @@ Depends:
  ${python3:Depends},
  ${shlibs:Depends},
 Recommends:
- fuse,
+ fuse3,
 Description: FUSE-based client for the Ceph distributed file system - debug
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
@@ -1227,7 +1227,7 @@ Depends:
  ${misc:Depends},
  ${shlibs:Depends},
 Recommends:
- fuse,
+ fuse3,
 Description: FUSE-based rbd client for the Ceph distributed file system
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
