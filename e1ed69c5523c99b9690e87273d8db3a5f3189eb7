@@ -1,0 +1,6 @@
+  * Uploading to unstable.
+  * Updating libcephfs2.symbols.
+  * Using fuse3 instead of fuse.
+  * Trying to fix FTBFS on mips64el (#1078446) since openjdk-21 became
+    default-jdk by manually specifing the zero jvm as there's no hotspot
+    jvm anymore on this architecture.
