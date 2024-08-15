@@ -1,6 +1,14 @@
+ceph (18.2.4+ds-6) unstable; urgency=medium
+
+  * Removing manually specifing zero jvm on mips64el as it doesn't work
+    and we better wait for the proper fix in cmake itself (#1078712).
+  * Building with fixed cmake (Closes: #1078446).
+  * Trimming unused entry in last changelog.
+
+ -- Daniel Baumann <daniel@debian.org>  Thu, 15 Aug 2024 12:53:10 +0200
+
 ceph (18.2.4+ds-5) unstable; urgency=medium
 
-  * Uploading to unstable.
   * Updating libcephfs2.symbols.
   * Using fuse3 instead of fuse.
   * Trying to fix FTBFS on mips64el (#1078446) since openjdk-21 became

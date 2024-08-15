@@ -9,7 +9,7 @@ Uploaders:
  Thomas Goirand <zigo@debian.org>,
 Build-Depends:
  architecture-is-64-bit,
- cmake,
+ cmake (>= 3.30.2-2~),
  cython3,
  debhelper-compat (= 11),
  default-jdk,
