@@ -1,0 +1,10 @@
+  * New upstream release candidate for Ceph Squid (LP: #2065515).
+  * d/p/qat-supported-archs.patch: Drop, equivalent upstream.
+  * d/p/snapmapper-c++23-compat.patch: Drop, included in release.
+  * d/p/*: Refresh.
+  * d/control: pkg-config -> pkgconf.
+  * d/control: Add missing misc:Depends to cephadm package.
+  * d/s/lintian-overrides: Update pattern match for license problem.
+  * d/copyright: Fix misc formatting issues.
+  * d/p/patch-out-exporter.patch: Remove, not used.
+  * d/control,compat: Use modern debhelper-compat.
