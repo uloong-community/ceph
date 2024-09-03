@@ -13,7 +13,7 @@ Build-Depends:
  architecture-is-64-bit,
  cmake,
  cython3-legacy,
- debhelper (>= 10~),
+ debhelper-compat (= 10),
  default-jdk,
  dh-exec,
  dh-python,
@@ -87,7 +87,7 @@ Build-Depends:
  lsb-release,
  luarocks,
  nasm (>= 2.13.03) [amd64],
- pkg-config,
+ pkgconf,
  protobuf-compiler,
  python3-cherrypy3,
  python3-dev,
@@ -530,6 +530,7 @@ Package: cephadm
 Architecture: all
 Depends:
  lvm2,
+ ${misc:Depends},
  ${python3:Depends},
 Recommends:
  docker.io,

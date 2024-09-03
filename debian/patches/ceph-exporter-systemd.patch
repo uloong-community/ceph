@@ -8,7 +8,7 @@ Date:   Mon Feb 5 04:16:26 2024 +0000
 
 --- a/ceph.spec.in
 +++ b/ceph.spec.in
-@@ -2089,6 +2089,7 @@
+@@ -2091,6 +2091,7 @@
  
  %files -n ceph-exporter
  %{_bindir}/ceph-exporter
