@@ -1,6 +1,1 @@
-overrides:
-  ceph:
-    fs: xfs
-    conf:
-      osd:
-        osd objectstore: seastore
+.qa/config/seastore.yaml
