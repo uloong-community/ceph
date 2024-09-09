@@ -13,6 +13,7 @@ patch-out-exporter.patch
 fix-mantic-misc.patch
 fix-fmt-check.patch
 fix-cephadm-build.patch
-fix-qat-build.patch
 ppc64el-fix-linking.patch
 mgr-distutils.patch
+boost-url.patch
+logentry-c++23-compat.patch

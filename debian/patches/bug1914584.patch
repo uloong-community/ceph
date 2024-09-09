@@ -26,7 +26,7 @@ Signed-off-by: Matthew Vernon <mv3@sanger.ac.uk>
 ---
 --- a/src/rgw/driver/rados/rgw_user.cc
 +++ b/src/rgw/driver/rados/rgw_user.cc
-@@ -802,7 +802,14 @@
+@@ -834,7 +834,14 @@
  
    ret = check_op(op_state, &subprocess_msg);
    if (ret < 0) {

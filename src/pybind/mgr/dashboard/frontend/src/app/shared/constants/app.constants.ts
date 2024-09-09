@@ -144,6 +144,9 @@ export class ActionLabelsI18n {
   ACTIVATE: string;
   DEACTIVATE: string;
   ATTACH: string;
+  AUTHORIZE: string;
+  EXPAND_CLUSTER: string;
+  NFS_EXPORT: string;
 
   constructor() {
     /* Create a new item */
@@ -203,6 +206,7 @@ export class ActionLabelsI18n {
     this.FLAGS = $localize`Flags`;
     this.ENTER_MAINTENANCE = $localize`Enter Maintenance`;
     this.EXIT_MAINTENANCE = $localize`Exit Maintenance`;
+    this.AUTHORIZE = $localize`Authorize`;
 
     this.START_DRAIN = $localize`Start Drain`;
     this.STOP_DRAIN = $localize`Stop Drain`;
@@ -226,6 +230,9 @@ export class ActionLabelsI18n {
     this.DEACTIVATE = $localize`Deactivate`;
 
     this.ATTACH = $localize`Attach`;
+    this.EXPAND_CLUSTER = $localize`Expand Cluster`;
+
+    this.NFS_EXPORT = $localize`Create NFS Export`;
   }
 }
 
