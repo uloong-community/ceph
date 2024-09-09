@@ -90,6 +90,11 @@
                 object store, RADOS.  See :ref:`CephFS Architecture
                 <arch-cephfs>` for more details.
 
+        :ref:`ceph-fuse <man-ceph-fuse>`
+                :ref:`ceph-fuse <man-ceph-fuse>` is a FUSE ("**F**\ilesystem in
+                **USE**\rspace") client for CephFS. ceph-fuse mounts a Ceph FS
+                ata  specified mount point. 
+
 	Ceph Interim Release
                 See :term:`Releases`.
 
@@ -213,6 +218,18 @@
                 Ceph cluster. See :ref:`the "Cluster Map" section of the
                 Architecture document<architecture_cluster_map>` for details.
 
+        Crimson
+                A next-generation OSD architecture whose core aim is the
+                reduction of latency costs incurred due to cross-core
+                communications. A re-design of the OSD that reduces lock
+                contention by reducing communication between shards in the data
+                path. Crimson improves upon the performance of classic Ceph
+                OSDs by eliminating reliance on thread pools. See `Crimson:
+                Next-generation Ceph OSD for Multi-core Scalability
+                <https://ceph.io/en/news/blog/2023/crimson-multi-core-scalability/>`_.
+                See the :ref:`Crimson developer
+                documentation<crimson_dev_doc>`.
+
 	CRUSH
                 **C**\ontrolled **R**\eplication **U**\nder **S**\calable
                 **H**\ashing. The algorithm that Ceph uses to compute object
@@ -256,6 +273,13 @@
 
         Hybrid OSD  
                 Refers to an OSD that has both HDD and SSD drives.
+
+        librados
+                An API that can be used to create a custom interface to a Ceph
+                storage cluster. ``librados`` makes it possible to interact
+                with Ceph Monitors and with OSDs. See :ref:`Introduction to
+                librados <librados-intro>`. See :ref:`librados (Python)
+                <librados-python>`.
 
 	LVM tags
                 **L**\ogical **V**\olume **M**\anager tags. Extensible metadata
@@ -306,6 +330,14 @@
                 using Ceph
                 <https://ceph.io/assets/pdfs/CawthonKeyValueStore.pdf>`_ (17
                 pages).
+
+        OpenStack Swift
+                In the context of Ceph, OpenStack Swift is one of the two APIs
+                supported by the Ceph Object Store. The other API supported by
+                the Ceph Object Store is S3.
+
+                See `the OpenStack Storage API overview page
+                <https://docs.openstack.org/swift/latest/api/object_api_v1_overview.html>`_.
 
 	OSD
                 Probably :term:`Ceph OSD`, but not necessarily. Sometimes
@@ -364,6 +396,12 @@
                 OSD") in an acting set. Primary affinity was introduced in
                 Firefly (v. 0.80). See :ref:`Primary Affinity
                 <rados_ops_primary_affinity>`.
+
+        :ref:`Prometheus <mgr-prometheus>`
+                An open-source monitoring and alerting toolkit. Ceph offers a
+                :ref:`"Prometheus module" <mgr-prometheus>`, which provides a
+                Prometheus exporter that passes performance counters from a
+                collection point in ``ceph-mgr`` to Prometheus.
 
         Quorum	
                 Quorum is the state that exists when a majority of the
@@ -433,6 +471,14 @@
                 provides a gateway to both the Amazon S3 RESTful API and the
                 OpenStack Swift API. 
 
+        S3
+                In the context of Ceph, S3 is one of the two APIs supported by
+                the Ceph Object Store. The other API supported by the Ceph
+                Object Store is OpenStack Swift.
+
+                See `the Amazon S3 overview page
+                <https://aws.amazon.com/s3/>`_.
+
         scrubs
 
                 The processes by which Ceph ensures data integrity. During the
@@ -468,6 +514,9 @@
                 A systemd ``type`` where a command is defined in ``ExecStart``
                 which will exit upon completion (it is not intended to
                 daemonize)
+
+        Swift
+                See :term:`OpenStack Swift`.
 
 	Teuthology
 		The collection of software that performs scripted tests on Ceph.

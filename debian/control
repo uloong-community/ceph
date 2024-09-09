@@ -40,6 +40,7 @@ Build-Depends:
  libboost-test-dev (>= 1.82.0),
  libboost-thread-dev (>= 1.82.0),
  libboost-timer-dev (>= 1.82.0),
+ libboost-url-dev (>= 1.82.0),
  libbz2-dev,
  libc-ares-dev,
  libcap-dev,

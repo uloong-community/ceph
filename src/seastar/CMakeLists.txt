@@ -141,7 +141,7 @@ set (CMAKE_CXX_FLAGS_SANITIZE
   FORCE)
 
 set (CMAKE_CXX_STANDARD
-  "20"
+  "23"
   CACHE
   STRING
   "C++ standard to build with.")
@@ -569,6 +569,7 @@ add_library (seastar
   include/seastar/core/scollectd_api.hh
   include/seastar/core/seastar.hh
   include/seastar/core/semaphore.hh
+  include/seastar/core/shard_id.hh
   include/seastar/core/sharded.hh
   include/seastar/core/shared_future.hh
   include/seastar/core/shared_mutex.hh
@@ -797,13 +798,13 @@ set (Seastar_PRIVATE_CXX_FLAGS
   -Wdeprecated
   -Wno-error=deprecated)
 
-if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  if (NOT Cxx_Compiler_BZ107852_Free AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 13)
-    include (CheckGcc107852)
-    list (APPEND Seastar_PRIVATE_CXX_FLAGS
-      -Wno-error=stringop-overflow
-      -Wno-error=array-bounds)
-  endif()
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+    FMT_VERSION VERSION_LESS 10.1.1 AND
+    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER 13.0.0)
+    # https://gcc.gnu.org/bugzilla/show_bug.cgi?id=107852
+  list (APPEND Seastar_PRIVATE_CXX_FLAGS
+    -Wno-error=stringop-overflow
+    -Wno-error=array-bounds)
 endif ()
 
 if (NOT BUILD_SHARED_LIBS)

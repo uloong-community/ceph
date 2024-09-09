@@ -73,7 +73,6 @@ int clog_type_to_syslog_level(clog_type t)
       return LOG_CRIT;
     default:
       ceph_abort();
-      return 0;
   }
 }
 
@@ -183,7 +182,6 @@ string clog_type_to_string(clog_type t)
       return "crit";
     default:
       ceph_abort();
-      return 0;
   }
 }
 
