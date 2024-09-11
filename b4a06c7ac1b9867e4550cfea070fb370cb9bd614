@@ -1,0 +1,7 @@
+  * New upstream release candidate (LP: #2065515):
+    - d/p/fix-qat-build.patch: Drop, equivalent upstream.
+    - d/p/*: Refresh.
+    - d/p/boost-url.patch,control: Fix compatibility with Boost >= 1.83.
+    - d/p/*: Drop patches no longer in-use.
+    - d/p/logentry-c++23-compat.patch: Cherry pick fixes for C++23
+      compatibility.
