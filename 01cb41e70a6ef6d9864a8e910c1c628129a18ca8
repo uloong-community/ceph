@@ -1,0 +1,2 @@
+  * d/p/lp2080208.patch: Cherry pick proposed fix for compatibility with
+    newer versions of importlib-metadata (LP: #2080208).
