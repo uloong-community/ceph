@@ -1,3 +1,10 @@
+ceph (18.2.4+ds-7) unstable; urgency=medium
+
+  * Removing superfluous dependency on python3-six in ceph-mgr-rook
+    (Closes: #1079864).
+
+ -- Daniel Baumann <mail@daniel-baumann.ch>  Wed, 18 Sep 2024 09:47:35 +0200
+
 ceph (18.2.4+ds-6) unstable; urgency=medium
 
   * Removing manually specifing zero jvm on mips64el as it doesn't work

@@ -497,7 +497,6 @@ Depends:
  ceph-mgr (>= ${binary:Version}),
  python3-jsonpatch,
  python3-kubernetes,
- python3-six,
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
