@@ -1,0 +1,2 @@
+  * Removing superfluous dependency on python3-six in ceph-mgr-rook
+    (Closes: #1079864).
