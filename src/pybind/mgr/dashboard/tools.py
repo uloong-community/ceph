@@ -9,7 +9,7 @@ import threading
 import time
 import urllib
 from datetime import datetime, timedelta
-from distutils.util import strtobool
+from setuptools._distutils.util import strtobool
 
 import cherrypy
 from mgr_util import build_url
