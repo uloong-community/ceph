@@ -1,3 +1,14 @@
+ceph (19.2.0-0ubuntu0.24.04.1) noble; urgency=medium
+
+  [ James Page ]
+  * d/p/lp2080208.patch: Cherry pick proposed fix for compatibility with
+    newer versions of importlib-metadata (LP: #2080208).
+
+  [ Luciano Lo Giudice ]
+  * New upstream stable release (LP: #2081781).
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Wed, 25 Sep 2024 17:38:12 -0300
+
 ceph (19.2.0~rc2-0ubuntu0.24.04.1) noble; urgency=medium
 
   * New upstream release candidate (LP: #2065515):

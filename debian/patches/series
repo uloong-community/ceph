@@ -17,3 +17,4 @@ ppc64el-fix-linking.patch
 mgr-distutils.patch
 boost-url.patch
 logentry-c++23-compat.patch
+lp2080208.patch
