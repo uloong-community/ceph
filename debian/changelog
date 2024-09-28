@@ -1,3 +1,9 @@
+ceph (19.2.0-0ubuntu1) oracular; urgency=medium
+
+  * New upstream stable release (LP: #2081781).
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Sat, 28 Sep 2024 08:23:29 +0100
+
 ceph (19.2.0~rc2-0ubuntu2) oracular; urgency=medium
 
   * d/p/lp2080208.patch: Cherry pick proposed fix for compatibility with
