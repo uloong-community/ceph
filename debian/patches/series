@@ -19,3 +19,4 @@ logentry-c++23-compat.patch
 ceph-exporter-systemd.patch
 dout-fix.patch
 lp2080208.patch
+pass-build-flags.patch
