@@ -1,3 +1,10 @@
+ceph (19.2.0-0ubuntu2) oracular; urgency=medium
+
+  * d/p/pass-build-flags.patch: Pass buildflags to Python extensions
+    (LP: #2078244).
+
+ -- Graham Inggs <ginggs@ubuntu.com>  Wed, 02 Oct 2024 15:16:31 +0000
+
 ceph (19.2.0-0ubuntu1) oracular; urgency=medium
 
   * New upstream stable release (LP: #2081781).
