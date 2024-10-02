@@ -1,0 +1,5 @@
+  [ James Page ]
+  * d/p/lp2080208.patch: Cherry pick proposed fix for compatibility with
+    newer versions of importlib-metadata (LP: #2080208).
+  [ Luciano Lo Giudice ]
+  * New upstream stable release (LP: #2081781).
