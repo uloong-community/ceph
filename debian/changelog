@@ -1,9 +1,16 @@
+ceph (18.2.4+ds-8) unstable; urgency=medium
+
+  * Adding patch to fix FTBFS with fmt10 (Closes: #1086564).
+  * Correcting my email address in previous changelog.
+
+ -- Daniel Baumann <mail@daniel-baumann.ch>  Sat, 09 Nov 2024 13:12:09 +0100
+
 ceph (18.2.4+ds-7) unstable; urgency=medium
 
   * Removing superfluous dependency on python3-six in ceph-mgr-rook
     (Closes: #1079864).
 
- -- Daniel Baumann <mail@daniel-baumann.ch>  Wed, 18 Sep 2024 09:47:35 +0200
+ -- Daniel Baumann <daniel@debian.org>  Wed, 18 Sep 2024 09:47:35 +0200
 
 ceph (18.2.4+ds-6) unstable; urgency=medium
 
