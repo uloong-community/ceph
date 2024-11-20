@@ -1,3 +1,9 @@
+ceph (18.2.4+ds-10) unstable; urgency=medium
+
+  * Removing manual depends on python3-pkg-resources (Closes: #1083332).
+
+ -- Daniel Baumann <daniel@debian.org>  Wed, 20 Nov 2024 09:21:09 +0100
+
 ceph (18.2.4+ds-9) unstable; urgency=medium
 
   * Updating watch file.
