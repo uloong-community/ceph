@@ -1,3 +1,10 @@
+ceph (18.2.4+ds-11) unstable; urgency=medium
+
+  * Cherry-picking patch from upstream to fix authentication bypass in rgw
+    (Closes: #1088993) [CVE-2024-48916].
+
+ -- Daniel Baumann <daniel@debian.org>  Wed, 04 Dec 2024 04:05:10 +0100
+
 ceph (18.2.4+ds-10) unstable; urgency=medium
 
   * Removing manual depends on python3-pkg-resources (Closes: #1083332).
