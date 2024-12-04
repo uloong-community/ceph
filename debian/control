@@ -7,6 +7,7 @@ Uploaders:
  Gaudenz Steinlin <gaudenz@debian.org>,
  Bernd Zeimetz <bzed@debian.org>,
  Thomas Goirand <zigo@debian.org>,
+ Daniel Baumann <daniel@debian.org>,
 Build-Depends:
  cmake,
  cython3,

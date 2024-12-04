@@ -1,3 +1,18 @@
+ceph (16.2.15+ds-0+deb12u1) bookworm-security; urgency=medium
+
+  * Adding myself to uploaders.
+  * Updating watch file for ceph 16.
+  * Merging upstream version 16.2.15:
+    - 16.2.12: Fix rgw bucket validation against POST policies
+      [CVE-2023-43040]
+  * Refreshing 32bit-fixes.patch.
+  * Removing bug1917414.patch, included upstream.
+  * Removing patches for CVE-2022-3650, included upstream.
+  * Cherry-picking patch from upstream to fix authentication bypass in rgw
+    (Closes: #1088993) [CVE-2024-48916].
+
+ -- Daniel Baumann <daniel@debian.org>  Wed, 04 Dec 2024 06:46:17 +0100
+
 ceph (16.2.11+ds-2) unstable; urgency=medium
 
   * Add missing python3-distutils runtime depends in ceph-common.
