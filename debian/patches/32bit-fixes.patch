@@ -34,9 +34,9 @@ Index: ceph/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
 -    root_obj["syncing_snapshot_timestamp"] = remote_snap_info->timestamp.sec();
 +    root_obj["syncing_snapshot_timestamp"] = static_cast<uint64_t>(
 +        remote_snap_info->timestamp.sec());
-     root_obj["syncing_percent"] = static_cast<uint64_t>(
-         100 * m_local_mirror_snap_ns.last_copied_object_number /
-         static_cast<float>(std::max<uint64_t>(1U, m_local_object_count)));
+ 
+     if (m_local_object_count > 0) {
+       root_obj["syncing_percent"] =
 Index: ceph/src/common/buffer.cc
 ===================================================================
 --- ceph.orig/src/common/buffer.cc
@@ -140,15 +140,15 @@ Index: ceph/src/librbd/object_map/DiffRequest.cc
 ===================================================================
 --- ceph.orig/src/librbd/object_map/DiffRequest.cc
 +++ ceph/src/librbd/object_map/DiffRequest.cc
-@@ -175,7 +175,7 @@ void DiffRequest<I>::handle_load_object_
-     m_object_map.resize(num_objs);
+@@ -94,7 +94,7 @@ int DiffRequest<I>::process_object_map(c
    }
  
+   uint64_t start_object_no, end_object_no;
 -  size_t prev_object_diff_state_size = m_object_diff_state->size();
 +  uint64_t prev_object_diff_state_size = m_object_diff_state->size();
-   if (prev_object_diff_state_size < num_objs) {
-     // the diff state should be the largest of all snapshots in the set
-     m_object_diff_state->resize(num_objs);
+   if (is_diff_iterate()) {
+     start_object_no = std::min(m_start_object_no, num_objs);
+     end_object_no = std::min(m_end_object_no, num_objs);
 Index: ceph/src/SimpleRADOSStriper.cc
 ===================================================================
 --- ceph.orig/src/SimpleRADOSStriper.cc

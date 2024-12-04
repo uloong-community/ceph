@@ -875,7 +875,11 @@ protected:
      * to get the second.
      */
     if (write_ordered && ctx->op->may_read()) {
-      ctx->lock_type = RWState::RWEXCL;
+      if (ctx->op->may_read_data()) {
+        ctx->lock_type = RWState::RWEXCL;
+      } else {
+        ctx->lock_type = RWState::RWWRITE;
+      }
     } else if (write_ordered) {
       ctx->lock_type = RWState::RWWRITE;
     } else {
@@ -1922,6 +1926,13 @@ public:
     ObjectContextRef obc,
     PGTransaction *t,
     const std::string &key);
+  /** 
+   * getattr_maybe_cache 
+   *
+   * Populates val (if non-null) with the value of the attr with the specified key. 
+   * Returns -ENOENT if object does not exist, -ENODATA if the object exists, 
+   * but the specified key does not. 
+   */
   int getattr_maybe_cache(
     ObjectContextRef obc,
     const std::string &key,
