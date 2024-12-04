@@ -1,0 +1,2 @@
+  * Cherry-picking patch from upstream to fix authentication bypass in rgw
+    (Closes: #1088993) [CVE-2024-48916].
