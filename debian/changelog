@@ -1,3 +1,12 @@
+ceph (19.2.0-0ubuntu2.1) oracular-security; urgency=medium
+
+  * SECURITY UPDATE: Authentication bypass through unsupported JWT algorithm.
+    - debian/patches/CVE-2024-48916.patch: Disallow unsupported JWT algorithms
+      in src/rgw/rgw_rest_sts.cc.
+    - CVE-2024-48916
+
+ -- Hlib Korzhynskyy <hlib.korzhynskyy@canonical.com>  Tue, 17 Dec 2024 17:20:02 -0330
+
 ceph (19.2.0-0ubuntu2) oracular; urgency=medium
 
   * d/p/pass-build-flags.patch: Pass buildflags to Python extensions

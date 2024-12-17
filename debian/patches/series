@@ -20,3 +20,4 @@ ceph-exporter-systemd.patch
 dout-fix.patch
 lp2080208.patch
 pass-build-flags.patch
+CVE-2024-48916.patch
