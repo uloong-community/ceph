@@ -14,3 +14,4 @@ compress-common-depends.patch
 spdk-fix-make-exe.patch
 patch-out-exporter.patch
 fix-lvm-devices.patch
+CVE-2024-48916.patch
