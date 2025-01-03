@@ -1,3 +1,9 @@
+ceph (19.2.0-0ubuntu3) plucky; urgency=medium
+
+  * No-change rebuild for Python 3.13 as the default.
+
+ -- Matthias Klose <doko@ubuntu.com>  Fri, 03 Jan 2025 14:44:05 +0100
+
 ceph (19.2.0-0ubuntu2) oracular; urgency=medium
 
   * d/p/pass-build-flags.patch: Pass buildflags to Python extensions
