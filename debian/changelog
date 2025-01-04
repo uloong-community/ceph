@@ -1,3 +1,9 @@
+ceph (19.2.0-0ubuntu4) plucky; urgency=medium
+
+  * Build-depend on cython3 instead of cython3-legacy.
+
+ -- Matthias Klose <doko@ubuntu.com>  Sat, 04 Jan 2025 11:49:00 +0100
+
 ceph (19.2.0-0ubuntu3) plucky; urgency=medium
 
   * No-change rebuild for Python 3.13 as the default.
