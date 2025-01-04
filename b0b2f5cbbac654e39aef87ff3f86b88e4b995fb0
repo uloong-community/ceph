@@ -1,0 +1,1 @@
+  * Build-depend on cython3 instead of cython3-legacy.
