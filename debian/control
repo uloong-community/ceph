@@ -12,7 +12,7 @@ Vcs-Git: https://git.launchpad.net/~ubuntu-server-dev/ubuntu/+source/ceph
 Build-Depends:
  architecture-is-64-bit,
  cmake,
- cython3-legacy,
+ cython3,
  debhelper-compat (= 10),
  default-jdk,
  dh-exec,
