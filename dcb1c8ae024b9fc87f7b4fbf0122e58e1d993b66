@@ -1,0 +1,4 @@
+  * SECURITY UPDATE: Authentication bypass through unsupported JWT algorithm.
+    - debian/patches/CVE-2024-48916.patch: Disallow unsupported JWT algorithms
+      in src/rgw/rgw_rest_sts.cc.
+    - CVE-2024-48916
