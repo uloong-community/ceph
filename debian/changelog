@@ -1,3 +1,11 @@
+ceph (19.2.0-0ubuntu5) plucky; urgency=medium
+
+  * d/gbp.conf: Set packaging branch to ubuntu/plucky.
+  * d/p/py313-compat/*.patch: Cherry pick fixes from upstream main
+    branch to resolve compatibility issues with Python 3.13.
+
+ -- James Page <james.page@ubuntu.com>  Fri, 10 Jan 2025 13:45:36 +0000
+
 ceph (19.2.0-0ubuntu4) plucky; urgency=medium
 
   * Build-depend on cython3 instead of cython3-legacy.
