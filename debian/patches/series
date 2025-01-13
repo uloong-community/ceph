@@ -30,3 +30,4 @@ py313-compat/0006-mgr-allow-specifying-module-option-level.patch
 py313-compat/0007-mgr-stop-using-deprecated-API-to-initialize-Python.patch
 py313-compat/0008-mgr-set-argv-for-python-in-PyModuleRegistry.patch
 py313-compat/0009-mgr-add-site-package-paths-in-PyModuleRegistry.patch
+CVE-2024-48916.patch
