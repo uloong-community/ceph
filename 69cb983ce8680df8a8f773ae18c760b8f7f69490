@@ -1,0 +1,5 @@
+  * Adding cherry-picked upstream patches for python 3.13 compatibility
+    from ubuntu, thanks James (Closes: #1091407).
+  * Refreshing mgr-add-site-package-paths-in-PyModuleRegistry.patch.
+  * Refreshing Revert-Merge-pull-request-55436-from-tchaikov-mgr-py.patch.
+  * Refreshing mgr-add-site-package-paths-in-PyModuleRegistry.patch
