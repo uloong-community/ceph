@@ -1,0 +1,95 @@
+From a0833c5e6a0c42cfa44557e0b32a3196686f0882 Mon Sep 17 00:00:00 2001
+From: Patrick Donnelly <pdonnell@redhat.com>
+Date: Fri, 19 Apr 2024 14:31:09 -0400
+Subject: [PATCH 6/9] mgr: allow specifying module option level
+
+Some are for development purposes and should be filtered out by the dashboard.
+
+Signed-off-by: Patrick Donnelly <pdonnell@redhat.com>
+---
+ qa/tasks/mgr/dashboard/test_mgr_module.py |  1 +
+ src/common/options.h                      | 12 ++++++++++++
+ src/mgr/PyModule.cc                       |  7 +++++++
+ src/pybind/mgr/mgr_module.py              |  6 ++++++
+ 4 files changed, 26 insertions(+)
+
+diff --git a/qa/tasks/mgr/dashboard/test_mgr_module.py b/qa/tasks/mgr/dashboard/test_mgr_module.py
+index c196c712401..2b8b672f284 100644
+--- a/qa/tasks/mgr/dashboard/test_mgr_module.py
++++ b/qa/tasks/mgr/dashboard/test_mgr_module.py
+@@ -112,6 +112,7 @@ class MgrModuleTest(MgrModuleTestCase):
+             'last_opt_revision': module_options_object_schema,
+             'leaderboard': module_options_object_schema,
+             'leaderboard_description': module_options_object_schema,
++            'sqlite3_killpoint': module_options_object_schema,
+             'log_level': module_options_object_schema,
+             'log_to_cluster': module_options_object_schema,
+             'log_to_cluster_level': module_options_object_schema,
+diff --git a/src/common/options.h b/src/common/options.h
+index e1d4ec16ed7..ad39936d43a 100644
+--- a/src/common/options.h
++++ b/src/common/options.h
+@@ -116,6 +116,18 @@ struct Option {
+     }
+   }
+ 
++  static level_t str_to_level(std::string_view s) {
++    if (s == "basic") {
++      return LEVEL_BASIC;
++    } else if (s == "advanced") {
++      return LEVEL_ADVANCED;
++    } else if (s == "dev") {
++      return LEVEL_DEV;
++    } else {
++      return LEVEL_UNKNOWN;
++    }
++  }
++
+   enum flag_t {
+     FLAG_RUNTIME = 0x1,         ///< option can be changed at runtime
+     FLAG_NO_MON_UPDATE = 0x2,   ///< option cannot be changed via mon config
+diff --git a/src/mgr/PyModule.cc b/src/mgr/PyModule.cc
+index 1083aede8dd..0591e2c7145 100644
+--- a/src/mgr/PyModule.cc
++++ b/src/mgr/PyModule.cc
+@@ -609,6 +609,13 @@ int PyModule::load_options()
+ 	option.type = t;
+       }
+     }
++    p = PyDict_GetItemString(pOption, "level");
++    if (p && PyLong_Check(p)) {
++      long v = PyLong_AsLong(p);
++      option.level = static_cast<Option::level_t>(v);
++    } else {
++      option.level = Option::level_t::LEVEL_ADVANCED;
++    }
+     p = PyDict_GetItemString(pOption, "desc");
+     if (p && PyObject_TypeCheck(p, &PyUnicode_Type)) {
+       option.desc = PyUnicode_AsUTF8(p);
+diff --git a/src/pybind/mgr/mgr_module.py b/src/pybind/mgr/mgr_module.py
+index 41e54fd8790..d56aac09b71 100644
+--- a/src/pybind/mgr/mgr_module.py
++++ b/src/pybind/mgr/mgr_module.py
+@@ -583,6 +583,11 @@ if TYPE_CHECKING:
+ # common/options.h: value_t
+ OptionValue = Optional[Union[bool, int, float, str]]
+ 
++class OptionLevel(IntEnum):
++    BASIC = 0
++    ADVANCED = 1
++    DEV = 2
++    UNKNOWN = 3
+ 
+ class Option(Dict):
+     """
+@@ -593,6 +598,7 @@ class Option(Dict):
+     def __init__(
+             self,
+             name: str,
++            level: OptionLevel = OptionLevel.ADVANCED,
+             default: OptionValue = None,
+             type: 'OptionTypeLabel' = 'str',
+             desc: Optional[str] = None,
+-- 
+2.47.1
+
