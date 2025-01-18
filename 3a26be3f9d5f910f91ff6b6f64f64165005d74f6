@@ -1,0 +1,3 @@
+  [ Thomas Goirand ]
+  * Drop 0023-fix-ftbfs-with-newer-snappy.patch, that's now useless and making
+    backports FTBFS.
