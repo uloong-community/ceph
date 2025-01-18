@@ -1,3 +1,11 @@
+ceph (18.2.4+ds-13) unstable; urgency=medium
+
+  [ Thomas Goirand ]
+  * Drop 0023-fix-ftbfs-with-newer-snappy.patch, that's now useless and making
+    backports FTBFS.
+
+ -- Daniel Baumann <daniel@debian.org>  Sat, 18 Jan 2025 06:15:48 +0100
+
 ceph (18.2.4+ds-12) unstable; urgency=medium
 
   * Adding cherry-picked upstream patches for python 3.13 compatibility
