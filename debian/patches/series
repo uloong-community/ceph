@@ -23,7 +23,6 @@
 0020-cmake-rocksdb-make-sure-dependencies-build-before-ro.patch
 0021-remove-usage-of-distutils.patch
 0022-fix-for-cmake-3.29.2.patch
-0023-fix-ftbfs-with-newer-snappy.patch
 0024-fix-ftbfs-with-gcc-14_1.patch
 0025-fix-ftbfs-with-gcc-14_2.patch
 0026-fix-ftbfs-with-gcc-14_3.patch

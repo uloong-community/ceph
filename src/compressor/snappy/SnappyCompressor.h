@@ -75,7 +75,7 @@ class SnappyCompressor : public Compressor {
     ceph::bufferptr ptr = ceph::buffer::create_small_page_aligned(
       snappy::MaxCompressedLength(src.length()));
     snappy::UncheckedByteArraySink sink(ptr.c_str());
-    snappy::Compress(&source, &sink, {});
+    snappy::Compress(&source, &sink);
     dst.append(ptr, 0, sink.CurrentDestination() - ptr.c_str());
     return 0;
   }
