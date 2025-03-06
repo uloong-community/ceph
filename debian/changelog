@@ -1,3 +1,12 @@
+ceph (19.2.1-0ubuntu1) plucky; urgency=medium
+
+  * New upstream stable release (LP: #2097605).
+  * d/p/snapshot-upgrade-fix.patch: Fix upgrade crashing (LP: #2089565).
+  * d/p/dout-fix.patch: remove, unnecessary for new point release.
+  * d/p/fix-cephadm-build.patch: update for new point release.
+
+ -- Peter Sabaini <peter.sabaini@canonical.com>  Thu, 06 Mar 2025 10:05:00 +0100
+
 ceph (19.2.0-0ubuntu6) plucky; urgency=medium
 
   * SECURITY UPDATE: Authentication bypass through unsupported JWT algorithm.
