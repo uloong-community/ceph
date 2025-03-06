@@ -17,9 +17,9 @@ mgr-distutils.patch
 boost-url.patch
 logentry-c++23-compat.patch
 ceph-exporter-systemd.patch
-dout-fix.patch
 lp2080208.patch
 pass-build-flags.patch
+snapshot-upgrade-fix.patch
 # Cherry picked fixes for compatibility with Python 3.13
 py313-compat/0001-mgr-stop-using-deprecated-API-to-initialize-Python.patch
 py313-compat/0002-mgr-set-argv-for-python-in-PyModuleRegistry.patch
