@@ -1,3 +1,12 @@
+ceph (19.2.1-0ubuntu0.24.04.1) noble; urgency=medium
+
+  * New upstream stable release (LP: #2097605).
+  * d/p/snapshot-upgrade-fix.patch: Fix upgrade crashing (LP: #2089565).
+  * d/p/fix-cephadm-build.patch: update for new point release.
+  * d/p/patch-out-exporter.patch: not required anymore.
+
+ -- Peter Sabaini <peter.sabaini@canonical.com>  Wed, 26 Mar 2025 11:11:00 +0100
+
 ceph (19.2.0-0ubuntu0.24.04.2) noble-security; urgency=medium
 
   * SECURITY UPDATE: Authentication bypass through unsupported JWT algorithm.
