@@ -9,7 +9,6 @@ bug1914584.patch
 spdk_top-string-format.patch
 spdk-fix-make-exe.patch
 fix-CheckCxxAtomic-riscv64.patch
-patch-out-exporter.patch
 fix-mantic-misc.patch
 fix-fmt-check.patch
 fix-cephadm-build.patch
@@ -19,3 +18,4 @@ boost-url.patch
 logentry-c++23-compat.patch
 lp2080208.patch
 CVE-2024-48916.patch
+snapshot-upgrade-fix.patch
