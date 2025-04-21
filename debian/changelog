@@ -1,4 +1,20 @@
-ceph (18.2.4+ds-13) unstable; urgency=medium
+ceph (18.2.6-1) sid; urgency=medium
+
+  [ Daniel Baumann ]
+  * Merging upstream version 18.2.6.
+  * Removing fix-ftbfs-with-gcc-14_3.patch, included upstream.
+  * Removing CVE-2024-48916.patch, included upstream.
+  * Removing mgr-allow-specifying-module-option-level.patch, included
+    upstream.
+  * Using codename instead of suitname in changelog.
+  * Replacing calc-max-parallel.sh with a simpler and variant that also
+    covers cases for systems with more CPUs than RAM (Closes: #1103358).
+  * Showing system CPU, RAM and the calculated number of parallel jobs to
+    have it in the build log to help debuggin build failures.
+
+ -- Daniel Baumann <daniel@debian.org>  Mon, 21 Apr 2025 19:57:23 +0200
+
+ceph (18.2.4+ds-13) sid; urgency=medium
 
   [ Thomas Goirand ]
   * Drop 0023-fix-ftbfs-with-newer-snappy.patch, that's now useless and making
@@ -6,7 +22,7 @@ ceph (18.2.4+ds-13) unstable; urgency=medium
 
  -- Daniel Baumann <daniel@debian.org>  Sat, 18 Jan 2025 06:15:48 +0100
 
-ceph (18.2.4+ds-12) unstable; urgency=medium
+ceph (18.2.4+ds-12) sid; urgency=medium
 
   * Adding cherry-picked upstream patches for python 3.13 compatibility
     from ubuntu, thanks James (Closes: #1091407).
@@ -16,41 +32,41 @@ ceph (18.2.4+ds-12) unstable; urgency=medium
 
  -- Daniel Baumann <daniel@debian.org>  Thu, 16 Jan 2025 12:27:23 +0100
 
-ceph (18.2.4+ds-11) unstable; urgency=medium
+ceph (18.2.4+ds-11) sid; urgency=medium
 
   * Cherry-picking patch from upstream to fix authentication bypass in rgw
     (Closes: #1088993) [CVE-2024-48916].
 
  -- Daniel Baumann <daniel@debian.org>  Wed, 04 Dec 2024 04:05:10 +0100
 
-ceph (18.2.4+ds-10) unstable; urgency=medium
+ceph (18.2.4+ds-10) sid; urgency=medium
 
   * Removing manual depends on python3-pkg-resources (Closes: #1083332).
 
  -- Daniel Baumann <daniel@debian.org>  Wed, 20 Nov 2024 09:21:09 +0100
 
-ceph (18.2.4+ds-9) unstable; urgency=medium
+ceph (18.2.4+ds-9) sid; urgency=medium
 
   * Updating watch file.
   * Correcting my email address in previous changelog.
 
  -- Daniel Baumann <daniel@debian.org>  Sun, 10 Nov 2024 06:40:55 +0100
 
-ceph (18.2.4+ds-8) unstable; urgency=medium
+ceph (18.2.4+ds-8) sid; urgency=medium
 
   * Adding patch to fix FTBFS with fmt10 (Closes: #1086564).
   * Correcting my email address in previous changelog.
 
  -- Daniel Baumann <daniel@debian.org>  Sat, 09 Nov 2024 13:12:09 +0100
 
-ceph (18.2.4+ds-7) unstable; urgency=medium
+ceph (18.2.4+ds-7) sid; urgency=medium
 
   * Removing superfluous dependency on python3-six in ceph-mgr-rook
     (Closes: #1079864).
 
  -- Daniel Baumann <daniel@debian.org>  Wed, 18 Sep 2024 09:47:35 +0200
 
-ceph (18.2.4+ds-6) unstable; urgency=medium
+ceph (18.2.4+ds-6) sid; urgency=medium
 
   * Removing manually specifing zero jvm on mips64el as it doesn't work
     and we better wait for the proper fix in cmake itself (#1078712).
@@ -59,7 +75,7 @@ ceph (18.2.4+ds-6) unstable; urgency=medium
 
  -- Daniel Baumann <daniel@debian.org>  Thu, 15 Aug 2024 12:53:10 +0200
 
-ceph (18.2.4+ds-5) unstable; urgency=medium
+ceph (18.2.4+ds-5) sid; urgency=medium
 
   * Updating libcephfs2.symbols.
   * Using fuse3 instead of fuse.
@@ -69,7 +85,7 @@ ceph (18.2.4+ds-5) unstable; urgency=medium
 
  -- Daniel Baumann <daniel@debian.org>  Wed, 14 Aug 2024 18:45:20 +0200
 
-ceph (18.2.4+ds-4) unstable; urgency=medium
+ceph (18.2.4+ds-4) sid; urgency=medium
 
   * Correcting execution order of dh_movetousr, thanks to Helmut Grohne
     <helmut@subdivi.de> (Closes: #1073640).
@@ -79,7 +95,7 @@ ceph (18.2.4+ds-4) unstable; urgency=medium
 
  -- Daniel Baumann <daniel@debian.org>  Thu, 08 Aug 2024 17:01:36 +0200
 
-ceph (18.2.4+ds-3) unstable; urgency=medium
+ceph (18.2.4+ds-3) sid; urgency=medium
 
   * Renumbering patches sequentially.
   * Removing unused do-not-include-mgr_legacy_options.h.patch.
@@ -95,7 +111,7 @@ ceph (18.2.4+ds-3) unstable; urgency=medium
 
  -- Daniel Baumann <daniel@debian.org>  Sat, 27 Jul 2024 07:25:47 +0200
 
-ceph (18.2.4+ds-2) unstable; urgency=medium
+ceph (18.2.4+ds-2) sid; urgency=medium
 
   * Removing unneeded depends in ceph-mds for shorter dependency chains.
   * Removing unneeded depends in ceph-mgr for shorter dependency chains.

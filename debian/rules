@@ -130,6 +130,7 @@ extraopts += -DWITH_SPDK=OFF
 MAX_PARALLEL ?= $(shell ./debian/calc-max-parallel.sh)
 
 %:
+	./debian/calc-max-parallel.sh --info
 	dh $@ --buildsystem=cmake --with javahelper,python3 $(MAX_PARALLEL)
 
 override_dh_auto_clean:
