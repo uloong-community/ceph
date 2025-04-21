@@ -1,0 +1,11 @@
+  [ Daniel Baumann ]
+  * Merging upstream version 18.2.6.
+  * Removing fix-ftbfs-with-gcc-14_3.patch, included upstream.
+  * Removing CVE-2024-48916.patch, included upstream.
+  * Removing mgr-allow-specifying-module-option-level.patch, included
+    upstream.
+  * Using codename instead of suitname in changelog.
+  * Replacing calc-max-parallel.sh with a simpler and variant that also
+    covers cases for systems with more CPUs than RAM (Closes: #1103358).
+  * Showing system CPU, RAM and the calculated number of parallel jobs to
+    have it in the build log to help debuggin build failures.
