@@ -32,14 +32,3 @@ Forwarded: no
          executable = str(venv / "bin" / pathlib.Path(executable).name)
          # try to upgrade pip in the virtualenv. if it fails ignore the error
          _run([executable, '-m', 'pip', 'install', '-U', 'pip'])
---- a/src/cephadm/cephadmlib/host_facts.py
-+++ b/src/cephadm/cephadmlib/host_facts.py
-@@ -719,7 +719,7 @@
-                     else:
-                         summary = {}  # type: Dict[str, int]
-                         for line in profiles.split('\n'):
--                            item, mode = line.split(' ')
-+                            *_, mode = line.split(' ')
-                             mode = mode.strip('()')
-                             if mode in summary:
-                                 summary[mode] += 1
