@@ -1,3 +1,11 @@
+ceph (19.2.1-0ubuntu0.24.10.1) oracular; urgency=medium
+
+  * New upstream stable release (LP: #2097605).
+  * d/p/fix-cephadm-build.patch: Refresh.
+  * d/p/dout-fix.patch: Removed, no longer needed.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Wed, 07 May 2025 08:23:29 +0100
+
 ceph (19.2.0-0ubuntu2.1) oracular-security; urgency=medium
 
   * SECURITY UPDATE: Authentication bypass through unsupported JWT algorithm.
