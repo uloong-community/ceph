@@ -2,8 +2,7 @@
 
 set -e
 
-# calculate number of parallel jobs
-# by assuming 4GB RAM and 1 CPU per job
+# calculate number of parallel jobs by assuming 4GB RAM and 1 CPU per job
 RAM_PER_JOB="4"
 
 CPU="$(nproc)"
