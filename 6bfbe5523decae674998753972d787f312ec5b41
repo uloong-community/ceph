@@ -1,0 +1,6 @@
+  * Calling calc-max-parallel.sh silently in makefile to reduce visual
+    clutter.
+  * Updating comment line wrapping in calc-max-parallel.sh.
+  * Merging upstream version 18.2.7:
+    - fixes a critical bluestore regression in versions 18.2.5 and 18.2.6
+      (https://github.com/ceph/ceph/pull/61653)
