@@ -1,3 +1,9 @@
+ceph (19.2.1-0ubuntu3) questing; urgency=medium
+
+  * No-change rebuild for libxml2 soname change.
+
+ -- Matthias Klose <doko@ubuntu.com>  Thu, 22 May 2025 06:57:48 +0200
+
 ceph (19.2.1-0ubuntu2) questing; urgency=medium
 
   * Rebuild against latest fuse3
