@@ -1,0 +1,4 @@
+  * New upstream stable release (LP: #2097605).
+  * d/p/snapshot-upgrade-fix.patch: Fix upgrade crashing (LP: #2089565).
+  * d/p/fix-cephadm-build.patch: update for new point release.
+  * d/p/patch-out-exporter.patch: not required anymore.
