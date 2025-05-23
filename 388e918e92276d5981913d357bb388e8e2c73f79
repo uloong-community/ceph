@@ -1,0 +1,3 @@
+  * New upstream stable release (LP: #2097605).
+  * d/p/fix-cephadm-build.patch: Refresh.
+  * d/p/dout-fix.patch: Removed, no longer needed.
