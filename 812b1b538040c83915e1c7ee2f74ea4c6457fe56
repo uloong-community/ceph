@@ -1,0 +1,3 @@
+  * Add 0010-ceph-volume-fix-importlib.metadata-compat.patch
+    (Closes: #1104579).
+  * Fixed debian/source/options extend-diff-ignore.
