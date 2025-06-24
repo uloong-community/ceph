@@ -8,14 +8,11 @@ Reference: https://bugs.launchpad.net/ubuntu/+source/ceph/+bug/2089565
 Origin: vendor
 Bug-Ubuntu: https://bugs.launchpad.net/bugs/2089565
 ---
- src/mds/MDSMap.cc | 120 ++++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 116 insertions(+), 4 deletions(-)
-
-diff --git a/src/mds/MDSMap.cc b/src/mds/MDSMap.cc
-index cd5cb3a98a..297f0da50b 100644
+ diff --git a/src/mds/MDSMap.cc b/src/mds/MDSMap.cc
+index cd5cb3a98a..5a68a2ef0b 100644
 --- a/src/mds/MDSMap.cc
 +++ b/src/mds/MDSMap.cc
-@@ -961,11 +961,123 @@ void MDSMap::decode(bufferlist::const_iterator& p)
+@@ -961,11 +961,114 @@ void MDSMap::decode(bufferlist::const_iterator& p)
    }
  
    if (ev >= 17) {
@@ -97,10 +94,7 @@ index cd5cb3a98a..297f0da50b 100644
 +     *
 +     * Quincy 17.2.7 has neither of the 2 fields.
 +     */
-+    dout(20) << "ev=" << ev << dendl;
-+
 +    unsigned off = p.get_off();
-+    dout(20) << "off=" << off << dendl;
 +
 +    /*
 +     * The smallest size is a single decimal digit bal_rank_mask,
@@ -114,24 +108,18 @@ index cd5cb3a98a..297f0da50b 100644
 +    uint8_t byte;
 +    decode(byte, p);
 +    p.seek(off);
-+
-+    dout(20) << "byte=" << static_cast<int>(byte) << dendl;
-+
-+    if (byte < 0x10) {
-+      dout(20) << "decoding in the normal squid order" << dendl;
-+
-+      if (ev >= 17) {
-+	decode(max_xattr_size, p);
-+      }
  
 -  if (ev >= 18) {
 -    decode(max_xattr_size, p);
++    if (byte < 0x10) {
++      if (ev >= 17) {
++	decode(max_xattr_size, p);
++      }
++
 +      if (ev >= 18) {
 +	decode(bal_rank_mask, p);
 +      }
 +    } else {
-+      dout(20) << "decoding in the squid git snapshot order" << dendl;
-+
 +      if (ev >= 17) {
 +	decode(bal_rank_mask, p);
 +      }
@@ -143,5 +131,3 @@ index cd5cb3a98a..297f0da50b 100644
    }
  
    if (ev >= 19) {
--- 
-2.43.0

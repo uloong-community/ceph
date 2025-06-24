@@ -1037,10 +1037,7 @@ void MDSMap::decode(bufferlist::const_iterator& p)
      *
      * Quincy 17.2.7 has neither of the 2 fields.
      */
-    dout(20) << "ev=" << ev << dendl;
-
     unsigned off = p.get_off();
-    dout(20) << "off=" << off << dendl;
 
     /*
      * The smallest size is a single decimal digit bal_rank_mask,
@@ -1055,11 +1052,7 @@ void MDSMap::decode(bufferlist::const_iterator& p)
     decode(byte, p);
     p.seek(off);
 
-    dout(20) << "byte=" << static_cast<int>(byte) << dendl;
-
     if (byte < 0x10) {
-      dout(20) << "decoding in the normal squid order" << dendl;
-
       if (ev >= 17) {
 	decode(max_xattr_size, p);
       }
@@ -1068,8 +1061,6 @@ void MDSMap::decode(bufferlist::const_iterator& p)
 	decode(bal_rank_mask, p);
       }
     } else {
-      dout(20) << "decoding in the squid git snapshot order" << dendl;
-
       if (ev >= 17) {
 	decode(bal_rank_mask, p);
       }
