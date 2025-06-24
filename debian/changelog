@@ -1,3 +1,10 @@
+ceph (19.2.1-0ubuntu0.24.04.2) noble; urgency=medium
+
+  * d/p/snapshot-upgrade-fix.patch: Remove logging as it crashed Ganesha
+    (LP: #2097605)
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Tue, 24 Jun 2025 02:03:08 +0000
+
 ceph (19.2.1-0ubuntu0.24.04.1) noble; urgency=medium
 
   * New upstream stable release (LP: #2097605).
