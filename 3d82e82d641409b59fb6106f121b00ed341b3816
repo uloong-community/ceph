@@ -1,0 +1,2 @@
+  * d/p/snapshot-upgrade-fix.patch: Remove logging as it crashed Ganesha
+    (LP: #2097605)
