@@ -1,3 +1,14 @@
+ceph (18.2.7+ds-1) unstable; urgency=high
+
+  * Adding patch from upstream to fix regression with CVE-2025-52555: -
+    unprivileged users can set S_ISUID and/or S_ISGID bits when changed
+    seperatly from each other (Closes: #1109470).
+  * Merging upstream version 18.2.7+ds: - rebuilding upstream tarball
+    without lintian-offending files to fix autoreject (#1109654)
+  * Updating Files-Excluded in copyright with newly removed files.
+
+ -- Daniel Baumann <daniel@debian.org>  Tue, 22 Jul 2025 19:06:06 +0200
+
 ceph (18.2.7-2) unstable; urgency=medium
 
   * Add 0010-ceph-volume-fix-importlib.metadata-compat.patch
