@@ -1,3 +1,9 @@
+ceph (19.2.1-0ubuntu4) questing; urgency=medium
+
+  * No-change rebuild for boost 1.88.
+
+ -- Matthias Klose <doko@ubuntu.com>  Mon, 11 Aug 2025 08:27:02 +0200
+
 ceph (19.2.1-0ubuntu3) questing; urgency=medium
 
   * No-change rebuild for libxml2 soname change.
