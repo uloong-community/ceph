@@ -1,0 +1,42 @@
+Subject: Fix FTBFS in SnapMapper with C++17
+ /<<PKGBUILDDIR>>/src/osd/SnapMapper.cc:272:26:   required from here
+ /<<PKGBUILDDIR>>/src/fmt/include/fmt/core.h:1579:7: error: static assertion failed: Cannot format an argument. 
+ To make type T formattable provide a formatter<T> specialization: https://fmt.dev/latest/api.html#udt
+ 1579 |       !std::is_same<decltype(arg), const unformattable&>::value,
+      |       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Author: Luciano Lo Giudice <luciano.logiudice@canonical.com> 
+Origin: vendor
+Forwarded: No
+
+diff --git a/src/osd/SnapMapper.cc b/src/osd/SnapMapper.cc
+index 4feabcda4..1ec6c45fe 100644
+--- a/src/osd/SnapMapper.cc
++++ b/src/osd/SnapMapper.cc
+@@ -270,8 +270,8 @@ std::set<std::string> SnapMapper::to_raw_keys(
+     keys.insert(to_raw_key(snap, clone));
+   }
+   dout(20) << fmt::format(
+-		"{}: clone:{} snaps:{} -> keys: {}", __func__, clone, snaps,
+-		keys)
++		"{}: clone:{} snaps:{} -> keys: {}", __func__, clone,
++		fmt::join(snaps, ", "), keys)
+ 	   << dendl;
+   return keys;
+ }
+@@ -320,12 +320,14 @@ SnapMapper::get_snaps_check_consistency(const hobject_t &hoid) const
+   if (snaps_from_mapping != *obj_snaps) {
+     dout(10) << fmt::format(
+ 		  "{}: hoid:{} -> mapper internal inconsistency ({} vs {})",
+-		  __func__, hoid, *obj_snaps, snaps_from_mapping)
++		  __func__, hoid, fmt::join(*obj_snaps, ", "),
++		  fmt::join(snaps_from_mapping, ", "))
+ 	     << dendl;
+     return tl::unexpected(result_t{code_t::inconsistent});
+   }
+   dout(10) << fmt::format(
+-		"{}: snaps for {}: {}", __func__, hoid, snaps_from_mapping)
++		"{}: snaps for {}: {}", __func__, hoid,
++		fmt::join(snaps_from_mapping, ", "))
+ 	   << dendl;
+   return obj_snaps;
+ }

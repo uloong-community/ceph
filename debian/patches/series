@@ -13,5 +13,6 @@ spdk_top-string-format.patch
 compress-common-depends.patch
 spdk-fix-make-exe.patch
 patch-out-exporter.patch
-fix-lvm-devices.patch
+fix-snapmapper-ftbfs.patch
 CVE-2024-48916.patch
+lp2078906-inode-print.patch
