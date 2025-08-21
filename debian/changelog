@@ -1,3 +1,14 @@
+ceph (17.2.9-0ubuntu0.22.04.1) jammy; urgency=medium
+
+  * New upstream point release (LP: #2100625):
+    - d/p/lp2078906-inode-print.patch: Prevent race condition when 
+      printing inode in ll_sync_inode. (LP: #2078906)
+    - d/p/fix-lvm-devices.patch: Drop, included in release.
+    - d/p/fix-snapmapper-ftbfs.patch: Moved from hunk in 
+      d/p/fix-lvm-devices.patch to its own file.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Thu, 21 Aug 2025 11:33:49 +0000
+
 ceph (17.2.7-0ubuntu0.22.04.2) jammy-security; urgency=medium
 
   * SECURITY UPDATE: Authentication bypass through unsupported JWT algorithm.

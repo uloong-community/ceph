@@ -1,0 +1,31 @@
+commit 2b78a5b3147d4e97be332ca88d286aec0ce44dc3
+From: Chengen Du <chengen.du@canonical.com>
+Date: Mon, 12 Aug 2024 15:49:57 +0800
+Subject: client: Prevent race condition when printing Inode in
+ ll_sync_inode
+ In the ll_sync_inode function, the entire Inode structure is printed without
+ holding a lock. This can lead to a race condition when evaluating the assertion
+ in xlist<ObjectCacher::Object*>::size(), resulting in abnormal behavior.
+ 
+ Fixes: https://tracker.ceph.com/issues/67491
+ 
+ Co-authored-by: dongdong tao <tdd21151186@gmail.com>
+ Signed-off-by: Chengen Du <chengen.du@canonical.com>
+Bug-Ubuntu: https://bugs.launchpad.net/bugs/2078906
+Bug: https://tracker.ceph.com/issues/67491
+Origin: upstream, https://github.com/ceph/ceph/commit/2b78a5b3147d4e97be332ca88d286aec0ce44dc3
+Last-Update: 2025-08-20
+
+diff --git a/src/client/Client.cc b/src/client/Client.cc
+index b3f1d5d21a..315af84160 100644
+--- a/src/client/Client.cc
++++ b/src/client/Client.cc
+@@ -14977,7 +14977,7 @@ int Client::ll_sync_inode(Inode *in, bool syncdataonly)
+   if (!mref_reader.is_state_satisfied())
+     return -CEPHFS_ENOTCONN;
+ 
+-  ldout(cct, 3) << "ll_sync_inode " << *in << " " << dendl;
++  ldout(cct, 3) << "ll_sync_inode " << _get_vino(in) << " " << dendl;
+   tout(cct) << "ll_sync_inode" << std::endl;
+   tout(cct) << (uintptr_t)in << std::endl;
+ 
