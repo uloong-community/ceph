@@ -1,0 +1,6 @@
+  * New upstream point release (LP: #2100625):
+    - d/p/lp2078906-inode-print.patch: Prevent race condition when 
+      printing inode in ll_sync_inode. (LP: #2078906)
+    - d/p/fix-lvm-devices.patch: Drop, included in release.
+    - d/p/fix-snapmapper-ftbfs.patch: Moved from hunk in 
+      d/p/fix-lvm-devices.patch to its own file.
