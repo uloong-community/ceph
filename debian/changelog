@@ -1,3 +1,17 @@
+ceph (19.2.3-0ubuntu1) questing; urgency=medium
+
+  * New upstream stable release (LP: #2119024)
+  * d/control: Update dependencies.
+  * d/rules: Enable LTTNG.
+  * d/p/pyo3-fix.patch: Fix issues with PyO3.
+  * d/p/questing-boost-fix.patch: Fix issues with Boost on Questing.
+  * d/p/ceph-exporter-systemd.patch: Removed, no longer needed.
+  * d/ppy313-compat/0006-mgr-allow-specifying-module-option-level.patch: Removed, no longer needed.
+  * d/p/CVE-2024-48916.patch: Removed, no longer needed.
+  * No-change backport to questing.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Tue, 23 Sep 2025 23:27:53 +0000
+
 ceph (19.2.1-0ubuntu4) questing; urgency=medium
 
   * No-change rebuild for boost 1.88.
