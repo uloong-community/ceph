@@ -30,3 +30,4 @@ py313-compat/0008-mgr-set-argv-for-python-in-PyModuleRegistry.patch
 py313-compat/0009-mgr-add-site-package-paths-in-PyModuleRegistry.patch
 pyo3-fix.patch
 questing-boost-fix.patch
+patch-out-libnbd.patch
