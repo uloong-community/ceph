@@ -1,0 +1,2 @@
+  * d/control: remove dependency on libnbd-dev.
+  * d/p/patch-out-libnbd.patch: build without libnbd.
