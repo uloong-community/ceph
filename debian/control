@@ -68,7 +68,6 @@ Build-Depends:
  liblttng-ust1t64,
  liblua5.4-dev,
  liblz4-dev (>= 0.0~r131),
- libnbd-dev,
  libncurses-dev,
  libnl-3-dev,
  libnl-genl-3-dev,

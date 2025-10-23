@@ -1,3 +1,10 @@
+ceph (19.2.3-0ubuntu2) resolute; urgency=medium
+
+  * d/control: remove dependency on libnbd-dev.
+  * d/p/patch-out-libnbd.patch: build without libnbd.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Wed, 22 Oct 2025 22:52:04 -0300
+
 ceph (19.2.3-0ubuntu1) questing; urgency=medium
 
   * New upstream stable release (LP: #2119024)
