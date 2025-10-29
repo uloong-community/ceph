@@ -1,3 +1,24 @@
+ceph (19.2.3-0ubuntu0.24.04.1) noble; urgency=medium
+
+  [ Luciano Lo Giudice ]
+  * New upstream stable release (LP: #2119024)
+  * d/control: Update dependencies.
+  * d/rules: Enable LTTNG.
+  * d/p/pyo3-fix.patch: Fix issues with PyO3.
+  * d/p/CVE-2024-48916.patch: Removed, no longer needed.
+  * d/p/patch-out-libnbd.patch: build without libnbd.
+  * d/clean: Add btrfs and dashboard removals.
+  * d/source/lintian-overrides: Fixup changed directory.
+  * Backported from resolute to noble. Differences:
+  * d/p/questing-boost-fix.patch: Removed, not needed on noble.
+  * d/p/py313-compat/*.patch: Removed, not needed on noble.
+
+  [ Graham Inggs ]
+  * d/p/pass-build-flags.patch: Pass buildflags to Python extensions
+    (LP: #2078244).
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Wed, 29 Oct 2025 22:09:45 +0000
+
 ceph (19.2.1-0ubuntu0.24.04.2) noble; urgency=medium
 
   * d/p/snapshot-upgrade-fix.patch: Remove logging as it crashed Ganesha

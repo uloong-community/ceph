@@ -17,5 +17,7 @@ mgr-distutils.patch
 boost-url.patch
 logentry-c++23-compat.patch
 lp2080208.patch
-CVE-2024-48916.patch
+pass-build-flags.patch
 snapshot-upgrade-fix.patch
+pyo3-fix.patch
+patch-out-libnbd.patch
