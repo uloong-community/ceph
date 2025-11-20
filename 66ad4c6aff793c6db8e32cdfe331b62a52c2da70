@@ -1,0 +1,3 @@
+  * d/control: remove dependency on libnbd-dev.
+  * d/p/patch-out-libnbd.patch: build without libnbd.
+  * No-change backport to questing. (LP: #2119024)
