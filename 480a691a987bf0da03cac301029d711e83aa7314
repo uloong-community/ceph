@@ -1,0 +1,15 @@
+  [ Luciano Lo Giudice ]
+  * New upstream stable release (LP: #2119024)
+  * d/control: Update dependencies.
+  * d/rules: Enable LTTNG.
+  * d/p/pyo3-fix.patch: Fix issues with PyO3.
+  * d/p/CVE-2024-48916.patch: Removed, no longer needed.
+  * d/p/patch-out-libnbd.patch: build without libnbd.
+  * d/clean: Add btrfs and dashboard removals.
+  * d/source/lintian-overrides: Fixup changed directory.
+  * Backported from resolute to noble. Differences:
+  * d/p/questing-boost-fix.patch: Removed, not needed on noble.
+  * d/p/py313-compat/*.patch: Removed, not needed on noble.
+  [ Graham Inggs ]
+  * d/p/pass-build-flags.patch: Pass buildflags to Python extensions
+    (LP: #2078244).
