@@ -1,3 +1,9 @@
+ceph (19.2.3-0ubuntu3) resolute; urgency=medium
+
+  * No-change rebuild for icu soname.
+
+ -- Matthias Klose <doko@ubuntu.com>  Wed, 03 Dec 2025 13:02:02 +0100
+
 ceph (19.2.3-0ubuntu2) resolute; urgency=medium
 
   * d/control: remove dependency on libnbd-dev.
