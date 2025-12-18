@@ -1,3 +1,11 @@
+ceph (19.2.3-0ubuntu0.24.04.2) noble; urgency=medium
+
+  * d/clean: Remove entries added in 19.2.3 SRU to fix regression
+    in rendering ceph-mgr-dashboard due to missing JavaScript
+    files. (LP: #2134985)
+
+ -- Matthew Ruffell <matthew.ruffell@canonical.com>  Thu, 18 Dec 2025 15:28:50 +1300
+
 ceph (19.2.3-0ubuntu0.24.04.1) noble; urgency=medium
 
   [ Luciano Lo Giudice ]
