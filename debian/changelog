@@ -1,3 +1,11 @@
+ceph (19.2.3-0ubuntu1.25.10.2) questing; urgency=medium
+
+  * d/clean: Remove entries added in 19.2.3 SRU to fix regression
+    in rendering ceph-mgr-dashboard due to missing JavaScript
+    files. (LP: #2134985)
+
+ -- Matthew Ruffell <matthew.ruffell@canonical.com>  Thu, 18 Dec 2025 15:17:26 +1300
+
 ceph (19.2.3-0ubuntu1.25.10.1) questing; urgency=medium
 
   * d/control: remove dependency on libnbd-dev.
