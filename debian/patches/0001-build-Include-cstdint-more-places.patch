@@ -1,0 +1,34 @@
+From 24ea35870fe9b3ba15285ec8746ba97ed5d67ff3 Mon Sep 17 00:00:00 2001
+From: "Adam C. Emerson" <aemerson@redhat.com>
+Date: Thu, 8 May 2025 13:47:03 -0400
+Subject: build: Include <cstdint> more places
+
+Fix needed as of GCC 15.
+
+Signed-off-by: Adam C. Emerson <aemerson@redhat.com>
+---
+ src/rocksdb/db/blob/blob_file_meta.h       | 1 +
+ src/rocksdb/include/rocksdb/trace_record.h | 1 +
+ 2 files changed, 2 insertions(+)
+
+--- a/src/rocksdb/db/blob/blob_file_meta.h
++++ b/src/rocksdb/db/blob/blob_file_meta.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include <cassert>
++#include <cstdint>
+ #include <iosfwd>
+ #include <memory>
+ #include <string>
+--- a/src/rocksdb/include/rocksdb/trace_record.h
++++ b/src/rocksdb/include/rocksdb/trace_record.h
+@@ -5,6 +5,7 @@
+ 
+ #pragma once
+ 
++#include <cstdint>
+ #include <memory>
+ #include <string>
+ #include <vector>
+
