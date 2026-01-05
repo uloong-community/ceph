@@ -1,3 +1,12 @@
+ceph (18.2.7+ds-1.1) unstable; urgency=medium
+
+  * Non-maintainer upload.
+  * Backport upstream fix for FTBFS with GCC 15. (Closes: #1096424)
+  * CVE-2024-47866: RGW DoS attack with empty HTTP header in S3
+    object copy. (Closes: #1120797)
+
+ -- Adrian Bunk <bunk@debian.org>  Mon, 05 Jan 2026 20:03:35 +0200
+
 ceph (18.2.7+ds-1) unstable; urgency=high
 
   * Adding patch from upstream to fix regression with CVE-2025-52555: -
