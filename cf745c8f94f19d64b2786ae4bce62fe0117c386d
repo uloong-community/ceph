@@ -1,0 +1,4 @@
+  * Non-maintainer upload.
+  * Backport upstream fix for FTBFS with GCC 15. (Closes: #1096424)
+  * CVE-2024-47866: RGW DoS attack with empty HTTP header in S3
+    object copy. (Closes: #1120797)
