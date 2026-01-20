@@ -1,0 +1,3 @@
+  * d/clean: Remove entries added in 19.2.3 SRU to fix regression
+    in rendering ceph-mgr-dashboard due to missing JavaScript
+    files. (LP: #2134985)
