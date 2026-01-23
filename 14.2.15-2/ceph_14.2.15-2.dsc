@@ -1,0 +1,85 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Format: 3.0 (quilt)
+Source: ceph
+Binary: ceph, ceph-base, ceph-common, ceph-fuse, ceph-mds, ceph-mgr, ceph-mgr-dashboard, ceph-mgr-diskprediction-cloud, ceph-mgr-diskprediction-local, ceph-mgr-k8sevents, ceph-mgr-rook, ceph-mgr-ssh, ceph-mon, ceph-osd, ceph-resource-agents, cephfs-shell, libcephfs-dev, libcephfs-java, libcephfs-jni, libcephfs2, librados-dev, librados2, libradospp-dev, libradosstriper-dev, libradosstriper1, librbd-dev, librbd1, librgw-dev, librgw2, python3-ceph, python3-ceph-argparse, python3-cephfs, python3-rados, python3-rbd, python3-rgw, rados-objclass-dev, radosgw, rbd-fuse, rbd-mirror, rbd-nbd
+Architecture: linux-any all
+Version: 14.2.15-2
+Maintainer: Ceph Packaging Team <team+ceph@tracker.debian.org>
+Uploaders:  James Page <jamespage@debian.org>, Gaudenz Steinlin <gaudenz@debian.org>, Bernd Zeimetz <bzed@debian.org>, Thomas Goirand <zigo@debian.org>,
+Homepage: http://ceph.com/
+Standards-Version: 4.2.1
+Vcs-Browser: https://salsa.debian.org/ceph-team/ceph
+Vcs-Git: https://salsa.debian.org/ceph-team/ceph.git
+Testsuite: autopkgtest
+Testsuite-Triggers: build-essential
+Build-Depends: cmake, cython3, debhelper (>= 10~), default-jdk, dh-exec, dh-python, dpkg-dev (>= 1.16.1~), gperf, javahelper, junit4, libaio-dev, libbabeltrace-ctf-dev, libbabeltrace-dev, libblkid-dev (>= 2.17), libboost-atomic-dev (>= 1.67.0), libboost-chrono-dev (>= 1.67.0), libboost-context-dev (>= 1.67.0) [!s390x !mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32], libboost-coroutine-dev (>= 1.67.0) [!s390x !mips64el !ia64 !m68k !ppc64 !riscv64 !sh4 !sparc64 !x32], libboost-date-time-dev (>= 1.67.0), libboost-iostreams-dev (>= 1.67.0), libboost-program-options-dev (>= 1.67.0), libboost-python-dev (>= 1.67.0), libboost-random-dev (>= 1.67.0), libboost-regex-dev (>= 1.67.0), libboost-system-dev (>= 1.67.0), libboost-thread-dev (>= 1.67.0), libbz2-dev, libcap-ng-dev, libcunit1-dev, libcurl4-gnutls-dev, libedit-dev, libexpat1-dev, libfuse-dev, libgoogle-perftools-dev [i386 amd64 powerpc armhf arm64 ppc64el], libibverbs-dev, libkeyutils-dev, libldap2-dev, libleveldb-dev, liblz4-dev (>= 0.0~r131), libncurses-dev, libnl-3-dev, libnl-genl-3-dev, libnss3-dev, liboath-dev, librabbitmq-dev, librdkafka-dev, librdmacm-dev, libsnappy-dev, libssl-dev, libtool, libudev-dev, libxml2-dev, lsb-release, pkg-config, python3-cherrypy3, python3-dev, python3-pecan, python3-setuptools, python3-sphinx, tox, uuid-runtime, valgrind [amd64 armhf i386 powerpc], virtualenv, xfslibs-dev, yasm [amd64], zlib1g-dev
+Build-Conflicts: libcrypto++-dev
+Package-List:
+ ceph deb admin optional arch=linux-any
+ ceph-base deb admin optional arch=linux-any
+ ceph-common deb admin optional arch=linux-any
+ ceph-fuse deb admin optional arch=amd64
+ ceph-mds deb admin optional arch=linux-any
+ ceph-mgr deb admin optional arch=linux-any
+ ceph-mgr-dashboard deb admin optional arch=all
+ ceph-mgr-diskprediction-cloud deb admin optional arch=all
+ ceph-mgr-diskprediction-local deb admin optional arch=all
+ ceph-mgr-k8sevents deb admin optional arch=all
+ ceph-mgr-rook deb admin optional arch=all
+ ceph-mgr-ssh deb admin optional arch=all
+ ceph-mon deb admin optional arch=linux-any
+ ceph-osd deb admin optional arch=linux-any
+ ceph-resource-agents deb admin optional arch=all
+ cephfs-shell deb admin optional arch=all
+ libcephfs-dev deb libdevel optional arch=linux-any
+ libcephfs-java deb java optional arch=all
+ libcephfs-jni deb libs optional arch=linux-any
+ libcephfs2 deb libs optional arch=linux-any
+ librados-dev deb libdevel optional arch=linux-any
+ librados2 deb libs optional arch=linux-any
+ libradospp-dev deb libdevel optional arch=linux-any
+ libradosstriper-dev deb libdevel optional arch=linux-any
+ libradosstriper1 deb libs optional arch=linux-any
+ librbd-dev deb libdevel optional arch=linux-any
+ librbd1 deb libs optional arch=linux-any
+ librgw-dev deb libdevel optional arch=linux-any
+ librgw2 deb libs optional arch=linux-any
+ python3-ceph deb python optional arch=all
+ python3-ceph-argparse deb python optional arch=linux-any
+ python3-cephfs deb python optional arch=linux-any
+ python3-rados deb python optional arch=linux-any
+ python3-rbd deb python optional arch=linux-any
+ python3-rgw deb python optional arch=linux-any
+ rados-objclass-dev deb libdevel optional arch=linux-any
+ radosgw deb admin optional arch=linux-any
+ rbd-fuse deb admin optional arch=linux-any
+ rbd-mirror deb admin optional arch=linux-any
+ rbd-nbd deb admin optional arch=linux-any
+Checksums-Sha1:
+ 81c88c8705ad45e6b83ffa8013f007d84b5cb89f 129254705 ceph_14.2.15.orig.tar.gz
+ e296f26ccea289cb4ae262e2e55d93fc49f280c2 109840 ceph_14.2.15-2.debian.tar.xz
+Checksums-Sha256:
+ ccc616a17f0a18a9b1de7417e870847740f329d52cb5ab35230e7424cfbd04e7 129254705 ceph_14.2.15.orig.tar.gz
+ 1f1218a1227adf6d2fe391a71b66775f20d03cf530fa05d3f8188d71bb2cbae1 109840 ceph_14.2.15-2.debian.tar.xz
+Files:
+ 4b7f92e537bb4c5e1cd3d3972728a2f5 129254705 ceph_14.2.15.orig.tar.gz
+ e6ab53436ed90ae6c0482328dcf6eb72 109840 ceph_14.2.15-2.debian.tar.xz
+
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCAAdFiEEoLGp81CJVhMOekJc1BatFaxrQ/4FAl/FU+EACgkQ1BatFaxr
+Q/66Zw//WDlQco3BT2wa/Rj0FA9Mgm2C4wIVUMNjn4rAX8vA7fvmWvNVeO80/wAI
+YCIifG/RVNj2IRjO6gXo2xF7MrlgtCev30QBazSni0vaBe4z4vwLgtBE7tYfbXk6
+14WwPX2Tqdjl2Js4ttzxgPCb9Jw+wgXS/Ty/fMDBEveyjRh6a9Kx8eCle69sCbTZ
+tyXDVmXSWzNPy/Ezbhwa6Dm/IzbcmEeBmJznaPRYHUbUwZn+t2k2r0lVxFNDFjgQ
+DDWxVN/4tWHD6NvyXC0ztpaQDECdA9S4vOhHg81VqmT3vybBu4Is4uitz0+DQcam
+w71EegoIUcX7iK78E2goRRb2ZUFzi1OeOHvfc3EKVmmM9QHRXJi+NUS9MiC8GJb3
+AKsIXmYuQR9NbrH+opR5T/Nlu7z/dPsjZ5nmQnQCkFa9i0yU4heeNCKJaUNi2LjD
+jDnBiftdaKzIouJXioNOZluBPWNGHT6DNUjJQzeeeLs7ezgObVVTwsmugyRSj/r3
+18GCvu68oB3OemIzwKants+e/1CbOLuZL4Qodj5nXQuGO2qNW0vcXzBPwLrhYxil
+YRxp1ahF2qr3ofiIUzTXRoz2c91IOyw5grR0u6taxIyXAnMQvfy7STeZQndCLbF9
+od9PWVxFYWHbQ1K/WNDpaip2/3WtK8hpDv27Q76GiPnB/E67gOk=
+=ApGA
+-----END PGP SIGNATURE-----
