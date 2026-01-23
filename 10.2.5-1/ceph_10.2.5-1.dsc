@@ -1,0 +1,70 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Format: 3.0 (quilt)
+Source: ceph
+Binary: ceph, ceph-base, rbd-mirror, rbd-nbd, ceph-common, ceph-mds, ceph-mon, ceph-osd, ceph-fuse, rbd-fuse, ceph-fs-common, ceph-resource-agents, librados2, librados-dev, libradosstriper1, libradosstriper-dev, librbd1, librbd-dev, libcephfs1, libcephfs-dev, librgw2, librgw-dev, radosgw, ceph-test, python-ceph, python-rados, python-rbd, python-cephfs, libcephfs-java, libcephfs-jni
+Architecture: linux-any all
+Version: 10.2.5-1
+Maintainer: Ceph Maintainers <ceph-maintainers@lists.ceph.com>
+Uploaders: James Page <jamespage@debian.org>, Gaudenz Steinlin <gaudenz@debian.org>
+Homepage: http://ceph.com/
+Standards-Version: 3.9.8
+Vcs-Browser: http://anonscm.debian.org/gitweb/?p=pkg-ceph/ceph.git
+Vcs-Git: git://anonscm.debian.org/pkg-ceph/ceph.git
+Testsuite: autopkgtest
+Testsuite-Triggers: build-essential
+Build-Depends: cython, debhelper (>= 9~), default-jdk, dh-autoreconf, dh-python, dh-systemd (>= 1.5), dpkg-dev (>= 1.16.1~), javahelper, junit4, libaio-dev, libatomic-ops-dev, libbabeltrace-ctf-dev, libbabeltrace-dev, libblkid-dev, libboost-dev (>= 1.42), libboost-iostreams-dev, libboost-program-options-dev (>= 1.42), libboost-random-dev, libboost-regex-dev, libboost-system-dev (>= 1.42), libboost-thread-dev (>= 1.42), libbz2-dev, libcurl4-gnutls-dev, libedit-dev, libexpat1-dev, libfcgi-dev, libfuse-dev, libgoogle-perftools-dev [i386 amd64 powerpc armhf arm64 ppc64el], libkeyutils-dev, libldap2-dev, libleveldb-dev, libnss3-dev, libsnappy-dev, libtool, libudev-dev, libxml2-dev, lsb-release, pkg-config, python-all (>= 2.6.6-3~), python-dev, python-nose, python-setuptools, python-sphinx, uuid-dev, uuid-runtime, valgrind [amd64 armhf i386 powerpc], xfslibs-dev, xfsprogs, yasm [amd64], zlib1g-dev
+Build-Conflicts: libcrypto++-dev
+Package-List:
+ ceph deb admin optional arch=linux-any
+ ceph-base deb admin optional arch=linux-any
+ ceph-common deb admin optional arch=linux-any
+ ceph-fs-common deb admin optional arch=linux-any
+ ceph-fuse deb admin optional arch=amd64
+ ceph-mds deb admin optional arch=linux-any
+ ceph-mon deb admin optional arch=linux-any
+ ceph-osd deb admin optional arch=linux-any
+ ceph-resource-agents deb admin extra arch=all
+ ceph-test deb admin optional arch=linux-any
+ libcephfs-dev deb libdevel optional arch=linux-any
+ libcephfs-java deb java optional arch=all
+ libcephfs-jni deb libs optional arch=linux-any
+ libcephfs1 deb libs optional arch=linux-any
+ librados-dev deb libdevel optional arch=linux-any
+ librados2 deb libs optional arch=linux-any
+ libradosstriper-dev deb libdevel optional arch=linux-any
+ libradosstriper1 deb libs optional arch=linux-any
+ librbd-dev deb libdevel optional arch=linux-any
+ librbd1 deb libs optional arch=linux-any
+ librgw-dev deb libdevel optional arch=linux-any
+ librgw2 deb libs optional arch=linux-any
+ python-ceph deb python optional arch=all
+ python-cephfs deb python optional arch=linux-any
+ python-rados deb python optional arch=linux-any
+ python-rbd deb python optional arch=linux-any
+ radosgw deb admin optional arch=linux-any
+ rbd-fuse deb admin optional arch=linux-any
+ rbd-mirror deb admin optional arch=linux-any
+ rbd-nbd deb admin optional arch=linux-any
+Checksums-Sha1:
+ 3a36569eabea17f780ffc4ecc2222e6431130673 14020700 ceph_10.2.5.orig.tar.gz
+ fc374339d748f1f2d55a2efa9c84e200c0d2bbdc 45784 ceph_10.2.5-1.debian.tar.xz
+Checksums-Sha256:
+ 82dd4271f18eb7b84ff16f273a5250a4a9e809bfaccce5a1cca493416332d5f4 14020700 ceph_10.2.5.orig.tar.gz
+ 07c0924e250acdf0bedb8409a22f95cde5db83a5032b0a43ed99a9e4ad31d4f3 45784 ceph_10.2.5-1.debian.tar.xz
+Files:
+ 772bf99f4360774f5948191a7b012c88 14020700 ceph_10.2.5.orig.tar.gz
+ dd5a26a8c653803e336449d6a2a0fe55 45784 ceph_10.2.5-1.debian.tar.xz
+
+-----BEGIN PGP SIGNATURE-----
+
+iQEzBAEBCgAdFiEEXtjbd32AqFIO1HzsOrL5guAQm9UFAlhWXKgACgkQOrL5guAQ
+m9XE+wf/RiHgyl6ttDZcSebCBpxAoEs73N2i0tAlseKEhpgRn6zOlaZjR0ney8jJ
+uWTKjuA0PkoVLucNA6BCANvLVy0F9ldDL7bfbNDyDRLp6VtEetotabtKjnLgxtgI
+vk2wURvdNJe6W2lX1rEkp6sp9HRoyimTLk94nsK4hnAHw3Oki2dCHYjsLI9wtTHr
+PyEp0LilHVsXf8p5B4bxkJwBUfYBNV1tFLeWNR/ija3xolYRsWuzdAq4EclltLo/
+nD7CtxsYyh2zgx1iOzBef4SswCavdKA5uxAoqNwwS8gVtypAAqeL2AgdM1fqRLfh
+fbSbtjewnN0eQaQx3cJKTS8gRQDVQQ==
+=/aR0
+-----END PGP SIGNATURE-----
