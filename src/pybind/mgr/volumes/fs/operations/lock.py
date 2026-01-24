@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 import logging
 from threading import Lock
+from typing import Dict
 
 log = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ class GlobalLock(object):
 
     See: https://people.eecs.berkeley.edu/~kubitron/courses/cs262a-F14/projects/reports/project6_report.pdf
     """
-    _shared_state = {
+    _shared_state: Dict = {
         'lock' : Lock(),
         'init' : False
     }

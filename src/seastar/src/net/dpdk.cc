@@ -20,30 +20,14 @@
  */
 #ifdef SEASTAR_HAVE_DPDK
 
+#ifdef SEASTAR_MODULE
+module;
+#endif
+
 #include <cinttypes>
-#include <seastar/core/posix.hh>
-#include "core/vla.hh"
-#include <seastar/net/virtio-interface.hh>
-#include <seastar/core/reactor.hh>
-#include <seastar/core/stream.hh>
-#include <seastar/core/circular_buffer.hh>
-#include <seastar/core/align.hh>
-#include <seastar/core/sstring.hh>
-#include <seastar/core/memory.hh>
-#include <seastar/core/metrics.hh>
-#include <seastar/util/function_input_iterator.hh>
-#include <seastar/util/transform_iterator.hh>
 #include <atomic>
 #include <vector>
 #include <queue>
-#include <seastar/util/std-compat.hh>
-#include <boost/preprocessor.hpp>
-#include <seastar/net/ip.hh>
-#include <seastar/net/const.hh>
-#include <seastar/core/dpdk_rte.hh>
-#include <seastar/net/dpdk.hh>
-#include <seastar/net/toeplitz.hh>
-
 #include <getopt.h>
 #include <malloc.h>
 
@@ -55,6 +39,35 @@
 #include <rte_ethdev.h>
 #include <rte_cycles.h>
 #include <rte_memzone.h>
+#include <rte_vfio.h>
+
+#include <boost/preprocessor.hpp>
+
+#ifdef SEASTAR_MODULE
+module seastar;
+#else
+#include <seastar/core/posix.hh>
+#include <seastar/core/reactor.hh>
+#include <seastar/net/virtio-interface.hh>
+#include <seastar/core/stream.hh>
+#include <seastar/core/circular_buffer.hh>
+#include <seastar/core/align.hh>
+#include <seastar/core/sstring.hh>
+#include <seastar/core/memory.hh>
+#include <seastar/core/metrics.hh>
+#include <seastar/core/internal/poll.hh>
+#include <seastar/core/units.hh>
+#include <seastar/util/function_input_iterator.hh>
+#include <seastar/util/transform_iterator.hh>
+#include <seastar/util/std-compat.hh>
+#include <seastar/net/ip.hh>
+#include <seastar/net/const.hh>
+#include <seastar/core/dpdk_rte.hh>
+#include <seastar/net/dpdk.hh>
+#include <seastar/net/toeplitz.hh>
+#include <seastar/net/native-stack.hh>
+#include "core/vla.hh"
+#endif
 
 #if RTE_VERSION <= RTE_VERSION_NUM(2,0,0,16)
 
@@ -80,6 +93,30 @@ void* as_cookie(struct rte_pktmbuf_pool_private& p) {
 #ifndef MARKER
 typedef void    *MARKER[0];   /**< generic marker for a point in a structure */
 #endif
+
+// Calculate maximum amount of memory required to store given number of objects
+static size_t
+get_mempool_xmem_size(uint32_t elt_num, size_t total_elt_sz, uint32_t pg_shift)
+{
+    size_t obj_per_page, pg_num, pg_sz;
+
+    if (total_elt_sz == 0) {
+        return 0;
+    }
+
+    if (pg_shift == 0) {
+        return total_elt_sz * elt_num;
+    }
+
+    pg_sz = (size_t)1 << pg_shift;
+    obj_per_page = pg_sz / total_elt_sz;
+    if (obj_per_page == 0) {
+        return RTE_ALIGN_CEIL(total_elt_sz, pg_sz) * elt_num;
+    }
+
+    pg_num = (elt_num + obj_per_page - 1) / obj_per_page;
+    return pg_num << pg_shift;
+}
 
 using namespace seastar::net;
 
@@ -226,7 +263,7 @@ struct port_stats {
 
 class dpdk_xstats {
 public:
-    dpdk_xstats(uint8_t port_id)
+    dpdk_xstats(uint16_t port_id)
         : _port_id(port_id)
     {
     }
@@ -234,9 +271,9 @@ public:
     ~dpdk_xstats()
     {
         if (_xstats)
-            delete _xstats;
+            delete[] _xstats;
         if (_xstat_names)
-            delete _xstat_names;
+            delete[] _xstat_names;
     }
 
     enum xstat_id {
@@ -267,7 +304,7 @@ public:
     }
 
 private:
-    uint8_t _port_id;
+    uint16_t _port_id;
     int _len;
     struct rte_eth_xstat *_xstats = nullptr;
     struct rte_eth_xstat_name *_xstat_names = nullptr;
@@ -305,10 +342,10 @@ private:
 };
 
 class dpdk_device : public device {
-    uint8_t _port_idx;
+    uint16_t _port_idx;
     uint16_t _num_queues;
     net::hw_features _hw_features;
-    uint8_t _queues_ready = 0;
+    uint16_t _queues_ready = 0;
     unsigned _home_cpu;
     bool _use_lro;
     bool _enable_fc;
@@ -368,11 +405,11 @@ private:
     void set_hw_flow_control();
 
 public:
-    dpdk_device(uint8_t port_idx, uint16_t num_queues, bool use_lro,
+    dpdk_device(uint16_t port_idx, uint16_t num_queues, bool use_lro,
                 bool enable_fc)
         : _port_idx(port_idx)
         , _num_queues(num_queues)
-        , _home_cpu(engine().cpu_id())
+        , _home_cpu(this_shard_id())
         , _use_lro(use_lro)
         , _enable_fc(enable_fc)
         , _stats_plugin_name("network")
@@ -386,89 +423,54 @@ public:
             rte_exit(EXIT_FAILURE, "Cannot initialise port %u\n", _port_idx);
         }
 
-        /* need to defer initialize xstats since NIC specific xstat entries
-           show up only after port initization */
-        _xstats.start();
-
-        _stats_collector.set_callback([&] {
-            rte_eth_stats rte_stats = {};
-            int rc = rte_eth_stats_get(_port_idx, &rte_stats);
-
-            if (rc) {
-                printf("Failed to get port statistics: %s\n", strerror(rc));
-            }
-
-            _stats.rx.good.mcast      =
-                _xstats.get_value(dpdk_xstats::xstat_id::rx_multicast_packets);
-            _stats.rx.good.pause_xon  =
-                _xstats.get_value(dpdk_xstats::xstat_id::rx_xon_packets);
-            _stats.rx.good.pause_xoff =
-                _xstats.get_value(dpdk_xstats::xstat_id::rx_xoff_packets);
-
-            _stats.rx.bad.crc        =
-                _xstats.get_value(dpdk_xstats::xstat_id::rx_crc_errors);
-            _stats.rx.bad.len         =
-                _xstats.get_value(dpdk_xstats::xstat_id::rx_length_errors) +
-                _xstats.get_value(dpdk_xstats::xstat_id::rx_undersize_errors) +
-                _xstats.get_value(dpdk_xstats::xstat_id::rx_oversize_errors);
-            _stats.rx.bad.total       = rte_stats.ierrors;
-
-            _stats.tx.good.pause_xon  =
-                _xstats.get_value(dpdk_xstats::xstat_id::tx_xon_packets);
-            _stats.tx.good.pause_xoff =
-                _xstats.get_value(dpdk_xstats::xstat_id::tx_xoff_packets);
-
-            _stats.tx.bad.total       = rte_stats.oerrors;
-        });
-
         // Register port statistics pollers
         namespace sm = seastar::metrics;
         _metrics.add_group(_stats_plugin_name, {
             // Rx Good
-            sm::make_derive("rx_multicast", _stats.rx.good.mcast,
+            sm::make_counter("rx_multicast", _stats.rx.good.mcast,
                             sm::description("Counts a number of received multicast packets."), {sm::shard_label(_stats_plugin_inst)}),
             // Rx Errors
-            sm::make_derive("rx_crc_errors", _stats.rx.bad.crc,
+            sm::make_counter("rx_crc_errors", _stats.rx.bad.crc,
                             sm::description("Counts a number of received packets with a bad CRC value. "
                                             "A non-zero value of this metric usually indicates a HW problem, e.g. a bad cable."), {sm::shard_label(_stats_plugin_inst)}),
 
-            sm::make_derive("rx_dropped", _stats.rx.bad.dropped,
+            sm::make_counter("rx_dropped", _stats.rx.bad.dropped,
                             sm::description("Counts a number of dropped received packets. "
                                             "A non-zero value of this counter indicated the overflow of ingress HW buffers. "
                                             "This usually happens because of a rate of a sender on the other side of the link is higher than we can process as a receiver."), {sm::shard_label(_stats_plugin_inst)}),
 
-            sm::make_derive("rx_bad_length_errors", _stats.rx.bad.len,
+            sm::make_counter("rx_bad_length_errors", _stats.rx.bad.len,
                             sm::description("Counts a number of received packets with a bad length value. "
                                             "A non-zero value of this metric usually indicates a HW issue: e.g. bad cable."), {sm::shard_label(_stats_plugin_inst)}),
             // Coupled counters:
             // Good
-            sm::make_derive("rx_pause_xon", _stats.rx.good.pause_xon,
+            sm::make_counter("rx_pause_xon", _stats.rx.good.pause_xon,
                             sm::description("Counts a number of received PAUSE XON frames (PAUSE frame with a quanta of zero). "
                                             "When PAUSE XON frame is received our port may resume sending L2 frames. "
                                             "PAUSE XON frames are sent to resume sending that was previously paused with a PAUSE XOFF frame. If ingress "
                                             "buffer falls below the low watermark threshold before the timeout configured in the original PAUSE XOFF frame the receiver may decide to send PAUSE XON frame. "
                                             "A non-zero value of this metric may mean that our sender is bursty and that the spikes overwhelm the receiver on the other side of the link."), {sm::shard_label(_stats_plugin_inst)}),
 
-            sm::make_derive("tx_pause_xon", _stats.tx.good.pause_xon,
+            sm::make_counter("tx_pause_xon", _stats.tx.good.pause_xon,
                             sm::description("Counts a number of sent PAUSE XON frames (L2 flow control frames). "
                                             "A non-zero value of this metric indicates that our ingress path doesn't keep up with the rate of a sender on the other side of the link. "
                                             "Note that if a sender port respects PAUSE frames this will prevent it from sending from ALL its egress queues because L2 flow control is defined "
                                             "on a per-link resolution."), {sm::shard_label(_stats_plugin_inst)}),
 
-            sm::make_derive("rx_pause_xoff", _stats.rx.good.pause_xoff,
+            sm::make_counter("rx_pause_xoff", _stats.rx.good.pause_xoff,
                             sm::description("Counts a number of received PAUSE XOFF frames. "
                                             "A non-zero value of this metric indicates that our egress overwhelms the receiver on the other side of the link and it has to send PAUSE frames to make us stop sending. "
                                             "Note that if our port respects PAUSE frames a reception of a PAUSE XOFF frame will cause ALL egress queues of this port to stop sending."), {sm::shard_label(_stats_plugin_inst)}),
 
-            sm::make_derive("tx_pause_xoff", _stats.tx.good.pause_xoff,
+            sm::make_counter("tx_pause_xoff", _stats.tx.good.pause_xoff,
                             sm::description("Counts a number of sent PAUSE XOFF frames. "
                                             "A non-zero value of this metric indicates that our ingress path (SW and HW) doesn't keep up with the rate of a sender on the other side of the link and as a result "
                                             "our ingress HW buffers overflow."), {sm::shard_label(_stats_plugin_inst)}),
             // Errors
-            sm::make_derive("rx_errors", _stats.rx.bad.total,
+            sm::make_counter("rx_errors", _stats.rx.bad.total,
                             sm::description("Counts the total number of ingress errors: CRC errors, bad length errors, etc."), {sm::shard_label(_stats_plugin_inst)}),
 
-            sm::make_derive("tx_errors", _stats.tx.bad.total,
+            sm::make_counter("tx_errors", _stats.tx.bad.total,
                             sm::description("Counts a total number of egress errors. A non-zero value usually indicated a problem with a HW or a SW driver."), {sm::shard_label(_stats_plugin_inst)}),
         });
     }
@@ -478,7 +480,7 @@ public:
     }
 
     ethernet_address hw_address() override {
-        struct ether_addr mac;
+        struct rte_ether_addr mac;
         rte_eth_macaddr_get(_port_idx, &mac);
 
         return mac.addr_bytes;
@@ -503,13 +505,13 @@ public:
     void set_rss_table();
 
     virtual uint16_t hw_queues_count() override { return _num_queues; }
-    virtual future<> link_ready() { return _link_ready_promise.get_future(); }
-    virtual std::unique_ptr<qp> init_local_queue(boost::program_options::variables_map opts, uint16_t qid) override;
+    virtual future<> link_ready() override { return _link_ready_promise.get_future(); }
+    virtual std::unique_ptr<qp> init_local_queue(const program_options::option_group& opts, uint16_t qid) override;
     virtual unsigned hash2qid(uint32_t hash) override {
         assert(_redir_table.size());
         return _redir_table[hash & (_redir_table.size() - 1)];
     }
-    uint8_t port_idx() { return _port_idx; }
+    uint16_t port_idx() { return _port_idx; }
     bool is_i40e_device() const {
         return _is_i40e_device;
     }
@@ -541,7 +543,7 @@ class dpdk_qp : public net::qp {
          * @return TRUE if a packet should be linearized.
          */
         static bool i40e_should_linearize(rte_mbuf *head) {
-            bool is_tso = head->ol_flags & PKT_TX_TCP_SEG;
+            bool is_tso = head->ol_flags & RTE_MBUF_F_TX_TCP_SEG;
 
             // For a non-TSO case: number of fragments should not exceed 8
             if (!is_tso){
@@ -627,30 +629,30 @@ class dpdk_qp : public net::qp {
          */
         static void set_cluster_offload_info(const packet& p, const dpdk_qp& qp, rte_mbuf* head) {
             // Handle TCP checksum offload
-            auto oi = p.offload_info();
+            auto oi = p.get_offload_info();
             if (oi.needs_ip_csum) {
-                head->ol_flags |= PKT_TX_IP_CKSUM;
+                head->ol_flags |= RTE_MBUF_F_TX_IP_CKSUM;
                 // TODO: Take a VLAN header into an account here
-                head->l2_len = sizeof(struct ether_hdr);
+                head->l2_len = sizeof(struct rte_ether_hdr);
                 head->l3_len = oi.ip_hdr_len;
             }
             if (qp.port().hw_features().tx_csum_l4_offload) {
                 if (oi.protocol == ip_protocol_num::tcp) {
-                    head->ol_flags |= PKT_TX_TCP_CKSUM;
+                    head->ol_flags |= RTE_MBUF_F_TX_TCP_CKSUM;
                     // TODO: Take a VLAN header into an account here
-                    head->l2_len = sizeof(struct ether_hdr);
+                    head->l2_len = sizeof(struct rte_ether_hdr);
                     head->l3_len = oi.ip_hdr_len;
 
                     if (oi.tso_seg_size) {
                         assert(oi.needs_ip_csum);
-                        head->ol_flags |= PKT_TX_TCP_SEG;
+                        head->ol_flags |= RTE_MBUF_F_TX_TCP_SEG;
                         head->l4_len = oi.tcp_hdr_len;
                         head->tso_segsz = oi.tso_seg_size;
                     }
                 } else if (oi.protocol == ip_protocol_num::udp) {
-                    head->ol_flags |= PKT_TX_UDP_CKSUM;
+                    head->ol_flags |= RTE_MBUF_F_TX_UDP_CKSUM;
                     // TODO: Take a VLAN header into an account here
-                    head->l2_len = sizeof(struct ether_hdr);
+                    head->l2_len = sizeof(struct rte_ether_hdr);
                     head->l3_len = oi.ip_hdr_len;
                 }
             }
@@ -678,15 +680,8 @@ build_mbuf_cluster:
             rte_mbuf *head = nullptr, *last_seg = nullptr;
             unsigned nsegs = 0;
 
-            //
-            // Create a HEAD of the fragmented packet: check if frag0 has to be
-            // copied and if yes - send it in a copy way
-            //
-            if (!check_frag0(p)) {
-                if (!copy_one_frag(qp, p.frag(0), head, last_seg, nsegs)) {
-                    return nullptr;
-                }
-            } else if (!translate_one_frag(qp, p.frag(0), head, last_seg, nsegs)) {
+            // Create a HEAD of the fragmented packet
+            if (!translate_one_frag(qp, p.frag(0), head, last_seg, nsegs)) {
                 return nullptr;
             }
 
@@ -957,19 +952,16 @@ build_mbuf_cluster:
          */
         static size_t set_one_data_buf(
             dpdk_qp& qp, rte_mbuf*& m, char* va, size_t buf_len) {
-            static constexpr size_t max_frag_len = 15 * 1024; // 15K
-
-            using namespace memory;
-            translation tr = translate(va, buf_len);
+            static constexpr size_t max_frag_len = 15_KiB;
 
             //
             // Currently we break a buffer on a 15K boundary because 82599
             // devices have a 15.5K limitation on a maximum single fragment
             // size.
             //
-            phys_addr_t pa = tr.addr;
+            rte_iova_t iova = rte_mem_virt2iova(va);
 
-            if (!tr.size) {
+            if (iova == RTE_BAD_IOVA) {
                 return copy_one_data_buf(qp, m, va, buf_len);
             }
 
@@ -978,9 +970,9 @@ build_mbuf_cluster:
                 return 0;
             }
 
-            size_t len = std::min(tr.size, max_frag_len);
+            size_t len = std::min(buf_len, max_frag_len);
 
-            buf->set_zc_info(va, pa, len);
+            buf->set_zc_info(va, iova, len);
             m = buf->rte_mbuf_p();
 
             return len;
@@ -1019,62 +1011,28 @@ build_mbuf_cluster:
             return len;
         }
 
-        /**
-         * Checks if the first fragment of the given packet satisfies the
-         * zero-copy flow requirement: its first 128 bytes should not cross the
-         * 4K page boundary. This is required in order to avoid splitting packet
-         * headers.
-         *
-         * @param p packet to check
-         *
-         * @return TRUE if packet is ok and FALSE otherwise.
-         */
-        static bool check_frag0(packet& p)
-        {
-            using namespace memory;
-
-            //
-            // First frag is special - it has headers that should not be split.
-            // If the addressing is such that the first fragment has to be
-            // split, then send this packet in a (non-zero) copy flow. We'll
-            // check if the first 128 bytes of the first fragment reside in the
-            // physically contiguous area. If that's the case - we are good to
-            // go.
-            //
-            size_t frag0_size = p.frag(0).size;
-            void* base = p.frag(0).base;
-            translation tr = translate(base, frag0_size);
-
-            if (tr.size < frag0_size && tr.size < 128) {
-                return false;
-            }
-
-            return true;
-        }
-
     public:
         tx_buf(tx_buf_factory& fc) : _fc(fc) {
 
-            _buf_physaddr = _mbuf.buf_physaddr;
+            _buf_iova     = _mbuf.buf_iova;
             _data_off     = _mbuf.data_off;
         }
 
         rte_mbuf* rte_mbuf_p() { return &_mbuf; }
 
-        void set_zc_info(void* va, phys_addr_t pa, size_t len) {
+        void set_zc_info(void* va, rte_iova_t iova, size_t len) {
             // mbuf_put()
             _mbuf.data_len           = len;
             _mbuf.pkt_len            = len;
 
             // Set the mbuf to point to our data
             _mbuf.buf_addr           = va;
-            _mbuf.buf_physaddr       = pa;
+            _mbuf.buf_iova           = iova;
             _mbuf.data_off           = 0;
             _is_zc                   = true;
         }
 
         void reset_zc() {
-
             //
             // If this mbuf was the last in a cluster and contains an
             // original packet object then call the destructor of the
@@ -1082,18 +1040,18 @@ build_mbuf_cluster:
             //
             if (_p) {
                 //
-                // Reset the compat::optional. This in particular is going
+                // Reset the std::optional. This in particular is going
                 // to call the "packet"'s destructor and reset the
                 // "optional" state to "nonengaged".
                 //
-                _p = compat::nullopt;
+                _p = std::nullopt;
 
             } else if (!_is_zc) {
                 return;
             }
 
             // Restore the rte_mbuf fields we trashed in set_zc_info()
-            _mbuf.buf_physaddr = _buf_physaddr;
+            _mbuf.buf_iova     = _buf_iova;
             _mbuf.buf_addr     = rte_mbuf_to_baddr(&_mbuf);
             _mbuf.data_off     = _data_off;
 
@@ -1118,8 +1076,8 @@ build_mbuf_cluster:
     private:
         struct rte_mbuf _mbuf;
         MARKER private_start;
-        compat::optional<packet> _p;
-        phys_addr_t _buf_physaddr;
+        std::optional<packet> _p;
+        rte_iova_t _buf_iova;
         uint16_t _data_off;
         // TRUE if underlying mbuf has been used in the zero-copy flow
         bool _is_zc = false;
@@ -1140,19 +1098,19 @@ build_mbuf_cluster:
         //
         static constexpr int gc_count = 1;
     public:
-        tx_buf_factory(uint8_t qid) {
+        tx_buf_factory(uint16_t qid) {
             using namespace memory;
 
             sstring name = sstring(pktmbuf_pool_name) + to_sstring(qid) + "_tx";
             printf("Creating Tx mbuf pool '%s' [%u mbufs] ...\n",
                    name.c_str(), mbufs_per_queue_tx);
-           
+
             if (HugetlbfsMemBackend) {
-                std::vector<phys_addr_t> mappings;
+                size_t xmem_size;
 
                 _xmem.reset(dpdk_qp::alloc_mempool_xmem(mbufs_per_queue_tx,
                                                         inline_mbuf_size,
-                                                        mappings));
+                                                        xmem_size));
                 if (!_xmem.get()) {
                     printf("Can't allocate a memory for Tx buffers\n");
                     exit(1);
@@ -1164,19 +1122,28 @@ build_mbuf_cluster:
                 // we prefer to make a mempool non-atomic in this case.
                 //
                 _pool =
-                    rte_mempool_xmem_create(name.c_str(),
-                                       mbufs_per_queue_tx, inline_mbuf_size,
-                                       mbuf_cache_size,
-                                       sizeof(struct rte_pktmbuf_pool_private),
-                                       rte_pktmbuf_pool_init, nullptr,
-                                       rte_pktmbuf_init, nullptr,
-                                       rte_socket_id(), 0,
-                                       _xmem.get(), mappings.data(),
-                                       mappings.size(), page_bits);
+                    rte_mempool_create_empty(name.c_str(),
+                                             mbufs_per_queue_tx,
+                                             inline_mbuf_size,
+                                             mbuf_cache_size,
+                                             sizeof(struct rte_pktmbuf_pool_private),
+                                             rte_socket_id(), 0);
+                if (_pool) {
+                    rte_pktmbuf_pool_init(_pool, nullptr);
+
+                    if (rte_mempool_populate_virt(_pool, (char*)(_xmem.get()),
+                                                  xmem_size, page_size,
+                                                  nullptr, nullptr) <= 0) {
+                        printf("Failed to populate mempool for Tx\n");
+                        exit(1);
+                    }
+
+                    rte_mempool_obj_iter(_pool, rte_pktmbuf_init, nullptr);
+                }
 
             } else {
                 _pool =
-                     rte_mempool_create(name.c_str(),
+                    rte_mempool_create(name.c_str(),
                                        mbufs_per_queue_tx, inline_mbuf_size,
                                        mbuf_cache_size,
                                        sizeof(struct rte_pktmbuf_pool_private),
@@ -1282,7 +1249,7 @@ build_mbuf_cluster:
     };
 
 public:
-    explicit dpdk_qp(dpdk_device* dev, uint8_t qid,
+    explicit dpdk_qp(dpdk_device* dev, uint16_t qid,
                      const std::string stats_plugin_name);
 
     virtual void rx_start() override;
@@ -1366,11 +1333,7 @@ private:
             return false;
         }
 
-        using namespace memory;
-        translation tr = translate(data, size);
-
-        // TODO: assert() in a fast path! Remove me ASAP!
-        assert(tr.size == size);
+        rte_iova_t iova = rte_mem_virt2iova(data);
 
         //
         // Set the mbuf to point to our data.
@@ -1380,7 +1343,7 @@ private:
         // actual data buffer.
         //
         m->buf_addr      = data - RTE_PKTMBUF_HEADROOM;
-        m->buf_physaddr  = tr.addr - RTE_PKTMBUF_HEADROOM;
+        m->buf_iova      = iova - RTE_PKTMBUF_HEADROOM;
         return true;
     }
 
@@ -1396,6 +1359,7 @@ private:
     }
 
     bool init_rx_mbuf_pool();
+    bool map_dma();
     bool rx_gc();
     bool refill_one_cluster(rte_mbuf* head);
 
@@ -1404,22 +1368,19 @@ private:
      * the given size and fills a vector with underlying physical pages.
      *
      * The chunk is going to be used as an external memory buffer of the DPDK
-     * memory pool (created using rte_mempool_xmem_create()).
+     * memory pool.
      *
-     * The chunk size if calculated using rte_mempool_xmem_size() function.
+     * The chunk size if calculated using get_mempool_xmem_size() function.
      *
-     * @param num_bufs Number of buffers (in)
-     * @param buf_sz   Size of each buffer (in)
-     * @param mappings vector of physical pages (out)
-     *
-     * @note this function assumes that "mappings" is properly set and adds the
-     *       mappings to the back of the vector.
+     * @param num_bufs  Number of buffers (in)
+     * @param buf_sz    Size of each buffer (in)
+     * @param xmem_size Size of allocated memory chunk (out)
      *
      * @return a virtual address of the allocated memory chunk or nullptr in
      *         case of a failure.
      */
     static void* alloc_mempool_xmem(uint16_t num_bufs, uint16_t buf_sz,
-                                    std::vector<phys_addr_t>& mappings);
+                                    size_t& xmem_size);
 
     /**
      * Polls for a burst of incoming packets. This function will not block and
@@ -1443,7 +1404,7 @@ private:
      * @return a "optional" object representing the newly received data if in an
      *         "engaged" state or an error if in a "disengaged" state.
      */
-    compat::optional<packet> from_mbuf(rte_mbuf* m);
+    std::optional<packet> from_mbuf(rte_mbuf* m);
 
     /**
      * Transform an LRO rte_mbuf cluster into the "packet" object.
@@ -1452,22 +1413,22 @@ private:
      * @return a "optional" object representing the newly received LRO packet if
      *         in an "engaged" state or an error if in a "disengaged" state.
      */
-    compat::optional<packet> from_mbuf_lro(rte_mbuf* m);
+    std::optional<packet> from_mbuf_lro(rte_mbuf* m);
 
 private:
     dpdk_device* _dev;
-    uint8_t _qid;
+    uint16_t _qid;
     rte_mempool *_pktmbuf_pool_rx;
     std::vector<rte_mbuf*> _rx_free_pkts;
     std::vector<rte_mbuf*> _rx_free_bufs;
     std::vector<fragment> _frags;
     std::vector<char*> _bufs;
     size_t _num_rx_free_segs = 0;
-    reactor::poller _rx_gc_poller;
+    internal::poller _rx_gc_poller;
     std::unique_ptr<void, free_deleter> _rx_xmem;
     tx_buf_factory _tx_buf_factory;
-    compat::optional<reactor::poller> _rx_poller;
-    reactor::poller _tx_gc_poller;
+    std::optional<reactor::poller> _rx_poller;
+    internal::poller _tx_gc_poller;
     std::vector<rte_mbuf*> _tx_burst;
     uint16_t _tx_burst_idx = 0;
     static constexpr phys_addr_t page_mask = ~(memory::page_size - 1);
@@ -1475,7 +1436,7 @@ private:
 
 int dpdk_device::init_port_start()
 {
-    assert(_port_idx < rte_eth_dev_count());
+    assert(_port_idx < rte_eth_dev_count_avail());
 
     rte_eth_dev_info_get(_port_idx, &_dev_info);
 
@@ -1512,41 +1473,35 @@ int dpdk_device::init_port_start()
         _dev_info.max_rx_queues = std::min(_dev_info.max_rx_queues, (uint16_t)16);
     }
 
-    // Clear txq_flags - we want to support all available offload features
-    // except for multi-mempool and refcnt'ing which we don't need
-    _dev_info.default_txconf.txq_flags =
-        ETH_TXQ_FLAGS_NOMULTMEMP | ETH_TXQ_FLAGS_NOREFCOUNT;
+    // Hardware offload capabilities
+    // https://github.com/DPDK/dpdk/blob/v19.05/lib/librte_ethdev/rte_ethdev.h#L993-L1074
 
-    //
-    // Disable features that are not supported by port's HW
-    //
-    if (!(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_UDP_CKSUM)) {
-        _dev_info.default_txconf.txq_flags |= ETH_TXQ_FLAGS_NOXSUMUDP;
-    }
+    // We want to support all available offload features
+    // TODO: below features are implemented in 17.05, should support new ones
+    const uint64_t tx_offloads_wanted =
+        RTE_ETH_TX_OFFLOAD_VLAN_INSERT      |
+        RTE_ETH_TX_OFFLOAD_IPV4_CKSUM       |
+        RTE_ETH_TX_OFFLOAD_UDP_CKSUM        |
+        RTE_ETH_TX_OFFLOAD_TCP_CKSUM        |
+        RTE_ETH_TX_OFFLOAD_SCTP_CKSUM       |
+        RTE_ETH_TX_OFFLOAD_TCP_TSO          |
+        RTE_ETH_TX_OFFLOAD_UDP_TSO          |
+        RTE_ETH_TX_OFFLOAD_OUTER_IPV4_CKSUM |
+        RTE_ETH_TX_OFFLOAD_QINQ_INSERT      |
+        RTE_ETH_TX_OFFLOAD_VXLAN_TNL_TSO    |
+        RTE_ETH_TX_OFFLOAD_GRE_TNL_TSO      |
+        RTE_ETH_TX_OFFLOAD_IPIP_TNL_TSO     |
+        RTE_ETH_TX_OFFLOAD_GENEVE_TNL_TSO   |
+        RTE_ETH_TX_OFFLOAD_MACSEC_INSERT;
 
-    if (!(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_TCP_CKSUM)) {
-        _dev_info.default_txconf.txq_flags |= ETH_TXQ_FLAGS_NOXSUMTCP;
-    }
-
-    if (!(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_SCTP_CKSUM)) {
-        _dev_info.default_txconf.txq_flags |= ETH_TXQ_FLAGS_NOXSUMSCTP;
-    }
-
-    if (!(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_VLAN_INSERT)) {
-        _dev_info.default_txconf.txq_flags |= ETH_TXQ_FLAGS_NOVLANOFFL;
-    }
-
-    if (!(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_VLAN_INSERT)) {
-        _dev_info.default_txconf.txq_flags |= ETH_TXQ_FLAGS_NOVLANOFFL;
-    }
-
-    if (!(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_TCP_TSO) &&
-        !(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_UDP_TSO)) {
-        _dev_info.default_txconf.txq_flags |= ETH_TXQ_FLAGS_NOMULTSEGS;
-    }
+    _dev_info.default_txconf.offloads =
+        _dev_info.tx_offload_capa & tx_offloads_wanted;
 
     /* for port configuration all features are off by default */
     rte_eth_conf port_conf = { 0 };
+
+    /* setting tx offloads for port */
+    port_conf.txmode.offloads = _dev_info.default_txconf.offloads;
 
     printf("Port %d: max_rx_queues %d max_tx_queues %d\n",
            _port_idx, _dev_info.max_rx_queues, _dev_info.max_tx_queues);
@@ -1574,14 +1529,15 @@ int dpdk_device::init_port_start()
             _dev_info.hash_key_size = 40;
         }
 
-        port_conf.rxmode.mq_mode = ETH_MQ_RX_RSS;
-        port_conf.rx_adv_conf.rss_conf.rss_hf = ETH_RSS_PROTO_MASK;
+        port_conf.rxmode.mq_mode = RTE_ETH_MQ_RX_RSS;
+        /* enable all supported rss offloads */
+        port_conf.rx_adv_conf.rss_conf.rss_hf = _dev_info.flow_type_rss_offloads;
         if (_dev_info.hash_key_size) {
             port_conf.rx_adv_conf.rss_conf.rss_key = const_cast<uint8_t *>(_rss_key.data());
             port_conf.rx_adv_conf.rss_conf.rss_key_len = _dev_info.hash_key_size;
         }
     } else {
-        port_conf.rxmode.mq_mode = ETH_MQ_RX_NONE;
+        port_conf.rxmode.mq_mode = RTE_ETH_MQ_RX_NONE;
     }
 
     if (_num_queues > 1) {
@@ -1602,18 +1558,15 @@ int dpdk_device::init_port_start()
     }
 
     // Set Rx VLAN stripping
-    if (_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_VLAN_STRIP) {
-        port_conf.rxmode.hw_vlan_strip = 1;
+    if (_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_VLAN_STRIP) {
+        port_conf.rxmode.offloads |= RTE_ETH_RX_OFFLOAD_VLAN_STRIP;
     }
-
-    // Enable HW CRC stripping
-    port_conf.rxmode.hw_strip_crc = 1;
 
 #ifdef RTE_ETHDEV_HAS_LRO_SUPPORT
     // Enable LRO
-    if (_use_lro && (_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_TCP_LRO)) {
+    if (_use_lro && (_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_TCP_LRO)) {
         printf("LRO is on\n");
-        port_conf.rxmode.enable_lro = 1;
+        port_conf.rxmode.offloads |= RTE_ETH_RX_OFFLOAD_TCP_LRO;
         _hw_features.rx_lro = true;
     } else
 #endif
@@ -1623,36 +1576,36 @@ int dpdk_device::init_port_start()
     // all together. If this assumption breaks we need to rework the below logic
     // by splitting the csum offload feature bit into separate bits for IPv4,
     // TCP and UDP.
-    assert(((_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_IPV4_CKSUM) &&
-            (_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_UDP_CKSUM) &&
-            (_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_TCP_CKSUM)) ||
-           (!(_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_IPV4_CKSUM) &&
-            !(_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_UDP_CKSUM) &&
-            !(_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_TCP_CKSUM)));
+    assert(((_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_IPV4_CKSUM) &&
+            (_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_UDP_CKSUM) &&
+            (_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_TCP_CKSUM)) ||
+           (!(_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_IPV4_CKSUM) &&
+            !(_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_UDP_CKSUM) &&
+            !(_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_TCP_CKSUM)));
 
     // Set Rx checksum checking
-    if (  (_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_IPV4_CKSUM) &&
-          (_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_UDP_CKSUM) &&
-          (_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_TCP_CKSUM)) {
+    if (  (_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_IPV4_CKSUM) &&
+          (_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_UDP_CKSUM) &&
+          (_dev_info.rx_offload_capa & RTE_ETH_RX_OFFLOAD_TCP_CKSUM)) {
         printf("RX checksum offload supported\n");
-        port_conf.rxmode.hw_ip_checksum = 1;
+        port_conf.rxmode.offloads |= RTE_ETH_RX_OFFLOAD_CHECKSUM;
         _hw_features.rx_csum_offload = 1;
     }
 
-    if ((_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_IPV4_CKSUM)) {
+    if ((_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_IPV4_CKSUM)) {
         printf("TX ip checksum offload supported\n");
         _hw_features.tx_csum_ip_offload = 1;
     }
 
     // TSO is supported starting from DPDK v1.8
-    if (_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_TCP_TSO) {
+    if (_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_TCP_TSO) {
         printf("TSO is supported\n");
         _hw_features.tx_tso = 1;
     }
 
     // There is no UFO support in the PMDs yet.
 #if 0
-    if (_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_UDP_TSO) {
+    if (_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_UDP_TSO) {
         printf("UFO is supported\n");
         _hw_features.tx_ufo = 1;
     }
@@ -1662,13 +1615,13 @@ int dpdk_device::init_port_start()
     // or not set all together. If this assumption breaks we need to rework the
     // below logic by splitting the csum offload feature bit into separate bits
     // for TCP and UDP.
-    assert(((_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_UDP_CKSUM) &&
-            (_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_TCP_CKSUM)) ||
-           (!(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_UDP_CKSUM) &&
-            !(_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_TCP_CKSUM)));
+    assert(((_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_UDP_CKSUM) &&
+            (_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_TCP_CKSUM)) ||
+           (!(_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_UDP_CKSUM) &&
+            !(_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_TCP_CKSUM)));
 
-    if (  (_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_UDP_CKSUM) &&
-          (_dev_info.tx_offload_capa & DEV_TX_OFFLOAD_TCP_CKSUM)) {
+    if (  (_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_UDP_CKSUM) &&
+          (_dev_info.tx_offload_capa & RTE_ETH_TX_OFFLOAD_TCP_CKSUM)) {
         printf("TX TCP&UDP checksum offload supported\n");
         _hw_features.tx_csum_l4_offload = 1;
     }
@@ -1708,9 +1661,9 @@ void dpdk_device::set_hw_flow_control()
     }
 
     if (_enable_fc) {
-        fc_conf.mode = RTE_FC_FULL;
+        fc_conf.mode = RTE_ETH_FC_FULL;
     } else {
-        fc_conf.mode = RTE_FC_NONE;
+        fc_conf.mode = RTE_ETH_FC_NONE;
     }
 
     ret = rte_eth_dev_flow_ctrl_set(_port_idx, &fc_conf);
@@ -1739,22 +1692,43 @@ void dpdk_device::init_port_fini()
         rte_exit(EXIT_FAILURE, "Cannot start port %d\n", _port_idx);
     }
 
-    if (_num_queues > 1) {
-        if (!rte_eth_dev_filter_supported(_port_idx, RTE_ETH_FILTER_HASH)) {
-            printf("Port %d: HASH FILTER configuration is supported\n", _port_idx);
+    /* need to defer initialize xstats since NIC specific xstat entries
+       show up only after port initization */
+    _xstats.start();
 
-            // Setup HW touse the TOEPLITZ hash function as an RSS hash function
-            struct rte_eth_hash_filter_info info = {};
+    _stats_collector.set_callback([&] {
+        rte_eth_stats rte_stats = {};
+        int rc = rte_eth_stats_get(_port_idx, &rte_stats);
 
-            info.info_type = RTE_ETH_HASH_FILTER_GLOBAL_CONFIG;
-            info.info.global_conf.hash_func = RTE_ETH_HASH_FUNCTION_TOEPLITZ;
-
-            if (rte_eth_dev_filter_ctrl(_port_idx, RTE_ETH_FILTER_HASH,
-                                        RTE_ETH_FILTER_SET, &info) < 0) {
-                rte_exit(EXIT_FAILURE, "Cannot set hash function on a port %d\n", _port_idx);
-            }
+        if (rc) {
+            printf("Failed to get port statistics: %s\n", strerror(rc));
         }
 
+        _stats.rx.good.mcast      =
+            _xstats.get_value(dpdk_xstats::xstat_id::rx_multicast_packets);
+        _stats.rx.good.pause_xon  =
+            _xstats.get_value(dpdk_xstats::xstat_id::rx_xon_packets);
+        _stats.rx.good.pause_xoff =
+            _xstats.get_value(dpdk_xstats::xstat_id::rx_xoff_packets);
+
+        _stats.rx.bad.crc        =
+            _xstats.get_value(dpdk_xstats::xstat_id::rx_crc_errors);
+        _stats.rx.bad.len         =
+            _xstats.get_value(dpdk_xstats::xstat_id::rx_length_errors) +
+            _xstats.get_value(dpdk_xstats::xstat_id::rx_undersize_errors) +
+            _xstats.get_value(dpdk_xstats::xstat_id::rx_oversize_errors);
+        _stats.rx.bad.total       = rte_stats.ierrors;
+
+        _stats.tx.good.pause_xon  =
+            _xstats.get_value(dpdk_xstats::xstat_id::tx_xon_packets);
+        _stats.tx.good.pause_xoff =
+            _xstats.get_value(dpdk_xstats::xstat_id::tx_xoff_packets);
+
+        _stats.tx.bad.total       = rte_stats.oerrors;
+    });
+
+    // TODO: replace deprecated filter api with generic flow api
+    if (_num_queues > 1) {
         set_rss_table();
     }
 
@@ -1766,7 +1740,7 @@ void dpdk_device::init_port_fini()
 
 template <bool HugetlbfsMemBackend>
 void* dpdk_qp<HugetlbfsMemBackend>::alloc_mempool_xmem(
-    uint16_t num_bufs, uint16_t buf_sz, std::vector<phys_addr_t>& mappings)
+    uint16_t num_bufs, uint16_t buf_sz, size_t& xmem_size)
 {
     using namespace memory;
     char* xmem;
@@ -1774,8 +1748,8 @@ void* dpdk_qp<HugetlbfsMemBackend>::alloc_mempool_xmem(
 
     rte_mempool_calc_obj_size(buf_sz, 0, &mp_obj_sz);
 
-    size_t xmem_size =
-        rte_mempool_xmem_size(num_bufs,
+    xmem_size =
+        get_mempool_xmem_size(num_bufs,
                               mp_obj_sz.elt_size + mp_obj_sz.header_size +
                                                    mp_obj_sz.trailer_size,
                               page_bits);
@@ -1786,12 +1760,6 @@ void* dpdk_qp<HugetlbfsMemBackend>::alloc_mempool_xmem(
         printf("Can't allocate %ld bytes aligned to %ld\n",
                xmem_size, page_size);
         return nullptr;
-    }
-
-    for (size_t i = 0; i < xmem_size / page_size; ++i) {
-        translation tr = translate(xmem + i * page_size, page_size);
-        assert(tr.size);
-        mappings.push_back(tr.addr);
     }
 
     return xmem;
@@ -1813,10 +1781,10 @@ bool dpdk_qp<HugetlbfsMemBackend>::init_rx_mbuf_pool()
     // for the DPDK in this case.
     //
     if (HugetlbfsMemBackend) {
-        std::vector<phys_addr_t> mappings;
+        size_t xmem_size;
 
         _rx_xmem.reset(alloc_mempool_xmem(mbufs_per_queue_rx, mbuf_overhead,
-                                          mappings));
+                                          xmem_size));
         if (!_rx_xmem.get()) {
             printf("Can't allocate a memory for Rx buffers\n");
             return false;
@@ -1829,16 +1797,27 @@ bool dpdk_qp<HugetlbfsMemBackend>::init_rx_mbuf_pool()
         struct rte_pktmbuf_pool_private roomsz = {};
         roomsz.mbuf_data_room_size = mbuf_data_size + RTE_PKTMBUF_HEADROOM;
         _pktmbuf_pool_rx =
-                rte_mempool_xmem_create(name.c_str(),
-                                   mbufs_per_queue_rx, mbuf_overhead,
-                                   mbuf_cache_size,
-                                   sizeof(struct rte_pktmbuf_pool_private),
-                                   rte_pktmbuf_pool_init, as_cookie(roomsz),
-                                   rte_pktmbuf_init, nullptr,
-                                   rte_socket_id(), 0,
-                                   _rx_xmem.get(), mappings.data(),
-                                   mappings.size(),
-                                   page_bits);
+            rte_mempool_create_empty(name.c_str(),
+                                     mbufs_per_queue_rx, mbuf_overhead,
+                                     mbuf_cache_size,
+                                     sizeof(struct rte_pktmbuf_pool_private),
+                                     rte_socket_id(), 0);
+        if (!_pktmbuf_pool_rx) {
+            printf("Failed to create mempool for Rx\n");
+            exit(1);
+        }
+
+        rte_pktmbuf_pool_init(_pktmbuf_pool_rx, as_cookie(roomsz));
+
+        if (rte_mempool_populate_virt(_pktmbuf_pool_rx,
+                                      (char*)(_rx_xmem.get()), xmem_size,
+                                      page_size,
+                                      nullptr, nullptr) < 0) {
+            printf("Failed to populate mempool for Rx\n");
+            exit(1);
+        }
+
+        rte_mempool_obj_iter(_pktmbuf_pool_rx, rte_pktmbuf_init, nullptr);
 
         // reserve the memory for Rx buffers containers
         _rx_free_pkts.reserve(mbufs_per_queue_rx);
@@ -1871,7 +1850,7 @@ bool dpdk_qp<HugetlbfsMemBackend>::init_rx_mbuf_pool()
         struct rte_pktmbuf_pool_private roomsz = {};
         roomsz.mbuf_data_room_size = inline_mbuf_data_size + RTE_PKTMBUF_HEADROOM;
         _pktmbuf_pool_rx =
-                rte_mempool_create(name.c_str(),
+            rte_mempool_create(name.c_str(),
                                mbufs_per_queue_rx, inline_mbuf_size,
                                mbuf_cache_size,
                                sizeof(struct rte_pktmbuf_pool_private),
@@ -1881,6 +1860,18 @@ bool dpdk_qp<HugetlbfsMemBackend>::init_rx_mbuf_pool()
     }
 
     return _pktmbuf_pool_rx != nullptr;
+}
+
+// Map DMA address explicitly.
+// XXX: does NOT work with Mellanox NICs as they use IB libs instead of VFIO.
+template <bool HugetlbfsMemBackend>
+bool dpdk_qp<HugetlbfsMemBackend>::map_dma()
+{
+    auto m = memory::get_memory_layout();
+    rte_iova_t iova = rte_mem_virt2iova((const void*)m.start);
+
+    return rte_vfio_container_dma_map(RTE_VFIO_DEFAULT_CONTAINER_FD,
+                                      m.start, iova, m.end - m.start) == 0;
 }
 
 void dpdk_device::check_port_link_status()
@@ -1901,7 +1892,7 @@ void dpdk_device::check_port_link_status()
             std::cout <<
                 "done\nPort " << static_cast<unsigned>(_port_idx) <<
                 " Link Up - speed " << link.link_speed <<
-                " Mbps - " << ((link.link_duplex == ETH_LINK_FULL_DUPLEX) ?
+                " Mbps - " << ((link.link_duplex == RTE_ETH_LINK_FULL_DUPLEX) ?
                           ("full-duplex") : ("half-duplex\n")) <<
                 std::endl;
             _link_ready_promise.set_value();
@@ -1925,7 +1916,7 @@ void dpdk_device::check_port_link_status()
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
 template <bool HugetlbfsMemBackend>
-dpdk_qp<HugetlbfsMemBackend>::dpdk_qp(dpdk_device* dev, uint8_t qid,
+dpdk_qp<HugetlbfsMemBackend>::dpdk_qp(dpdk_device* dev, uint16_t qid,
                                       const std::string stats_plugin_name)
      : qp(true, stats_plugin_name, qid), _dev(dev), _qid(qid),
        _rx_gc_poller(reactor::poller::simple([&] { return rx_gc(); })),
@@ -1934,6 +1925,10 @@ dpdk_qp<HugetlbfsMemBackend>::dpdk_qp(dpdk_device* dev, uint8_t qid,
 {
     if (!init_rx_mbuf_pool()) {
         rte_exit(EXIT_FAILURE, "Cannot initialize mbuf pools\n");
+    }
+
+    if (HugetlbfsMemBackend && !map_dma()) {
+        rte_exit(EXIT_FAILURE, "Cannot map DMA\n");
     }
 
     static_assert(offsetof(class tx_buf, private_end) -
@@ -1960,14 +1955,14 @@ dpdk_qp<HugetlbfsMemBackend>::dpdk_qp(dpdk_device* dev, uint8_t qid,
     // Register error statistics: Rx total and checksum errors
     namespace sm = seastar::metrics;
     _metrics.add_group(_stats_plugin_name, {
-        sm::make_derive(_queue_name + "_rx_csum_errors", _stats.rx.bad.csum,
+        sm::make_counter(_queue_name + "_rx_csum_errors", _stats.rx.bad.csum,
                         sm::description("Counts a number of packets received by this queue that have a bad CSUM value. "
                                         "A non-zero value of this metric usually indicates a HW issue, e.g. a bad cable.")),
 
-        sm::make_derive(_queue_name + "_rx_errors", _stats.rx.bad.total,
+        sm::make_counter(_queue_name + "_rx_errors", _stats.rx.bad.total,
                         sm::description("Counts a total number of errors in the ingress path for this queue: CSUM errors, etc.")),
 
-        sm::make_derive(_queue_name + "_rx_no_memory_errors", _stats.rx.bad.no_mem,
+        sm::make_counter(_queue_name + "_rx_no_memory_errors", _stats.rx.bad.no_mem,
                         sm::description("Counts a number of ingress packets received by this HW queue but dropped by the SW due to low memory. "
                                         "A non-zero value indicates that seastar doesn't have enough memory to handle the packet reception or the memory is too fragmented.")),
     });
@@ -1981,7 +1976,7 @@ void dpdk_qp<HugetlbfsMemBackend>::rx_start() {
 }
 
 template<>
-inline compat::optional<packet>
+inline std::optional<packet>
 dpdk_qp<false>::from_mbuf_lro(rte_mbuf* m)
 {
     //
@@ -2011,11 +2006,11 @@ dpdk_qp<false>::from_mbuf_lro(rte_mbuf* m)
     // Drop if allocation failed
     rte_pktmbuf_free(m);
 
-    return compat::nullopt;
+    return std::nullopt;
 }
 
 template<>
-inline compat::optional<packet>
+inline std::optional<packet>
 dpdk_qp<false>::from_mbuf(rte_mbuf* m)
 {
     if (!_dev->hw_features_ref().rx_lro || rte_pktmbuf_is_contiguous(m)) {
@@ -2032,7 +2027,7 @@ dpdk_qp<false>::from_mbuf(rte_mbuf* m)
             // Drop if allocation failed
             rte_pktmbuf_free(m);
 
-            return compat::nullopt;
+            return std::nullopt;
         } else {
             rte_memcpy(buf, rte_pktmbuf_mtod(m, char*), len);
             rte_pktmbuf_free(m);
@@ -2045,7 +2040,7 @@ dpdk_qp<false>::from_mbuf(rte_mbuf* m)
 }
 
 template<>
-inline compat::optional<packet>
+inline std::optional<packet>
 dpdk_qp<true>::from_mbuf_lro(rte_mbuf* m)
 {
     _frags.clear();
@@ -2068,7 +2063,7 @@ dpdk_qp<true>::from_mbuf_lro(rte_mbuf* m)
 }
 
 template<>
-inline compat::optional<packet> dpdk_qp<true>::from_mbuf(rte_mbuf* m)
+inline std::optional<packet> dpdk_qp<true>::from_mbuf(rte_mbuf* m)
 {
     _rx_free_pkts.push_back(m);
     _num_rx_free_segs += m->nb_segs;
@@ -2150,7 +2145,7 @@ void dpdk_qp<HugetlbfsMemBackend>::process_packets(
         struct rte_mbuf *m = bufs[i];
         offload_info oi;
 
-        compat::optional<packet> p = from_mbuf(m);
+        std::optional<packet> p = from_mbuf(m);
 
         // Drop the packet if translation above has failed
         if (!p) {
@@ -2161,15 +2156,15 @@ void dpdk_qp<HugetlbfsMemBackend>::process_packets(
         nr_frags += m->nb_segs;
         bytes    += m->pkt_len;
 
-        // Set stipped VLAN value if available
-        if ((_dev->_dev_info.rx_offload_capa & DEV_RX_OFFLOAD_VLAN_STRIP) &&
-            (m->ol_flags & PKT_RX_VLAN_PKT)) {
+        // Set stripped VLAN value if available
+        if ((m->ol_flags & RTE_MBUF_F_RX_VLAN_STRIPPED) &&
+            (m->ol_flags & RTE_MBUF_F_RX_VLAN)) {
 
             oi.vlan_tci = m->vlan_tci;
         }
 
         if (_dev->hw_features().rx_csum_offload) {
-            if (m->ol_flags & (PKT_RX_IP_CKSUM_BAD | PKT_RX_L4_CKSUM_BAD)) {
+            if (m->ol_flags & (RTE_MBUF_F_RX_IP_CKSUM_BAD | RTE_MBUF_F_RX_L4_CKSUM_BAD)) {
                 // Packet with bad checksum, just drop it.
                 _stats.rx.bad.inc_csum_err();
                 continue;
@@ -2180,7 +2175,7 @@ void dpdk_qp<HugetlbfsMemBackend>::process_packets(
         }
 
         (*p).set_offload_info(oi);
-        if (m->ol_flags & PKT_RX_RSS_HASH) {
+        if (m->ol_flags & RTE_MBUF_F_RX_RSS_HASH) {
             (*p).set_rss_hash(m->hash.rss);
         }
 
@@ -2219,8 +2214,8 @@ void dpdk_device::set_rss_table()
         return;
 
     int reta_conf_size =
-        std::max(1, _dev_info.reta_size / RTE_RETA_GROUP_SIZE);
-    rte_eth_rss_reta_entry64 reta_conf[reta_conf_size];
+        std::max(1, _dev_info.reta_size / RTE_ETH_RETA_GROUP_SIZE);
+    std::vector<rte_eth_rss_reta_entry64> reta_conf(reta_conf_size);
 
     // Configure the HW indirection table
     unsigned i = 0;
@@ -2231,7 +2226,7 @@ void dpdk_device::set_rss_table()
         }
     }
 
-    if (rte_eth_dev_rss_reta_update(_port_idx, reta_conf, _dev_info.reta_size)) {
+    if (rte_eth_dev_rss_reta_update(_port_idx, reta_conf.data(), _dev_info.reta_size)) {
         rte_exit(EXIT_FAILURE, "Port %d: Failed to update an RSS indirection table", _port_idx);
     }
 
@@ -2242,10 +2237,12 @@ void dpdk_device::set_rss_table()
     }
 }
 
-std::unique_ptr<qp> dpdk_device::init_local_queue(boost::program_options::variables_map opts, uint16_t qid) {
+std::unique_ptr<qp> dpdk_device::init_local_queue(const program_options::option_group& opts, uint16_t qid) {
+    auto net_opts = dynamic_cast<const net::native_stack_options*>(&opts);
+    assert(net_opts);
 
     std::unique_ptr<qp> qp;
-    if (opts.count("hugepages")) {
+    if (net_opts->_hugepages) {
         qp = std::make_unique<dpdk_qp<true>>(this, qid,
                                  _stats_plugin_name + "-" + _stats_plugin_inst);
     } else {
@@ -2253,7 +2250,8 @@ std::unique_ptr<qp> dpdk_device::init_local_queue(boost::program_options::variab
                                  _stats_plugin_name + "-" + _stats_plugin_inst);
     }
 
-    smp::submit_to(_home_cpu, [this] () mutable {
+    // FIXME: future is discarded
+    (void)smp::submit_to(_home_cpu, [this] () mutable {
         if (++_queues_ready == _num_queues) {
             init_port_fini();
         }
@@ -2265,8 +2263,8 @@ std::unique_ptr<qp> dpdk_device::init_local_queue(boost::program_options::variab
 /******************************** Interface functions *************************/
 
 std::unique_ptr<net::device> create_dpdk_net_device(
-                                    uint8_t port_idx,
-                                    uint8_t num_queues,
+                                    uint16_t port_idx,
+                                    uint16_t num_queues,
                                     bool use_lro,
                                     bool enable_fc)
 {
@@ -2278,10 +2276,10 @@ std::unique_ptr<net::device> create_dpdk_net_device(
     called = true;
 
     // Check that we have at least one DPDK-able port
-    if (rte_eth_dev_count() == 0) {
+    if (rte_eth_dev_count_avail() == 0) {
         rte_exit(EXIT_FAILURE, "No Ethernet ports - bye\n");
     } else {
-        printf("ports number: %d\n", rte_eth_dev_count());
+        printf("ports number: %d\n", rte_eth_dev_count_avail());
     }
 
     return std::make_unique<dpdk::dpdk_device>(port_idx, num_queues, use_lro,
@@ -2294,22 +2292,38 @@ std::unique_ptr<net::device> create_dpdk_net_device(
     return create_dpdk_net_device(*hw_cfg.port_index, smp::count, hw_cfg.lro, hw_cfg.hw_fc);
 }
 
+}
 
-boost::program_options::options_description
-get_dpdk_net_options_description()
-{
-    boost::program_options::options_description opts(
-            "DPDK net options");
+#else
 
-    opts.add_options()
-        ("dpdk-port-index",
-                boost::program_options::value<unsigned>()->default_value(0),
-                "DPDK Port Index");
+#ifdef SEASTAR_MODULE
+module;
+#endif
 
-    opts.add_options()
-        ("hw-fc",
-                boost::program_options::value<std::string>()->default_value("on"),
-                "Enable HW Flow Control (on / off)");
+#ifdef SEASTAR_MODULE
+module seastar;
+#else
+#include <seastar/net/dpdk.hh>
+#endif
+
+#endif // SEASTAR_HAVE_DPDK
+
+namespace seastar::net {
+
+dpdk_options::dpdk_options(program_options::option_group* parent_group)
+#ifdef SEASTAR_HAVE_DPDK
+    : program_options::option_group(parent_group, "DPDK net options")
+    , dpdk_port_index(*this, "dpdk-port-index",
+                0,
+                "DPDK Port Index")
+    , hw_fc(*this, "hw-fc",
+                "on",
+                "Enable HW Flow Control (on / off)")
+#else
+    : program_options::option_group(parent_group, "DPDK net options", program_options::unused{})
+    , dpdk_port_index(*this, "dpdk-port-index", program_options::unused{})
+    , hw_fc(*this, "hw-fc", program_options::unused{})
+#endif
 #if 0
     opts.add_options()
         ("csum-offload",
@@ -2323,9 +2337,7 @@ get_dpdk_net_options_description()
                 "Enable UDP fragmentation offload feature (on / off)")
         ;
 #endif
-    return opts;
+{
 }
 
 }
-
-#endif // SEASTAR_HAVE_DPDK

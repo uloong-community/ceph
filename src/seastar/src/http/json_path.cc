@@ -19,7 +19,13 @@
  * Copyright 2015 Cloudius Systems
  */
 
+#ifdef SEASTAR_MODULE
+module;
+#include <vector>
+module seastar;
+#else
 #include <seastar/http/json_path.hh>
+#endif
 
 namespace seastar {
 
@@ -44,7 +50,7 @@ void path_description::set(routes& _routes, handler_base* handler) const {
                 rule->add_param(i.name, i.type == url_component_type::PARAM_UNTIL_END_OF_PATH);
             }
         }
-        _routes.add(rule, operations.method);
+        _cookie = _routes.add_cookie(rule, operations.method);
     }
 }
 
@@ -57,6 +63,15 @@ void path_description::set(routes& _routes, const future_json_function& f) const
     set(_routes, new function_handler(f));
 }
 
+void path_description::unset(routes& _routes) const {
+    if (params.size() == 0) {
+        _routes.drop(operations.method, path);
+    } else {
+        auto rule = _routes.del_cookie(_cookie, operations.method);
+        delete rule;
+    }
+}
+
 path_description::path_description(const sstring& path, operation_type method,
         const sstring& nickname,
         const std::vector<std::pair<sstring, bool>>& path_parameters,
@@ -66,8 +81,8 @@ path_description::path_description(const sstring& path, operation_type method,
     for (auto man : mandatory_params) {
         pushmandatory_param(man);
     }
-    for (auto param : path_parameters) {
-        pushparam(param.first, param.second);
+    for (auto& [param, all_path] : path_parameters) {
+        pushparam(param, all_path);
     }
 }
 

@@ -1,5 +1,5 @@
 // -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
-// vim: ts=8 sw=2 smarttab
+// vim: ts=8 sw=2 smarttab ft=cpp
 
 /*
  * Ceph - scalable distributed file system
@@ -13,21 +13,11 @@
  *
  */
 
-#include "include/rados/librados.hpp"
-
 #include "rgw_aio_throttle.h"
-#include "rgw_rados.h"
 
 namespace rgw {
 
-void AioThrottle::aio_cb(void *cb, void *arg)
-{
-  Pending& p = *static_cast<Pending*>(arg);
-  p.result = p.completion->get_return_value();
-  p.parent->put(p);
-}
-
-bool AioThrottle::waiter_ready() const
+bool Throttle::waiter_ready() const
 {
   switch (waiter) {
   case Wait::Available: return is_available();
@@ -37,80 +27,44 @@ bool AioThrottle::waiter_ready() const
   }
 }
 
-AioResultList AioThrottle::submit(RGWSI_RADOS::Obj& obj,
-                                  librados::ObjectWriteOperation *op,
-                                  uint64_t cost, uint64_t id)
+AioResultList BlockingAioThrottle::get(rgw_raw_obj obj,
+                                       OpFunc&& f,
+                                       uint64_t cost, uint64_t id)
 {
   auto p = std::make_unique<Pending>();
-  p->obj = obj;
+  p->obj = std::move(obj);
   p->id = id;
   p->cost = cost;
 
+  std::unique_lock lock{mutex};
   if (cost > window) {
     p->result = -EDEADLK; // would never succeed
-    std::unique_lock lock{mutex};
     completed.push_back(*p);
   } else {
-    get(*p);
-    p->result = obj.aio_operate(p->completion, op);
-    if (p->result < 0) {
-      put(*p);
+    // wait for the write size to become available
+    pending_size += p->cost;
+    if (!is_available()) {
+      ceph_assert(waiter == Wait::None);
+      waiter = Wait::Available;
+      cond.wait(lock, [this] { return is_available(); });
+      waiter = Wait::None;
     }
+
+    // register the pending write and attach a completion
+    p->parent = this;
+    pending.push_back(*p);
+    lock.unlock();
+    std::move(f)(this, *static_cast<AioResult*>(p.get()));
+    lock.lock();
   }
+  // coverity[leaked_storage:SUPPRESS]
   p.release();
-  std::unique_lock lock{mutex};
   return std::move(completed);
 }
 
-AioResultList AioThrottle::submit(RGWSI_RADOS::Obj& obj,
-                                  librados::ObjectReadOperation *op,
-                                  uint64_t cost, uint64_t id)
+void BlockingAioThrottle::put(AioResult& r)
 {
-  auto p = std::make_unique<Pending>();
-  p->obj = obj;
-  p->id = id;
-  p->cost = cost;
-
-  if (cost > window) {
-    p->result = -EDEADLK; // would never succeed
-    std::unique_lock lock{mutex};
-    completed.push_back(*p);
-  } else {
-    get(*p);
-    p->result = obj.aio_operate(p->completion, op, &p->data);
-    if (p->result < 0) {
-      put(*p);
-    }
-  }
-  p.release();
-  std::unique_lock lock{mutex};
-  return std::move(completed);
-}
-
-void AioThrottle::get(Pending& p)
-{
-  std::unique_lock lock{mutex};
-
-  // wait for the write size to become available
-  pending_size += p.cost;
-  if (!is_available()) {
-    ceph_assert(waiter == Wait::None);
-    waiter = Wait::Available;
-    cond.wait(lock, [this] { return is_available(); });
-    waiter = Wait::None;
-  }
-
-  // register the pending write and attach a completion
-  p.parent = this;
-  p.completion = librados::Rados::aio_create_completion(&p, nullptr, aio_cb);
-  pending.push_back(p);
-}
-
-void AioThrottle::put(Pending& p)
-{
-  p.completion->release();
-  p.completion = nullptr;
-
+  auto& p = static_cast<Pending&>(r);
   std::scoped_lock lock{mutex};
 
   // move from pending to completed
@@ -124,13 +78,13 @@ void AioThrottle::put(Pending& p)
   }
 }
 
-AioResultList AioThrottle::poll()
+AioResultList BlockingAioThrottle::poll()
 {
   std::unique_lock lock{mutex};
   return std::move(completed);
 }
 
-AioResultList AioThrottle::wait()
+AioResultList BlockingAioThrottle::wait()
 {
   std::unique_lock lock{mutex};
   if (completed.empty() && !pending.empty()) {
@@ -142,7 +96,7 @@ AioResultList AioThrottle::wait()
   return std::move(completed);
 }
 
-AioResultList AioThrottle::drain()
+AioResultList BlockingAioThrottle::drain()
 {
   std::unique_lock lock{mutex};
   if (!pending.empty()) {
@@ -154,4 +108,95 @@ AioResultList AioThrottle::drain()
   return std::move(completed);
 }
 
+template <typename CompletionToken>
+auto YieldingAioThrottle::async_wait(CompletionToken&& token)
+{
+  using Signature = void(boost::system::error_code);
+  return boost::asio::async_initiate<CompletionToken, Signature>(
+      [this] (auto handler) {
+        completion = Completion::create(yield.get_executor(),
+                                        std::move(handler));
+      }, token);
+}
+
+AioResultList YieldingAioThrottle::get(rgw_raw_obj obj,
+                                       OpFunc&& f,
+                                       uint64_t cost, uint64_t id)
+{
+  auto p = std::make_unique<Pending>();
+  p->obj = std::move(obj);
+  p->id = id;
+  p->cost = cost;
+
+  if (cost > window) {
+    p->result = -EDEADLK; // would never succeed
+    completed.push_back(*p);
+  } else {
+    // wait for the write size to become available
+    pending_size += p->cost;
+    if (!is_available()) {
+      ceph_assert(waiter == Wait::None);
+      ceph_assert(!completion);
+
+      boost::system::error_code ec;
+      waiter = Wait::Available;
+      async_wait(yield[ec]);
+    }
+
+    // register the pending write and initiate the operation
+    pending.push_back(*p);
+    std::move(f)(this, *static_cast<AioResult*>(p.get()));
+  }
+  // coverity[leaked_storage:SUPPRESS]
+  p.release();
+  return std::move(completed);
+}
+
+void YieldingAioThrottle::put(AioResult& r)
+{
+  auto& p = static_cast<Pending&>(r);
+
+  // move from pending to completed
+  pending.erase(pending.iterator_to(p));
+  completed.push_back(p);
+
+  pending_size -= p.cost;
+
+  if (waiter_ready()) {
+    ceph_assert(completion);
+    ceph::async::post(std::move(completion), boost::system::error_code{});
+    waiter = Wait::None;
+  }
+}
+
+AioResultList YieldingAioThrottle::poll()
+{
+  return std::move(completed);
+}
+
+AioResultList YieldingAioThrottle::wait()
+{
+  if (!has_completion() && !pending.empty()) {
+    ceph_assert(waiter == Wait::None);
+    ceph_assert(!completion);
+
+    boost::system::error_code ec;
+    waiter = Wait::Completion;
+    async_wait(yield[ec]);
+  }
+  return std::move(completed);
+}
+
+AioResultList YieldingAioThrottle::drain()
+{
+  if (!is_drained()) {
+    ceph_assert(waiter == Wait::None);
+    ceph_assert(!completion);
+
+    boost::system::error_code ec;
+    waiter = Wait::Drained;
+    async_wait(yield[ec]);
+  }
+  return std::move(completed);
+}
 } // namespace rgw

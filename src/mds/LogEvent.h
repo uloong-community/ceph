@@ -31,15 +31,19 @@
 #define EVENT_SESSIONS     12
 
 #define EVENT_UPDATE       20
-#define EVENT_SLAVEUPDATE  21
+#define EVENT_PEERUPDATE   21
 #define EVENT_OPEN         22
 #define EVENT_COMMITTED    23
+#define EVENT_PURGED       24
 
 #define EVENT_TABLECLIENT  42
 #define EVENT_TABLESERVER  43
 
 #define EVENT_SUBTREEMAP_TEST   50
 #define EVENT_NOOP        51
+
+#define EVENT_SEGMENT      100
+#define EVENT_LID          101
 
 
 #include "include/buffer_fwd.h"
@@ -53,8 +57,8 @@ class EMetaBlob;
 // generic log event
 class LogEvent {
 public:
-  friend class MDLog;
   typedef __u32 EventType;
+  friend class MDLog;
 
   LogEvent() = delete;
   explicit LogEvent(int t) : _type(t) {}
@@ -88,7 +92,7 @@ public:
     ENCODE_FINISH(bl);
   }
 
-  virtual void print(ostream& out) const { 
+  virtual void print(std::ostream& out) const {
     out << "event(" << _type << ")";
   }
 
@@ -109,10 +113,10 @@ public:
   virtual EMetaBlob *get_metablob() { return NULL; }
 
 protected:
-  utime_t stamp;
-
   LogSegment* get_segment() { return _segment; }
   LogSegment const* get_segment() const { return _segment; }
+
+  utime_t stamp;
 
 private:
   static const std::map<std::string, LogEvent::EventType> types;
@@ -123,10 +127,5 @@ private:
   uint64_t _start_off = 0;
   LogSegment *_segment = nullptr;
 };
-
-inline ostream& operator<<(ostream& out, const LogEvent &le) {
-  le.print(out);
-  return out;
-}
 
 #endif

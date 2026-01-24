@@ -86,11 +86,25 @@ Actual negotiation looks like this:
     The server does not directly assign meaning to values of `isolation_cookie`;
     instead, the interpretation is left to user code.
 
+#### Handler duration
+    feature number: 5
+    data: none
+
+    Asks server to send "extended" response that includes the handler duration time. See
+    the response frame description for more details
+
+
 ##### Compressed frame format
     uint32_t len
     uint8_t compressed_data[len]
 
-    after compressed_data is uncompressed it becomes regular request, response or streaming frame 
+    After compressed_data is uncompressed, it becomes a regular request, response or streaming frame.
+
+    As a special case, it is allowed to send a compressed frame of size 0 (pre-compression).
+    Such a frame will be a no-op on the receiver.
+    (This can be used as a means of communication between the compressors themselves.
+    If a compressor wants to send some metadata to its peer, it can send a no-op frame,
+    and prepend the metadata as a compressor-specific header.)
 
 ## Request frame format
     uint64_t timeout_in_ms - only present if timeout propagation is negotiated
@@ -105,10 +119,14 @@ data is transparent for the protocol and serialized/deserialized by a user
 ## Response frame format
     int64_t msg_id
     uint32_t len
+    uint32_t handler_duration - present if handler duration is negotiated
     uint8_t data[len]
     
 if msg_id < 0 enclosed response contains an exception that came as a response to msg id abs(msg_id)
 data is transparent for the protocol and serialized/deserialized by a user 
+
+the handler_duration is in microseconds, the value of 0xffffffff means that it wasn't measured
+and should be disregarded by client
 
 ## Stream frame format
    uint32_t len
@@ -132,7 +150,7 @@ data is transparent for the protocol and serialized/deserialized by a user
     char[len]
 
 This exception is sent as a reply if rpc handler throws an exception.
-It is delivered to a caller as std::runtime_error(char[len])
+It is delivered to a caller as rpc::remote_verb_error(char[len])
 
 #### UNKNOWN_VERB exception encoding
 

@@ -19,9 +19,10 @@
  * Copyright 2015 Scylla DB
  */
 
-#include <seastar/core/systemwide_memory_barrier.hh>
-#include <seastar/core/cacheline.hh>
-#include <seastar/util/log.hh>
+#ifdef SEASTAR_MODULE
+module;
+#endif
+
 #include <sys/mman.h>
 #include <unistd.h>
 #include <cassert>
@@ -32,6 +33,15 @@
 #include <linux/membarrier.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
+
+#ifdef SEASTAR_MODULE
+module seastar;
+#else
+#include <seastar/core/systemwide_memory_barrier.hh>
+#include <seastar/core/cacheline.hh>
+#include <seastar/util/log.hh>
+#include <seastar/util/defer.hh>
 #endif
 
 namespace seastar {
@@ -82,6 +92,15 @@ systemwide_memory_barrier() {
                MAP_PRIVATE | MAP_ANONYMOUS,
                -1, 0) ;
        assert(mem != MAP_FAILED);
+
+       // If the user specified --lock-memory, then madvise() below will fail
+       // with EINVAL, so we unlock here:
+       auto r = munlock(mem, getpagesize());
+       // munlock may fail on old kernels if we don't have permission. That's not
+       // a problem, since if we don't have permission to unlock, we didn't have
+       // permissions to lock.
+       assert(r == 0 || errno == EPERM);
+
        return reinterpret_cast<char*>(mem);
     }();
     // Force page into memory to make madvise() have real work to do
@@ -93,7 +112,31 @@ systemwide_memory_barrier() {
     assert(r2 == 0);
 }
 
+struct alignas(cache_line_size) aligned_flag {
+    std::atomic<bool> flag;
+    bool try_lock() noexcept {
+        return !flag.exchange(true, std::memory_order_relaxed);
+    }
+    void unlock() noexcept {
+        flag.store(false, std::memory_order_relaxed);
+    }
+};
+static aligned_flag membarrier_lock;
+
 bool try_systemwide_memory_barrier() {
+    // In 944d5fe50f3f, Linux started serializing membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED)
+    // calls. This means that if all reactors enter sleep mode at the same time, they will sleep
+    // on a kernel mutex while doing so. While they wait on the mutex, they cannot be woken.
+    //
+    // To fix this, only we serialize membarrier calls ourselves, but instead of sleeping, we just
+    // return to the reactor poll loop. If an event is ready, we will wake up immediately.
+    if (!membarrier_lock.try_lock()) {
+        return false;
+    }
+    auto unlock = defer([] () noexcept {
+        membarrier_lock.unlock();
+    });
+
     if (try_native_membarrier()) {
         return true;
     }

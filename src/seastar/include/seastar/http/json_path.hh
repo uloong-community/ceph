@@ -21,13 +21,15 @@
 
 #pragma once
 
+#ifndef SEASTAR_MODULE
 #include <vector>
-#include <unordered_map>
-#include <tuple>
+#endif
+
 #include <seastar/http/common.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/http/routes.hh>
 #include <seastar/http/function_handlers.hh>
+#include <seastar/util/modules.hh>
 
 namespace seastar {
 
@@ -38,6 +40,7 @@ namespace httpd {
  * operation are associated to a path, that can
  * have multiple methods
  */
+SEASTAR_MODULE_EXPORT
 struct json_operation {
     /**
      * default constructor
@@ -75,6 +78,7 @@ struct json_operation {
  * definition file, during auto code generation in the
  * compilation.
  */
+SEASTAR_MODULE_EXPORT
 struct path_description {
     //
     enum class url_component_type {
@@ -101,6 +105,8 @@ struct path_description {
      * @param path the url path
      * @param method the http method
      * @param nickname the nickname
+     * @param path_parameters path parameters and url parts of the path
+     * @param mandatory_params the names of the mandatory query parameters
      */
     path_description(const sstring& path, operation_type method,
             const sstring& nickname,
@@ -113,8 +119,8 @@ struct path_description {
      * @param path the url path
      * @param method the http method
      * @param nickname the method nickname
-     * @param path_parameters path parametes and url parts of the path
-     * @param mandatory_params the name of the mandatory query parameters
+     * @param path_parameters path parameters and url parts of the path
+     * @param mandatory_params the names of the mandatory query parameters
      */
     path_description(const sstring& path, operation_type method,
             const sstring& nickname,
@@ -170,6 +176,7 @@ struct path_description {
     std::vector<path_part> params;
     sstring path;
     json_operation operations;
+    mutable routes::rule_cookie _cookie;
 
     std::vector<sstring> mandatory_queryparams;
 
@@ -178,6 +185,8 @@ struct path_description {
     void set(routes& _routes, const json_request_function& f) const;
 
     void set(routes& _routes, const future_json_function& f) const;
+
+    void unset(routes& _routes) const;
 };
 
 }

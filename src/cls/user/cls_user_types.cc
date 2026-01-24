@@ -1,10 +1,17 @@
-// -*- mode:C; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
+// -*- mode:C++; tab-width:8; c-basic-offset:2; indent-tabs-mode:t -*-
 // vim: ts=8 sw=2 smarttab
 
 #include "cls/user/cls_user_types.h"
 #include "common/Formatter.h"
 #include "common/ceph_json.h"
 #include "include/utime.h"
+
+using std::list;
+using std::string;
+
+using ceph::Formatter;
+using ceph::bufferlist;
+using ceph::real_clock;
 
 void cls_user_gen_test_bucket(cls_user_bucket *bucket, int i)
 {
@@ -101,4 +108,36 @@ void cls_user_header::generate_test_instances(list<cls_user_header*>& ls)
   cls_user_header *h = new cls_user_header;
   cls_user_gen_test_header(h);
   ls.push_back(h);
+}
+
+
+void cls_user_account_header::dump(ceph::Formatter* f) const
+{
+  encode_json("count", count, f);
+}
+
+void cls_user_account_header::generate_test_instances(std::list<cls_user_account_header*>& ls)
+{
+  ls.push_back(new cls_user_account_header);
+}
+
+void cls_user_account_resource::dump(ceph::Formatter* f) const
+{
+  encode_json("name", name, f);
+  encode_json("path", path, f);
+  // skip metadata
+}
+
+void cls_user_gen_test_resource(cls_user_account_resource& r)
+{
+  r.name = "name";
+  r.path = "path";
+}
+
+void cls_user_account_resource::generate_test_instances(std::list<cls_user_account_resource*>& ls)
+{
+  ls.push_back(new cls_user_account_resource);
+  auto p = new cls_user_account_resource;
+  cls_user_gen_test_resource(*p);
+  ls.push_back(p);
 }

@@ -25,26 +25,22 @@ extern "C" {
 #include "include/encoding.h"
 #include "include/mempool.h"
 
-#include "common/Mutex.h"
-
 namespace ceph {
   class Formatter;
 }
 
 namespace CrushTreeDumper {
-  typedef mempool::osdmap::map<int64_t,string> name_map_t;
+typedef mempool::osdmap::map<int64_t,std::string> name_map_t;
 }
 
-WRITE_RAW_ENCODER(crush_rule_mask)   // it's all u8's
-
-inline void encode(const crush_rule_step &s, bufferlist &bl)
+inline void encode(const crush_rule_step &s, ceph::buffer::list &bl)
 {
   using ceph::encode;
   encode(s.op, bl);
   encode(s.arg1, bl);
   encode(s.arg2, bl);
 }
-inline void decode(crush_rule_step &s, bufferlist::const_iterator &p)
+inline void decode(crush_rule_step &s, ceph::buffer::list::const_iterator &p)
 {
   using ceph::decode;
   decode(s.op, p);
@@ -61,24 +57,22 @@ public:
     DEFAULT_CHOOSE_ARGS = -1
   };
 
-  std::map<int32_t, string> type_map; /* bucket/device type names */
-  std::map<int32_t, string> name_map; /* bucket/device names */
-  std::map<int32_t, string> rule_name_map;
+  std::map<int32_t, std::string> type_map; // item(bucket/device) type id ==> item type name
+  std::map<int32_t, std::string> name_map; // item id ==> item name
+  std::map<int32_t, std::string> rule_name_map;
 
   std::map<int32_t, int32_t> class_map; /* item id -> class id */
-  std::map<int32_t, string> class_name; /* class id -> class name */
-  std::map<string, int32_t> class_rname; /* class name -> class id */
-  std::map<int32_t, map<int32_t, int32_t> > class_bucket; /* bucket[id][class] == id */
+  std::map<int32_t, std::string> class_name; /* class id -> class name */
+  std::map<std::string, int32_t> class_rname; /* class name -> class id */
+  std::map<int32_t, std::map<int32_t, int32_t> > class_bucket; /* bucket[id][class] == id */
   std::map<int64_t, crush_choose_arg_map> choose_args;
 
 private:
   struct crush_map *crush = nullptr;
 
-  bool have_uniform_rules = false;
-
   /* reverse maps */
   mutable bool have_rmaps = false;
-  mutable std::map<string, int> type_rmap, name_rmap, rule_name_rmap;
+  mutable std::map<std::string, int> type_rmap, name_rmap, rule_name_rmap;
   void build_rmaps() const {
     if (have_rmaps) return;
     build_rmap(type_map, type_rmap);
@@ -86,9 +80,9 @@ private:
     build_rmap(rule_name_map, rule_name_rmap);
     have_rmaps = true;
   }
-  void build_rmap(const map<int, string> &f, std::map<string, int> &r) const {
+  void build_rmap(const std::map<int, std::string> &f, std::map<std::string, int> &r) const {
     r.clear();
-    for (std::map<int, string>::const_iterator p = f.begin(); p != f.end(); ++p)
+    for (auto p = f.begin(); p != f.end(); ++p)
       r[p->second] = p->first;
   }
 
@@ -119,26 +113,6 @@ public:
     set_tunables_default();
   }
 
-  /**
-   * true if any rule has a rule id != its position in the array
-   *
-   * These indicate "ruleset" IDs that were created by older versions
-   * of Ceph.  They are cleaned up in renumber_rules so that eventually
-   * we can remove the code for handling them.
-   */
-  bool has_legacy_rule_ids() const;
-
-  /**
-   * fix rules whose ruleid != ruleset
-   *
-   * These rules were created in older versions of Ceph.  The concept
-   * of a ruleset no longer exists.
-   *
-   * Return a map of old ID -> new ID.  Caller must update OSDMap
-   * to use new IDs.
-   */
-  std::map<int, int> renumber_rules();
-
   /// true if any buckets that aren't straw2
   bool has_non_straw2_buckets() const;
 
@@ -151,6 +125,7 @@ public:
     crush->chooseleaf_vary_r = 0;
     crush->chooseleaf_stable = 0;
     crush->allowed_bucket_algs = CRUSH_LEGACY_ALLOWED_BUCKET_ALGS;
+    set_default_msr_tunables();
   }
   void set_tunables_bobtail() {
     crush->choose_local_tries = 0;
@@ -160,6 +135,7 @@ public:
     crush->chooseleaf_vary_r = 0;
     crush->chooseleaf_stable = 0;
     crush->allowed_bucket_algs = CRUSH_LEGACY_ALLOWED_BUCKET_ALGS;
+    set_default_msr_tunables();
   }
   void set_tunables_firefly() {
     crush->choose_local_tries = 0;
@@ -169,6 +145,7 @@ public:
     crush->chooseleaf_vary_r = 1;
     crush->chooseleaf_stable = 0;
     crush->allowed_bucket_algs = CRUSH_LEGACY_ALLOWED_BUCKET_ALGS;
+    set_default_msr_tunables();
   }
   void set_tunables_hammer() {
     crush->choose_local_tries = 0;
@@ -182,6 +159,7 @@ public:
       (1 << CRUSH_BUCKET_LIST) |
       (1 << CRUSH_BUCKET_STRAW) |
       (1 << CRUSH_BUCKET_STRAW2);
+    set_default_msr_tunables();
   }
   void set_tunables_jewel() {
     crush->choose_local_tries = 0;
@@ -195,6 +173,7 @@ public:
       (1 << CRUSH_BUCKET_LIST) |
       (1 << CRUSH_BUCKET_STRAW) |
       (1 << CRUSH_BUCKET_STRAW2);
+    set_default_msr_tunables();
   }
 
   void set_tunables_legacy() {
@@ -259,6 +238,24 @@ public:
     crush->straw_calc_version = n;
   }
 
+  unsigned get_msr_descents() const {
+    return crush->msr_descents;
+  }
+  void set_msr_descents(unsigned n) {
+    crush->msr_descents = n;
+  }
+
+  unsigned get_msr_collision_tries() const {
+    return crush->msr_collision_tries;
+  }
+  void set_msr_collision_tries(unsigned n) {
+    crush->msr_collision_tries = n;
+  }
+  void set_default_msr_tunables() {
+    set_msr_descents(100);
+    set_msr_collision_tries(100);
+  }
+
   unsigned get_allowed_bucket_algs() const {
     return crush->allowed_bucket_algs;
   }
@@ -274,7 +271,8 @@ public:
       crush->chooseleaf_descend_once == 0 &&
       crush->chooseleaf_vary_r == 0 &&
       crush->chooseleaf_stable == 0 &&
-      crush->allowed_bucket_algs == CRUSH_LEGACY_ALLOWED_BUCKET_ALGS;
+      crush->allowed_bucket_algs == CRUSH_LEGACY_ALLOWED_BUCKET_ALGS &&
+      !has_nondefault_tunables_msr();
   }
   bool has_bobtail_tunables() const {
     return
@@ -284,7 +282,8 @@ public:
       crush->chooseleaf_descend_once == 1 &&
       crush->chooseleaf_vary_r == 0 &&
       crush->chooseleaf_stable == 0 &&
-      crush->allowed_bucket_algs == CRUSH_LEGACY_ALLOWED_BUCKET_ALGS;
+      crush->allowed_bucket_algs == CRUSH_LEGACY_ALLOWED_BUCKET_ALGS &&
+      !has_nondefault_tunables_msr();
   }
   bool has_firefly_tunables() const {
     return
@@ -294,7 +293,8 @@ public:
       crush->chooseleaf_descend_once == 1 &&
       crush->chooseleaf_vary_r == 1 &&
       crush->chooseleaf_stable == 0 &&
-      crush->allowed_bucket_algs == CRUSH_LEGACY_ALLOWED_BUCKET_ALGS;
+      crush->allowed_bucket_algs == CRUSH_LEGACY_ALLOWED_BUCKET_ALGS &&
+      !has_nondefault_tunables_msr();
   }
   bool has_hammer_tunables() const {
     return
@@ -307,7 +307,8 @@ public:
       crush->allowed_bucket_algs == ((1 << CRUSH_BUCKET_UNIFORM) |
 				      (1 << CRUSH_BUCKET_LIST) |
 				      (1 << CRUSH_BUCKET_STRAW) |
-				      (1 << CRUSH_BUCKET_STRAW2));
+				      (1 << CRUSH_BUCKET_STRAW2)) &&
+      !has_nondefault_tunables_msr();
   }
   bool has_jewel_tunables() const {
     return
@@ -320,7 +321,8 @@ public:
       crush->allowed_bucket_algs == ((1 << CRUSH_BUCKET_UNIFORM) |
 				      (1 << CRUSH_BUCKET_LIST) |
 				      (1 << CRUSH_BUCKET_STRAW) |
-				      (1 << CRUSH_BUCKET_STRAW2));
+				      (1 << CRUSH_BUCKET_STRAW2)) &&
+      !has_nondefault_tunables_msr();
   }
 
   bool has_optimal_tunables() const {
@@ -348,6 +350,11 @@ public:
     return
         crush->chooseleaf_stable != 0;
   }
+  bool has_nondefault_tunables_msr() const {
+    return
+      crush->msr_descents != 100 ||
+      crush->msr_collision_tries != 100;
+  }
 
   bool has_v2_rules() const;
   bool has_v3_rules() const;
@@ -355,13 +362,17 @@ public:
   bool has_v5_rules() const;
   bool has_choose_args() const;          // any choose_args
   bool has_incompat_choose_args() const; // choose_args that can't be made compat
+  bool has_msr_rules() const;
 
   bool is_v2_rule(unsigned ruleid) const;
   bool is_v3_rule(unsigned ruleid) const;
   bool is_v5_rule(unsigned ruleid) const;
+  bool is_msr_rule(unsigned ruleid) const;
 
-  string get_min_required_version() const {
-    if (has_v5_rules() || has_nondefault_tunables5())
+  std::string get_min_required_version() const {
+    if (has_msr_rules() || has_nondefault_tunables_msr())
+      return "squid";
+    else if (has_v5_rules() || has_nondefault_tunables5())
       return "jewel";
     else if (has_v4_buckets())
       return "hammer";
@@ -398,45 +409,56 @@ public:
       return 0;
     return type_map.rbegin()->first;
   }
-  int get_type_id(const string& name) const {
+  int get_type_id(const std::string& name) const {
     build_rmaps();
-    if (type_rmap.count(name))
-      return type_rmap[name];
-    return -1;
+    auto found = type_rmap.find(name);
+    if (found != type_rmap.end()) {
+      return found->second;
+    } else {
+      return -1;
+    }
+  }
+  std::optional<int> get_validated_type_id(const std::string& name) const {
+    int retval = get_type_id(name);
+    if (retval == -1 && !type_rmap.count(name)) {
+      return {};
+    } else {
+      return retval;
+    }
   }
   const char *get_type_name(int t) const {
-    std::map<int,string>::const_iterator p = type_map.find(t);
+    auto p = type_map.find(t);
     if (p != type_map.end())
       return p->second.c_str();
     return 0;
   }
-  void set_type_name(int i, const string& name) {
+  void set_type_name(int i, const std::string& name) {
     type_map[i] = name;
     if (have_rmaps)
       type_rmap[name] = i;
   }
 
   // item/bucket names
-  bool name_exists(const string& name) const {
+  bool name_exists(const std::string& name) const {
     build_rmaps();
     return name_rmap.count(name);
   }
   bool item_exists(int i) const {
     return name_map.count(i);
   }
-  int get_item_id(const string& name) const {
+  int get_item_id(const std::string& name) const {
     build_rmaps();
     if (name_rmap.count(name))
       return name_rmap[name];
     return 0;  /* hrm */
   }
   const char *get_item_name(int t) const {
-    std::map<int,string>::const_iterator p = name_map.find(t);
+    std::map<int,std::string>::const_iterator p = name_map.find(t);
     if (p != name_map.end())
       return p->second.c_str();
     return 0;
   }
-  int set_item_name(int i, const string& name) {
+  int set_item_name(int i, const std::string& name) {
     if (!is_valid_crush_name(name))
       return -EINVAL;
     name_map[i] = name;
@@ -445,8 +467,8 @@ public:
     return 0;
   }
   void swap_names(int a, int b) {
-    string an = name_map[a];
-    string bn = name_map[b];
+    std::string an = name_map[a];
+    std::string bn = name_map[b];
     name_map[a] = bn;
     name_map[b] = an;
     if (have_rmaps) {
@@ -456,7 +478,7 @@ public:
   }
   int split_id_class(int i, int *idout, int *classout) const;
 
-  bool class_exists(const string& name) const {
+  bool class_exists(const std::string& name) const {
     return class_rname.count(name);
   }
   const char *get_class_name(int i) const {
@@ -465,14 +487,14 @@ public:
       return p->second.c_str();
     return 0;
   }
-  int get_class_id(const string& name) const {
+  int get_class_id(const std::string& name) const {
     auto p = class_rname.find(name);
     if (p != class_rname.end())
       return p->second;
     else
       return -EINVAL;
   }
-  int remove_class_name(const string& name) {
+  int remove_class_name(const std::string& name) {
     auto p = class_rname.find(name);
     if (p == class_rname.end())
       return -ENOENT;
@@ -487,7 +509,7 @@ public:
 
   int32_t _alloc_class_id() const;
 
-  int get_or_create_class_id(const string& name) {
+  int get_or_create_class_id(const std::string& name) {
     int c = get_class_id(name);
     if (c < 0) {
       int i = _alloc_class_id();
@@ -511,7 +533,7 @@ public:
       return -ENOENT;
     return p->second;
   }
-  int set_item_class(int i, const string& name) {
+  int set_item_class(int i, const std::string& name) {
     if (!is_valid_crush_name(name))
       return -EINVAL;
     class_map[i] = get_or_create_class_id(name);
@@ -521,7 +543,8 @@ public:
     class_map[i] = c;
     return c;
   }
-  void get_devices_by_class(const string &name, set<int> *devices) const {
+  void get_devices_by_class(const std::string &name,
+			    std::set<int> *devices) const {
     ceph_assert(devices);
     devices->clear();
     if (!class_exists(name)) {
@@ -541,44 +564,58 @@ public:
     }
     class_map.erase(it);
   }
-  int can_rename_item(const string& srcname,
-		      const string& dstname,
-		      ostream *ss) const;
-  int rename_item(const string& srcname,
-		  const string& dstname,
-		  ostream *ss);
-  int can_rename_bucket(const string& srcname,
-			const string& dstname,
-			ostream *ss) const;
-  int rename_bucket(const string& srcname,
-		    const string& dstname,
-		    ostream *ss);
+  int can_rename_item(const std::string& srcname,
+		      const std::string& dstname,
+		      std::ostream *ss) const;
+  int rename_item(const std::string& srcname,
+		  const std::string& dstname,
+		  std::ostream *ss);
+  int can_rename_bucket(const std::string& srcname,
+			const std::string& dstname,
+			std::ostream *ss) const;
+  int rename_bucket(const std::string& srcname,
+		    const std::string& dstname,
+		    std::ostream *ss);
 
   // rule names
-  int rename_rule(const string& srcname,
-                  const string& dstname,
-                  ostream *ss);
-  bool rule_exists(string name) const {
+  int rename_rule(const std::string& srcname,
+                  const std::string& dstname,
+                  std::ostream *ss);
+  bool rule_exists(std::string name) const {
     build_rmaps();
     return rule_name_rmap.count(name);
   }
-  int get_rule_id(string name) const {
+  int get_rule_id(std::string name) const {
     build_rmaps();
     if (rule_name_rmap.count(name))
       return rule_name_rmap[name];
     return -ENOENT;
   }
   const char *get_rule_name(int t) const {
-    std::map<int,string>::const_iterator p = rule_name_map.find(t);
+    auto p = rule_name_map.find(t);
     if (p != rule_name_map.end())
       return p->second.c_str();
     return 0;
   }
-  void set_rule_name(int i, const string& name) {
+  void set_rule_name(int i, const std::string& name) {
     rule_name_map[i] = name;
     if (have_rmaps)
       rule_name_rmap[name] = i;
   }
+  bool rule_valid_for_pool_type(int rule_id, int ptype) const {
+    auto rule_type = get_rule_type(rule_id);
+    switch (ptype) {
+    case CEPH_PG_TYPE_REPLICATED:
+      return rule_type == CRUSH_RULE_TYPE_REPLICATED ||
+	rule_type == CRUSH_RULE_TYPE_MSR_FIRSTN;
+    case CEPH_PG_TYPE_ERASURE:
+      return rule_type == CRUSH_RULE_TYPE_ERASURE ||
+	rule_type == CRUSH_RULE_TYPE_MSR_INDEP;
+    default:
+      ceph_abort_msg("impossible");
+    }
+  }
+
   bool is_shadow_item(int id) const {
     const char *name = get_item_name(id);
     return name && !is_valid_crush_name(name);
@@ -590,22 +627,22 @@ public:
    *
    * Note that these may not be parentless roots.
    */
-  void find_takes(set<int> *roots) const;
-  void find_takes_by_rule(int rule, set<int> *roots) const;
+  void find_takes(std::set<int> *roots) const;
+  void find_takes_by_rule(int rule, std::set<int> *roots) const;
 
   /**
    * find tree roots
    *
    * These are parentless nodes in the map.
    */
-  void find_roots(set<int> *roots) const;
+  void find_roots(std::set<int> *roots) const;
 
 
   /**
    * find tree roots that contain shadow (device class) items only
    */
-  void find_shadow_roots(set<int> *roots) const {
-    set<int> all;
+  void find_shadow_roots(std::set<int> *roots) const {
+    std::set<int> all;
     find_roots(&all);
     for (auto& p: all) {
       if (is_shadow_item(p)) {
@@ -620,8 +657,8 @@ public:
    * These are parentless nodes in the map that are not shadow
    * items for device classes.
    */
-  void find_nonshadow_roots(set<int> *roots) const {
-    set<int> all;
+  void find_nonshadow_roots(std::set<int> *roots) const {
+    std::set<int> all;
     find_roots(&all);
     for (auto& p: all) {
       if (!is_shadow_item(p)) {
@@ -667,8 +704,12 @@ public:
    * @param weight optional pointer to weight of item at that location
    * @return true if item is at specified location
    */
-  bool check_item_loc(CephContext *cct, int item, const map<string,string>& loc, int *iweight);
-  bool check_item_loc(CephContext *cct, int item, const map<string,string>& loc, float *weight) {
+  bool check_item_loc(CephContext *cct, int item,
+		      const std::map<std::string,std::string>& loc,
+		      int *iweight);
+  bool check_item_loc(CephContext *cct, int item,
+		      const std::map<std::string,std::string>& loc,
+		      float *weight) {
     int iweight;
     bool ret = check_item_loc(cct, item, loc, &iweight);
     if (weight)
@@ -682,7 +723,7 @@ public:
    *
    * FIXME: ambiguous for items that occur multiple times in the map
    */
-  pair<string,string> get_immediate_parent(int id, int *ret = NULL) const;
+  std::pair<std::string,std::string> get_immediate_parent(int id, int *ret = NULL) const;
 
   int get_immediate_parent_id(int id, int *parent) const;
 
@@ -702,14 +743,14 @@ public:
    * returns the location in the form of (type=foo) where type is a type of bucket
    * specified in the CRUSH map and foo is a name specified in the CRUSH map
    */
-  map<string, string> get_full_location(int id) const;
+  std::map<std::string, std::string> get_full_location(int id) const;
 
   /**
    * return location map for a item, by name
    */
   int get_full_location(
-    const string& name,
-    std::map<string,string> *ploc);
+    const std::string& name,
+    std::map<std::string,std::string> *ploc);
 
   /*
    * identical to get_full_location(int id) although it returns the type/name
@@ -717,7 +758,9 @@ public:
    *
    * returns -ENOENT if id is not found.
    */
-  int get_full_location_ordered(int id, vector<pair<string, string> >& path) const;
+  int get_full_location_ordered(
+    int id,
+    std::vector<std::pair<std::string, std::string> >& path) const;
 
   /*
    * identical to get_full_location_ordered(int id, vector<pair<string, string> >& path),
@@ -726,13 +769,13 @@ public:
    *
    * returns the location in descending hierarchy as a string.
    */
-  string get_full_location_ordered_string(int id) const;
+  std::string get_full_location_ordered_string(int id) const;
 
   /**
    * returns (type_id, type) of all parent buckets between id and
    * default, can be used to check for anomalous CRUSH maps
    */
-  map<int, string> get_parent_hierarchy(int id) const;
+  std::map<int, std::string> get_parent_hierarchy(int id) const;
 
   /**
    * enumerate immediate children of given node
@@ -740,22 +783,22 @@ public:
    * @param id parent bucket or device id
    * @return number of items, or error
    */
-  int get_children(int id, list<int> *children) const;
+  int get_children(int id, std::list<int> *children) const;
  /**
    * enumerate all children of given node
    *
    * @param id parent bucket or device id
    * @return number of items, or error
    */
-  int get_all_children(int id, set<int> *children) const;
+  int get_all_children(int id, std::set<int> *children) const;
   void get_children_of_type(int id,
                             int type,
-			    vector<int> *children,
+			    std::vector<int> *children,
 			    bool exclude_shadow = true) const;
   /**
    * enumerate all subtrees by type
    */
-  void get_subtree_of_type(int type, vector<int> *subtrees);
+  void get_subtree_of_type(int type, std::vector<int> *subtrees);
 
 
   /**
@@ -765,7 +808,7 @@ public:
   int verify_upmap(CephContext *cct,
                    int rule_id,
                    int pool_size,
-                   const vector<int>& up);
+                   const std::vector<int>& up);
 
   /**
     * enumerate leaves(devices) of given node
@@ -773,16 +816,16 @@ public:
     * @param name parent bucket name
     * @return 0 on success or a negative errno on error.
     */
-  int get_leaves(const string &name, set<int> *leaves) const;
+  int get_leaves(const std::string &name, std::set<int> *leaves) const;
 
 private:
-  int _get_leaves(int id, list<int> *leaves) const; // worker
+  int _get_leaves(int id, std::list<int> *leaves) const; // worker
 
 public:
   /**
    * insert an item into the map at a specific position
    *
-   * Add an item as a specific location of the hierarchy.
+   * Add an item at a specific location of the hierarchy.
    * Specifically, we look for the most specific location constraint
    * for which a bucket already exists, and then create intervening
    * buckets beneath that in order to place the item.
@@ -810,8 +853,8 @@ public:
    * @param init_weight_sets initialize weight-set weights to weight (vs 0)
    * @return 0 for success, negative on error
    */
-  int insert_item(CephContext *cct, int id, float weight, string name,
-		  const map<string,string>& loc,
+  int insert_item(CephContext *cct, int id, float weight, std::string name,
+		  const std::map<std::string,std::string>& loc,
 		  bool init_weight_sets=true);
 
   /**
@@ -825,7 +868,7 @@ public:
    * @param loc location (map of type to bucket names)
    * @return 0 for success, negative on error
    */
-  int move_bucket(CephContext *cct, int id, const map<string,string>& loc);
+  int move_bucket(CephContext *cct, int id, const std::map<std::string,std::string>& loc);
 
   /**
    * swap bucket contents of two buckets without touching bucket ids
@@ -849,7 +892,8 @@ public:
    * @param loc location (map of type to bucket names)
    * @return 0 for success, negative on error
    */
-  int link_bucket(CephContext *cct, int id, const map<string,string>& loc);
+  int link_bucket(CephContext *cct, int id,
+		  const std::map<std::string,std::string>& loc);
 
   /**
    * add or update an item's position in the map
@@ -864,7 +908,8 @@ public:
    * @param loc location (map of type to bucket names)
    * @return 0 for no change, 1 for successful change, negative on error
    */
-  int update_item(CephContext *cct, int id, float weight, string name, const map<string,string>& loc);
+  int update_item(CephContext *cct, int id, float weight, std::string name,
+		  const std::map<std::string, std::string>& loc);
 
   /**
    * create or move an item, but do not adjust its weight if it already exists
@@ -877,8 +922,9 @@ public:
    * @param init_weight_sets initialize weight-set values to weight (vs 0)
    * @return 0 for no change, 1 for successful change, negative on error
    */
-  int create_or_move_item(CephContext *cct, int item, float weight, string name,
-			  const map<string,string>& loc,
+  int create_or_move_item(CephContext *cct, int item, float weight,
+			  std::string name,
+			  const std::map<std::string,std::string>& loc,
 			  bool init_weight_sets=true);
 
   /**
@@ -927,7 +973,7 @@ public:
    * @param loc a set of key=value pairs describing a location in the hierarchy
    */
   int get_common_ancestor_distance(CephContext *cct, int id,
-				   const std::multimap<string,string>& loc) const;
+				   const std::multimap<std::string,std::string>& loc) const;
 
   /**
    * parse a set of key/value pairs out of a string vector
@@ -937,10 +983,10 @@ public:
    * @param args list of strings (each key= or key=value)
    * @param ploc pointer to a resulting location map or multimap
    */
-  static int parse_loc_map(const std::vector<string>& args,
-			   std::map<string,string> *ploc);
-  static int parse_loc_multimap(const std::vector<string>& args,
-				std::multimap<string,string> *ploc);
+  static int parse_loc_map(const std::vector<std::string>& args,
+			   std::map<std::string,std::string> *ploc);
+  static int parse_loc_multimap(const std::vector<std::string>& args,
+				std::multimap<std::string,std::string> *ploc);
 
 
   /**
@@ -955,14 +1001,16 @@ public:
   float get_item_weightf(int id) const {
     return (float)get_item_weight(id) / (float)0x10000;
   }
-  int get_item_weight_in_loc(int id, const map<string,string> &loc);
-  float get_item_weightf_in_loc(int id, const map<string,string> &loc) {
+  int get_item_weight_in_loc(int id,
+			     const std::map<std::string, std::string> &loc);
+  float get_item_weightf_in_loc(int id,
+				const std::map<std::string, std::string> &loc) {
     return (float)get_item_weight_in_loc(id, loc) / (float)0x10000;
   }
 
   int validate_weightf(float weight) {
     uint64_t iweight = weight * 0x10000;
-    if (iweight > std::numeric_limits<int>::max()) {
+    if (iweight > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
       return -EOVERFLOW;
     }
     return 0;
@@ -982,10 +1030,10 @@ public:
 				   int bucket_id,
 				   bool update_weight_sets);
   int adjust_item_weight_in_loc(CephContext *cct, int id, int weight,
-				const map<string,string>& loc,
+				const std::map<std::string,std::string>& loc,
 				bool update_weight_sets=true);
   int adjust_item_weightf_in_loc(CephContext *cct, int id, float weight,
-				 const map<string,string>& loc,
+				 const std::map<std::string,std::string>& loc,
 				 bool update_weight_sets=true) {
     int r = validate_weightf(weight);
     if (r < 0) {
@@ -997,7 +1045,7 @@ public:
   void reweight(CephContext *cct);
   void reweight_bucket(crush_bucket *b,
 		       crush_choose_arg_map& arg_map,
-		       vector<uint32_t> *weightv);
+		       std::vector<uint32_t> *weightv);
 
   int adjust_subtree_weight(CephContext *cct, int id, int weight,
 			    bool update_weight_sets=true);
@@ -1066,25 +1114,10 @@ public:
     if (IS_ERR(r)) return PTR_ERR(r);
     return r->len;
   }
-  int get_rule_mask_ruleset(unsigned ruleno) const {
+  int get_rule_type(unsigned ruleno) const {
     crush_rule *r = get_rule(ruleno);
     if (IS_ERR(r)) return -1;
-    return r->mask.ruleset;
-  }
-  int get_rule_mask_type(unsigned ruleno) const {
-    crush_rule *r = get_rule(ruleno);
-    if (IS_ERR(r)) return -1;
-    return r->mask.type;
-  }
-  int get_rule_mask_min_size(unsigned ruleno) const {
-    crush_rule *r = get_rule(ruleno);
-    if (IS_ERR(r)) return -1;
-    return r->mask.min_size;
-  }
-  int get_rule_mask_max_size(unsigned ruleno) const {
-    crush_rule *r = get_rule(ruleno);
-    if (IS_ERR(r)) return -1;
-    return r->mask.max_size;
+    return r->type;
   }
   int get_rule_op(unsigned ruleno, unsigned step) const {
     crush_rule_step *s = get_rule_step(ruleno, step);
@@ -1103,9 +1136,9 @@ public:
   }
 
 private:
-  float _get_take_weight_osd_map(int root, map<int,float> *pmap) const;
-  void _normalize_weight_map(float sum, const map<int,float>& m,
-			     map<int,float> *pmap) const;
+  float _get_take_weight_osd_map(int root, std::map<int,float> *pmap) const;
+  void _normalize_weight_map(float sum, const std::map<int,float>& m,
+			     std::map<int,float> *pmap) const;
 
 public:
   /**
@@ -1118,7 +1151,7 @@ public:
    * @param pmap [out] map of osd to weight
    * @return 0 for success, or negative error code
    */
-  int get_rule_weight_osd_map(unsigned ruleno, map<int,float> *pmap) const;
+  int get_rule_weight_osd_map(unsigned ruleno, std::map<int,float> *pmap) const;
 
   /**
    * calculate a map of osds to weights for a given starting root
@@ -1130,21 +1163,16 @@ public:
    * @param pmap [out] map of osd to weight
    * @return 0 for success, or negative error code
    */
-  int get_take_weight_osd_map(int root, map<int,float> *pmap) const;
+  int get_take_weight_osd_map(int root, std::map<int,float> *pmap) const;
 
   /* modifiers */
 
-  int add_rule(int ruleno, int len, int type, int minsize, int maxsize) {
+  int add_rule(int ruleno, int len, int type) {
     if (!crush) return -ENOENT;
-    crush_rule *n = crush_make_rule(len, ruleno, type, minsize, maxsize);
+    crush_rule *n = crush_make_rule(len, type);
     ceph_assert(n);
     ruleno = crush_add_rule(crush, n, ruleno);
     return ruleno;
-  }
-  int set_rule_mask_max_size(unsigned ruleno, int max_size) {
-    crush_rule *r = get_rule(ruleno);
-    if (IS_ERR(r)) return -1;
-    return r->mask.max_size = max_size;
   }
   int set_rule_step(unsigned ruleno, unsigned step, int op, int arg1, int arg2) {
     if (!crush) return -ENOENT;
@@ -1174,6 +1202,14 @@ public:
   int set_rule_step_set_chooseleaf_stable(unsigned ruleno, unsigned step, int val) {
     return set_rule_step(ruleno, step, CRUSH_RULE_SET_CHOOSELEAF_STABLE, val, 0);
   }
+
+  int set_rule_step_set_msr_descents(unsigned ruleno, unsigned step, int val) {
+    return set_rule_step(ruleno, step, CRUSH_RULE_SET_MSR_DESCENTS, val, 0);
+  }
+  int set_rule_step_set_msr_collision_tries(unsigned ruleno, unsigned step, int val) {
+    return set_rule_step(ruleno, step, CRUSH_RULE_SET_MSR_COLLISION_TRIES, val, 0);
+  }
+
   int set_rule_step_choose_firstn(unsigned ruleno, unsigned step, int val, int type) {
     return set_rule_step(ruleno, step, CRUSH_RULE_CHOOSE_FIRSTN, val, type);
   }
@@ -1186,22 +1222,61 @@ public:
   int set_rule_step_choose_leaf_indep(unsigned ruleno, unsigned step, int val, int type) {
     return set_rule_step(ruleno, step, CRUSH_RULE_CHOOSELEAF_INDEP, val, type);
   }
+  int set_rule_step_choose_msr(unsigned ruleno, unsigned step, int val, int type) {
+    return set_rule_step(ruleno, step, CRUSH_RULE_CHOOSE_MSR, val, type);
+  }
   int set_rule_step_emit(unsigned ruleno, unsigned step) {
     return set_rule_step(ruleno, step, CRUSH_RULE_EMIT, 0, 0);
   }
 
   int add_simple_rule(
-    string name, string root_name, string failure_domain_type,
-    string device_class,
-    string mode, int rule_type, ostream *err = 0);
+    std::string name, std::string root_name, std::string failure_domain_type,
+    int num_failure_domains,
+    std::string device_class, std::string mode, int rule_type,
+    std::ostream *err = 0);
+  int add_simple_rule(
+    std::string name, std::string root_name, std::string failure_domain_type,
+    std::string device_class, std::string mode, int rule_type,
+    std::ostream *err = 0) {
+    return add_simple_rule(
+      name, root_name, failure_domain_type, -1,
+      device_class, mode, rule_type, err);
+  }
+
+  int add_indep_multi_osd_per_failure_domain_rule(
+    std::string name, std::string root_name, std::string failure_domain_type,
+    int osds_per_failure_domain,
+    int num_failure_domains,
+    std::string device_class,
+    std::ostream *err = 0);
 
   /**
    * @param rno rule[set] id to use, -1 to pick the lowest available
    */
   int add_simple_rule_at(
-    string name, string root_name,
-    string failure_domain_type, string device_class, string mode,
-    int rule_type, int rno, ostream *err = 0);
+    std::string name, std::string root_name,
+    std::string failure_domain_type,
+    int num_failure_domains,
+    std::string device_class, std::string mode,
+    int rule_type, int rno, std::ostream *err = 0);
+  int add_simple_rule_at(
+    std::string name, std::string root_name,
+    std::string failure_domain_type,
+    std::string device_class, std::string mode,
+    int rule_type, int rno, std::ostream *err = 0) {
+    return add_simple_rule_at(
+      name, root_name, failure_domain_type, -1,
+      device_class, mode, rule_type, rno, err);
+  }
+
+  int add_multi_osd_per_failure_domain_rule_at(
+    std::string name, std::string root_name, std::string failure_domain_type,
+    int osds_per_failure_domain,
+    int num_failure_domains,
+    std::string device_class,
+    crush_rule_type rule_type,
+    int rno,
+    std::ostream *err = 0);
 
   int remove_rule(int ruleno);
 
@@ -1320,25 +1395,25 @@ public:
 	name_map.rbegin()->first >= crush->max_devices) {
       crush->max_devices = name_map.rbegin()->first + 1;
     }
-    have_uniform_rules = !has_legacy_rule_ids();
     build_rmaps();
   }
   int bucket_set_alg(int id, int alg);
 
-  int update_device_class(int id, const string& class_name, const string& name, ostream *ss);
-  int remove_device_class(CephContext *cct, int id, ostream *ss);
+  int update_device_class(int id, const std::string& class_name,
+			  const std::string& name, std::ostream *ss);
+  int remove_device_class(CephContext *cct, int id, std::ostream *ss);
   int device_class_clone(
     int original, int device_class,
-    const std::map<int32_t, map<int32_t, int32_t>>& old_class_bucket,
+    const std::map<int32_t, std::map<int32_t, int32_t>>& old_class_bucket,
     const std::set<int32_t>& used_ids,
     int *clone,
-    map<int,map<int,vector<int>>> *cmap_item_weight);
-  bool class_is_in_use(int class_id, ostream *ss = nullptr);
-  int rename_class(const string& srcname, const string& dstname);
+    std::map<int, std::map<int,std::vector<int>>> *cmap_item_weight);
+  bool class_is_in_use(int class_id, std::ostream *ss = nullptr);
+  int rename_class(const std::string& srcname, const std::string& dstname);
   int populate_classes(
-    const std::map<int32_t, map<int32_t, int32_t>>& old_class_bucket);
-  int get_rules_by_class(const string &class_name, set<int> *rules);
-  int get_rules_by_osd(int osd, set<int> *rules);
+    const std::map<int32_t, std::map<int32_t, int32_t>>& old_class_bucket);
+  int get_rules_by_class(const std::string &class_name, std::set<int> *rules);
+  int get_rules_by_osd(int osd, std::set<int> *rules);
   bool _class_is_dead(int class_id);
   void cleanup_dead_classes();
   int rebuild_roots_with_classes(CephContext *cct);
@@ -1347,12 +1422,12 @@ public:
 
   int reclassify(
     CephContext *cct,
-    ostream& out,
-    const map<string,string>& classify_root,
-    const map<string,pair<string,string>>& classify_bucket
+    std::ostream& out,
+    const std::map<std::string,std::string>& classify_root,
+    const std::map<std::string,std::pair<std::string,std::string>>& classify_bucket
     );
 
-  int set_subtree_class(const string& name, const string& class_name);
+  int set_subtree_class(const std::string& name, const std::string& class_name);
 
   void start_choose_profile() {
     free(crush->choose_tries);
@@ -1383,46 +1458,19 @@ public:
     crush->max_devices = m;
   }
 
-  int find_rule(int ruleset, int type, int size) const {
-    if (!crush) return -1;
-    if (have_uniform_rules &&
-	ruleset < (int)crush->max_rules &&
-	crush->rules[ruleset] &&
-	crush->rules[ruleset]->mask.type == type &&
-	crush->rules[ruleset]->mask.min_size <= size &&
-	crush->rules[ruleset]->mask.max_size >= size) {
-      return ruleset;
-    }
-    return crush_find_rule(crush, ruleset, type, size);
-  }
-
-  bool ruleset_exists(const int ruleset) const {
-    for (size_t i = 0; i < crush->max_rules; ++i) {
-      if (rule_exists(i) && crush->rules[i]->mask.ruleset == ruleset) {
-	return true;
-      }
-    }
-
-    return false;
-  }
-
   /**
-   * Return the lowest numbered ruleset of type `type`
+   * Return the lowest numbered rule of type `type`
    *
-   * @returns a ruleset ID, or -1 if no matching rules found.
+   * @returns a rule ID, or -1 if no matching rules found.
    */
-  int find_first_ruleset(int type) const {
-    int result = -1;
-
+  int find_first_rule(int type) const {
     for (size_t i = 0; i < crush->max_rules; ++i) {
       if (crush->rules[i]
-          && crush->rules[i]->mask.type == type
-          && (crush->rules[i]->mask.ruleset < result || result == -1)) {
-        result = crush->rules[i]->mask.ruleset;
+          && crush->rules[i]->type == type) {
+	return i;
       }
     }
-
-    return result;
+    return -1;
   }
 
   bool have_choose_args(int64_t choose_args_index) const {
@@ -1529,19 +1577,19 @@ public:
     crush_choose_arg_map cmap,
     int bucketid,
     int id,
-    const vector<int>& weight,
-    ostream *ss);
+    const std::vector<int>& weight,
+    std::ostream *ss);
   int choose_args_adjust_item_weight(
     CephContext *cct,
     crush_choose_arg_map cmap,
-    int id, const vector<int>& weight,
-    ostream *ss);
+    int id, const std::vector<int>& weight,
+    std::ostream *ss);
   int choose_args_adjust_item_weightf(
     CephContext *cct,
     crush_choose_arg_map cmap,
-    int id, const vector<double>& weightf,
-    ostream *ss) {
-    vector<int> weight(weightf.size());
+    int id, const std::vector<double>& weightf,
+    std::ostream *ss) {
+    std::vector<int> weight(weightf.size());
     for (unsigned i = 0; i < weightf.size(); ++i) {
       weight[i] = (int)(weightf[i] * (double)0x10000);
     }
@@ -1559,7 +1607,7 @@ public:
   }
 
   template<typename WeightVector>
-  void do_rule(int rule, int x, vector<int>& out, int maxout,
+  void do_rule(int rule, int x, std::vector<int>& out, int maxout,
 	       const WeightVector& weight,
 	       uint64_t choose_args_index) const {
     int rawout[maxout];
@@ -1579,14 +1627,14 @@ public:
 
   int _choose_type_stack(
     CephContext *cct,
-    const vector<pair<int,int>>& stack,
-    const set<int>& overfull,
-    const vector<int>& underfull,
-    const vector<int>& more_underfull,
-    const vector<int>& orig,
-    vector<int>::const_iterator& i,
-    set<int>& used,
-    vector<int> *pw,
+    const std::vector<std::pair<int,int>>& stack,
+    const std::set<int>& overfull,
+    const std::vector<int>& underfull,
+    const std::vector<int>& more_underfull,
+    const std::vector<int>& orig,
+    std::vector<int>::const_iterator& i,
+    std::set<int>& used,
+    std::vector<int> *pw,
     int root_bucket,
     int rule) const;
 
@@ -1594,63 +1642,39 @@ public:
     CephContext *cct,
     int rule,
     int maxout,
-    const set<int>& overfull,
-    const vector<int>& underfull,
-    const vector<int>& more_underfull,
-    const vector<int>& orig,
-    vector<int> *out) const;
+    const std::set<int>& overfull,
+    const std::vector<int>& underfull,
+    const std::vector<int>& more_underfull,
+    const std::vector<int>& orig,
+    std::vector<int> *out) const;
 
-  bool check_crush_rule(int ruleset, int type, int size,  ostream& ss) {
-    ceph_assert(crush);
-
-    __u32 i;
-    for (i = 0; i < crush->max_rules; i++) {
-      if (crush->rules[i] &&
-	  crush->rules[i]->mask.ruleset == ruleset &&
-	  crush->rules[i]->mask.type == type) {
-
-        if (crush->rules[i]->mask.min_size <= size &&
-            crush->rules[i]->mask.max_size >= size) {
-          return true;
-        } else if (size < crush->rules[i]->mask.min_size) {
-          ss << "pool size is smaller than the crush rule min size";
-          return false;
-        } else {
-          ss << "pool size is bigger than the crush rule max size";
-          return false;
-        }
-      }
-    }
-
-    return false;
-  }
-
-  void encode(bufferlist &bl, uint64_t features) const;
-  void decode(bufferlist::const_iterator &blp);
-  void decode_crush_bucket(crush_bucket** bptr, bufferlist::const_iterator &blp);
-  void dump(Formatter *f) const;
-  void dump_rules(Formatter *f) const;
-  void dump_rule(int ruleset, Formatter *f) const;
-  void dump_tunables(Formatter *f) const;
-  void dump_choose_args(Formatter *f) const;
-  void list_rules(Formatter *f) const;
-  void list_rules(ostream *ss) const;
-  void dump_tree(ostream *out,
-                 Formatter *f,
+  void encode(ceph::buffer::list &bl, uint64_t features) const;
+  void decode(ceph::buffer::list::const_iterator &blp);
+  void decode_crush_bucket(crush_bucket** bptr,
+			   ceph::buffer::list::const_iterator &blp);
+  void dump(ceph::Formatter *f) const;
+  void dump_rules(ceph::Formatter *f) const;
+  void dump_rule(int rule, ceph::Formatter *f) const;
+  void dump_tunables(ceph::Formatter *f) const;
+  void dump_choose_args(ceph::Formatter *f) const;
+  void list_rules(ceph::Formatter *f) const;
+  void list_rules(std::ostream *ss) const;
+  void dump_tree(std::ostream *out,
+                 ceph::Formatter *f,
 		 const CrushTreeDumper::name_map_t& ws,
                  bool show_shadow = false) const;
-  void dump_tree(ostream *out, Formatter *f) {
+  void dump_tree(std::ostream *out, ceph::Formatter *f) {
     dump_tree(out, f, CrushTreeDumper::name_map_t());
   }
-  void dump_tree(Formatter *f,
+  void dump_tree(ceph::Formatter *f,
 		 const CrushTreeDumper::name_map_t& ws) const;
-  static void generate_test_instances(list<CrushWrapper*>& o);
+  static void generate_test_instances(std::list<CrushWrapper*>& o);
 
-  int get_osd_pool_default_crush_replicated_ruleset(CephContext *cct);
+  int get_osd_pool_default_crush_replicated_rule(CephContext *cct);
 
-  static bool is_valid_crush_name(const string& s);
+  static bool is_valid_crush_name(const std::string& s);
   static bool is_valid_crush_loc(CephContext *cct,
-				 const map<string,string>& loc);
+				 const std::map<std::string,std::string>& loc);
 };
 WRITE_CLASS_ENCODER_FEATURES(CrushWrapper)
 

@@ -13,14 +13,21 @@
 
 #pragma once
 
-#include <chrono>
-#include <limits>
-#include <bitset>
-#include <array>
-#include <boost/intrusive/list.hpp>
 #include <seastar/core/bitset-iter.hh>
+#include <seastar/core/scheduling.hh>
+#ifndef SEASTAR_MODULE
+#include <boost/intrusive/list.hpp>
+#include <exception>
+#include <array>
+#include <bitset>
+#include <limits>
+#endif
 
 namespace seastar {
+
+namespace internal {
+void log_timer_callback_exception(std::exception_ptr) noexcept;
+}
 
 /**
  * A data structure designed for holding and expiring timers. It's
@@ -54,17 +61,17 @@ private:
 
     std::bitset<n_buckets> _non_empty_buckets;
 private:
-    static timestamp_t get_timestamp(time_point _time_point)
+    static timestamp_t get_timestamp(time_point _time_point) noexcept
     {
         return _time_point.time_since_epoch().count();
     }
 
-    static timestamp_t get_timestamp(Timer& timer)
+    static timestamp_t get_timestamp(Timer& timer) noexcept
     {
         return get_timestamp(timer.get_timeout());
     }
 
-    int get_index(timestamp_t timestamp) const
+    int get_index(timestamp_t timestamp) const noexcept
     {
         if (timestamp <= _last) {
             return n_buckets - 1;
@@ -75,17 +82,18 @@ private:
         return index;
     }
 
-    int get_index(Timer& timer) const
+    int get_index(Timer& timer) const noexcept
     {
         return get_index(get_timestamp(timer));
     }
 
-    int get_last_non_empty_bucket() const
+    int get_last_non_empty_bucket() const noexcept
     {
         return bitsets::get_last_set(_non_empty_buckets);
     }
+
 public:
-    timer_set()
+    timer_set() noexcept
         : _last(0)
         , _next(max_timestamp)
         , _non_empty_buckets(0)
@@ -118,7 +126,7 @@ public:
      * When this function returns true the caller should reschedule expire() to be
      * called at timer.get_timeout() to ensure timers are expired in a timely manner.
      */
-    bool insert(Timer& timer)
+    bool insert(Timer& timer) noexcept
     {
         auto timestamp = get_timestamp(timer);
         auto index = get_index(timestamp);
@@ -144,13 +152,26 @@ public:
      *  - timer is no longer in the active set.
      *  - this object will no longer hold any references to this timer.
      */
-    void remove(Timer& timer)
+    void remove(Timer& timer) noexcept
     {
         auto index = get_index(timer);
         auto& list = _buckets[index];
         list.erase(list.iterator_to(timer));
         if (list.empty()) {
             _non_empty_buckets[index] = false;
+        }
+    }
+
+    /**
+     * Removes timer from the active set or the expired list, if the timer is expired
+     */
+    void remove(Timer& timer, timer_list_t& expired) noexcept
+    {
+        if (timer._expired) {
+            expired.erase(expired.iterator_to(timer));
+            timer._expired = false;
+        } else {
+            remove(timer);
         }
     }
 
@@ -168,7 +189,7 @@ public:
      *  - all timers from the active set with Timer::get_timeout() <= now are moved
      *    to the expired set.
      */
-    timer_list_t expire(time_point now)
+    timer_list_t expire(time_point now) noexcept
     {
         timer_list_t exp;
         auto timestamp = get_timestamp(now);
@@ -208,13 +229,43 @@ public:
         return exp;
     }
 
+    template <typename EnableFunc>
+    void complete(timer_list_t& expired_timers, EnableFunc&& enable_fn) noexcept(noexcept(enable_fn())) {
+        expired_timers = expire(this->now());
+        for (auto& t : expired_timers) {
+            t._expired = true;
+        }
+        const auto prev_sg = current_scheduling_group();
+        while (!expired_timers.empty()) {
+            auto t = &*expired_timers.begin();
+            expired_timers.pop_front();
+            t->_queued = false;
+            if (t->_armed) {
+                t->_armed = false;
+                if (t->_period) {
+                    t->readd_periodic();
+                }
+                try {
+                    *internal::current_scheduling_group_ptr() = t->_sg;
+                    t->_callback();
+                } catch (...) {
+                    internal::log_timer_callback_exception(std::current_exception());
+                }
+            }
+        }
+        // complete_timers() can be called from the context of run_tasks()
+        // as well so we need to restore the previous scheduling group (set by run_tasks()).
+        *internal::current_scheduling_group_ptr() = prev_sg;
+        enable_fn();
+    }
+
     /**
      * Returns a time point at which expire() should be called
      * in order to ensure timers are expired in a timely manner.
      *
      * Returned values are monotonically increasing.
      */
-    time_point get_next_timeout() const
+    time_point get_next_timeout() const noexcept
     {
         return time_point(duration(std::max(_last, _next)));
     }
@@ -222,14 +273,14 @@ public:
     /**
      * Clears both active and expired timer sets.
      */
-    void clear()
+    void clear() noexcept
     {
         for (int i : bitsets::for_each_set(_non_empty_buckets)) {
             _buckets[i].clear();
         }
     }
 
-    size_t size() const
+    size_t size() const noexcept
     {
         size_t res = 0;
         for (int i : bitsets::for_each_set(_non_empty_buckets)) {
@@ -241,13 +292,13 @@ public:
     /**
      * Returns true if and only if there are no timers in the active set.
      */
-    bool empty() const
+    bool empty() const noexcept
     {
         return _non_empty_buckets.none();
     }
 
-    time_point now() {
+    time_point now() noexcept {
         return Timer::clock::now();
     }
 };
-};
+}

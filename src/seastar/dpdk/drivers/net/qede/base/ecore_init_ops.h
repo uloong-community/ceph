@@ -1,9 +1,7 @@
-/*
- * Copyright (c) 2016 QLogic Corporation.
+/* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright (c) 2016 - 2018 Cavium Inc.
  * All rights reserved.
- * www.qlogic.com
- *
- * See LICENSE.qede_pmd for copyright and licensing details.
+ * www.cavium.com
  */
 
 #ifndef __ECORE_INIT_OPS__
@@ -97,15 +95,6 @@ void ecore_init_store_rt_agg(struct ecore_hwfn *p_hwfn,
 			     osal_size_t       size);
 
 #define STORE_RT_REG_AGG(hwfn, offset, val)			\
-	ecore_init_store_rt_agg(hwfn, offset, (u32 *)&val, sizeof(val))
+	ecore_init_store_rt_agg(hwfn, offset, (u32 *)&(val), sizeof(val))
 
-
-/**
- * @brief
- *      Initialize GTT global windows and set admin window
- *      related params of GTT/PTT to default values.
- *
- * @param p_hwfn
- */
-void ecore_gtt_init(struct ecore_hwfn *p_hwfn);
 #endif /* __ECORE_INIT_OPS__ */

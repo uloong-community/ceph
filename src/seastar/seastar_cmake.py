@@ -17,13 +17,19 @@
 
 import os
 
-SUPPORTED_MODES = ['release', 'debug', 'dev']
+SUPPORTED_MODES = ['release', 'debug', 'dev', 'sanitize']
 
 ROOT_PATH = os.path.realpath(os.path.dirname(__file__))
 
-BUILD_PATHS = { mode: os.path.join(ROOT_PATH, 'build', mode) for mode in SUPPORTED_MODES }
+DEFAULT_BUILD_ROOT = 'build'
 
-COOKING_BASIC_ARGS = ['./cooking.sh', '-r', 'dev', '-i', 'fmt']
+COOKING_BASIC_ARGS = ['./cooking.sh']
+
+def build_path(mode, build_root):
+    """Return the absolute path to the build directory for the given mode,
+    i.e., seastar_dir/<build_root>/<mode>"""
+    assert mode in SUPPORTED_MODES, f'Unsupported build mode: {mode}'
+    return os.path.join(ROOT_PATH, build_root, mode)
 
 def is_release_mode(mode):
     return mode == 'release'
@@ -46,4 +52,7 @@ def translate_arg(arg, new_name, value_when_none='no'):
     else:
         value = arg
 
-    return '-DSeastar_{}={}'.format(new_name, value)
+    if value is None:
+        return ''
+    else:
+        return '-DSeastar_{}={}'.format(new_name, value)

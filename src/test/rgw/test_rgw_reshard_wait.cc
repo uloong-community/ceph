@@ -12,7 +12,8 @@
  *
  */
 
-#include "rgw/rgw_reshard.h"
+#include "rgw_reshard.h"
+#include <boost/asio/spawn.hpp>
 
 #include <gtest/gtest.h>
 
@@ -57,16 +58,19 @@ TEST(ReshardWait, stop_block)
   short_waiter.stop();
 }
 
-#ifdef HAVE_BOOST_CONTEXT
+void rethrow(std::exception_ptr eptr) {
+  if (eptr) std::rethrow_exception(eptr);
+}
+
 TEST(ReshardWait, wait_yield)
 {
-  constexpr ceph::timespan wait_duration = 10ms;
+  constexpr ceph::timespan wait_duration = 50ms;
   RGWReshardWait waiter(wait_duration);
 
   boost::asio::io_context context;
   boost::asio::spawn(context, [&] (boost::asio::yield_context yield) {
-      EXPECT_EQ(0, waiter.wait(optional_yield{context, yield}));
-    });
+      EXPECT_EQ(0, waiter.wait(yield));
+    }, rethrow);
 
   const auto start = Clock::now();
   EXPECT_EQ(1u, context.poll()); // spawn
@@ -82,7 +86,7 @@ TEST(ReshardWait, wait_yield)
 
 TEST(ReshardWait, stop_yield)
 {
-  constexpr ceph::timespan short_duration = 10ms;
+  constexpr ceph::timespan short_duration = 50ms;
   constexpr ceph::timespan long_duration = 10s;
 
   RGWReshardWait long_waiter(long_duration);
@@ -91,8 +95,8 @@ TEST(ReshardWait, stop_yield)
   boost::asio::io_context context;
   boost::asio::spawn(context,
     [&] (boost::asio::yield_context yield) {
-      EXPECT_EQ(-ECANCELED, long_waiter.wait(optional_yield{context, yield}));
-    });
+      EXPECT_EQ(-ECANCELED, long_waiter.wait(yield));
+    }, rethrow);
 
   const auto start = Clock::now();
   EXPECT_EQ(1u, context.poll()); // spawn
@@ -113,7 +117,7 @@ TEST(ReshardWait, stop_yield)
 
 TEST(ReshardWait, stop_multiple)
 {
-  constexpr ceph::timespan short_duration = 10ms;
+  constexpr ceph::timespan short_duration = 50ms;
   constexpr ceph::timespan long_duration = 10s;
 
   RGWReshardWait long_waiter(long_duration);
@@ -134,12 +138,12 @@ TEST(ReshardWait, stop_multiple)
   boost::asio::io_context context;
   {
     auto async_waiter = [&] (boost::asio::yield_context yield) {
-        EXPECT_EQ(-ECANCELED, long_waiter.wait(optional_yield{context, yield}));
+        EXPECT_EQ(-ECANCELED, long_waiter.wait(yield));
       };
-    boost::asio::spawn(context, async_waiter);
-    boost::asio::spawn(context, async_waiter);
-    boost::asio::spawn(context, async_waiter);
-    boost::asio::spawn(context, async_waiter);
+    boost::asio::spawn(context, async_waiter, rethrow);
+    boost::asio::spawn(context, async_waiter, rethrow);
+    boost::asio::spawn(context, async_waiter, rethrow);
+    boost::asio::spawn(context, async_waiter, rethrow);
   }
 
   const auto start = Clock::now();
@@ -162,4 +166,3 @@ TEST(ReshardWait, stop_multiple)
   EXPECT_GT(long_duration, elapsed); // waited less than 10s
   short_waiter.stop();
 }
-#endif // HAVE_BOOST_CONTEXT

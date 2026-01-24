@@ -21,8 +21,20 @@
 #include "os/ObjectStore.h"
 #include "common/inline_variant.h"
 
+using std::less;
+using std::make_pair;
+using std::map;
+using std::pair;
+using std::set;
+using std::string;
+using std::vector;
 
-void encode_and_write(
+using ceph::bufferlist;
+using ceph::decode;
+using ceph::encode;
+using ceph::ErasureCodeInterfaceRef;
+
+static void encode_and_write(
   pg_t pgid,
   const hobject_t &oid,
   const ECUtil::stripe_info_t &sinfo,
@@ -34,7 +46,8 @@ void encode_and_write(
   ECUtil::HashInfoRef hinfo,
   extent_map &written,
   map<shard_id_t, ObjectStore::Transaction> *transactions,
-  DoutPrefixProvider *dpp) {
+  DoutPrefixProvider *dpp)
+{
   const uint64_t before_size = hinfo->get_total_logical_size(sinfo);
   ceph_assert(sinfo.logical_offset_is_stripe_aligned(offset));
   ceph_assert(sinfo.logical_offset_is_stripe_aligned(bl.length()));
@@ -81,20 +94,8 @@ void encode_and_write(
   }
 }
 
-bool ECTransaction::requires_overwrite(
-  uint64_t prev_size,
-  const PGTransaction::ObjectOperation &op) {
-  // special handling for truncates to 0
-  if (op.truncate && op.truncate->first == 0)
-    return false;
-  return op.is_none() &&
-    ((!op.buffer_updates.empty() &&
-      (op.buffer_updates.begin().get_off() < prev_size)) ||
-     (op.truncate &&
-      (op.truncate->first < prev_size)));
-}
-
 void ECTransaction::generate_transactions(
+  PGTransaction* _t,
   WritePlan &plan,
   ErasureCodeInterfaceRef &ecimpl,
   pg_t pgid,
@@ -105,14 +106,15 @@ void ECTransaction::generate_transactions(
   map<shard_id_t, ObjectStore::Transaction> *transactions,
   set<hobject_t> *temp_added,
   set<hobject_t> *temp_removed,
-  DoutPrefixProvider *dpp)
+  DoutPrefixProvider *dpp,
+  const ceph_release_t require_osd_release)
 {
   ceph_assert(written_map);
   ceph_assert(transactions);
   ceph_assert(temp_added);
   ceph_assert(temp_removed);
-  ceph_assert(plan.t);
-  auto &t = *(plan.t);
+  ceph_assert(_t);
+  auto &t = *_t;
 
   auto &hash_infos = plan.hash_infos;
 
@@ -184,23 +186,23 @@ void ECTransaction::generate_transactions(
 	entry->mod_desc.update_snaps(op.updated_snaps->first);
       }
 
-      map<string, boost::optional<bufferlist> > xattr_rollback;
+      map<string, std::optional<bufferlist> > xattr_rollback;
       ceph_assert(hinfo);
       bufferlist old_hinfo;
       encode(*hinfo, old_hinfo);
       xattr_rollback[ECUtil::get_hinfo_key()] = old_hinfo;
-      
+
       if (op.is_none() && op.truncate && op.truncate->first == 0) {
 	ceph_assert(op.truncate->first == 0);
 	ceph_assert(op.truncate->first ==
 	       op.truncate->second);
 	ceph_assert(entry);
 	ceph_assert(obc);
-	
+
 	if (op.truncate->first != op.truncate->second) {
 	  op.truncate->first = op.truncate->second;
 	} else {
-	  op.truncate = boost::none;
+	  op.truncate = std::nullopt;
 	}
 
 	op.delete_first = true;
@@ -218,7 +220,7 @@ void ECTransaction::generate_transactions(
       }
 
       if (op.delete_first) {
-	/* We also want to remove the boost::none entries since
+	/* We also want to remove the std::nullopt entries since
 	   * the keys already won't exist */
 	for (auto j = op.attr_updates.begin();
 	     j != op.attr_updates.end();
@@ -264,9 +266,15 @@ void ECTransaction::generate_transactions(
 	[&](const PGTransaction::ObjectOperation::Init::None &) {},
 	[&](const PGTransaction::ObjectOperation::Init::Create &op) {
 	  for (auto &&st: *transactions) {
-	    st.second.touch(
-	      coll_t(spg_t(pgid, st.first)),
-	      ghobject_t(oid, ghobject_t::NO_GEN, st.first));
+	    if (require_osd_release >= ceph_release_t::octopus) {
+	      st.second.create(
+		coll_t(spg_t(pgid, st.first)),
+		ghobject_t(oid, ghobject_t::NO_GEN, st.first));
+	    } else {
+	      st.second.touch(
+		coll_t(spg_t(pgid, st.first)),
+		ghobject_t(oid, ghobject_t::NO_GEN, st.first));
+	    }
 	  }
 	},
 	[&](const PGTransaction::ObjectOperation::Init::Clone &op) {
@@ -312,7 +320,7 @@ void ECTransaction::generate_transactions(
       ceph_assert(op.omap_updates.empty());
 
       if (!op.attr_updates.empty()) {
-	map<string, bufferlist> to_set;
+	map<string, bufferlist, less<>> to_set;
 	for (auto &&j: op.attr_updates) {
 	  if (j.second) {
 	    to_set[j.first] = *(j.second);
@@ -332,13 +340,13 @@ void ECTransaction::generate_transactions(
 		xattr_rollback.insert(
 		  make_pair(
 		    j.first,
-		    boost::optional<bufferlist>(citer->second)));
+		    std::optional<bufferlist>(citer->second)));
 	      } else {
 		// won't overwrite anything we put in earlier
 		xattr_rollback.insert(
 		  make_pair(
 		    j.first,
-		    boost::none));
+		    std::nullopt));
 	      }
 	    }
 	    if (j.second) {
@@ -395,12 +403,13 @@ void ECTransaction::generate_transactions(
 
       uint64_t new_size = orig_size;
       uint64_t append_after = new_size;
-      ldpp_dout(dpp, 20) << __func__ << ": new_size start " << new_size << dendl;
+      ldpp_dout(dpp, 20) << "generate_transactions: new_size start "
+        << new_size << dendl;
       if (op.truncate && op.truncate->first < new_size) {
 	ceph_assert(!op.is_fresh_object());
 	new_size = sinfo.logical_to_next_stripe_offset(
 	  op.truncate->first);
-	ldpp_dout(dpp, 20) << __func__ << ": new_size truncate down "
+	ldpp_dout(dpp, 20) << "generate_transactions: new_size truncate down "
 			   << new_size << dendl;
 	if (new_size != op.truncate->first) { // 0 the unaligned part
 	  bufferlist bl;
@@ -426,10 +435,10 @@ void ECTransaction::generate_transactions(
 	    sinfo.logical_to_prev_stripe_offset(op.truncate->first));
 	  ceph_assert(rollback_extents.empty());
 
-	  ldpp_dout(dpp, 20) << __func__ << ": saving extent "
+	  ldpp_dout(dpp, 20) << "generate_transactions: saving extent "
 			     << make_pair(restore_from, restore_len)
 			     << dendl;
-	  ldpp_dout(dpp, 20) << __func__ << ": truncating to "
+	  ldpp_dout(dpp, 20) << "generate_transactions: truncating to "
 			     << new_size
 			     << dendl;
 	  rollback_extents.emplace_back(
@@ -448,8 +457,8 @@ void ECTransaction::generate_transactions(
 	    
 	  }
 	} else {
-	  ldpp_dout(dpp, 20) << __func__ << ": not saving extents, fresh object"
-			     << dendl;
+	  ldpp_dout(dpp, 20) << "generate_transactions: not saving extents"
+                                ", fresh object" << dendl;
 	}
 	for (auto &&st : *transactions) {
 	  st.second.truncate(
@@ -481,7 +490,7 @@ void ECTransaction::generate_transactions(
 	uint64_t off = extent.get_off();
 	uint64_t len = extent.get_len();
 	uint64_t end = off + len;
-	ldpp_dout(dpp, 20) << __func__ << ": adding buffer_update "
+	ldpp_dout(dpp, 20) << "generate_transactions: adding buffer_update "
 			   << make_pair(off, len)
 			   << dendl;
 	ceph_assert(len > 0);
@@ -489,7 +498,7 @@ void ECTransaction::generate_transactions(
 	  ceph_assert(off > append_after);
 	  bl.prepend_zero(off - new_size);
 	  len += off - new_size;
-	  ldpp_dout(dpp, 20) << __func__ << ": prepending zeroes to align "
+	  ldpp_dout(dpp, 20) << "generate_transactions: prepending zeroes to align "
 			     << off << "->" << new_size
 			     << dendl;
 	  off = new_size;
@@ -499,7 +508,7 @@ void ECTransaction::generate_transactions(
 	    end);
 	  uint64_t tail = aligned_end - end;
 	  bl.append_zero(tail);
-	  ldpp_dout(dpp, 20) << __func__ << ": appending zeroes to align end "
+	  ldpp_dout(dpp, 20) << "generate_transactions: appending zeroes to align end "
 			     << end << "->" << end+tail
 			     << ", len: " << len << "->" << len+tail
 			     << dendl;
@@ -526,7 +535,7 @@ void ECTransaction::generate_transactions(
 	  zeroes,
 	  bl);
 	new_size = truncate_to;
-	ldpp_dout(dpp, 20) << __func__ << ": truncating out to "
+	ldpp_dout(dpp, 20) << "generate_transactions: truncating out to "
 			   << truncate_to
 			   << dendl;
       }
@@ -536,7 +545,7 @@ void ECTransaction::generate_transactions(
 	want.insert(i);
       }
       auto to_overwrite = to_write.intersect(0, append_after);
-      ldpp_dout(dpp, 20) << __func__ << ": to_overwrite: "
+      ldpp_dout(dpp, 20) << "generate_transactions: to_overwrite: "
 			 << to_overwrite
 			 << dendl;
       for (auto &&extent: to_overwrite) {
@@ -548,7 +557,7 @@ void ECTransaction::generate_transactions(
 	    extent.get_off());
 	  uint64_t restore_len = sinfo.aligned_logical_offset_to_chunk_offset(
 	    extent.get_len());
-	  ldpp_dout(dpp, 20) << __func__ << ": overwriting "
+	  ldpp_dout(dpp, 20) << "generate_transactions: overwriting "
 			     << restore_from << "~" << restore_len
 			     << dendl;
 	  if (rollback_extents.empty()) {
@@ -587,13 +596,13 @@ void ECTransaction::generate_transactions(
       auto to_append = to_write.intersect(
 	append_after,
 	std::numeric_limits<uint64_t>::max() - append_after);
-      ldpp_dout(dpp, 20) << __func__ << ": to_append: "
+      ldpp_dout(dpp, 20) << "generate_transactions: to_append: "
 			 << to_append
 			 << dendl;
       for (auto &&extent: to_append) {
 	ceph_assert(sinfo.logical_offset_is_stripe_aligned(extent.get_off()));
 	ceph_assert(sinfo.logical_offset_is_stripe_aligned(extent.get_len()));
-	ldpp_dout(dpp, 20) << __func__ << ": appending "
+	ldpp_dout(dpp, 20) << "generate_transactions: appending "
 			   << extent.get_off() << "~" << extent.get_len()
 			   << dendl;
 	encode_and_write(
@@ -611,13 +620,13 @@ void ECTransaction::generate_transactions(
 	  dpp);
       }
 
-      ldpp_dout(dpp, 20) << __func__ << ": " << oid
+      ldpp_dout(dpp, 20) << "generate_transactions: " << oid
 			 << " resetting hinfo to logical size "
 			 << new_size
 			 << dendl;
       if (!rollback_extents.empty() && entry) {
 	if (entry) {
-	  ldpp_dout(dpp, 20) << __func__ << ": " << oid
+	  ldpp_dout(dpp, 20) << "generate_transactions: " << oid
 			     << " marking rollback extents "
 			     << rollback_extents
 			     << dendl;
@@ -631,7 +640,7 @@ void ECTransaction::generate_transactions(
       }
 
       if (entry && !to_append.empty()) {
-	ldpp_dout(dpp, 20) << __func__ << ": marking append "
+	ldpp_dout(dpp, 20) << "generate_transactions: marking append "
 			   << append_after
 			   << dendl;
 	entry->mod_desc.append(append_after);

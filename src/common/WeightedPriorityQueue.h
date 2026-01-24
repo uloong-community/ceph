@@ -344,6 +344,14 @@ class WeightedPriorityQueue :  public OpQueue <T, K>
       normal.dump(f);
       f->close_section();
     }
+
+    void print(std::ostream &ostream) const final {
+      ostream << get_op_queue_type_name(get_type());
+    }
+
+    op_queue_type_t get_type() const final {
+      return op_queue_type_t::WeightedPriorityQueue;
+    }
 };
 
 #endif

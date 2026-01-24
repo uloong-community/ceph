@@ -25,6 +25,10 @@
 #include <ares.h>
 #include <boost/lexical_cast.hpp>
 
+#include <ostream>
+#include <seastar/util/std-compat.hh>
+#include <seastar/net/inet_address.hh>
+
 #include <seastar/net/ip.hh>
 #include <seastar/net/api.hh>
 #include <seastar/net/dns.hh>
@@ -32,8 +36,31 @@
 #include <seastar/core/timer.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/gate.hh>
+#include <seastar/core/print.hh>
+#include <system_error>
+
+namespace seastar::net {
+
+// NOTE: Should be prior to <seastar/util/log.hh> include because
+// logger::stringer_for<T> needs to see the corresponding `operator <<`
+// declaration at the call site
+//
+// This doesn't need to be in the public API, so leave it there instead of placing into `inet_address.hh`
+std::ostream& operator<<(std::ostream& os, const opt_family& f) {
+    if (f) {
+        return os << *f;
+    } else {
+        return os << "ANY";
+    }
+}
+
+}
+
+#if FMT_VERSION >= 90000
+template <> struct fmt::formatter<seastar::net::opt_family> : fmt::ostream_formatter {};
+#endif
+
 #include <seastar/util/log.hh>
-#include <seastar/util/std-compat.hh>
 
 namespace seastar {
 
@@ -123,7 +150,7 @@ public:
         // do this ourselves, and instead set ares options
         // here, but it seems more error prone (me parsing
         // resolv.conf -> hah!)
-        ares_options a_opts = { 0, };
+        ares_options a_opts = {};
 
         // For now, use the default "fb" query order
         // (set explicitly lest we forget).
@@ -201,13 +228,13 @@ public:
         }
     }
 
-    future<inet_address> resolve_name(sstring name, inet_address::family family) {
+    future<inet_address> resolve_name(sstring name, opt_family family) {
         return get_host_by_name(std::move(name), family).then([](hostent h) {
             return make_ready_future<inet_address>(h.addr_list.front());
         });
     }
 
-    future<hostent> get_host_by_name(sstring name, inet_address::family family)  {
+    future<hostent> get_host_by_name(sstring name, opt_family family)  {
         class promise_wrap : public promise<hostent> {
         public:
             promise_wrap(sstring s)
@@ -218,12 +245,50 @@ public:
 
         dns_log.debug("Query name {} ({})", name, family);
 
+        if (!family) {
+            auto res = inet_address::parse_numerical(name);
+            if (res) {
+                return make_ready_future<hostent>(hostent{ {name}, {*res}});
+            }
+        }
+
         auto p = new promise_wrap(std::move(name));
         auto f = p->get_future();
 
         dns_call call(*this);
 
-        ares_gethostbyname(_channel, p->name.c_str(), int(family), [](void* arg, int status, int timeouts, ::hostent* host) {
+        auto af = family ? int(*family) : AF_UNSPEC;
+
+// The following pragma is needed to work around a false-positive warning
+// in Gcc 11 (see https://gcc.gnu.org/bugzilla/show_bug.cgi?id=96003).
+#pragma GCC diagnostic ignored "-Wnonnull"
+#if ARES_VERSION >= 0x011000
+
+        ares_addrinfo_hints hints = {
+            .ai_flags = ARES_AI_CANONNAME,
+            .ai_family = af,
+            .ai_socktype = 0,
+            .ai_protocol = 0,
+        };
+        ares_getaddrinfo(_channel, p->name.c_str(), nullptr, &hints, [](void* arg, int status, int timeouts, ares_addrinfo* addrinfo) {
+            // we do potentially allocating operations below, so wrap the pointer in a
+            // unique here.
+            std::unique_ptr<promise_wrap> p(reinterpret_cast<promise_wrap *>(arg));
+
+            switch (status) {
+            default:
+                dns_log.debug("Query failed: {}", status);
+                p->set_exception(std::system_error(status, ares_errorc, p->name));
+                break;
+            case ARES_SUCCESS:
+                p->set_value(make_hostent(addrinfo));
+                break;
+            }
+            ares_freeaddrinfo(addrinfo);
+
+        }, reinterpret_cast<void *>(p));
+#else
+        ares_gethostbyname(_channel, p->name.c_str(), af, [](void* arg, int status, int timeouts, ::hostent* host) {
             // we do potentially allocating operations below, so wrap the pointer in a
             // unique here.
             std::unique_ptr<promise_wrap> p(reinterpret_cast<promise_wrap *>(arg));
@@ -239,7 +304,7 @@ public:
             }
 
         }, reinterpret_cast<void *>(p));
-
+#endif
 
         poll_sockets();
 
@@ -304,6 +369,47 @@ public:
 
         dns_call call(*this);
 
+#if ARES_VERSION >= 0x011c00
+        ares_query_dnsrec(_channel, query.c_str(), ARES_CLASS_IN, ARES_REC_TYPE_SRV,
+                          [](void* arg, ares_status_t status, size_t timeouts,
+                             const ares_dns_record *dnsrec) {
+            auto p = std::unique_ptr<promise<srv_records>>(
+                reinterpret_cast<promise<srv_records> *>(arg));
+            if (status != ARES_SUCCESS) {
+                dns_log.debug("Query failed: {}", fmt::underlying(status));
+                p->set_exception(std::system_error(status, ares_errorc));
+                return;
+            }
+            const size_t rr_count = ares_dns_record_rr_cnt(dnsrec, ARES_SECTION_ANSWER);
+            srv_records replies;
+            for (size_t i = 0; i < rr_count; i++) {
+                const ares_dns_rr_t* rr = ares_dns_record_rr_get(
+                    const_cast<ares_dns_record*>(dnsrec),
+                    ARES_SECTION_ANSWER, i);
+                if (!rr) {
+                    // not likely, but still..
+                    status = ARES_EBADRESP;
+                    break;
+                }
+                if (ares_dns_rr_get_class(rr) != ARES_CLASS_IN ||
+                    ares_dns_rr_get_type(rr) != ARES_REC_TYPE_SRV) {
+                    continue;
+                }
+                replies.push_back({
+                    ares_dns_rr_get_u16(rr, ARES_RR_SRV_PRIORITY),
+                    ares_dns_rr_get_u16(rr, ARES_RR_SRV_WEIGHT),
+                    ares_dns_rr_get_u16(rr, ARES_RR_SRV_PORT),
+                    sstring{ares_dns_rr_get_str(rr, ARES_RR_SRV_TARGET)}
+                });
+            }
+            if (status != ARES_SUCCESS) {
+                dns_log.debug("Parse failed: {}", fmt::underlying(status));
+                p->set_exception(std::system_error(status, ares_errorc));
+                return;
+            }
+             p->set_value(std::move(replies));
+        }, reinterpret_cast<void *>(p.release()), nullptr);
+#else
         ares_query(_channel, query.c_str(), ns_c_in, ns_t_srv,
                    [](void* arg, int status, int timeouts,
                       unsigned char* buf, int len) {
@@ -328,6 +434,7 @@ public:
             }
             ares_free_data(start);
         }, reinterpret_cast<void *>(p.release()));
+#endif
 
 
         poll_sockets();
@@ -443,6 +550,39 @@ private:
         return records;
     }
 
+#if ARES_VERSION >= 0x011000
+    static hostent make_hostent(const ares_addrinfo* ai) {
+        hostent e;
+        if (!ai) {
+            return e;
+        }
+        if (ai->cnames) {
+            e.names.emplace_back(ai->cnames->name);
+        } else {
+            e.names.emplace_back(ai->name);
+       }
+        for (auto cname = ai->cnames; cname != nullptr; cname = cname->next) {
+            if (cname->alias == nullptr) {
+                continue;
+            }
+            e.names.emplace_back(cname->alias);
+        }
+        for (auto node = ai->nodes; node != nullptr; node = node->ai_next) {
+            switch (node->ai_family) {
+                case AF_INET:
+                    e.addr_list.emplace_back(reinterpret_cast<const sockaddr_in*>(node->ai_addr)->sin_addr);
+                    break;
+                case AF_INET6:
+                    e.addr_list.emplace_back(reinterpret_cast<const sockaddr_in6*>(node->ai_addr)->sin6_addr);
+                    break;
+            }
+        }
+
+        dns_log.debug("Query success: {}/{}", e.names.front(), e.addr_list.front());
+
+        return e;
+    }
+#endif
     static hostent make_hostent(const ::hostent& host) {
         hostent e;
         e.names.emplace_back(host.h_name);
@@ -499,7 +639,7 @@ private:
             dns_log.trace("Created tcp socket {}", fd);
             break;
         case SOCK_DGRAM:
-            _sockets.emplace(fd, _stack.make_udp_channel());
+            _sockets.emplace(fd, _stack.make_unbound_datagram_channel(AF_INET));
             dns_log.trace("Created udp socket {}", fd);
             break;
         default: return -1;
@@ -578,9 +718,10 @@ private:
                     dns_log.trace("Connection pending: {}", fd);
                     e.avail = 0;
                     use(fd);
-                    f.then_wrapped([me = shared_from_this(), &e, fd](future<connected_socket> f) {
+                    // FIXME: future is discarded
+                    (void)f.then_wrapped([me = shared_from_this(), &e, fd](future<connected_socket> f) {
                         try {
-                            e.tcp.socket = f.get0();
+                            e.tcp.socket = f.get();
                             dns_log.trace("Connection complete: {}", fd);
                         } catch (...) {
                             dns_log.debug("Connect {} failed: {}", fd, std::current_exception());
@@ -592,7 +733,7 @@ private:
                     errno = EWOULDBLOCK;
                     return -1;
                 }
-                e.tcp.socket = f.get0();
+                e.tcp.socket = f.get();
                 break;
             }
             case type::udp:
@@ -632,6 +773,10 @@ private:
                         tcp.indata.trim_front(len);
                         return len;
                     }
+                    if (!tcp.socket) {
+                        errno = ENOTCONN;
+                        return -1;
+                    }
                     if (!tcp.in) {
                         tcp.in = tcp.socket.input();
                     }
@@ -640,9 +785,10 @@ private:
                         dns_log.trace("Read {}: data unavailable", fd);
                         e.avail &= ~POLLIN;
                         use(fd);
-                        f.then_wrapped([me = shared_from_this(), &e, fd](future<temporary_buffer<char>> f) {
+                        // FIXME: future is discarded
+                        (void)f.then_wrapped([me = shared_from_this(), &e, fd](future<temporary_buffer<char>> f) {
                             try {
-                                auto buf = f.get0();
+                                auto buf = f.get();
                                 dns_log.trace("Read {} -> {} bytes", fd, buf.size());
                                 e.tcp.indata = std::move(buf);
                             } catch (...) {
@@ -657,7 +803,7 @@ private:
                     }
 
                     try {
-                        tcp.indata = f.get0();
+                        tcp.indata = f.get();
                         continue; // loop will take care of data
                     } catch (std::system_error& e) {
                         errno = e.code().value();
@@ -702,9 +848,10 @@ private:
                         e.avail &= ~POLLIN;
                         use(fd);
                         dns_log.trace("Read {}: data unavailable", fd);
-                        f.then_wrapped([me = shared_from_this(), &e, fd](future<net::udp_datagram> f) {
+                        // FIXME: future is discarded
+                        (void)f.then_wrapped([me = shared_from_this(), &e, fd](future<net::datagram> f) {
                             try {
-                                auto d = f.get0();
+                                auto d = f.get();
                                 dns_log.trace("Read {} -> {} bytes", fd, d.get_data().len());
                                 e.udp.in = std::move(d);
                                 e.avail |= POLLIN;
@@ -719,7 +866,7 @@ private:
                     }
 
                     try {
-                        udp.in = f.get0();
+                        udp.in = f.get();
                         continue; // loop will take care of data
                     } catch (std::system_error& e) {
                         errno = e.code().value();
@@ -770,6 +917,11 @@ private:
                     return -1;
                 }
 
+                if (!e.tcp.socket) {
+                    errno = ENOTCONN;
+                    return -1;
+                }
+
                 net::packet p;
                 p.reserve(len);
                 for (int i = 0; i < len; ++i) {
@@ -779,6 +931,8 @@ private:
                 auto bytes = p.len();
                 auto f = make_ready_future();
 
+                use(fd);
+
                 switch (e.typ) {
                 case type::tcp:
                     if (!e.tcp.out) {
@@ -787,8 +941,35 @@ private:
                     f = e.tcp.out->write(std::move(p));
                     break;
                 case type::udp:
-                    f = e.udp.channel.send(e.udp.dst, std::move(p));
-                    break;
+                    // always chain UDP sends
+                    e.udp.f = e.udp.f.finally([&e, p = std::move(p)]() mutable {
+                        return e.udp.channel.send(e.udp.dst, std::move(p));;
+                    }).finally([fd, me = shared_from_this()] {
+                        me->release(fd);
+                    });
+
+                    if (e.udp.f.available()) {
+                        // if we have a fast-fail, give error.
+                        if (e.udp.f.failed()) {
+                            try {
+                                e.udp.f.get();
+                            } catch (std::system_error& e) {
+                                errno = e.code().value();
+                            } catch (...) {
+                            }
+                            e.udp.f = make_ready_future<>();
+                            return -1;
+                        }
+                    } else {
+                        // ensure that no exception from channel.send is left uncaught
+                        e.udp.f = e.udp.f.handle_exception_type([](std::system_error const& e){
+                            dns_log.warn("UDP send exception: {}", e.what());
+                        });
+                    }
+                    // c-ares does _not_ use non-blocking retry for udp sockets. We just pretend
+                    // all is fine even though we have no idea. Barring stack/adapter failure it
+                    // is close to the same guarantee a "normal" message send would have anyway.
+                    return bytes;
                 default:
                     return -1;
                 }
@@ -796,8 +977,8 @@ private:
                 if (!f.available()) {
                     dns_log.trace("Send {} unavailable.", fd);
                     e.avail &= ~POLLOUT;
-                    use(fd);
-                    f.then_wrapped([me = shared_from_this(), &e, bytes, fd](future<> f) {
+                    // FIXME: future is discarded
+                    (void)f.then_wrapped([me = shared_from_this(), &e, bytes, fd](future<> f) {
                         try {
                             f.get();
                             dns_log.trace("Send {}. {} bytes sent.", fd, bytes);
@@ -808,12 +989,14 @@ private:
                         me->poll_sockets();
                         me->release(fd);
                     });
-                    // c-ares does _not_ use non-blocking retry for udp sockets. We just pretend
-                    // all is fine even though we have no idea. Barring stack/adapter failure it
-                    // is close to the same guarantee a "normal" message send would have anyway.
+
                     // For tcp we also pretend we're done, to make sure we don't have to deal with
                     // matching sent data
+                    return bytes;
                 }
+
+                release(fd);
+
                 if (f.failed()) {
                     try {
                         f.get();
@@ -824,7 +1007,7 @@ private:
                     return -1;
                 }
 
-                return len;
+                return bytes;
             }
         } catch (...) {
         }
@@ -849,17 +1032,18 @@ private:
         }
         ;
         connected_socket socket;
-        compat::optional<input_stream<char>> in;
-        compat::optional<output_stream<char>> out;
+        std::optional<input_stream<char>> in;
+        std::optional<output_stream<char>> out;
         temporary_buffer<char> indata;
     };
     struct udp_entry {
-        udp_entry(net::udp_channel c)
+        udp_entry(net::datagram_channel c)
                         : channel(std::move(c)) {
         }
-        net::udp_channel channel;
-        compat::optional<net::udp_datagram> in;;
+        net::datagram_channel channel;
+        std::optional<net::datagram> in;;
         socket_address dst;
+        future<> f = make_ready_future<>();
     };
     struct sock_entry {
         union {
@@ -878,10 +1062,10 @@ private:
             e.typ = type::none;
             switch (typ) {
             case type::tcp:
-                tcp = std::move(e.tcp);
+                new (&tcp) tcp_entry(std::move(e.tcp));
                 break;
             case type::udp:
-                udp = std::move(e.udp);
+                new (&udp) udp_entry(std::move(e.udp));
                 break;
             default:
                 break;
@@ -891,7 +1075,7 @@ private:
             : tcp(tcp_entry{std::move(s)})
             , typ(type::tcp)
         {}
-        sock_entry(net::udp_channel c)
+        sock_entry(net::datagram_channel c)
             : udp(udp_entry{std::move(c)})
             , typ(type::udp)
         {}
@@ -913,7 +1097,7 @@ private:
     }
 
 
-    typedef std::unordered_map<ares_socket_t, sock_entry> socket_map;
+    using socket_map = std::unordered_map<ares_socket_t, sock_entry>;
 
     friend struct dns_call;
 
@@ -921,7 +1105,7 @@ private:
     network_stack & _stack;
 
     ares_channel _channel = {};
-    uint64_t _ops = 0, _calls = 0;
+    uint64_t _calls = 0;
     std::chrono::milliseconds _timeout;
     timer<> _timer;
     gate _gate;
@@ -947,7 +1131,7 @@ net::dns_resolver::dns_resolver(dns_resolver&&) noexcept = default;
 net::dns_resolver& net::dns_resolver::operator=(dns_resolver&&) noexcept = default;
 
 future<net::hostent> net::dns_resolver::get_host_by_name(const sstring& name, opt_family family) {
-    return _impl->get_host_by_name(name, family.value_or(inet_address::family::INET));
+    return _impl->get_host_by_name(name, family);
 }
 
 future<net::hostent> net::dns_resolver::get_host_by_addr(const inet_address& addr) {
@@ -955,7 +1139,7 @@ future<net::hostent> net::dns_resolver::get_host_by_addr(const inet_address& add
 }
 
 future<net::inet_address> net::dns_resolver::resolve_name(const sstring& name, opt_family family) {
-    return _impl->resolve_name(name, family.value_or(inet_address::family::INET));
+    return _impl->resolve_name(name, family);
 }
 
 future<sstring> net::dns_resolver::resolve_addr(const inet_address& addr) {
@@ -979,7 +1163,7 @@ static net::dns_resolver& resolver() {
 
 
 future<net::hostent> net::dns::get_host_by_name(const sstring& name, opt_family family) {
-    return resolver().get_host_by_name(name, family.value_or(inet_address::family::INET));
+    return resolver().get_host_by_name(name, family);
 }
 
 future<net::hostent> net::dns::get_host_by_addr(const inet_address& addr) {
@@ -987,7 +1171,7 @@ future<net::hostent> net::dns::get_host_by_addr(const inet_address& addr) {
 }
 
 future<net::inet_address> net::dns::resolve_name(const sstring& name, opt_family family) {
-    return resolver().resolve_name(name, family.value_or(inet_address::family::INET));
+    return resolver().resolve_name(name, family);
 }
 
 future<sstring> net::dns::resolve_addr(const inet_address& addr) {
@@ -1035,4 +1219,3 @@ future<std::vector<net::inet_address>> net::inet_address::find_all(
 }
 
 }
-

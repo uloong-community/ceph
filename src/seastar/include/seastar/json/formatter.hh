@@ -21,20 +21,26 @@
 
 #pragma once
 
+#ifndef SEASTAR_MODULE
 #include <string>
 #include <vector>
 #include <unordered_map>
 #include <map>
 #include <time.h>
 #include <sstream>
+#endif
+
+#include <seastar/core/loop.hh>
 #include <seastar/core/sstring.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/util/modules.hh>
 
 namespace seastar {
 
 namespace json {
 
-struct jsonable;
+SEASTAR_MODULE_EXPORT
+class jsonable;
 
 typedef struct tm date_time;
 
@@ -43,6 +49,7 @@ typedef struct tm date_time;
  * it overload to_json method for each of the supported format
  * all to_json parameters are passed as a pointer
  */
+SEASTAR_MODULE_EXPORT
 class formatter {
     enum class state {
         none, array, map
@@ -88,7 +95,7 @@ class formatter {
             });
         } else {
             return stream.write(to_json(p.first) + ":").then([&p, &stream] {
-                write(stream, p.second);
+                return write(stream, p.second);
             });
         }
     }
@@ -104,7 +111,7 @@ class formatter {
                         return write(stream, m);
                     });
                 }).then([&stream, s] {
-                   stream.write(end(s));
+                    return stream.write(end(s));
                 });
             });
         });
@@ -119,63 +126,72 @@ class formatter {
 public:
 
     /**
-     * return a json formated string
+     * return a json formatted string
      * @param str the string to format
      * @return the given string in a json format
      */
     static sstring to_json(const sstring& str);
 
     /**
-     * return a json formated int
+     * return a json formatted int
      * @param n the int to format
      * @return the given int in a json format
      */
     static sstring to_json(int n);
 
     /**
-     * return a json formated unsigned
+     * return a json formatted unsigned
      * @param n the unsigned to format
      * @return the given unsigned in a json format
      */
     static sstring to_json(unsigned n);
 
     /**
-     * return a json formated long
+     * return a json formatted long
      * @param n the long to format
      * @return the given long in a json format
      */
     static sstring to_json(long n);
 
     /**
-     * return a json formated float
-     * @param n the float to format
+     * return a json formatted float
+     * @param f the float to format
      * @return the given float in a json format
      */
     static sstring to_json(float f);
 
     /**
-     * return a json formated double
+     * return a json formatted double
      * @param d the double to format
      * @return the given double in a json format
      */
     static sstring to_json(double d);
 
     /**
-     * return a json formated char* (treated as string)
-     * @param str the char* to foramt
-     * @return the given char* in a json foramt
+     * return a json formatted char* (treated as string), possibly with zero-chars in the middle
+     * @param str the char* to format
+     * @param len number of bytes to read from the \p str
+     * @return the given char* in a json format
+     */
+    static sstring to_json(const char* str, size_t len);
+
+    /**
+     * return a json formatted char* (treated as string), assuming there are no zero-chars in the middle
+     * @param str the char* to format
+     * @return the given char* in a json format
+     * @deprecated A more robust overload should be preferred: \ref to_json(const char*, size_t)
      */
     static sstring to_json(const char* str);
 
     /**
-     * return a json formated bool
+     * return a json formatted bool
      * @param d the bool to format
      * @return the given bool in a json format
      */
     static sstring to_json(bool d);
 
     /**
-     * return a json formated list of a given vector of params
+     * return a json formatted list of a given vector of params
      * @param vec the vector to format
      * @return the given vector in a json format
      */
@@ -195,21 +211,21 @@ public:
     }
 
     /**
-     * return a json formated date_time
+     * return a json formatted date_time
      * @param d the date_time to format
      * @return the given date_time in a json format
      */
     static sstring to_json(const date_time& d);
 
     /**
-     * return a json formated json object
+     * return a json formatted json object
      * @param obj the date_time to format
      * @return the given json object in a json format
      */
     static sstring to_json(const jsonable& obj);
 
     /**
-     * return a json formated unsigned long
+     * return a json formatted unsigned long
      * @param l unsigned long to format
      * @return the given unsigned long in a json format
      */
@@ -218,7 +234,7 @@ public:
 
 
     /**
-     * return a json formated string
+     * return a json formatted string
      * @param str the string to format
      * @return the given string in a json format
      */
@@ -227,7 +243,7 @@ public:
     }
 
     /**
-     * return a json formated int
+     * return a json formatted int
      * @param n the int to format
      * @return the given int in a json format
      */
@@ -236,7 +252,7 @@ public:
     }
 
     /**
-     * return a json formated long
+     * return a json formatted long
      * @param n the long to format
      * @return the given long in a json format
      */
@@ -245,8 +261,8 @@ public:
     }
 
     /**
-     * return a json formated float
-     * @param n the float to format
+     * return a json formatted float
+     * @param f the float to format
      * @return the given float in a json format
      */
     static future<> write(output_stream<char>& s, float f) {
@@ -254,7 +270,7 @@ public:
     }
 
     /**
-     * return a json formated double
+     * return a json formatted double
      * @param d the double to format
      * @return the given double in a json format
      */
@@ -263,16 +279,16 @@ public:
     }
 
     /**
-     * return a json formated char* (treated as string)
-     * @param str the char* to foramt
-     * @return the given char* in a json foramt
+     * return a json formatted char* (treated as string)
+     * @param str the char* to format
+     * @return the given char* in a json format
      */
     static future<> write(output_stream<char>& s, const char* str) {
         return s.write(to_json(str));
     }
 
     /**
-     * return a json formated bool
+     * return a json formatted bool
      * @param d the bool to format
      * @return the given bool in a json format
      */
@@ -281,27 +297,33 @@ public:
     }
 
     /**
-     * return a json formated list of a given vector of params
+     * return a json formatted list of a given vector of params
      * @param vec the vector to format
      * @return the given vector in a json format
      */
     template<typename... Args>
-    static future<> write(output_stream<char>& s, const std::vector<Args...>& vec) {
-        return write(s, state::array, vec.begin(), vec.end());
+    static future<> write(output_stream<char>& s, std::vector<Args...> vec) {
+        return do_with(std::move(vec), [&s] (const auto& vec) {
+            return write(s, state::array, vec.begin(), vec.end());
+        });
     }
 
     template<typename... Args>
-    static future<> write(output_stream<char>& s, const std::map<Args...>& map) {
-        return write(s, state::map, map.begin(), map.end());
+    static future<> write(output_stream<char>& s, std::map<Args...> map) {
+        return do_with(std::move(map), [&s] (const auto& map) {
+            return write(s, state::map, map.begin(), map.end());
+        });
     }
 
     template<typename... Args>
-    static future<> write(output_stream<char>& s, const std::unordered_map<Args...>& map) {
-        return write(s, state::map, map.begin(), map.end());
+    static future<> write(output_stream<char>& s, std::unordered_map<Args...> map) {
+        return do_with(std::move(map), [&s] (const auto& map) {
+            return write(s, state::map, map.begin(), map.end());
+        });
     }
 
     /**
-     * return a json formated date_time
+     * return a json formatted date_time
      * @param d the date_time to format
      * @return the given date_time in a json format
      */
@@ -310,28 +332,25 @@ public:
      }
 
     /**
-     * return a json formated json object
+     * return a json formatted json object
      * @param obj the date_time to format
      * @return the given json object in a json format
      */
-    static future<> write(output_stream<char>& s, const jsonable& obj) {
-      return s.write(to_json(obj));
-     }
+    template <std::derived_from<jsonable> Jsonable>
+    static future<> write(output_stream<char>& s, Jsonable obj) {
+        return do_with(std::move(obj), [&s] (const auto& obj) {
+            return obj.write(s);
+        });
+    }
 
     /**
-     * return a json formated unsigned long
+     * return a json formatted unsigned long
      * @param l unsigned long to format
      * @return the given unsigned long in a json format
      */
     static future<> write(output_stream<char>& s, unsigned long l) {
       return s.write(to_json(l));
      }
-
-
-private:
-
-    static constexpr const char* TIME_FORMAT = "%a %b %d %I:%M:%S %Z %Y";
-
 };
 
 }

@@ -1,4 +1,3 @@
-#
 # This file is open source software, licensed to you under the terms
 # of the Apache License, Version 2.0 (the "License").  See the NOTICE file
 # distributed with this work for additional information regarding copyright
@@ -40,7 +39,7 @@ macro (seastar_add_app name)
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
   target_link_libraries (${target}
-    PRIVATE seastar_with_flags)
+    PRIVATE seastar_private)
 
   set_target_properties (${target}
     PROPERTIES
@@ -51,6 +50,7 @@ endmacro ()
 
 add_subdirectory (httpd)
 add_subdirectory (io_tester)
+add_subdirectory (rpc_tester)
 add_subdirectory (iotune)
 add_subdirectory (memcached)
 add_subdirectory (seawreck)

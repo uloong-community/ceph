@@ -1,13 +1,13 @@
 <div class="chart-container"
      [ngStyle]="style">
-  <canvas baseChart #sparkCanvas
-          [labels]="labels"
-          [datasets]="datasets"
+  <canvas baseChart
+          #sparkCanvas
+          [data]="chartData"
           [options]="options"
-          [colors]="colors"
-          [chartType]="'line'">
+          [type]="'line'">
   </canvas>
-  <div class="chartjs-tooltip" #sparkTooltip>
+  <div class="chartjs-tooltip"
+       #sparkTooltip>
     <table></table>
   </div>
 </div>

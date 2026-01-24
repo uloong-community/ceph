@@ -19,8 +19,21 @@
  * Copyright (C) 2014 Cloudius Systems, Ltd.
  */
 
+#ifdef SEASTAR_MODULE
+module;
+#include <cstdint>
+#include <utility>
+#include <cstring>
+#include <exception>
+#include <system_error>
+#include <optional>
+#include <memory>
+module seastar;
+#else
 #include <seastar/net/ip.hh>
 #include <seastar/net/stack.hh>
+#include <seastar/net/inet_address.hh>
+#endif
 
 namespace seastar {
 
@@ -35,7 +48,7 @@ to_ipv4_addr(ipv4_address a, uint16_t port) {
     return {a.ip, port};
 }
 
-class native_datagram : public udp_datagram_impl {
+class native_datagram : public datagram_impl {
 private:
     ipv4_addr _src;
     ipv4_addr _dst;
@@ -50,11 +63,11 @@ public:
         _dst = to_ipv4_addr(dst, h.dst_port);
     }
 
-    virtual ipv4_addr get_src() override {
+    virtual socket_address get_src() override {
         return _src;
     };
 
-    virtual ipv4_addr get_dst() override {
+    virtual socket_address get_dst() override {
         return _dst;
     };
 
@@ -67,7 +80,7 @@ public:
     }
 };
 
-class native_channel : public udp_channel_impl {
+class native_channel : public datagram_channel_impl {
 private:
     ipv4_udp& _proto;
     ipv4_udp::registration _reg;
@@ -89,15 +102,19 @@ public:
             close();
     }
 
-    virtual future<udp_datagram> receive() override {
+    socket_address local_address() const override {
+        return socket_address(_proto.inet().host_address(), _reg.port());
+    }
+
+    virtual future<datagram> receive() override {
         return _state->_queue.pop_eventually();
     }
 
-    virtual future<> send(ipv4_addr dst, const char* msg) override {
+    virtual future<> send(const socket_address& dst, const char* msg) override {
         return send(dst, packet::from_static_data(msg, strlen(msg)));
     }
 
-    virtual future<> send(ipv4_addr dst, packet p) override {
+    virtual future<> send(const socket_address& dst, packet p) override {
         auto len = p.len();
         return _state->wait_for_send_buffer(len).then([this, dst, p = std::move(p), len] () mutable {
             p = packet(std::move(p), make_deleter([s = _state, len] { s->complete_send(len); }));
@@ -133,7 +150,7 @@ ipv4_udp::ipv4_udp(ipv4& inet)
     : _inet(inet)
 {
     _inet.register_packet_provider([this] {
-        compat::optional<ipv4_traits::l4packet> l4p;
+        std::optional<ipv4_traits::l4packet> l4p;
         if (!_packetq.empty()) {
             l4p = std::move(_packetq.front());
             _packetq.pop_front();
@@ -155,7 +172,7 @@ bool ipv4_udp::forward(forward_hash& out_hash_data, packet& p, size_t off)
 
 void ipv4_udp::received(packet p, ipv4_address from, ipv4_address to)
 {
-    udp_datagram dgram(std::make_unique<native_datagram>(from, to, std::move(p)));
+    datagram dgram(std::make_unique<native_datagram>(from, to, std::move(p)));
 
     auto chan_it = _channels.find(dgram.get_dst_port());
     if (chan_it != _channels.end()) {
@@ -188,7 +205,8 @@ void ipv4_udp::send(uint16_t src_port, ipv4_addr dst, packet &&p)
     oi.protocol = ip_protocol_num::udp;
     p.set_offload_info(oi);
 
-    _inet.get_l2_dst_address(dst).then([this, dst, p = std::move(p)] (ethernet_address e_dst) mutable {
+    // FIXME: future is discarded
+    (void)_inet.get_l2_dst_address(dst).then([this, dst, p = std::move(p)] (ethernet_address e_dst) mutable {
         _packetq.emplace_back(ipv4_traits::l4packet{dst, std::move(p), e_dst, ip_protocol_num::udp});
     });
 }

@@ -21,6 +21,7 @@
 
 #pragma once
 
+#ifndef SEASTAR_MODULE
 #include <type_traits>
 #include <utility>
 #include <functional>
@@ -31,15 +32,15 @@
 #include <string>
 #include <tuple>
 #include <chrono>
-#include <boost/program_options.hpp>
+#endif
 
 #include <seastar/core/future.hh>
 #include <seastar/net/byteorder.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <seastar/core/sstring.hh>
-#include <seastar/core/print.hh>
 #include <seastar/util/log.hh>
-
+#include <seastar/util/program-options.hh>
+#include <seastar/util/modules.hh>
 #include <seastar/core/metrics_api.hh>
 
 namespace seastar {
@@ -57,12 +58,12 @@ namespace seastar {
  *		scollectd::add_polled_metric(typ, [<metric var> | scollectd::make_typed(<data_type>, <metric_var>) [, ...]);
  *
  * Where
- * 	<pluginname> would be the overall 'module', e.g. "cpu"
- *  <instance_name> -> optional distinguisher between plugin instances. For cpu, the built-in
+ * 	`<pluginname>` would be the overall 'module', e.g. "cpu"
+ *  `<instance_name>` -> optional distinguisher between plugin instances. For cpu, the built-in
  *  scollectd::per_cpu_plugin_instance constant is a good choice, i.e. 0->N cpu.
  *  If there are no instances (e.g. only one), empty constant is appropriate (none)
- *  <type_name> is the 'type' of metric collected, for ex. "usage" (cpu/0/usage)
- *  <type_instance> is a distinguisher for metric parts of the type, e.g. "idle", "user", "kernel"
+ *  `<type_name>` is the 'type' of metric collected, for ex. "usage" (cpu/0/usage)
+ *  `<type_instance>` is a distinguisher for metric parts of the type, e.g. "idle", "user", "kernel"
  *  -> cpu/0/usage/idle | cpu/0/usage/user | cpu/0/usage/kernel
  *
  *  Each type instance can bind an arbitrary number of values, ech representing some aspect in turn of the instance.
@@ -284,7 +285,7 @@ struct typed {
 };
 
 template<typename T>
-static inline typed<T> make_typed(data_type type, T&& t) {
+inline typed<T> make_typed(data_type type, T&& t) {
     return typed<T>(type, std::forward<T>(t));
 }
 
@@ -303,15 +304,7 @@ class type_instance_id {
     static thread_local unsigned _next_truncated_idx;
 
     /// truncate a given field to the maximum allowed length
-    void truncate(sstring& field, const char* field_desc) {
-        if (field.size() > max_collectd_field_text_len) {
-            auto suffix_len = std::ceil(std::log10(++_next_truncated_idx)) + 1;
-            sstring new_field(seastar::format("{}~{:d}", sstring(field.data(), max_collectd_field_text_len - suffix_len), _next_truncated_idx));
-
-            logger.warn("Truncating \"{}\" to {} chars: \"{}\" -> \"{}\"", field_desc, max_collectd_field_text_len, field, new_field);
-            field = std::move(new_field);
-        }
-    }
+    void truncate(sstring& field, const char* field_desc);
 public:
     type_instance_id() = default;
     type_instance_id(plugin_id p, plugin_instance_id pi, type_id t,
@@ -324,8 +317,8 @@ public:
         truncate(_type, "type");
         truncate(_type_instance, "type_instance");
     }
-    type_instance_id(const seastar::metrics::impl::metric_id &id) : _plugin(id.group_name()),
-            _plugin_instance(id.instance_id()), _type(id.inherit_type()),
+    type_instance_id(const seastar::metrics::impl::metric_id &id, const type_id& inherit_type) : _plugin(id.group_name()),
+            _plugin_instance(id.instance_id()), _type(inherit_type),
             _type_instance(id.name()) {
     }
     type_instance_id(type_instance_id &&) = default;
@@ -357,8 +350,30 @@ private:
 
 extern const plugin_instance_id per_cpu_plugin_instance;
 
-void configure(const boost::program_options::variables_map&);
-boost::program_options::options_description get_options_description();
+// Scollectd configuration options.
+struct options : public program_options::option_group {
+    /// \brief Enable collectd daemon.
+    ///
+    /// Default: \p false.
+    program_options::value<bool> collectd;
+    /// \brief Address to send/broadcast metrics to.
+    ///
+    /// Default: \p 239.192.74.66:25826.
+    program_options::value<std::string> collectd_address;
+    /// \brief Poll period (ms).
+    ///
+    /// Frequency of sending counter metrics (0 disables).
+    /// Default: \p 1000.
+    program_options::value<unsigned> collectd_poll_period;
+    /// \deprecated use \ref metrics::options::metrics_hostname instead
+    program_options::value<std::string> collectd_hostname;
+
+    /// \cond internal
+    options(program_options::option_group* parent_group);
+    /// \endcond
+};
+
+void configure(const options&);
 void remove_polled_metric(const type_instance_id &);
 
 class plugin_instance_metrics;
@@ -533,38 +548,32 @@ struct is_callable;
 
 template<typename T>
 struct is_callable<T,
-typename std::enable_if<
-!std::is_void<typename std::result_of<T()>::type>::value,
-void>::type> : public std::true_type {
+std::enable_if_t<
+!std::is_void_v<std::invoke_result_t<T>>,
+void>> : public std::true_type {
 };
 
 template<typename T>
 struct is_callable<T,
-typename std::enable_if<std::is_fundamental<T>::value, void>::type> : public std::false_type {
+std::enable_if_t<std::is_fundamental_v<T>, void>> : public std::false_type {
 };
 
 template<typename T>
 struct data_type_for<T,
-typename std::enable_if<
-std::is_integral<T>::value && std::is_unsigned<T>::value,
-void>::type> : public std::integral_constant<data_type,
+std::enable_if_t<
+std::is_integral_v<T> && std::is_unsigned_v<T>,
+void>> : public std::integral_constant<data_type,
 data_type::COUNTER> {
 };
 template<typename T>
 struct data_type_for<T,
-typename std::enable_if<
-std::is_integral<T>::value && std::is_signed<T>::value, void>::type> : public std::integral_constant<
-data_type, data_type::DERIVE> {
-};
-template<typename T>
-struct data_type_for<T,
-typename std::enable_if<std::is_floating_point<T>::value, void>::type> : public std::integral_constant<
+std::enable_if_t<std::is_floating_point_v<T>, void>> : public std::integral_constant<
 data_type, data_type::GAUGE> {
 };
 template<typename T>
 struct data_type_for<T,
-typename std::enable_if<is_callable<T>::value, void>::type> : public data_type_for<
-typename std::result_of<T()>::type> {
+std::enable_if_t<is_callable<T>::value, void>> : public data_type_for<
+std::invoke_result_t<T>> {
 };
 template<typename T>
 struct data_type_for<typed<T>> : public data_type_for<T> {
@@ -584,10 +593,10 @@ public:
         const W & _v;
     };
 
-    typedef typename std::remove_reference<T>::type value_type;
-    typedef typename std::conditional<
-            is_callable<typename std::remove_reference<T>::type>::value,
-            value_type, wrap<value_type> >::type stored_type;
+    typedef std::remove_reference_t<T> value_type;
+    typedef std::conditional_t<
+            is_callable<std::remove_reference_t<T>>::value,
+            value_type, wrap<value_type> > stored_type;
 
     value(const value_type & t)
     : value<T>(data_type_for<value_type>::value, t) {
@@ -623,14 +632,14 @@ private:
         }
     }
     template<typename V>
-    typename std::enable_if<std::is_integral<V>::value, uint64_t>::type convert(
+    std::enable_if_t<std::is_integral_v<V>, uint64_t> convert(
             V v) const {
         uint64_t i = v;
         // network byte order
         return ntohq(i);
     }
     template<typename V>
-    typename std::enable_if<std::is_floating_point<V>::value, uint64_t>::type convert(
+    std::enable_if_t<std::is_floating_point_v<V>, uint64_t> convert(
             V t) const {
         union {
             uint64_t i;
@@ -792,9 +801,7 @@ seastar::metrics::impl::metric_id to_metrics_id(const type_instance_id & id);
 template<typename Arg>
 [[deprecated("Use the metrics layer")]] static type_instance_id add_polled_metric(const type_instance_id & id, description d,
         Arg&& arg, bool enabled = true) {
-    namespace sm = seastar::metrics::impl;
-
-    seastar::metrics::impl::get_local_impl()->add_registration(to_metrics_id(id), arg.type, sm::make_function(arg.value, arg.type), d, enabled);
+    seastar::metrics::impl::get_local_impl()->add_registration(to_metrics_id(id), arg.type, seastar::metrics::impl::make_function(arg.value, arg.type), d, enabled);
     return id;
 }
 /*!
@@ -854,6 +861,6 @@ typed_value::typed_value(const type_id& tid, const scollectd::type_instance& ti,
 
 // Send a message packet (string)
 future<> send_notification(const type_instance_id & id, const sstring & msg);
-};
+}
 
 }
