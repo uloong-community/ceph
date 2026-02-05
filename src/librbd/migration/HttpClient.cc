@@ -681,7 +681,7 @@ protected:
 
     // ssl_stream object can't be reused after shut down -- move-in
     // a freshly constructed instance
-    m_stream = boost::beast::ssl_stream<boost::beast::tcp_stream>(
+    new (&m_stream) boost::beast::ssl_stream<boost::beast::tcp_stream>(
       http_client->m_strand, http_client->m_ssl_context);
   }
 
