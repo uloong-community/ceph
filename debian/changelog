@@ -1,3 +1,9 @@
+ceph (19.2.3-0ubuntu8) resolute; urgency=medium
+
+  * Stop using the boost system package.
+
+ -- Matthias Klose <doko@ubuntu.com>  Thu, 05 Feb 2026 22:42:24 +0100
+
 ceph (19.2.3-0ubuntu7) resolute; urgency=medium
 
   * Use unversioned build dependency on libboost-process-dev.

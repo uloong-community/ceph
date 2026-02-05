@@ -1,0 +1,21 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -669,7 +669,7 @@ option(WITH_SYSTEM_BOOST "require and bu
+ 
+ # Boost::thread depends on Boost::atomic, so list it explicitly.
+ set(BOOST_COMPONENTS
+-  atomic chrono thread system regex random program_options date_time
++  atomic chrono thread regex random program_options date_time
+   iostreams context coroutine url process)
+ set(BOOST_HEADER_COMPONENTS container)
+ 
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -483,7 +483,6 @@ set(ceph_common_deps
+   json_spirit erasure_code extblkdev arch crc32
+   ${LIB_RESOLV}
+   Boost::thread
+-  Boost::system
+   Boost::random
+   Boost::program_options
+   Boost::date_time
