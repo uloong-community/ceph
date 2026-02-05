@@ -1,3 +1,9 @@
+ceph (19.2.3-0ubuntu7) resolute; urgency=medium
+
+  * Use unversioned build dependency on libboost-process-dev.
+
+ -- Matthias Klose <doko@ubuntu.com>  Thu, 05 Feb 2026 22:17:49 +0100
+
 ceph (19.2.3-0ubuntu6) resolute; urgency=medium
 
   * No-change rebuild for boost 1.90.

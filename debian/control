@@ -33,7 +33,7 @@ Build-Depends:
  libboost-filesystem-dev (>= 1.82.0),
  libboost-iostreams-dev (>= 1.82.0),
  libboost-locale-dev (>= 1.82.0),
- libboost-process1.88-dev,
+ libboost-process-dev,
  libboost-program-options-dev (>= 1.82.0),
  libboost-python-dev (>= 1.82.0),
  libboost-random-dev (>= 1.82.0),
