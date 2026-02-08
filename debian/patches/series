@@ -31,3 +31,5 @@ py313-compat/0009-mgr-add-site-package-paths-in-PyModuleRegistry.patch
 pyo3-fix.patch
 questing-boost-fix.patch
 patch-out-libnbd.patch
+CVE-2024-31884.patch
+CVE-2024-47866.patch
