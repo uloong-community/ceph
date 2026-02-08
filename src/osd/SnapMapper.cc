@@ -270,8 +270,8 @@ std::set<std::string> SnapMapper::to_raw_keys(
     keys.insert(to_raw_key(snap, clone));
   }
   dout(20) << fmt::format(
-		"{}: clone:{} snaps:{} -> keys: {}", __func__, clone, snaps,
-		keys)
+		"{}: clone:{} snaps:{} -> keys: {}", __func__, clone,
+		fmt::join(snaps, ", "), keys)
 	   << dendl;
   return keys;
 }
@@ -320,12 +320,14 @@ SnapMapper::get_snaps_check_consistency(const hobject_t &hoid) const
   if (snaps_from_mapping != *obj_snaps) {
     dout(10) << fmt::format(
 		  "{}: hoid:{} -> mapper internal inconsistency ({} vs {})",
-		  __func__, hoid, *obj_snaps, snaps_from_mapping)
+		  __func__, hoid, fmt::join(*obj_snaps, ", "),
+		  fmt::join(snaps_from_mapping, ", "))
 	     << dendl;
     return tl::unexpected(result_t{code_t::inconsistent});
   }
   dout(10) << fmt::format(
-		"{}: snaps for {}: {}", __func__, hoid, snaps_from_mapping)
+		"{}: snaps for {}: {}", __func__, hoid,
+		fmt::join(snaps_from_mapping, ", "))
 	   << dendl;
   return obj_snaps;
 }
