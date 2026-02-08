@@ -16,3 +16,5 @@ patch-out-exporter.patch
 fix-snapmapper-ftbfs.patch
 CVE-2024-48916.patch
 lp2078906-inode-print.patch
+CVE-2024-31884.patch
+CVE-2024-47866.patch
