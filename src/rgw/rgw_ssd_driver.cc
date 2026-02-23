@@ -9,6 +9,8 @@
 
 #include <filesystem>
 #include <errno.h>
+#include <boost/asio/system_executor.hpp>
+
 namespace efs = std::filesystem;
 
 namespace rgw { namespace cache {

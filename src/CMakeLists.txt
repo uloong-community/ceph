@@ -496,7 +496,6 @@ set(ceph_common_deps
   json_spirit erasure_code extblkdev arch crc32
   ${LIB_RESOLV}
   Boost::thread
-  Boost::system
   Boost::random
   Boost::program_options
   Boost::date_time

@@ -682,7 +682,7 @@ protected:
 
     // ssl_stream object can't be reused after shut down -- move-in
     // a freshly constructed instance
-    m_stream = boost::asio::ssl::stream<boost::asio::ip::tcp::socket>(
+    new (&m_stream) boost::asio::ssl::stream<boost::asio::ip::tcp::socket>(
       http_client->m_strand, http_client->m_ssl_context);
   }
 
