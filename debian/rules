@@ -5,6 +5,7 @@
 DEB_HOST_ARCH_BITS ?= $(shell dpkg-architecture -qDEB_HOST_ARCH_BITS)
 export DEB_BUILD_ARCH      ?= $(shell dpkg-architecture -qDEB_BUILD_ARCH)
 export DEB_HOST_ARCH      ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
+export CMAKE_POLICY_VERSION_MINIMUM = 3.5
 
 # support ccache for faster build
 # cmake uses /usr/bin/c*

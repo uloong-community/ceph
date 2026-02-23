@@ -1,3 +1,24 @@
+ceph (20.2.0-0ubuntu1) resolute; urgency=medium
+
+  * New upstream stable release (LP: #2139385).
+  * d/p/*: Refresh.
+  * d/p/mgr-distutils.patch: Removed, no longer needed.
+  * d/p/boost-url.patch: Removed, no longer needed.
+  * d/p/lp2080208.patch: Removed, no longer needed.
+  * d/p/py313-compat/*: Removed, no longer needed.
+  * d/p/remove-uadk.patch: Don't use UADK on aarch64.
+  * d/p/boost-resolute-fix.patch: Workaround for Boost 1.90.
+  * d/p/systemd-resolute-fix.patch: Hardcode systemd directories.
+  * d/control: Fix dependencies for Boost 1.90.
+  * d/rules: Export cmake env-var for compatibility with cmake>3.
+  * d/ceph-base.install: Add the ceph-diff-sorted binary.
+  * d/ceph-mgr-modules-core.install: Remove the restful and zabbix binaries.
+  * d/ceph-osd.install: Remove the ceph-osdomaptool binary.
+  * d/crimson-osd.install: Removed, no longer used.
+  * d/radosgw.install: Add the rgw-orphan-list binary.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Mon, 23 Feb 2026 19:04:03 -0300
+
 ceph (19.2.3-0ubuntu8) resolute; urgency=medium
 
   * Stop using the boost system package.

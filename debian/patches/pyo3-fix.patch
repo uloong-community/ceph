@@ -579,17 +579,13 @@ Forwarded: not-needed
 +        if caller is None:
 +            raise RuntimeError('failed to select crypto caller')
 +    return caller
+--- /dev/null
++++ b/src/python-common/ceph/cryptotools/__init__.py
+@@ -0,0 +1 @@
++# empty for now.
 --- a/src/pybind/mgr/cephadm/module.py
 +++ b/src/pybind/mgr/cephadm/module.py
-@@ -35,6 +35,7 @@
-     HostPlacementSpec, IngressSpec, \
-     TunedProfileSpec, IscsiServiceSpec
- from ceph.utils import str_to_datetime, datetime_to_str, datetime_now
-+from ceph.cryptotools.select import choose_crypto_caller
- from cephadm.serve import CephadmServe
- from cephadm.services.cephadmservice import CephadmDaemonDeploySpec
- from cephadm.http_server import CephadmHttpServer
-@@ -545,6 +546,10 @@
+@@ -502,6 +502,10 @@ class CephadmOrchestrator(orchestrator.Orchestrator, MgrModule,
          super(CephadmOrchestrator, self).__init__(*args, **kwargs)
          self._cluster_fsid: str = self.get('mon_map')['fsid']
          self.last_monmap: Optional[datetime.datetime] = None
@@ -600,9 +596,11 @@ Forwarded: not-needed
  
          # for serve()
          self.run = True
+diff --git a/src/pybind/mgr/cephadm/tests/test_cephadm.py b/src/pybind/mgr/cephadm/tests/test_cephadm.py
+index 5d1260ddf5..711d47ba9d 100644
 --- a/src/pybind/mgr/cephadm/tests/test_cephadm.py
 +++ b/src/pybind/mgr/cephadm/tests/test_cephadm.py
-@@ -2099,12 +2099,10 @@
+@@ -1868,12 +1868,10 @@ class TestCephadm(object):
              ), CephadmOrchestrator.apply_container),
          ]
      )
@@ -615,9 +613,11 @@ Forwarded: not-needed
      def test_apply_save(self, spec: ServiceSpec, meth, cephadm_module: CephadmOrchestrator):
          with with_host(cephadm_module, 'test'):
              with with_service(cephadm_module, spec, meth, 'test'):
+diff --git a/src/pybind/mgr/dashboard/module.py b/src/pybind/mgr/dashboard/module.py
+index d566edc3b0..baa2ad4217 100644
 --- a/src/pybind/mgr/dashboard/module.py
 +++ b/src/pybind/mgr/dashboard/module.py
-@@ -21,6 +21,8 @@
+@@ -23,6 +23,8 @@ if TYPE_CHECKING:
      else:
          from typing_extensions import Literal
  
@@ -626,16 +626,16 @@ Forwarded: not-needed
  from mgr_module import CLIReadCommand, CLIWriteCommand, HandleCommandResult, \
      MgrModule, MgrStandbyModule, NotifyType, Option, _get_localized_key
  from mgr_util import ServerConfigException, build_url, \
-@@ -335,6 +337,8 @@
-                min=400, max=599),
+@@ -276,6 +278,8 @@ class Module(MgrModule, CherryPyConfig):
          Option(name='redirect_resolve_ip_addr', type='bool', default=False),
          Option(name='cross_origin_url', type='str', default=''),
+         Option(name='sso_oauth2', type='bool', default=False),
 +        Option(name='crypto_caller', type='str', default=''),
 +
      ]
      MODULE_OPTIONS.extend(options_schema_list())
      for options in PLUGIN_MANAGER.hook.get_options() or []:
-@@ -348,6 +352,9 @@
+@@ -289,6 +293,9 @@ class Module(MgrModule, CherryPyConfig):
      def __init__(self, *args, **kwargs):
          super(Module, self).__init__(*args, **kwargs)
          CherryPyConfig.__init__(self)
@@ -645,7 +645,7 @@ Forwarded: not-needed
  
          mgr.init(self)
  
-@@ -565,6 +572,9 @@
+@@ -564,6 +571,9 @@ class StandbyModule(MgrStandbyModule, CherryPyConfig):
          super(StandbyModule, self).__init__(*args, **kwargs)
          CherryPyConfig.__init__(self)
          self.shutdown_event = threading.Event()
@@ -655,9 +655,11 @@ Forwarded: not-needed
  
          # We can set the global mgr instance to ourselves even though
          # we're just a standby, because it's enough for logging.
+diff --git a/src/pybind/mgr/dashboard/services/access_control.py b/src/pybind/mgr/dashboard/services/access_control.py
+index 926c35cc2d..a7a46b528a 100644
 --- a/src/pybind/mgr/dashboard/services/access_control.py
 +++ b/src/pybind/mgr/dashboard/services/access_control.py
-@@ -12,7 +12,7 @@
+@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
  from string import ascii_lowercase, ascii_uppercase, digits, punctuation
  from typing import List, Optional, Sequence
  
@@ -666,7 +668,7 @@ Forwarded: not-needed
  from mgr_module import CLICheckNonemptyFileInput, CLIReadCommand, CLIWriteCommand
  from mgr_util import password_hash
  
-@@ -890,7 +890,8 @@
+@@ -929,7 +929,8 @@ def ac_user_set_password_hash(_, username: str, inbuf: str):
      hashed_password = inbuf
      try:
          # make sure the hashed_password is actually a bcrypt hash
@@ -676,17 +678,19 @@ Forwarded: not-needed
          user = mgr.ACCESS_CTRL_DB.get_user(username)
          user.set_password_hash(hashed_password)
  
+diff --git a/src/pybind/mgr/mgr_util.py b/src/pybind/mgr/mgr_util.py
+index 8fb9c99824..e3941553f1 100644
 --- a/src/pybind/mgr/mgr_util.py
 +++ b/src/pybind/mgr/mgr_util.py
-@@ -3,7 +3,6 @@
+@@ -10,7 +10,6 @@ from ceph.fs.earmarking import (
  if 'UNITTEST' in os.environ:
-     import tests
+     import tests  # noqa
  
 -import bcrypt
  import cephfs
  import contextlib
  import datetime
-@@ -25,6 +24,7 @@
+@@ -33,6 +32,7 @@ else:
  from typing import Tuple, Any, Callable, Optional, Dict, TYPE_CHECKING, TypeVar, List, Iterable, Generator, Generic, Iterator
  
  from ceph.deployment.utils import wrap_ipv6
@@ -694,7 +698,7 @@ Forwarded: not-needed
  
  T = TypeVar('T')
  
-@@ -531,20 +531,9 @@
+@@ -627,20 +627,9 @@ def create_self_signed_cert(organisation: str = 'Ceph',
  
      """
  
@@ -715,7 +719,7 @@ Forwarded: not-needed
      if dname:
          # dname received, so check it contains valid RDNs
          if not all(field in valid_RDN_list for field in dname):
-@@ -552,43 +541,17 @@
+@@ -648,48 +637,18 @@ def create_self_signed_cert(organisation: str = 'Ceph',
      else:
          dname = {"O": organisation, "CN": common_name}
  
@@ -735,30 +739,35 @@ Forwarded: not-needed
 -
 -    cert = crypto.dump_certificate(crypto.FILETYPE_PEM, cert)
 -    pkey = crypto.dump_privatekey(crypto.FILETYPE_PEM, pkey)
+-
+-    return cert.decode('utf-8'), pkey.decode('utf-8')
 +    cc = get_crypto_caller()
 +    pkey = cc.create_private_key()
 +    cert = cc.create_self_signed_cert(dname, pkey)
 +    return cert, pkey
  
--    return cert.decode('utf-8'), pkey.decode('utf-8')
  
--
 -def verify_cacrt_content(crt):
--    # type: (str) -> None
--    from OpenSSL import crypto
 +def certificate_days_to_expire(crt: str) -> int:
+     # type: (str) -> int
+-    from OpenSSL import crypto
      try:
 -        crt_buffer = crt.encode("ascii") if isinstance(crt, str) else crt
 -        x509 = crypto.load_certificate(crypto.FILETYPE_PEM, crt_buffer)
+-        no_after = x509.get_notAfter()
+-        if not no_after:
+-            raise ServerConfigException("Certificate does not have an expiration date.")
+-
+-        end_date = datetime.datetime.strptime(no_after.decode('ascii'), '%Y%m%d%H%M%SZ')
 -        if x509.has_expired():
 -            org, cn = get_cert_issuer_info(crt)
--            no_after = x509.get_notAfter()
--            end_date = None
--            if no_after is not None:
--                end_date = datetime.datetime.strptime(no_after.decode('ascii'), '%Y%m%d%H%M%SZ')
 -            msg = f'Certificate issued by "{org}/{cn}" expired on {end_date}'
 -            logger.warning(msg)
 -            raise ServerConfigException(msg)
+-
+-        # Certificate still valid, calculate and return days until expiration
+-        return (end_date - datetime.datetime.utcnow()).days
+-
 -    except (ValueError, crypto.Error) as e:
 -        raise ServerConfigException(f'Invalid certificate: {e}')
 +        return get_crypto_caller().certificate_days_to_expire(crt)
@@ -767,7 +776,7 @@ Forwarded: not-needed
  
  
  def verify_cacrt(cert_fname):
-@@ -602,58 +565,27 @@
+@@ -703,7 +662,7 @@ def verify_cacrt(cert_fname):
  
      try:
          with open(cert_fname) as f:
@@ -776,11 +785,11 @@ Forwarded: not-needed
      except ValueError as e:
          raise ServerConfigException(
              'Invalid certificate {}: {}'.format(cert_fname, str(e)))
- 
- def get_cert_issuer_info(crt: str) -> Tuple[Optional[str],Optional[str]]:
+@@ -712,52 +671,22 @@ def verify_cacrt(cert_fname):
+ def get_cert_issuer_info(crt: str) -> Tuple[Optional[str], Optional[str]]:
      """Basic validation of a ca cert"""
--
--    from OpenSSL import crypto, SSL
+ 
+-    from OpenSSL import crypto, SSL  # noqa
      try:
 -        crt_buffer = crt.encode("ascii") if isinstance(crt, str) else crt
 -        (org_name, cn) = (None, None)
@@ -797,21 +806,21 @@ Forwarded: not-needed
 +        return get_crypto_caller().get_cert_issuer_info(crt)
 +    except ValueError as err:
 +        raise ServerConfigException(f'Invalid certificate key: {err}')
-+
+ 
  
  def verify_tls(crt, key):
-     # type: (str, str) -> None
--    verify_cacrt_content(crt)
--
+     # type: (str, str) -> int
+-    days_to_expiration = verify_cacrt_content(crt)
++    cc = get_crypto_caller()
+ 
 -    from OpenSSL import crypto, SSL
--    try:
+     try:
 -        _key = crypto.load_privatekey(crypto.FILETYPE_PEM, key)
 -        _key.check()
 -    except (ValueError, crypto.Error) as e:
 -        raise ServerConfigException(
 -            'Invalid private key: {}'.format(str(e)))
-+    cc = get_crypto_caller()
-     try:
+-    try:
 -        crt_buffer = crt.encode("ascii") if isinstance(crt, str) else crt
 -        _crt = crypto.load_certificate(crypto.FILETYPE_PEM, crt_buffer)
 -    except ValueError as e:
@@ -829,14 +838,16 @@ Forwarded: not-needed
 -    except SSL.Error as e:
 -        raise ServerConfigException(f'Invalid cert/key pair: {e}')
 -
-+        cc.certificate_days_to_expire(crt)
+-    return days_to_expiration
++        days_to_expiration = cc.certificate_days_to_expire(crt)
 +        cc.verify_tls(crt, key)
++        return days_to_expiration
 +    except ValueError as err:
 +        raise ServerConfigException(str(err))
  
  
  def verify_tls_files(cert_fname, pkey_fname):
-@@ -675,30 +607,16 @@
+@@ -779,30 +708,16 @@ def verify_tls_files(cert_fname, pkey_fname):
  
      if not cert_fname or not pkey_fname:
          raise ServerConfigException('no certificate configured')
@@ -846,19 +857,19 @@ Forwarded: not-needed
 -    if not os.path.isfile(pkey_fname):
 +    elif not os.path.isfile(pkey_fname):
          raise ServerConfigException('private key %s does not exist' % pkey_fname)
--
--    from OpenSSL import crypto, SSL
 +    elif not os.path.isfile(cert_fname):
 +        raise ServerConfigException('certificate %s does not exist' % cert_fname)
  
-     try:
+-    from OpenSSL import crypto, SSL
+-
+-    try:
 -        with open(pkey_fname) as f:
 -            pkey = crypto.load_privatekey(crypto.FILETYPE_PEM, f.read())
 -            pkey.check()
 -    except (ValueError, crypto.Error) as e:
 -        raise ServerConfigException(
 -            'Invalid private key {}: {}'.format(pkey_fname, str(e)))
--    try:
+     try:
 -        context = SSL.Context(SSL.TLSv1_METHOD)
 -        context.use_certificate_file(cert_fname, crypto.FILETYPE_PEM)
 -        context.use_privatekey_file(pkey_fname, crypto.FILETYPE_PEM)
@@ -874,11 +885,7 @@ Forwarded: not-needed
  
  
  def get_most_recent_rate(rates: Optional[List[Tuple[float, float]]]) -> float:
-@@ -875,12 +793,10 @@
-         return wrapper
-     return outer
- 
--
+@@ -985,11 +900,10 @@ def profile_method(skip_attribute: bool = False) -> Callable[[Callable[..., T]],
  def password_hash(password: Optional[str], salt_password: Optional[str] = None) -> Optional[str]:
      if not password:
          return None
@@ -891,7 +898,6 @@ Forwarded: not-needed
 +        salt_password = ''
 +
 +    return get_crypto_caller().password_hash(password, salt_password)
---- /dev/null
-+++ b/src/python-common/ceph/cryptotools/__init__.py
-@@ -0,0 +1 @@
-+# empty for now.
+ 
+ 
+ def parse_combined_pem_file(pem_data: str) -> Tuple[Optional[str], Optional[str]]:

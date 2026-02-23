@@ -47,7 +47,15 @@ overrides:
       - Reduced data availability
       - Degraded data redundancy
       - pg .* is stuck inactive
+      - pg .* is stuck peering
       - pg .* is .*degraded
       - FS_DEGRADED
       - OSDMAP_FLAGS
       - OSD_UPGRADE_FINISHED
+      - CEPHADM_FAILED_DAEMON
+      - pg .* is stuck undersized
+      - HEALTH_WARN .* osds down
+      - MDS_INSUFFICIENT_STANDBY
+      - POOL_FULL
+
+

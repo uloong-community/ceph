@@ -1,8 +1,6 @@
 /* You can add global styles to this file, and also import other style files */
 @use './src/styles/defaults' as *;
-
-// Angular2-Tree Component
-@import '@circlon/angular-tree-component/css/angular-tree-component.css';
+@import './src/styles/carbon-defaults.scss';
 
 // Fork-Awesome
 $fa-font-path: '~fork-awesome/fonts';
@@ -137,14 +135,6 @@ $grid-breakpoints: (
   font-weight: bolder;
 }
 
-// angular-tree-component
-tree-root {
-  tree-viewport {
-    // Fix visual bug when tree is empty
-    min-height: 1em;
-  }
-}
-
 // Other
 tags-input .tags {
   border: 1px solid $gray-400;
@@ -162,12 +152,6 @@ tags-input .tags {
 
 .disabled {
   pointer-events: none;
-}
-
-a {
-  &:hover {
-    text-decoration: underline;
-  }
 }
 
 .clickable,
@@ -243,4 +227,16 @@ formly-form {
 // Overriding legend css due to change in bootstrap v5 and setting it to none;
 legend {
   float: none;
+  margin-top: 1rem;
+}
+
+// Fix for overridden browser autofill CSS.
+// This needs to be removed when using Carbon forms.
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  box-shadow: 0 0 0 10px $white inset;
+  -webkit-text-fill-color: inherit;
+  transition: background-color 5000s ease-in-out 0s;
 }

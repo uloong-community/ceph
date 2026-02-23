@@ -250,6 +250,9 @@
 /* we have a recent nasm and are x86_64 */
 #cmakedefine HAVE_NASM_X64
 
+/* nasm can also build the isa-l:avx2 */
+#cmakedefine HAVE_NASM_X64_AVX2
+
 /* nasm can also build the isa-l:avx512 */
 #cmakedefine HAVE_NASM_X64_AVX512
 
@@ -368,6 +371,9 @@
 
 /* Defined if Intel QAT compress/decompress is supported */
 #cmakedefine HAVE_QATZIP
+
+/* Defined if UADK compress/decompress is supported */
+#cmakedefine HAVE_UADK
 
 /* Define if seastar is available. */
 #cmakedefine HAVE_SEASTAR
