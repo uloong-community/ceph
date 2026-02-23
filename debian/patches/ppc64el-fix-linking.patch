@@ -3,10 +3,20 @@ Description: Switch back to static linking
 Author: James Page <james.page@canonical.com>
 Forwarded: not-needed
 
+--- a/src/arch/CMakeLists.txt
++++ b/src/arch/CMakeLists.txt
+@@ -11,4 +11,4 @@ elseif(HAVE_S390X)
+   list(APPEND arch_srcs s390x.c)
+ endif()
+ 
+-add_library(arch OBJECT ${arch_srcs})
++add_library(arch STATIC ${arch_srcs})
+diff --git a/src/common/CMakeLists.txt b/src/common/CMakeLists.txt
+index ae34d33081..4e9231dc3b 100644
 --- a/src/common/CMakeLists.txt
 +++ b/src/common/CMakeLists.txt
-@@ -230,7 +230,7 @@
-     crc32c_aarch64.c)
+@@ -240,7 +240,7 @@ elseif(HAVE_S390X)
+   )
  endif(HAVE_INTEL)
  
 -add_library(crc32 OBJECT ${crc32_srcs})
@@ -14,11 +24,3 @@ Forwarded: not-needed
  
  if(HAVE_ARMV8_CRC)
    set_target_properties(crc32 PROPERTIES
---- a/src/arch/CMakeLists.txt
-+++ b/src/arch/CMakeLists.txt
-@@ -9,4 +9,4 @@
-   list(APPEND arch_srcs ppc.c)
- endif()
- 
--add_library(arch OBJECT ${arch_srcs})
-+add_library(arch STATIC ${arch_srcs})

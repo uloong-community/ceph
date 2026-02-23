@@ -61,7 +61,7 @@ struct uuid_d {
   }
 
   const char *bytes() const {
-    return (const char*)(const uint8_t *)uuid.data;
+    return (const char *)(const uint8_t *)uuid.data;
   }
 
   void encode(::ceph::buffer::list::contiguous_appender& p) const {

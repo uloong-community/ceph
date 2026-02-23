@@ -5,8 +5,6 @@
 
 #include "rocksdb/trace_record_result.h"
 
-#include <cstdint>
-
 namespace ROCKSDB_NAMESPACE {
 
 // TraceRecordResult

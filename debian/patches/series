@@ -13,22 +13,11 @@ fix-mantic-misc.patch
 fix-fmt-check.patch
 fix-cephadm-build.patch
 ppc64el-fix-linking.patch
-mgr-distutils.patch
-boost-url.patch
 logentry-c++23-compat.patch
-lp2080208.patch
 pass-build-flags.patch
 snapshot-upgrade-fix.patch
-# Cherry picked fixes for compatibility with Python 3.13
-py313-compat/0001-mgr-stop-using-deprecated-API-to-initialize-Python.patch
-py313-compat/0002-mgr-set-argv-for-python-in-PyModuleRegistry.patch
-py313-compat/0003-mgr-add-site-package-paths-in-PyModuleRegistry.patch
-py313-compat/0004-Revert-Merge-pull-request-55436-from-tchaikov-mgr-py.patch
-py313-compat/0005-mgr-do-not-require-NOTIFY_TYPES-in-python-modules.patch
-py313-compat/0007-mgr-stop-using-deprecated-API-to-initialize-Python.patch
-py313-compat/0008-mgr-set-argv-for-python-in-PyModuleRegistry.patch
-py313-compat/0009-mgr-add-site-package-paths-in-PyModuleRegistry.patch
 pyo3-fix.patch
-questing-boost-fix.patch
+boost-resolute-fix.patch
 patch-out-libnbd.patch
-boost1.90.diff
+remove-uadk.patch
+systemd-resolute-fix.patch

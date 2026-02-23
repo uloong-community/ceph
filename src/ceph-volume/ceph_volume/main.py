@@ -9,11 +9,10 @@ import logging
 # `entry_points` from `importlib.metadata` does not.
 try:
     from importlib.metadata import entry_points
-    from importlib.metadata import EntryPoints
 
     def get_entry_points(group: str):  # type: ignore
         eps = entry_points()
-        if isinstance(eps, EntryPoints) and hasattr(eps, 'select'):
+        if hasattr(eps, 'select'):
             # New importlib.metadata uses .select()
             return eps.select(group=group)
         else:
@@ -26,7 +25,6 @@ except ImportError:
 
     def get_entry_points(group: str):  # type: ignore
         return entry_points(group=group)  # type: ignore
-
 
 from ceph_volume.decorators import catches
 from ceph_volume import log, devices, configuration, conf, exceptions, terminal, inventory, drive_group, activate
