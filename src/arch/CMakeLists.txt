@@ -11,4 +11,4 @@ elseif(HAVE_S390X)
   list(APPEND arch_srcs s390x.c)
 endif()
 
-add_library(arch OBJECT ${arch_srcs})
+add_library(arch STATIC ${arch_srcs})
