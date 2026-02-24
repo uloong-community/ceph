@@ -1,0 +1,8 @@
+  * SECURITY UPDATE: Improper certificate checking via Pybind
+    - debian/patches/CVE-2024-31884.patch: Enforce ssl context validation to
+      SMTP_SSL in src/pybind/mgr/alerts/module.py
+    - CVE-2024-31884
+  * SECURITY UPDATE: Denial of service by passing empty header argument
+    - debian/patches/CVE-2024-47866.patch: Ensure `HTTP_X_AMZ_COPY_SOURCE`
+      header is empty in src/rgw/rgw_op.cc
+    - CVE-2024-47866
