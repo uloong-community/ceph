@@ -1,3 +1,16 @@
+ceph (20.2.0-0ubuntu2) resolute; urgency=medium
+
+  * SECURITY UPDATE: Improper certificate checking via Pybind
+    - debian/patches/CVE-2024-31884.patch: Enforce ssl context validation to
+      SMTP_SSL in src/pybind/mgr/alerts/module.py
+    - CVE-2024-31884
+  * SECURITY UPDATE: Denial of service by passing empty header argument
+    - debian/patches/CVE-2024-47866.patch: Ensure `HTTP_X_AMZ_COPY_SOURCE`
+      header is empty in src/rgw/rgw_op.cc
+    - CVE-2024-47866
+
+ -- Shafayat Hossain Majumder <shafayat.majumder@canonical.com>  Fri, 13 Mar 2026 13:24:53 -0400
+
 ceph (20.2.0-0ubuntu1) resolute; urgency=medium
 
   * New upstream stable release (LP: #2139385).

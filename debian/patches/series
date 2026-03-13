@@ -21,3 +21,5 @@ boost-resolute-fix.patch
 patch-out-libnbd.patch
 remove-uadk.patch
 systemd-resolute-fix.patch
+CVE-2024-31884.patch
+CVE-2024-47866.patch
