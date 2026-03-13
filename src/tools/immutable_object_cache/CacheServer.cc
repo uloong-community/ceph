@@ -36,7 +36,7 @@ int CacheServer::run() {
   }
 
   try {
-    ret = m_io_service.run();
+    m_io_service.run();
   } catch (const std::exception& e) {
     ldout(cct, 1) << "m_io_service run fails: " << e.what() << dendl;
     return -1;
