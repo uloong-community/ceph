@@ -1,11 +1,4 @@
 find_package(PkgConfig QUIET REQUIRED)
-pkg_get_variable(SYSTEMD_SYSTEM_UNIT_DIR "systemd" "systemd_system_unit_dir")
-if(NOT SYSTEMD_SYSTEM_UNIT_DIR)
-  pkg_get_variable(SYSTEMD_SYSTEM_UNIT_DIR "systemd" "systemdsystemunitdir")
-  if(NOT SYSTEMD_SYSTEM_UNIT_DIR)
-    set(SYSTEMD_SYSTEM_UNIT_DIR "${CMAKE_INSTALL_LIBDIR}/systemd/system")
-  endif()
-endif()
 set(SYSTEMD_SYSTEM_UNIT_DIR "${SYSTEMD_SYSTEM_UNIT_DIR}"
   CACHE PATH "Location for systemd system unit files")
 
