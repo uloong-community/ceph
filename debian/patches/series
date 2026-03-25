@@ -29,7 +29,7 @@
 0028-cephadm-do-not-write-logrotate.patch
 0029-fix-ftbfs-loongson64.patch
 0030-fix-ftbfs-with-fmt10.patch
-0031-CVE-2025-52555-regression.patch
+0031-cmake4.patch
 py313-compat/0001-mgr-stop-using-deprecated-API-to-initialize-Python.patch
 py313-compat/0002-mgr-set-argv-for-python-in-PyModuleRegistry.patch
 py313-compat/0003-mgr-add-site-package-paths-in-PyModuleRegistry.patch
