@@ -1,0 +1,51 @@
+Author: Daniel Baumann <daniel@debian.org>
+Description: Raising cmake minimum version to 3.5 to fix FTBFS with cmake 4 (Closes: #1112772).
+
+diff -Naurp ceph.orig/src/googletest/CMakeLists.txt ceph/src/googletest/CMakeLists.txt
+--- ceph.orig/src/googletest/CMakeLists.txt
++++ ceph/src/googletest/CMakeLists.txt
+@@ -1,7 +1,7 @@
+ # Note: CMake support is community-based. The maintainers do not use CMake
+ # internally.
+ 
+-cmake_minimum_required(VERSION 2.8.12)
++cmake_minimum_required(VERSION 3.5)
+ 
+ if (POLICY CMP0048)
+   cmake_policy(SET CMP0048 NEW)
+diff -Naurp ceph.orig/src/googletest/googlemock/CMakeLists.txt ceph/src/googletest/googlemock/CMakeLists.txt
+--- ceph.orig/src/googletest/googlemock/CMakeLists.txt
++++ ceph/src/googletest/googlemock/CMakeLists.txt
+@@ -42,7 +42,7 @@ else()
+   cmake_policy(SET CMP0048 NEW)
+   project(gmock VERSION ${GOOGLETEST_VERSION} LANGUAGES CXX C)
+ endif()
+-cmake_minimum_required(VERSION 2.8.12)
++cmake_minimum_required(VERSION 3.5)
+ 
+ if (COMMAND set_up_hermetic_build)
+   set_up_hermetic_build()
+diff -Naurp ceph.orig/src/googletest/googletest/CMakeLists.txt ceph/src/googletest/googletest/CMakeLists.txt
+--- ceph.orig/src/googletest/googletest/CMakeLists.txt
++++ ceph/src/googletest/googletest/CMakeLists.txt
+@@ -53,7 +53,7 @@ else()
+   cmake_policy(SET CMP0048 NEW)
+   project(gtest VERSION ${GOOGLETEST_VERSION} LANGUAGES CXX C)
+ endif()
+-cmake_minimum_required(VERSION 2.8.12)
++cmake_minimum_required(VERSION 3.5)
+ 
+ if (POLICY CMP0063) # Visibility
+   cmake_policy(SET CMP0063 NEW)
+diff -Naurp ceph.orig/src/zstd/build/cmake/CMakeLists.txt ceph/src/zstd/build/cmake/CMakeLists.txt
+--- ceph.orig/src/zstd/build/cmake/CMakeLists.txt
++++ ceph/src/zstd/build/cmake/CMakeLists.txt
+@@ -7,7 +7,7 @@
+ # in the COPYING file in the root directory of this source tree).
+ # ################################################################
+ 
+-cmake_minimum_required(VERSION 2.8.9 FATAL_ERROR)
++cmake_minimum_required(VERSION 3.5)
+   
+ # As of 2018-12-26 ZSTD has been validated to build with cmake version 3.13.2 new policies. 
+ # Set and use the newest cmake policies that are validated to work 

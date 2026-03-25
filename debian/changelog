@@ -1,3 +1,21 @@
+ceph (18.2.8+ds-1) unstable; urgency=medium
+
+  [ Thomas Goirand ]
+  * ACK NMU from Adrian Bunk.
+
+  [ Daniel Baumann ]
+  * Removing old libboost-system-dev from build-depends (Closes:
+    #1127177).
+  * Removing btrfs-progs recommends, not needed anymore (Closes:
+    #1112172).
+  * Merging upstream version 18.2.8+ds.
+  * Removing CVE-2025-52555-regression, included upstream.
+  * Building with boost1.83 until newer ceph is uploaded to debian.
+  * Adding patch to raise cmake minimum version to 3.5 to fix FTBFS with
+    cmake 4 (Closes: #1112772).
+
+ -- Daniel Baumann <daniel@debian.org>  Wed, 25 Mar 2026 13:03:24 +0100
+
 ceph (18.2.7+ds-1.1) unstable; urgency=medium
 
   * Non-maintainer upload.
