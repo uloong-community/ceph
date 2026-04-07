@@ -1,3 +1,14 @@
+ceph (17.2.9-0ubuntu0.22.04.3) jammy; urgency=medium
+
+  * Fix etag not being included in multipart uploads (LP: #2131790)
+    - d/p/lp2131790-1-publish-commit-with-etag.patch
+    - d/p/lp2131790-2-CompleteMultipart-uses-s-object-instead.patch
+    - d/p/lp2131790-3-CompleteMultipart-uses-s-object-for.patch
+    - d/p/lp2131790-4-move-publish-complete-back-to.patch
+  * debian/control: Add missing python3 dependencies for ceph-volume (LP: #2064717)
+
+ -- Ghadi Elie Rahme <ghadi.rahme@canonical.com>  Tue, 07 Apr 2026 18:35:40 +0000
+
 ceph (17.2.9-0ubuntu0.22.04.2) jammy-security; urgency=medium
 
   * SECURITY UPDATE: Improper certificate checking via Pybind

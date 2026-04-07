@@ -1869,6 +1869,8 @@ protected:
   bufferlist data;
   rgw::sal::MPSerializer* serializer;
   jspan multipart_trace;
+  ceph::real_time upload_time;
+  std::unique_ptr<rgw::sal::Notification> res;
 
 public:
   RGWCompleteMultipart() : serializer(nullptr) {}

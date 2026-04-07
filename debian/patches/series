@@ -18,3 +18,7 @@ CVE-2024-48916.patch
 lp2078906-inode-print.patch
 CVE-2024-31884.patch
 CVE-2024-47866.patch
+lp2131790-1-publish-commit-with-etag.patch
+lp2131790-2-CompleteMultipart-uses-s-object-instead.patch
+lp2131790-3-CompleteMultipart-uses-s-object-for.patch
+lp2131790-4-move-publish-complete-back-to.patch
