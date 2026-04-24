@@ -1,0 +1,6 @@
+  * Fix etag not being included in multipart uploads (LP: #2131790)
+    - d/p/lp2131790-1-publish-commit-with-etag.patch
+    - d/p/lp2131790-2-CompleteMultipart-uses-s-object-instead.patch
+    - d/p/lp2131790-3-CompleteMultipart-uses-s-object-for.patch
+    - d/p/lp2131790-4-move-publish-complete-back-to.patch
+  * debian/control: Add missing python3 dependencies for ceph-volume (LP: #2064717)
