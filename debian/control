@@ -311,6 +311,7 @@ Depends:
  python3-jinja2,
  ${misc:Depends},
  ${python:Depends},
+ python3-ceph-common (= ${binary:Version})
 Description: cephadm orchestrator module for ceph-mgr
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -532,9 +533,12 @@ Description: tool to facilidate OSD deployment
 Package: cephadm
 Architecture: all
 Depends:
+ ceph-common,
  lvm2,
  ${misc:Depends},
  ${python3:Depends},
+ python3-jmespath,
+ python3-xmltodict,
 Recommends:
  docker.io,
 Description: cephadm utility to bootstrap ceph daemons with systemd and containers
