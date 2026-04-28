@@ -644,9 +644,9 @@ def create_self_signed_cert(organisation: str = 'Ceph',
 
 
 def certificate_days_to_expire(crt: str) -> int:
-    # type: (str) -> int
     try:
-        return get_crypto_caller().certificate_days_to_expire(crt)
+        cc = get_crypto_caller()
+        return cc.certificate_days_to_expire(crt)
     except ValueError as err:
         raise ServerConfigException(f'Invalid certificate: {err}')
 
@@ -670,9 +670,9 @@ def verify_cacrt(cert_fname):
 
 def get_cert_issuer_info(crt: str) -> Tuple[Optional[str], Optional[str]]:
     """Basic validation of a ca cert"""
-
+    cc = get_crypto_caller()
     try:
-        return get_crypto_caller().get_cert_issuer_info(crt)
+        return cc.get_cert_issuer_info(crt)
     except ValueError as err:
         raise ServerConfigException(f'Invalid certificate key: {err}')
 
@@ -680,13 +680,12 @@ def get_cert_issuer_info(crt: str) -> Tuple[Optional[str], Optional[str]]:
 def verify_tls(crt, key):
     # type: (str, str) -> int
     cc = get_crypto_caller()
-
     try:
         days_to_expiration = cc.certificate_days_to_expire(crt)
         cc.verify_tls(crt, key)
-        return days_to_expiration
     except ValueError as err:
         raise ServerConfigException(str(err))
+    return days_to_expiration
 
 
 def verify_tls_files(cert_fname, pkey_fname):
@@ -708,16 +707,20 @@ def verify_tls_files(cert_fname, pkey_fname):
 
     if not cert_fname or not pkey_fname:
         raise ServerConfigException('no certificate configured')
-    elif not os.path.isfile(pkey_fname):
+
+    verify_cacrt(cert_fname)
+
+    if not os.path.isfile(pkey_fname):
         raise ServerConfigException('private key %s does not exist' % pkey_fname)
-    elif not os.path.isfile(cert_fname):
+
+    if not os.path.isfile(cert_fname):
         raise ServerConfigException('certificate %s does not exist' % cert_fname)
 
     try:
         with open(pkey_fname) as key_file, open(cert_fname) as cert_file:
             verify_tls(cert_file.read(), key_file.read())
     except (ServerConfigException) as e:
-        raise ServerConfigException(str(e))
+        raise ServerConfigException({e})
 
 
 def get_most_recent_rate(rates: Optional[List[Tuple[float, float]]]) -> float:
@@ -897,15 +900,6 @@ def profile_method(skip_attribute: bool = False) -> Callable[[Callable[..., T]],
     return outer
 
 
-def password_hash(password: Optional[str], salt_password: Optional[str] = None) -> Optional[str]:
-    if not password:
-        return None
-    elif not salt_password:
-        salt_password = ''
-
-    return get_crypto_caller().password_hash(password, salt_password)
-
-
 def parse_combined_pem_file(pem_data: str) -> Tuple[Optional[str], Optional[str]]:
 
     # Extract the certificate
@@ -923,3 +917,14 @@ def parse_combined_pem_file(pem_data: str) -> Tuple[Optional[str], Optional[str]
         private_key = pem_data[pem_data.index(key_start):pem_data.index(key_end) + len(key_end)]
 
     return cert, private_key
+
+
+def password_hash(password: Optional[str], salt_password: Optional[str] = None) -> Optional[str]:
+    if not password:
+        return None
+
+    if not salt_password:
+        salt_password = ''
+
+    cc = get_crypto_caller()
+    return cc.password_hash(password, salt_password)
