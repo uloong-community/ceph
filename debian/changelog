@@ -1,4 +1,21 @@
-ceph (18.2.8+ds-1) unstable; urgency=medium
+ceph (18.2.8+ds-2) sid; urgency=medium
+
+  [ Bernd Zeimetz ]
+  * Remove myself from uploaders.
+
+  [ Daniel Baumann ]
+  * Wrap and sorting debian files.
+  * Updating build-depends base-line to trixie.
+  * Updating standards version to 4.7.4.
+  * Updating homepage field.
+  * Prefixing README.Debian with package name.
+  * Using /bin/sh rather than /bin/bash in ceph-dencoder-oom workaround.
+  * Keeping ceph-dencoder-oom executable within packaging files.
+  * Keeping upload target consistent in changelog.
+
+ -- Daniel Baumann <daniel@debian.org>  Sat, 02 May 2026 21:34:51 +0200
+
+ceph (18.2.8+ds-1) sid; urgency=medium
 
   [ Thomas Goirand ]
   * ACK NMU from Adrian Bunk.
@@ -25,7 +42,7 @@ ceph (18.2.7+ds-1.1) unstable; urgency=medium
 
  -- Adrian Bunk <bunk@debian.org>  Mon, 05 Jan 2026 20:03:35 +0200
 
-ceph (18.2.7+ds-1) unstable; urgency=high
+ceph (18.2.7+ds-1) sid; urgency=high
 
   * Adding patch from upstream to fix regression with CVE-2025-52555: -
     unprivileged users can set S_ISUID and/or S_ISGID bits when changed
@@ -179,7 +196,7 @@ ceph (18.2.4+ds-2) sid; urgency=medium
 
  -- Daniel Baumann <daniel@debian.org>  Fri, 26 Jul 2024 14:15:31 +0200
 
-ceph (18.2.4+ds-1) unstable; urgency=medium
+ceph (18.2.4+ds-1) sid; urgency=medium
 
   [ Thomas Goirand ]
   * Add Daniel as uploader. Remove Gaudenz (not active anymore).

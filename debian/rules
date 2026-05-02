@@ -168,7 +168,6 @@ override_dh_auto_install:
 	dh_auto_install --buildsystem=cmake --destdir=$(DESTDIR)
 	if [ ! -f $(DESTDIR)/usr/bin/ceph-dencoder ]; then \
 	    cp debian/workarounds/ceph-dencoder-oom $(DESTDIR)/usr/bin/ceph-dencoder ;\
-	    chmod 755 $(DESTDIR)/usr/bin/ceph-dencoder ;\
 	fi
 	install -D -m 644 udev/50-rbd.rules $(DESTDIR)/lib/udev/rules.d/50-rbd.rules
 	install -D -m 644 src/etc-rbdmap $(DESTDIR)/etc/ceph/rbdmap
