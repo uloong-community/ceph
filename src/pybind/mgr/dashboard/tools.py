@@ -9,7 +9,6 @@ import threading
 import time
 import urllib
 from datetime import datetime, timedelta
-from distutils.util import strtobool
 
 import cherrypy
 from mgr_util import build_url
@@ -25,6 +24,22 @@ try:
 except ImportError:
     pass  # For typing only
 
+
+def _strtobool(val):
+    """Convert a string representation of truth to true (1) or false (0).
+
+    True values are 'y', 'yes', 't', 'true', 'on', and '1'; false values
+    are 'n', 'no', 'f', 'false', 'off', and '0'.  Raises ValueError if
+    'val' is anything else.
+    """
+    # Copied from distutils
+    val = val.lower()
+    if val in ('y', 'yes', 't', 'true', 'on', '1'):
+        return 1
+    elif val in ('n', 'no', 'f', 'false', 'off', '0'):
+        return 0
+    else:
+        raise ValueError("invalid truth value %r" % (val,))
 
 class RequestLoggingTool(cherrypy.Tool):
     def __init__(self):
@@ -745,7 +760,7 @@ def str_to_bool(val):
     """
     if isinstance(val, bool):
         return val
-    return bool(strtobool(val))
+    return bool(_strtobool(val))
 
 
 def json_str_to_object(value):  # type: (AnyStr) -> Any

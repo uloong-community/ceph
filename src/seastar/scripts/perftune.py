@@ -2,7 +2,6 @@
 
 import abc
 import argparse
-import distutils.util
 import enum
 import functools
 import glob
@@ -21,6 +20,22 @@ import urllib.request
 import yaml
 import platform
 import shlex
+
+def _strtobool(val):
+    """Convert a string representation of truth to true (1) or false (0).
+
+    True values are 'y', 'yes', 't', 'true', 'on', and '1'; false values
+    are 'n', 'no', 'f', 'false', 'off', and '0'.  Raises ValueError if
+    'val' is anything else.
+    """
+    # Copied from distutils
+    val = val.lower()
+    if val in ('y', 'yes', 't', 'true', 'on', '1'):
+        return 1
+    elif val in ('n', 'no', 'f', 'false', 'off', '0'):
+        return 0
+    else:
+        raise ValueError("invalid truth value %r" % (val,))
 
 dry_run_mode = False
 def perftune_print(log_msg, *args, **kwargs):
@@ -1585,7 +1600,7 @@ def extend_and_unique(orig_list, iterable):
 def parse_tri_state_arg(value, arg_name):
     try:
         if value is not None:
-            return distutils.util.strtobool(value)
+            return _strtobool(value)
         else:
             return None
     except:
@@ -1635,10 +1650,10 @@ def parse_options_file(prog_args):
         prog_args.devs = extend_and_unique(prog_args.devs, y['dev'])
 
     if 'write_back_cache' in y:
-        prog_args.set_write_back = distutils.util.strtobool("{}".format(y['write_back_cache']))
+        prog_args.set_write_back = _strtobool("{}".format(y['write_back_cache']))
 
     if 'arfs' in y:
-        prog_args.enable_arfs = distutils.util.strtobool("{}".format(y['arfs']))
+        prog_args.enable_arfs = _strtobool("{}".format(y['arfs']))
 
     if 'num_rx_queues' in y:
         prog_args.num_rx_queues = int(y['num_rx_queues'])
