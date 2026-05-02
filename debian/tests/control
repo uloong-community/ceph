@@ -1,4 +1,5 @@
-Tests: ceph-client build-rados build-rbd python-ceph
+Tests:
+ ceph-client build-rados build-rbd python-ceph,
 Depends:
  build-essential,
  ceph-common,
@@ -6,4 +7,5 @@ Depends:
  librbd-dev,
  python3-rados,
  python3-rbd,
-Restrictions: needs-root
+Restrictions:
+ needs-root,
