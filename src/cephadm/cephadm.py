@@ -4546,9 +4546,8 @@ def install_base_units(ctx, fsid):
         call_throws(ctx, ['systemctl', 'enable', 'ceph-%s.target' % fsid])
         call_throws(ctx, ['systemctl', 'start', 'ceph-%s.target' % fsid])
 
-    # don't overwrite file in order to allow users to manipulate it
-    if os.path.exists(ctx.logrotate_dir + f'/ceph-{fsid}'):
-        return
+    # don't write logrotate file, already included in ceph-common
+    return
 
     # logrotate for the cluster
     with write_new(ctx.logrotate_dir + f'/ceph-{fsid}', perms=None) as f:
