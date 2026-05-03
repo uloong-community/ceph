@@ -1,0 +1,11 @@
+  [ Bernd Zeimetz ]
+  * Remove myself from uploaders.
+  [ Daniel Baumann ]
+  * Wrap and sorting debian files.
+  * Updating build-depends base-line to trixie.
+  * Updating standards version to 4.7.4.
+  * Updating homepage field.
+  * Prefixing README.Debian with package name.
+  * Using /bin/sh rather than /bin/bash in ceph-dencoder-oom workaround.
+  * Keeping ceph-dencoder-oom executable within packaging files.
+  * Keeping upload target consistent in changelog.
