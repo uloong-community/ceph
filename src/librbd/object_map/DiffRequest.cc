@@ -94,7 +94,7 @@ int DiffRequest<I>::process_object_map(const BitVector<2>& object_map) {
   }
 
   uint64_t start_object_no, end_object_no;
-  size_t prev_object_diff_state_size = m_object_diff_state->size();
+  uint64_t prev_object_diff_state_size = m_object_diff_state->size();
   if (is_diff_iterate()) {
     start_object_no = std::min(m_start_object_no, num_objs);
     end_object_no = std::min(m_end_object_no, num_objs);
