@@ -21,3 +21,7 @@ Fix-build-with-fmt-8-9.patch
 fix-CheckCxxAtomic-riscv64.patch
 CVE-2022-3854_1_rgw_Guard_against_malformed_bucket_URLs.patch
 CVE-2024-48916.patch
+mgr-alerts-enforce-ssl-context-to-SMTP_SSL.patch
+Check-if-HTTP_X_AMZ_COPY_SOURCE-header-is-empty.patch
+client-disallow-unprivileged-users-to-escalate-root-.patch
+client-prohibit-unprivileged-users-from-setting-sgid.patch
