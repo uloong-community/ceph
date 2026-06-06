@@ -2285,14 +2285,28 @@ def test_ps_s3_creation_triggers_on_master():
     ps_s3_creation_triggers_on_master(external_endpoint_address="amqp://localhost:5672")
 
 
+def _strtobool(val):
+    """Convert a string representation of truth to true (1) or false (0).
+
+    True values are 'y', 'yes', 't', 'true', 'on', and '1'; false values
+    are 'n', 'no', 'f', 'false', 'off', and '0'.  Raises ValueError if
+    'val' is anything else.
+    """
+    # Copied from distutils
+    val = val.lower()
+    if val in ('y', 'yes', 't', 'true', 'on', '1'):
+        return 1
+    elif val in ('n', 'no', 'f', 'false', 'off', '0'):
+        return 0
+    else:
+        raise ValueError("invalid truth value %r" % (val,))
+
 @attr('amqp_ssl_test')
 def test_ps_s3_creation_triggers_on_master_external():
 
-    from distutils.util import strtobool
-
     if 'AMQP_EXTERNAL_ENDPOINT' in os.environ:
         try:
-            if strtobool(os.environ['AMQP_VERIFY_SSL']):
+            if _strtobool(os.environ['AMQP_VERIFY_SSL']):
                 verify_ssl = 'true'
             else:
                 verify_ssl = 'false'
