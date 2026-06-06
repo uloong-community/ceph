@@ -679,10 +679,11 @@ protected:
     auto cct = http_client->m_cct;
     ldout(cct, 15) << dendl;
 
-    // ssl_stream object can't be reused after shut down -- move-in
-    // a freshly constructed instance
-    m_stream = boost::beast::ssl_stream<boost::beast::tcp_stream>(
-      http_client->m_strand, http_client->m_ssl_context);
+    // ssl_stream object can't be reused after shut down -- destroy and
+    // reconstruct in-place (move assignment is deleted in Boost >= 1.90)
+    using stream_type = boost::beast::ssl_stream<boost::beast::tcp_stream>;
+    m_stream.~stream_type();
+    new (&m_stream) stream_type(http_client->m_strand, http_client->m_ssl_context);
   }
 
 private:

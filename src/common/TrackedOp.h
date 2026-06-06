@@ -28,6 +28,13 @@
 class TrackedOp;
 class OpHistory;
 
+// Forward-declare these in the enclosing namespace so that
+// boost::intrusive_ptr<TrackedOp> can find them via regular lookup even when
+// TrackedOp is an incomplete type (needed with Boost >= 1.90 / C++20 where
+// the intrusive_ptr copy-constructor is constexpr and instantiated earlier).
+void intrusive_ptr_add_ref(TrackedOp *o);
+void intrusive_ptr_release(TrackedOp *o);
+
 typedef boost::intrusive_ptr<TrackedOp> TrackedOpRef;
 
 class OpHistoryServiceThread : public Thread

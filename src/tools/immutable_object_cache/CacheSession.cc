@@ -16,10 +16,10 @@
 namespace ceph {
 namespace immutable_obj_cache {
 
-CacheSession::CacheSession(io_service& io_service,
+CacheSession::CacheSession(io_context& io_context,
                            ProcessMsg processmsg,
                            CephContext* cct)
-    : m_dm_socket(io_service),
+    : m_dm_socket(io_context),
       m_server_process_msg(processmsg), m_cct(cct) {
   m_bp_header = buffer::create(get_header_size());
 }

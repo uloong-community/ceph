@@ -9,11 +9,11 @@ boost::asio::io_context c;
 
 void nested_cb() {
   if (++completed < max_completions)
-    c.post(&nested_cb);
+    boost::asio::post(c, &nested_cb);
 }
 
 int main(void) {
-  c.post(&nested_cb);
+  boost::asio::post(c, &nested_cb);
   c.run();
   assert(completed == max_completions);
   return 0;
