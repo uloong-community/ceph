@@ -41,3 +41,4 @@ py313-compat/0009-mgr-add-site-package-paths-in-PyModuleRegistry.patch
 py313-compat/0010-ceph-volume-fix-importlib.metadata-compat.patch
 0001-build-Include-cstdint-more-places.patch
 0001-Check-if-HTTP_X_AMZ_COPY_SOURCE-header-is-empty.patch
+0032-fix-ftbfs-with-boost-1.90.patch
