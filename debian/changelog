@@ -1,3 +1,14 @@
+ceph (18.2.8+ds-2.1) unstable; urgency=medium
+
+  * Non-maintainer upload.
+  * Migrate from versioned boost1.83 build-dependencies to unversioned
+    default Boost packages (Closes: #1136969).
+  * Drop libboost-system-dev from Build-Depends; boost::system is
+    header-only since Boost 1.74 and has no compiled library in Boost 1.90.
+  * Fix FTBFS with Boost 1.90 API changes (0032-fix-ftbfs-with-boost-1.90.patch).
+
+ -- Anton Gladky <gladk@debian.org>  Fri, 06 Jun 2026 06:00:00 +0000
+
 ceph (18.2.8+ds-2) sid; urgency=medium
 
   [ Bernd Zeimetz ]

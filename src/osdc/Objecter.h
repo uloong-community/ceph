@@ -2672,7 +2672,8 @@ private:
     std::unique_lock l(rwlock);
     if (osdmap->get_epoch()) {
       l.unlock();
-      boost::asio::post(std::move(init.completion_handler));
+      boost::asio::post(service.get_executor(),
+		        std::move(init.completion_handler));
     } else {
       waiting_for_map[0].emplace_back(
 	OpCompletion::create(

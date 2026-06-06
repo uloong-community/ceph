@@ -639,8 +639,10 @@ set(HAVE_SEASTAR ${WITH_SEASTAR})
 option(WITH_SYSTEM_BOOST "require and build with system Boost" OFF)
 
 # Boost::thread depends on Boost::atomic, so list it explicitly.
+# Note: boost::system is header-only since Boost 1.74 and has no cmake
+# package in Boost 1.90+, so it is intentionally omitted from BOOST_COMPONENTS.
 set(BOOST_COMPONENTS
-  atomic chrono thread system regex random program_options date_time
+  atomic chrono thread regex random program_options date_time
   iostreams context coroutine)
 set(BOOST_HEADER_COMPONENTS container)
 
@@ -671,6 +673,11 @@ if(WITH_SYSTEM_BOOST)
     set(BOOST_LIBRARYDIR "${BOOST_ROOT}/lib/${CMAKE_LIBRARY_ARCHITECTURE}")
   endif()
   find_package(Boost 1.79 COMPONENTS ${BOOST_COMPONENTS} REQUIRED)
+  # boost::system is header-only since Boost 1.74; provide a compatibility
+  # alias so existing target_link_libraries(... Boost::system ...) still work.
+  if(NOT TARGET Boost::system)
+    add_library(Boost::system ALIAS Boost::headers)
+  endif()
   if(NOT ENABLE_SHARED)
     set_property(TARGET Boost::iostreams APPEND PROPERTY
       INTERFACE_LINK_LIBRARIES ZLIB::ZLIB)

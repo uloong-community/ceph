@@ -20,7 +20,7 @@
 #include <unistd.h>
 #include <sstream>
 #include <boost/algorithm/string.hpp>
-#include <boost/process.hpp>
+#include <boost/process/v1.hpp>
 
 #include "common/Clock.h"
 #include "common/errno.h"

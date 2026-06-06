@@ -11,8 +11,24 @@
  * Foundation.  See file COPYING.
  */
 
+// Python.h (via BaseMgrModule.h) must come before boost/python and ceph headers
+// that include ceph_assert. boost/python must come before ceph headers that pull
+// in boost/variant (via ceph_json.h), because boost/mpl PP iteration state from
+// boost/variant conflicts with boost/python's MPL usage (GCC>=15, Boost>=1.90).
 #include "BaseMgrModule.h"
 #include "BaseMgrStandbyModule.h"
+
+// Courtesy of http://stackoverflow.com/questions/1418015/how-to-get-python-exception-text
+#define BOOST_BIND_GLOBAL_PLACEHOLDERS
+// Boost apparently can't be bothered to fix its own usage of its own
+// deprecated features.
+#include <boost/python/extract.hpp>
+#include <boost/python/import.hpp>
+#include <boost/python/object.hpp>
+#undef BOOST_BIND_GLOBAL_PLACEHOLDERS
+#include <boost/algorithm/string/predicate.hpp>
+#include "include/ceph_assert.h"  // boost clobbers this
+
 #include "PyOSDMap.h"
 #include "MgrContext.h"
 #include "PyUtil.h"
