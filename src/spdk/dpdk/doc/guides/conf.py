@@ -4,7 +4,7 @@
 from __future__ import print_function
 import subprocess
 from docutils import nodes
-from packaging.version import parse
+from distutils.version import LooseVersion
 from sphinx import __version__ as sphinx_version
 from sphinx.highlighting import PygmentsBridge
 from pygments.formatters.latex import LatexFormatter
@@ -420,7 +420,7 @@ def setup(app):
                             'Features availability in bbdev drivers',
                             'Feature')
 
-    if parse(sphinx_version) < parse('1.3.1'):
+    if LooseVersion(sphinx_version) < LooseVersion('1.3.1'):
         print('Upgrade sphinx to version >= 1.3.1 for '
               'improved Figure/Table number handling.')
         # Add a role to handle :numref: references.

@@ -15,29 +15,44 @@ add_executable (tests-beast-http
     ${BOOST_BEAST_FILES}
     ${EXTRAS_FILES}
     Jamfile
-    message_fuzz.hpp
-    test_parser.hpp
+    any_completion_handler.cpp
+    basic_dynamic_body_fwd.cpp
     basic_dynamic_body.cpp
+    basic_file_body_fwd.cpp
     basic_file_body.cpp
     basic_parser.cpp
+    buffer_body_fwd.cpp
     buffer_body.cpp
     chunk_encode.cpp
+    deferred.cpp
+    dynamic_body_fwd.cpp
     dynamic_body.cpp
+    empty_body_fwd.cpp
     empty_body.cpp
     error.cpp
-    field.cpp
     field_compiles.cpp
+    field.cpp
+    fields_fwd.cpp
     fields.cpp
+    file_body_fwd.cpp
     file_body.cpp
+    message_fwd.cpp
+    message_generator_fwd.cpp
+    message_generator.cpp
     message.cpp
+    parser_fwd.cpp
     parser.cpp
     read.cpp
     rfc7230.cpp
+    serializer_fwd.cpp
     serializer.cpp
+    span_body_fwd.cpp
     span_body.cpp
     status.cpp
+    string_body_fwd.cpp
     string_body.cpp
     type_traits.cpp
+    vector_body_fwd.cpp
     vector_body.cpp
     verb.cpp
     write.cpp
@@ -55,4 +70,4 @@ set_property(TARGET tests-beast-http PROPERTY FOLDER "tests")
 #
 # Individual tests
 #
-build_individual_tests(tests-beast-http LIBS lib-asio lib-asio-ssl lib-beast lib-test)
+#build_individual_tests(tests-beast-http LIBS lib-asio lib-asio-ssl lib-beast lib-test)

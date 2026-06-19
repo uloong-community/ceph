@@ -21,11 +21,17 @@
 
 #pragma once
 
+#ifndef SEASTAR_MODULE
 #include <seastar/util/program-options.hh>
+#include <seastar/util/modules.hh>
+#include <string>
+#endif
 
 /// \file
 
 namespace seastar {
+
+SEASTAR_MODULE_EXPORT_BEGIN
 
 enum class memory_allocator {
     /// Seastar's own allocator, optimized for its shard-per core design.
@@ -45,7 +51,8 @@ struct smp_options : public program_options::option_group {
     program_options::value<resource::cpuset> cpuset;
     /// Memory to use, in bytes (ex: 4G) (default: all).
     program_options::value<std::string> memory;
-    /// Memory reserved to OS (if \ref memory not specified).
+    /// Memory reserved to the OS and other processes (if \ref memory not specified),
+    /// and is not used by seastar.
     program_options::value<std::string> reserve_memory;
     /// Path to accessible hugetlbfs mount (typically /dev/hugepages/something).
     program_options::value<std::string> hugepages;
@@ -55,12 +62,6 @@ struct smp_options : public program_options::option_group {
     ///
     /// Default: \p true.
     program_options::value<bool> thread_affinity;
-    /// \brief Number of IO queues.
-    ///
-    /// Each IO unit will be responsible for a fraction of the IO requests.
-    /// Defaults to the number of threads
-    /// \note Unused when seastar is compiled without \p HWLOC support.
-    program_options::value<unsigned> num_io_queues;
     /// \brief Number of IO groups.
     ///
     /// Each IO group will be responsible for a fraction of the IO requests.
@@ -95,14 +96,18 @@ struct smp_options : public program_options::option_group {
     /// * \ref reactor_options::heapprof
     /// * \ref reactor_options::abort_on_seastar_bad_alloc
     /// * \ref reactor_options::dump_memory_diagnostics_on_alloc_failure_kind
+    /// \note Unused when seastar was compiled without the custom allocator support.
+    /// The options above won't be applied in this case either.
     seastar::memory_allocator memory_allocator = memory_allocator::seastar;
 
     /// \cond internal
-    /// Additional memory reserved to OS (added to the default value or the value specified by \ref reserve_memory).
-    size_t reserve_additional_memory = 0;
+    /// Additional memory reserved to the OS and other processes for each shard (added to the default value or the value specified by \ref reserve_memory),
+    /// and is not used by seastar.
+    size_t reserve_additional_memory_per_shard = 0;
     /// \endcond
 public:
     smp_options(program_options::option_group* parent_group);
 };
 
+SEASTAR_MODULE_EXPORT_END
 }

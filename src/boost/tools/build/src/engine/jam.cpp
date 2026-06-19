@@ -108,14 +108,17 @@
 #define VERSION_MAJOR_SYM JAM_STRINGIZE(VERSION_MAJOR)
 #define VERSION_MINOR_SYM JAM_STRINGIZE(VERSION_MINOR)
 #define VERSION_PATCH_SYM JAM_STRINGIZE(VERSION_PATCH)
-#define VERSION VERSION_MAJOR_SYM "." VERSION_MINOR_SYM
+#define VERSION VERSION_MAJOR_SYM "." VERSION_MINOR_SYM "." VERSION_PATCH_SYM
 #define JAMVERSYM "JAMVERSION=" VERSION
 
+#include "bind.h"
+#include "bindjam.h"
 #include "builtins.h"
 #include "class.h"
 #include "compile.h"
 #include "constants.h"
 #include "debugger.h"
+#include "events.h"
 #include "filesys.h"
 #include "function.h"
 #include "hcache.h"
@@ -134,7 +137,8 @@
 #include "timestamp.h"
 #include "variable.h"
 #include "execcmd.h"
-#include "sysinfo.h"
+#include "mod_sysinfo.h"
+#include "mod_command_db.h"
 
 #include <errno.h>
 #include <string.h>
@@ -149,6 +153,13 @@
 # include <sys/utsname.h>
 # include <signal.h>
 #endif
+
+#ifdef WIN32
+# define WIN32_LEAN_AND_MEAN
+# include <windows.h>
+#endif
+
+#include "ext_bfgroup_lyra.h"
 
 struct globs globs =
 {
@@ -205,18 +216,6 @@ static void run_unit_tests()
 
 int anyhow = 0;
 
-#ifdef HAVE_PYTHON
-    extern PyObject * bjam_call         ( PyObject * self, PyObject * args );
-    extern PyObject * bjam_import_rule  ( PyObject * self, PyObject * args );
-    extern PyObject * bjam_define_action( PyObject * self, PyObject * args );
-    extern PyObject * bjam_variable     ( PyObject * self, PyObject * args );
-    extern PyObject * bjam_backtrace    ( PyObject * self, PyObject * args );
-    extern PyObject * bjam_caller       ( PyObject * self, PyObject * args );
-    int python_optimize = 1;  /* Set Python optimzation on by default */
-#endif
-
-void regex_done();
-
 char const * saved_argv0;
 
 static void usage( const char * progname )
@@ -237,9 +236,6 @@ static void usage( const char * progname )
 	err_printf("-sx=y   Set variable x=y, overriding environment.\n");
 	err_printf("-tx     Rebuild x, even if it is up-to-date.\n");
 	err_printf("-v      Print the version of jam and exit.\n");
-#ifdef HAVE_PYTHON
-	err_printf("-z      Disable Python Optimization and enable asserts\n");
-#endif
 	err_printf("--x     Option is ignored.\n\n");
 
     b2::clean_exit( EXITBAD );
@@ -328,11 +324,7 @@ int guarded_main( int argc, char * * argv )
     --argc;
     ++argv;
 
-    #ifdef HAVE_PYTHON
-    #define OPTSTRING "-:l:m:d:j:p:f:gs:t:ano:qvz"
-    #else
     #define OPTSTRING "-:l:m:d:j:p:f:gs:t:ano:qv"
-    #endif
 
     if ( getoptions( argc, argv, OPTSTRING, optv ) < 0 )
     {
@@ -346,15 +338,15 @@ int guarded_main( int argc, char * * argv )
     /* Version info. */
     if ( ( s = getoptval( optv, 'v', 0 ) ) )
     {
-        out_printf( "B2 Version %s. %s.\n", VERSION, OSMINOR );
-        out_printf( "  Copyright 1993-2002 Christopher Seiwald and Perforce Software, Inc.\n" );
-        out_printf( "  Copyright 2001 David Turner.\n" );
-        out_printf( "  Copyright 2001-2004 David Abrahams.\n" );
-        out_printf( "  Copyright 2002-2019 Rene Rivera.\n" );
-        out_printf( "  Copyright 2003-2015 Vladimir Prus.\n" );
-        out_printf( "\n  DEFAULTS: jobs = %i\n", globs.jobs);
+        out_printf( "B2 %s (%s, jobs=%i)\n\n", VERSION, OSMINOR, globs.jobs );
         return EXITOK;
     }
+
+	// Process options.
+	lyra::cli cli;
+	b2::command_db::declare_args(cli);
+	cli |= lyra::arg([](const std::string&){}, "").cardinality(0,0);
+	auto cli_parse_result = cli.parse({arg_c, arg_v});
 
     /* Pick up interesting options. */
     if ( ( s = getoptval( optv, 'n', 0 ) ) )
@@ -402,11 +394,6 @@ int guarded_main( int argc, char * * argv )
     if ( ( s = getoptval( optv, 'm', 0 ) ) )
         globs.max_buf = atoi( s ) * 1024;  /* convert to kb */
 
-    #ifdef HAVE_PYTHON
-    if ( ( s = getoptval( optv, 'z', 0 ) ) )
-        python_optimize = 0;  /* disable python optimization */
-    #endif
-
     /* Turn on/off debugging */
     for ( n = 0; ( s = getoptval( optv, 'd', n ) ); ++n )
     {
@@ -447,34 +434,6 @@ int guarded_main( int argc, char * * argv )
 
     {
         PROFILE_ENTER( MAIN );
-
-#ifdef HAVE_PYTHON
-        {
-            PROFILE_ENTER( MAIN_PYTHON );
-            Py_OptimizeFlag = python_optimize;
-            Py_Initialize();
-            {
-                static PyMethodDef BjamMethods[] = {
-                    {"call", bjam_call, METH_VARARGS,
-                     "Call the specified bjam rule."},
-                    {"import_rule", bjam_import_rule, METH_VARARGS,
-                     "Imports Python callable to bjam."},
-                    {"define_action", bjam_define_action, METH_VARARGS,
-                     "Defines a command line action."},
-                    {"variable", bjam_variable, METH_VARARGS,
-                     "Obtains a variable from bjam's global module."},
-                    {"backtrace", bjam_backtrace, METH_VARARGS,
-                     "Returns bjam backtrace from the last call into Python."},
-                    {"caller", bjam_caller, METH_VARARGS,
-                     "Returns the module from which the last call into Python is made."},
-                    {NULL, NULL, 0, NULL}
-                };
-
-                Py_InitModule( "bjam", BjamMethods );
-            }
-            PROFILE_EXIT( MAIN_PYTHON );
-        }
-#endif
 
 #ifndef NDEBUG
         run_unit_tests();
@@ -579,7 +538,7 @@ int guarded_main( int argc, char * * argv )
             }
             else
             {
-                OBJECT * const target = object_new( arg_v[ n ] );
+                OBJECT * target = object_new( arg_v[ n ] );
                 mark_target_for_updating( target );
                 object_free( target );
             }
@@ -618,13 +577,19 @@ int guarded_main( int argc, char * * argv )
             frame_init( frame );
             for ( n = 0; ( s = getoptval( optv, 'f', n ) ); ++n )
             {
-                OBJECT * const filename = object_new( s );
+                OBJECT * filename = object_new( s );
                 parse_file( filename, frame );
                 object_free( filename );
             }
 
             if ( !n  )
+            {
+                /* Initialize the native API bindings. */
+                b2::jam::bind_jam(frame);
+
+                /* LUnch the bootstrap to load up the build system. */
                 status = b2::startup::bootstrap(frame) ? 0 : 13;
+            }
         }
 
         /* FIXME: What shall we do if builtin_update_now,
@@ -639,7 +604,7 @@ int guarded_main( int argc, char * * argv )
             /* Manually touch -t targets. */
             for ( n = 0; ( s = getoptval( optv, 't', n ) ); ++n )
             {
-                OBJECT * const target = object_new( s );
+                OBJECT * target = object_new( s );
                 touch_target( target );
                 object_free( target );
             }
@@ -658,9 +623,48 @@ int guarded_main( int argc, char * * argv )
 
         PROFILE_EXIT( MAIN );
     }
+	b2::trigger_event_exit_main(status ? EXITBAD : EXITOK);
 
     return status ? EXITBAD : EXITOK;
 }
+
+#ifdef WIN32
+namespace {
+
+struct SetConsoleCodepage
+{
+    SetConsoleCodepage()
+    {
+        // Check whether UTF-8 is actually the default encoding for this process
+        if (GetACP() != CP_UTF8)
+            return;
+
+        orig_console_cp = GetConsoleCP();
+        if (orig_console_cp != 0 && orig_console_cp != CP_UTF8)
+            SetConsoleCP(CP_UTF8);
+        orig_console_output_cp = GetConsoleOutputCP();
+        if (orig_console_output_cp != 0 && orig_console_output_cp != CP_UTF8)
+            SetConsoleOutputCP(CP_UTF8);
+    }
+
+    ~SetConsoleCodepage()
+    {
+        // Restore original console codepage
+        if (orig_console_cp != 0 && orig_console_cp != CP_UTF8)
+            SetConsoleCP(orig_console_cp);
+        if (orig_console_output_cp != 0 && orig_console_output_cp != CP_UTF8)
+            SetConsoleOutputCP(orig_console_output_cp);
+    }
+
+private:
+    UINT orig_console_cp = 0;
+    UINT orig_console_output_cp = 0;
+};
+
+static const SetConsoleCodepage g_console_codepage_setter{};
+
+}
+#endif
 
 int main( int argc, char * * argv )
 {
@@ -681,6 +685,8 @@ int main( int argc, char * * argv )
     catch ( b2::exit_result exit_code )
     {
         result = (int)exit_code;
+        out_flush();
+        err_flush();
     }
 
     if ( DEBUG_PROFILE )
@@ -693,6 +699,8 @@ int main( int argc, char * * argv )
     clear_targets_to_update();
 
     /* Widely scattered cleanup. */
+    parse_done();
+    debugger_done();
     property_set_done();
     exec_done();
     file_done();
@@ -701,7 +709,6 @@ int main( int argc, char * * argv )
     search_done();
     class_done();
     modules_done();
-    regex_done();
     cwd_done();
     path_done();
     function_done();
@@ -712,10 +719,6 @@ int main( int argc, char * * argv )
     /* Close log out. */
     if ( globs.out )
         fclose( globs.out );
-
-#ifdef HAVE_PYTHON
-    Py_Finalize();
-#endif
 
     BJAM_MEM_CLOSE();
 

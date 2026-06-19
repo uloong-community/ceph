@@ -13,7 +13,8 @@
 
 #include "test_suite.hpp"
 
-BOOST_JSON_NS_BEGIN
+namespace boost {
+namespace json {
 
 static void set1() {
 
@@ -133,7 +134,7 @@ value jv = parse( "[1, 2, 3]" );
 //----------------------------------------------------------
 {
 //[doc_quick_look_9
-error_code ec;
+boost::system::error_code ec;
 value jv = parse( R"( "Hello, world!" )", ec );
 //]
 }
@@ -152,7 +153,7 @@ value jv = parse( "[1, 2, 3, ] // array ", &mr, opt );
 {
 //[doc_quick_look_11
 stream_parser p;
-error_code ec;
+boost::system::error_code ec;
 p.reset();
 p.write( "[1, 2 ", ec );
 if( ! ec )
@@ -330,4 +331,5 @@ public:
 
 TEST_SUITE(doc_quick_look_test, "boost.json.doc_quick_look");
 
-BOOST_JSON_NS_END
+} // namespace json
+} // namespace boost

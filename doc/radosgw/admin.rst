@@ -1,3 +1,5 @@
+.. _radosgw-admin-guide:
+
 =============
  Admin Guide
 =============
@@ -5,13 +7,16 @@
 After the Ceph Object Storage service is up and running, it can be administered
 with user management, access controls, quotas, and usage tracking.
 
+.. _radosgw-user-management:
+
 User Management
 ===============
 
 Ceph Object Storage user management refers only to users of the Ceph Object
 Storage service and not to the Ceph Object Gateway as a user of the Ceph
 Storage Cluster. Create a user, access key, and secret key to enable end users
-to interact with Ceph Object Gateway services.
+to interact with Ceph Object Gateway services. Optionally, the users can belong
+to `Accounts`_ for ease of management.
 
 There are two types of user: 
 
@@ -22,12 +27,16 @@ There are two types of user:
   
 .. ditaa::
            +---------+
-           |   User  |
+           | Account |
            +----+----+  
                 |     
-                |     +-----------+
-                +-----+  Subuser  |
-                      +-----------+
+                |     +---------+
+                +-----+  User   |
+                      +----+----+
+                           |
+                           |     +-----------+
+                           +-----+  Subuser  |
+                                 +-----------+
 
 Users and subusers can be created, modified, viewed, suspended and removed.
 you may add a Display names and an email addresses can be added to user
@@ -255,6 +264,7 @@ include:
 - ``--secret-key=<key>`` manually specifies a S3 secret key or a Swift secret key.
 - ``--gen-access-key`` automatically generates a random S3 access key.
 - ``--gen-secret`` automatically generates a random S3 secret key or a random Swift secret key.
+- ``--generate-key`` create user with or without credentials. If sets to false, then user cannot set ``gen-secret/gen-access-key/access-key/secret-key``
 
 Adding S3 keys
 ~~~~~~~~~~~~~~
@@ -424,6 +434,8 @@ To remove the admin flag from an existing user:
 
    radosgw-admin user modify --uid={username} --admin=0
 
+.. _radosgw-quota-management:
+
 Quota Management
 ================
 
@@ -560,8 +572,9 @@ users.** If a default quota is set in the Ceph Object Gateway Config, then that
 quota is set for all subsequently-created users, and that quota is enabled. See
 ``rgw_bucket_default_quota_max_objects``,
 ``rgw_bucket_default_quota_max_size``, ``rgw_user_default_quota_max_objects``,
-and ``rgw_user_default_quota_max_size`` in `Ceph Object Gateway Config
-Reference`_
+``rgw_user_default_quota_max_size``, ``rgw_account_default_quota_max_objects``,
+and ``rgw_account_default_quota_max_size`` in `Ceph Object Gateway Config
+Reference`_.
 
 Quota Cache
 -----------
@@ -609,6 +622,8 @@ commands, as in the following examples:
    update --commit``. If no period is present, the RGW instances must
    be restarted for the changes to take effect.
 
+
+.. _radosgw-rate-limit-management:
 
 Rate Limit Management
 =====================
@@ -755,8 +770,8 @@ The following is the general form of commands that set rate limit parameters:
 .. prompt:: bash #
 
    radosgw-admin ratelimit set --ratelimit-scope=bucket --bucket=<bucket> \
-                                <[--max-read-ops=<num ops>] [--max-read-bytes=<num bytes>] \
-                                [--max-write-ops=<num ops>] [--max-write-bytes=<num bytes>]>
+                                 <[--max-read-ops=<num ops>] [--max-read-bytes=<num bytes>] \
+                                 [--max-write-ops=<num ops>] [--max-write-bytes=<num bytes>]>
 
 An example of using ``radosgw-admin ratelimit set`` to set a rate limit for a
 bucket might look like this: 
@@ -921,5 +936,6 @@ example commands:
 .. _radosgw-admin: ../../man/8/radosgw-admin/
 .. _Pool Configuration: ../../rados/configuration/pool-pg-config-ref/
 .. _Ceph Object Gateway Config Reference: ../config-ref/
+.. _Accounts: ../account/
 .. _Admin Ops API: ../adminops/
 .. _Multisite Configuration: ../multisite/

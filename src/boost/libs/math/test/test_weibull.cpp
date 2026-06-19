@@ -12,15 +12,17 @@
 #  pragma warning (disable : 4127) //  conditional expression is constant.
 #endif
 
-
+#include <boost/math/tools/config.hpp>
+#ifndef BOOST_MATH_NO_REAL_CONCEPT_TESTS
 #include <boost/math/concepts/real_concept.hpp> // for real_concept
+#endif
 #define BOOST_TEST_MAIN
 #include <boost/test/unit_test.hpp> // Boost.Test
 #include <boost/test/tools/floating_point_comparison.hpp>
 
 #include <boost/math/distributions/weibull.hpp>
     using boost::math::weibull_distribution;
-#include <boost/math/tools/test.hpp> 
+#include "../include_private/boost/math/tools/test.hpp"
 #include "test_out_of_range.hpp"
 
 #include <iostream>
@@ -29,6 +31,8 @@
    using std::setprecision;
 #include <limits>
   using std::numeric_limits;
+#include <cmath>
+  using std::log;
 
 template <class RealType>
 void check_weibull(RealType shape, RealType scale, RealType x, RealType p, RealType q, RealType tol)
@@ -40,12 +44,25 @@ void check_weibull(RealType shape, RealType scale, RealType x, RealType p, RealT
          p,                                             // probability.
          tol);                                          // %tolerance.
    BOOST_CHECK_CLOSE(
+      ::boost::math::logcdf(
+         weibull_distribution<RealType>(shape, scale),       // distribution.
+         x),                                            // random variable.
+         log(p),                                             // probability.
+         tol);   
+   BOOST_CHECK_CLOSE(
       ::boost::math::cdf(
          complement(
             weibull_distribution<RealType>(shape, scale),    // distribution.
             x)),                                        // random variable.
          q,                                             // probability complement.
          tol);                                          // %tolerance.
+   BOOST_CHECK_CLOSE(
+      ::boost::math::logcdf(
+         complement(
+            weibull_distribution<RealType>(shape, scale),    // distribution.
+            x)),                                        // random variable.
+         log(q),                                             // probability complement.
+         tol);   
    BOOST_CHECK_CLOSE(
       ::boost::math::quantile(
          weibull_distribution<RealType>(shape, scale),       // distribution.
@@ -242,6 +259,50 @@ void test_spots(RealType)
    BOOST_CHECK_CLOSE(
       pdf(weibull_distribution<RealType>(3, 2), static_cast<RealType>(2)), 
       static_cast<RealType>(0.551819), 
+      tolerance);
+
+   //
+   // Tests for logpdf
+   //
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(0.25, 0.5), static_cast<RealType>(0.1)), 
+      log(static_cast<RealType>(0.856579)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(0.25, 0.5), static_cast<RealType>(0.5)), 
+      log(static_cast<RealType>(0.183940)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(0.25, 0.5), static_cast<RealType>(5)), 
+      log(static_cast<RealType>(0.015020)), 
+      tolerance * 10); // fewer digits in test value
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(0.5, 2), static_cast<RealType>(0.1)), 
+      log(static_cast<RealType>(0.894013)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(0.5, 2), static_cast<RealType>(0.5)), 
+      log(static_cast<RealType>(0.303265)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(0.5, 2), static_cast<RealType>(1)), 
+      log(static_cast<RealType>(0.174326)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(2, 0.25), static_cast<RealType>(0.1)), 
+      log(static_cast<RealType>(2.726860)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(2, 0.25), static_cast<RealType>(0.5)), 
+      log(static_cast<RealType>(0.293050)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(3, 2), static_cast<RealType>(1)), 
+      log(static_cast<RealType>(0.330936)), 
+      tolerance);
+   BOOST_CHECK_CLOSE(
+      logpdf(weibull_distribution<RealType>(3, 2), static_cast<RealType>(2)), 
+      log(static_cast<RealType>(0.551819)), 
       tolerance);
 
    //

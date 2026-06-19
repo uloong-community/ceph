@@ -6,7 +6,6 @@
 #include "common/AsyncOpTracker.h"
 #include "common/dout.h"
 #include "librbd/ImageCtx.h"
-#include "librbd/crypto/CryptoImageDispatch.h"
 #include "librbd/io/ImageDispatch.h"
 #include "librbd/io/ImageDispatchInterface.h"
 #include "librbd/io/ImageDispatchSpec.h"
@@ -15,7 +14,8 @@
 #include "librbd/io/RefreshImageDispatch.h"
 #include "librbd/io/Utils.h"
 #include "librbd/io/WriteBlockImageDispatch.h"
-#include <boost/variant.hpp>
+
+#include <shared_mutex> // for std::shared_lock
 
 #define dout_subsys ceph_subsys_rbd
 #undef dout_prefix
@@ -267,32 +267,6 @@ void ImageDispatcher<I>::wait_on_writes_unblocked(Context *on_unblocked) {
 }
 
 template <typename I>
-void ImageDispatcher<I>::remap_to_physical(Extents& image_extents,
-                                           ImageArea area) {
-  std::shared_lock locker{this->m_lock};
-  auto it = this->m_dispatches.find(IMAGE_DISPATCH_LAYER_CRYPTO);
-  if (it == this->m_dispatches.end()) {
-    ceph_assert(area == ImageArea::DATA);
-    return;
-  }
-  auto crypto_image_dispatch = static_cast<crypto::CryptoImageDispatch*>(
-      it->second.dispatch);
-  crypto_image_dispatch->remap_to_physical(image_extents, area);
-}
-
-template <typename I>
-ImageArea ImageDispatcher<I>::remap_to_logical(Extents& image_extents) {
-  std::shared_lock locker{this->m_lock};
-  auto it = this->m_dispatches.find(IMAGE_DISPATCH_LAYER_CRYPTO);
-  if (it == this->m_dispatches.end()) {
-    return ImageArea::DATA;
-  }
-  auto crypto_image_dispatch = static_cast<crypto::CryptoImageDispatch*>(
-      it->second.dispatch);
-  return crypto_image_dispatch->remap_to_logical(image_extents);
-}
-
-template <typename I>
 bool ImageDispatcher<I>::send_dispatch(
     ImageDispatchInterface* image_dispatch,
     ImageDispatchSpec* image_dispatch_spec) {
@@ -305,7 +279,7 @@ bool ImageDispatcher<I>::send_dispatch(
     }
   }
 
-  return boost::apply_visitor(
+  return std::visit(
     SendVisitor{image_dispatch, image_dispatch_spec},
     image_dispatch_spec->request);
 }
@@ -313,7 +287,7 @@ bool ImageDispatcher<I>::send_dispatch(
 template <typename I>
 bool ImageDispatcher<I>::preprocess(
     ImageDispatchSpec* image_dispatch_spec) {
-  return boost::apply_visitor(
+  return std::visit(
     PreprocessVisitor{this, image_dispatch_spec},
     image_dispatch_spec->request);
 }

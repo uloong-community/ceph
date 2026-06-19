@@ -25,6 +25,7 @@ import {
   TableActionHelper
 } from '~/testing/unit-test-helper';
 import { HostsComponent } from './hosts.component';
+import { TagModule } from 'carbon-components-angular';
 
 class MockShowForceMaintenanceModal {
   showModal = false;
@@ -63,7 +64,8 @@ describe('HostsComponent', () => {
       RouterTestingModule,
       ToastrModule.forRoot(),
       CephModule,
-      CoreModule
+      CoreModule,
+      TagModule
     ],
     providers: [
       { provide: AuthStorageService, useValue: fakeAuthStorageService },
@@ -117,52 +119,12 @@ describe('HostsComponent', () => {
     fixture.detectChanges();
 
     const spans = fixture.debugElement.nativeElement.querySelectorAll(
-      '.datatable-body-cell-label span'
+      'table > tbody > tr > td > span'
     );
     expect(spans[0].textContent.trim()).toBe(hostname);
   });
 
-  it('should show the exact count of the repeating daemons', () => {
-    const hostname = 'ceph.dev';
-    const payload = [
-      {
-        service_instances: [
-          {
-            type: 'mgr',
-            count: 2
-          },
-          {
-            type: 'osd',
-            count: 3
-          },
-          {
-            type: 'rgw',
-            count: 1
-          }
-        ],
-        hostname: hostname,
-        labels: ['foo', 'bar'],
-        headers: headers
-      }
-    ];
-
-    OrchestratorHelper.mockStatus(false);
-    fixture.detectChanges();
-    hostListSpy.and.callFake(() => of(payload));
-    fixture.detectChanges();
-
-    component.getHosts(new CdTableFetchDataContext(() => undefined));
-    fixture.detectChanges();
-
-    const spans = fixture.debugElement.nativeElement.querySelectorAll(
-      '.datatable-body-cell-label span span.badge.badge-background-primary'
-    );
-    expect(spans[0].textContent).toContain('mgr: 2');
-    expect(spans[1].textContent).toContain('osd: 3');
-    expect(spans[2].textContent).toContain('rgw: 1');
-  });
-
-  it('should test if host facts are tranformed correctly if orch available', () => {
+  it('should test if host facts are transformed correctly if orch available', () => {
     const features = [OrchestratorFeature.HOST_FACTS];
     const payload = [
       {
@@ -221,13 +183,11 @@ describe('HostsComponent', () => {
     component.getHosts(new CdTableFetchDataContext(() => undefined));
     fixture.detectChanges();
 
-    const spans = fixture.debugElement.nativeElement.querySelectorAll(
-      '.datatable-body-cell-label span'
-    );
-    expect(spans[7].textContent).toBe('N/A');
+    const spans = fixture.debugElement.nativeElement.querySelectorAll('[cdstabledata] span');
+    expect(spans[7].textContent).toBe('-');
   });
 
-  it('should test if host facts are unavailable if get_fatcs orch feature is not available', () => {
+  it('should test if host facts are unavailable if get_facts orch feature is not available', () => {
     const payload = [
       {
         hostname: 'host_test',
@@ -248,10 +208,8 @@ describe('HostsComponent', () => {
     component.getHosts(new CdTableFetchDataContext(() => undefined));
     fixture.detectChanges();
 
-    const spans = fixture.debugElement.nativeElement.querySelectorAll(
-      '.datatable-body-cell-label span'
-    );
-    expect(spans[7].textContent).toBe('N/A');
+    const spans = fixture.debugElement.nativeElement.querySelectorAll('[cdstabledata] span');
+    expect(spans[7].textContent).toBe('-');
   });
 
   it('should test if memory/raw capacity columns shows N/A if facts are available but in fetching state', () => {
@@ -338,6 +296,7 @@ describe('HostsComponent', () => {
       await fixture.whenStable();
 
       component.getHosts(new CdTableFetchDataContext(() => undefined));
+      fixture.detectChanges();
       hostListSpy.and.callFake(() => of(fakeHosts));
       fixture.detectChanges();
       for (const test of tests) {

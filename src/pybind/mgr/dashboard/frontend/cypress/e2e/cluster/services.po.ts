@@ -49,12 +49,14 @@ export class ServicesPageHelper extends PageHelper {
       switch (serviceType) {
         case 'rgw':
           cy.get('#service_id').type('foo');
-          unmanaged ? cy.get('label[for=unmanaged]').click() : cy.get('#count').type(String(count));
+          unmanaged
+            ? cy.get('cds-checkbox#unmanaged input[type="checkbox"]').check({ force: true })
+            : cy.get('#count').clear().type(String(count));
           break;
 
         case 'ingress':
           if (unmanaged) {
-            cy.get('label[for=unmanaged]').click();
+            cy.get('cds-checkbox#unmanaged input[type="checkbox"]').check({ force: true });
           }
           this.selectOption('backend_service', 'rgw.foo');
           cy.get('#service_id').should('have.value', 'rgw.foo');
@@ -65,7 +67,18 @@ export class ServicesPageHelper extends PageHelper {
 
         case 'nfs':
           cy.get('#service_id').type('testnfs');
-          unmanaged ? cy.get('label[for=unmanaged]').click() : cy.get('#count').type(String(count));
+          unmanaged
+            ? cy.get('cds-checkbox#unmanaged input[type="checkbox"]').check({ force: true })
+            : cy.get('#count').clear().type(String(count));
+          break;
+
+        case 'smb':
+          cy.get('#service_id').type('testsmb');
+          unmanaged
+            ? cy.get('cds-checkbox#unmanaged input[type="checkbox"]').check({ force: true })
+            : cy.get('#count').clear().type(String(count));
+          cy.get('#cluster_id').type('cluster_foo');
+          cy.get('#config_uri').type('rados://.smb/foo/scc.toml');
           break;
 
         case 'snmp-gateway':
@@ -87,16 +100,28 @@ export class ServicesPageHelper extends PageHelper {
           }
           break;
 
+        case 'oauth2-proxy':
+          cy.get('#https_address').type('localhost:8443');
+          cy.get('#provider_display_name').type('provider');
+          cy.get('#client_id').type('foo');
+          cy.get('#client_secret').type('bar');
+          cy.get('#oidc_issuer_url').type('http://127.0.0.0:8080/realms/ceph');
+          break;
+
+        case 'mgmt-gateway':
+          cy.get('#port').clear().type('8443');
+          cy.get('cds-checkbox#enable_auth input[type="checkbox"]').check({ force: true });
+          break;
+
         default:
           cy.get('#service_id').type('test');
-          unmanaged ? cy.get('label[for=unmanaged]').click() : cy.get('#count').type(String(count));
+          unmanaged
+            ? cy.get('cds-checkbox#unmanaged input[type="checkbox"]').check({ force: true })
+            : cy.get('#count').clear().type(String(count));
           break;
       }
-      if (serviceType === 'snmp-gateway') {
-        cy.get('cd-submit-button').dblclick();
-      } else {
-        cy.get('cd-submit-button').click();
-      }
+      cy.wait(1000);
+      cy.get('cd-submit-button').click();
     });
     if (exist) {
       cy.get('#service_id').should('have.class', 'ng-invalid');
@@ -109,7 +134,7 @@ export class ServicesPageHelper extends PageHelper {
   editService(name: string, daemonCount: string) {
     this.navigateEdit(name, true, false);
     cy.get(`${this.pages.create.id}`).within(() => {
-      cy.get('#service_type').should('be.disabled');
+      cy.get('cds-select#service_type select').should('be.disabled');
       cy.get('#service_id').should('be.disabled');
       cy.get('#count').clear().type(daemonCount);
       cy.get('cd-submit-button').click();
@@ -133,7 +158,7 @@ export class ServicesPageHelper extends PageHelper {
       cy.get('cd-service-daemon-list').within(() => {
         this.getTableCell(daemonNameIndex, daemon, true)
           .parent()
-          .find(`datatable-body-cell:nth-child(${statusIndex}) .badge`)
+          .find(`[cdstabledata]:nth-child(${statusIndex}) cds-tag`)
           .should(($ele) => {
             const status = $ele.toArray().map((v) => v.innerText);
             expect(status).to.include(expectedStatus);
@@ -145,7 +170,7 @@ export class ServicesPageHelper extends PageHelper {
   expectPlacementCount(serviceName: string, expectedCount: string) {
     this.getTableCell(this.columnIndex.service_name, serviceName)
       .parent()
-      .find(`datatable-body-cell:nth-child(${this.columnIndex.placement})`)
+      .find(`[cdstabledata]:nth-child(${this.columnIndex.placement})`)
       .should(($ele) => {
         const running = $ele.text().split(';');
         expect(running).to.include(`count:${expectedCount}`);
@@ -166,7 +191,7 @@ export class ServicesPageHelper extends PageHelper {
   isUnmanaged(serviceName: string, unmanaged: boolean) {
     this.getTableCell(this.columnIndex.service_name, serviceName)
       .parent()
-      .find(`datatable-body-cell:nth-child(${this.columnIndex.placement})`)
+      .find(`[cdstabledata]:nth-child(${this.columnIndex.placement})`)
       .should(($ele) => {
         const placement = $ele.text().split(';');
         unmanaged
@@ -176,25 +201,20 @@ export class ServicesPageHelper extends PageHelper {
   }
 
   deleteService(serviceName: string) {
-    const getRow = this.getTableCell.bind(this, this.columnIndex.service_name);
-    getRow(serviceName).click();
+    this.clickRowActionButton(serviceName, 'delete', 3 * 1000);
 
-    // Clicks on table Delete button
-    this.clickActionButton('delete');
-
-    // Confirms deletion
-    cy.get('cd-modal .custom-control-label').click();
-    cy.contains('cd-modal button', 'Delete').click();
+    cy.get('cds-modal [aria-label="confirmation"]').click({ force: true });
+    cy.get('cds-modal button').contains('Delete', { matchCase: false }).click({ force: true });
 
     // Wait for modal to close
-    cy.get('cd-modal').should('not.exist');
+    cy.get('cds-modal').should('not.exist');
+    cy.wait(1 * 1000);
     this.checkExist(serviceName, false);
   }
 
   daemonAction(daemon: string, action: string) {
     cy.get('cd-service-daemon-list').within(() => {
-      this.getTableRow(daemon).click();
-      this.clickActionButton(action);
+      this.clickRowActionButton(daemon, action);
     });
   }
 }

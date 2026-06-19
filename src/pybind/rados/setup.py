@@ -1,22 +1,13 @@
-import pkgutil
-if not pkgutil.find_loader('setuptools'):
+import importlib.util
+if not importlib.util.find_spec('setuptools'):
     from distutils.core import setup
     from distutils.extension import Extension
 else:
     from setuptools import setup
     from setuptools.extension import Extension
-try:
-    from distutils import sysconfig
-except ImportError:
-    import sysconfig
-try:
-    from distutils.errors import CompileError, LinkError
-except ImportError:
-    from setuptools._distutils.errors import CompileError, LinkError
-try:
-    from distutils.ccompiler import new_compiler
-except ImportError:
-    from setuptools._distutils.ccompiler import new_compiler
+import distutils.sysconfig
+from distutils.errors import CompileError, LinkError
+from distutils.ccompiler import new_compiler
 from itertools import filterfalse, takewhile
 
 import os
@@ -55,8 +46,8 @@ def monkey_with_compiler(customize):
     return patched
 
 
-sysconfig.customize_compiler = \
-    monkey_with_compiler(sysconfig.customize_compiler)
+distutils.sysconfig.customize_compiler = \
+    monkey_with_compiler(distutils.sysconfig.customize_compiler)
 
 # PEP 440 versioning of the Rados package on PyPI
 # Bump this version, after every changeset
@@ -65,20 +56,20 @@ __version__ = '2.0.0'
 
 def get_python_flags(libs):
     py_libs = sum((libs.split() for libs in
-                   sysconfig.get_config_vars('LIBS', 'SYSLIBS')), [])
+                   distutils.sysconfig.get_config_vars('LIBS', 'SYSLIBS')), [])
     ldflags = list(filterfalse(lambda lib: lib.startswith('-l'), py_libs))
     py_libs = [lib.replace('-l', '') for lib in
                filter(lambda lib: lib.startswith('-l'), py_libs)]
     compiler = new_compiler()
-    sysconfig.customize_compiler(compiler)
+    distutils.sysconfig.customize_compiler(compiler)
     return dict(
-        include_dirs=[sysconfig.get_python_inc()],
-        library_dirs=sysconfig.get_config_vars('LIBDIR', 'LIBPL'),
+        include_dirs=[distutils.sysconfig.get_python_inc()],
+        library_dirs=distutils.sysconfig.get_config_vars('LIBDIR', 'LIBPL'),
         libraries=libs + py_libs,
         extra_compile_args=filter_unsupported_flags(
             compiler.compiler[0],
-            compiler.compiler[1:] + sysconfig.get_config_var('CFLAGS').split()),
-        extra_link_args=(sysconfig.get_config_var('LDFLAGS').split() +
+            compiler.compiler[1:] + distutils.sysconfig.get_config_var('CFLAGS').split()),
+        extra_link_args=(distutils.sysconfig.get_config_var('LDFLAGS').split() +
                          ldflags))
 
 
@@ -108,7 +99,7 @@ def check_sanity():
         fp.write(dummy_prog)
 
     compiler = new_compiler()
-    sysconfig.customize_compiler(compiler)
+    distutils.sysconfig.customize_compiler(compiler)
 
     if 'CEPH_LIBDIR' in os.environ:
         # The setup.py has been invoked by a top-level Ceph make.
@@ -121,10 +112,16 @@ def check_sanity():
             sources=[tmp_file],
             output_dir=tmp_dir
         )
+        ldflags = os.environ.get('LDFLAGS')
+        if ldflags:
+            extra_postargs = ldflags.split()
+        else:
+            extra_postargs = None
         compiler.link_executable(
             objects=link_objects,
             output_progname=os.path.join(tmp_dir, 'rados_dummy'),
             libraries=['rados'],
+            extra_postargs=extra_postargs,
             output_dir=tmp_dir,
         )
 

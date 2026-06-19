@@ -197,7 +197,7 @@ class OsdHelper(object):
                 self.available = available
                 self.path = path
 
-        def create_invetory_host(host, devices_data):
+        def create_inventory_host(host, devices_data):
             inventory_host = mock.Mock()
             inventory_host.devices.devices = []
             for data in devices_data:
@@ -210,7 +210,7 @@ class OsdHelper(object):
         for device in devices_data:
             hosts.add(device['host'])
 
-        inventory = [create_invetory_host(host, devices_data) for host in hosts]
+        inventory = [create_inventory_host(host, devices_data) for host in hosts]
         orch_client_mock.inventory.list.return_value = inventory
 
 
@@ -242,8 +242,12 @@ class OsdTest(ControllerTestCase):
 
         with mock.patch.object(Osd, 'get_osd_map', return_value=OsdHelper.gen_osdmap(osdmap_ids)):
             with mock.patch.object(mgr, 'get', side_effect=mgr_get_replacement):
-                with mock.patch.object(mgr, 'get_counter', side_effect=mgr_get_counter_replacement):
-                    with mock.patch.object(mgr, 'get_latest', return_value=1146609664):
+                with mock.patch.object(
+                    mgr, "get_unlabeled_counter", side_effect=mgr_get_counter_replacement
+                ):
+                    with mock.patch.object(
+                        mgr, "get_unlabeled_counter_latest", return_value=1146609664
+                    ):
                         with mock.patch.object(Osd, 'get_removing_osds', return_value=[]):
                             yield
 

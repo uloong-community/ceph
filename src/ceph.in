@@ -29,6 +29,7 @@ import stat
 import sys
 import time
 import platform
+import uuid
 
 from typing import Dict, List, Sequence, Tuple
 
@@ -336,6 +337,8 @@ def parse_cmdargs(args=None, target='') -> Tuple[argparse.ArgumentParser,
     parser.add_argument('--concise', dest='verbose', action="store_false",
                         help="make less verbose")
 
+    parser.add_argument('--daemon-output-file', dest='daemon_output_file',
+                        help="output file location local to the daemon for JSON produced by tell commands")
     parser.add_argument('-f', '--format', choices=['json', 'json-pretty',
                         'xml', 'xml-pretty', 'plain', 'yaml'],
                         help="Note: yaml is only valid for orch commands", dest='output_format')
@@ -580,6 +583,8 @@ def do_command(parsed_args, target, cmdargs, sigdict, inbuf, verbose):
     if valid_dict:
         if parsed_args.output_format:
             valid_dict['format'] = parsed_args.output_format
+        if parsed_args.daemon_output_file:
+            valid_dict['output-file'] = parsed_args.daemon_output_file
         if verbose:
             print("Submitting command: ", valid_dict, file=sys.stderr)
     else:
@@ -589,6 +594,8 @@ def do_command(parsed_args, target, cmdargs, sigdict, inbuf, verbose):
     # Set extra options for polling commands only:
     if valid_dict.get('poll', False):
         valid_dict['width'] = Termsize().cols
+        valid_dict['session_id'] = str(uuid.uuid4())
+        valid_dict['period'] = parsed_args.period
     while True:
         try:
             # Only print the header for polling commands
@@ -1310,7 +1317,7 @@ def main():
         if final_e:
             raise final_e
 
-    # Block until command completion (currently scrub and deep_scrub only)
+    # Block until command completion (currently scrub and deep scrub only)
     if block:
         wait(childargs, waitdata)
 

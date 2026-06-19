@@ -18,7 +18,7 @@
 #include <sys/syscall.h>   /* For SYS_xxx definitions */
 #endif
 
-#ifdef WITH_SEASTAR
+#ifdef WITH_CRIMSON
 #include "crimson/os/alienstore/alien_store.h"
 #endif
 
@@ -205,7 +205,7 @@ int Thread::set_affinity(int id)
 
 void kill(std::thread& t, int signal)
 {
-  auto r = pthread_kill(t.native_handle(), signal);
+  auto r = ceph_pthread_kill(t.native_handle(), signal);
   if (r != 0) {
     throw std::system_error(r, std::generic_category());
   }

@@ -14,31 +14,28 @@
 0011-riscv64-link-pthread.patch
 0012-fix-ceph-osd-systemd-target.patch
 0013-fix-CheckCxxAtomic-riscv64.patch
-0014-try-fix-fmt-call.patch
+# Not sure if needed
+#0014-try-fix-fmt-call.patch
 0015-add-mips-support-to-toku-time.patch
-0016-build-Bump-boost-to-1.82.patch
-0017-cmake-fix-Finduring.cmake.patch
+# Not sure if needed
+#0016-build-Bump-boost-to-1.82.patch
 0018-cmake-populate-liburing-include-and-library-paths-do.patch
 0019-cmake-promote-uring-package-search-to-top-level.patch
 0020-cmake-rocksdb-make-sure-dependencies-build-before-ro.patch
-0021-remove-usage-of-distutils.patch
-0022-fix-for-cmake-3.29.2.patch
-0024-fix-ftbfs-with-gcc-14_1.patch
-0025-fix-ftbfs-with-gcc-14_2.patch
 0027-udev-luks-on-rbd.patch
-0028-cephadm-do-not-write-logrotate.patch
+# To check if we still need it
+#0028-cephadm-do-not-write-logrotate.patch
 0029-fix-ftbfs-loongson64.patch
-0030-fix-ftbfs-with-fmt10.patch
+# To check if we still need it
+#0030-fix-ftbfs-with-fmt10.patch
 0031-cmake4.patch
-py313-compat/0001-mgr-stop-using-deprecated-API-to-initialize-Python.patch
-py313-compat/0002-mgr-set-argv-for-python-in-PyModuleRegistry.patch
-py313-compat/0003-mgr-add-site-package-paths-in-PyModuleRegistry.patch
-py313-compat/0004-Revert-Merge-pull-request-55436-from-tchaikov-mgr-py.patch
-py313-compat/0005-mgr-do-not-require-NOTIFY_TYPES-in-python-modules.patch
-py313-compat/0007-mgr-stop-using-deprecated-API-to-initialize-Python.patch
-py313-compat/0008-mgr-set-argv-for-python-in-PyModuleRegistry.patch
-py313-compat/0009-mgr-add-site-package-paths-in-PyModuleRegistry.patch
-py313-compat/0010-ceph-volume-fix-importlib.metadata-compat.patch
 0001-build-Include-cstdint-more-places.patch
-0001-Check-if-HTTP_X_AMZ_COPY_SOURCE-header-is-empty.patch
-0032-fix-ftbfs-with-boost-1.90.patch
+# To check if we still need it
+#0032-fix-ftbfs-with-boost-1.90.patch
+
+# This patch will be usefull whenever the upstream code
+# gain compat with Boost 1.90. Currently, if switching
+# -DWITH_SYSTEM_BOOST=ON (and even with this patch), the
+# package FTBFS.
+#do-not-search-for-boost-system.patch
+fix-missing-cmake_minimum_required-in-systemd-folder.patch

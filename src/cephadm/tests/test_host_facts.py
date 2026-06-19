@@ -3,12 +3,14 @@ import pytest
 from unittest import mock
 from tests.fixtures import host_sysfs, import_cephadm, cephadm_fs
 
+from cephadmlib.host_facts import Enclosure
+
 _cephadm = import_cephadm()
 
 
 @pytest.fixture
 def enclosure(host_sysfs):
-    e = _cephadm.Enclosure(
+    e = Enclosure(
         enc_id='1',
         enc_path='/sys/class/scsi_generic/sg2/device/enclosure/0:0:1:0',
         dev_path='/sys/class/scsi_generic/sg2',
@@ -98,7 +100,9 @@ def test_host_facts_security(cephadm_fs):
         contents='\n'.join(profiles_lines),
     )
 
-    class TestHostFacts(_cephadm.HostFacts):
+    from cephadmlib.host_facts import HostFacts
+
+    class TestHostFacts(HostFacts):
         def _populate_sysctl_options(self):
             return {}
 

@@ -117,22 +117,11 @@ replay. Examine the journal replay status:
 Replay completes when the ``journal_read_pos`` reaches the
 ``journal_write_pos``. The write position does not change during replay. Track
 the progression of the read position to compute the expected time to complete.
-
-.. In Tentacle and later releases, the following text appears. It should not be
-   backported to any branch prior to Tentacle, because the
-   ``MDS_ESTIMATED_REPLAY_TIME`` warning was never a backport candidate for the
-   Squid and the Reef release branches. See 
-   https://github.com/ceph/ceph/pull/65058#discussion_r2281247895. Here is the
-   text that should not be backported:
-
-   BEGIN QUOTED TEXT
-   The MDS emits an `MDS_ESTIMATED_REPLAY_TIME` warning when the act of
-   replaying the journal takes more than 30 seconds. The warning message
-   includes an estimated time to the completion of journal replay::
+The MDS emits an `MDS_ESTIMATED_REPLAY_TIME` warning when the act of replaying
+the journal takes more than 30 seconds. The warning message includes an
+estimated time to the completion of journal replay::
 
   mds.a(mds.0): replay: 50.0446% complete - elapsed time: 582s, estimated time remaining: 581s
-
-   END QUOTED TEXT
 
 .. _cephfs_troubleshooting_avoiding_recovery_roadblocks:
 
@@ -240,31 +229,6 @@ Do the following when restoring your file system:
   .. prompt:: bash #
 
      ceph config set mgr mgr/volumes/pause_cloning false
-
-
-* **Turn off async purge threads** The volumes plugin spawns threads for
-  asynchronously purging trashed/deleted subvolumes. To help troubleshooting or
-  recovery effort, these purge threads can be disabled using:
-
-.. code:: bash
-
-    ceph config set mgr mgr/volumes/pause_purging true
-
-  To resume purging run::
-
-    ceph config set mgr mgr/volumes/pause_purging false
-
-* **Turn off async cloner threads** The volumes plugin spawns threads for
-  asynchronously cloning subvolume snapshots. To help troubleshooting or
-  recovery effort, these cloner threads can be disabled using:
-
-.. code:: bash
-
-    ceph config set mgr mgr/volumes/pause_cloning true
-
-  To resume cloning run::
-
-    ceph config set mgr mgr/volumes/pause_cloning false
 
 
 
@@ -603,10 +567,11 @@ its associated key. A less drastic but half-fix is to change the osd cap for
 your user to just ``caps osd = "allow rw"``  and delete ``tag cephfs
 data=....``
 
-Disabling Volumes Plugin
-========================
-In certain scenarios, volumes plugin might be needed to disabled to prevent compromise
-for rest of the Ceph cluster. For details see: :ref:`disabling-volumes-plugin`
+Disabling the Volumes Plugin
+============================
+In certain scenarios, the Volumes plugin may need to be disabled to prevent
+compromise for rest of the Ceph cluster. For details see:
+:ref:`disabling-volumes-plugin`
 
 Reporting Issues
 ================

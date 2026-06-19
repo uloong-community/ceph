@@ -22,29 +22,22 @@
 
 include(CMakeParseArguments)
 
-#
-# CMake bundles `FindBoost.cmake`, which is coupled to the Boost version. If
-# we're on a system without a recent enough version of `FindBoost.cmake`, then
-# we need to use the one bundled with Seastar.
-#
-# The "real" FIND_PACKAGE invocation for Boost is inside SEASTAR_FIND_DEPENDENCIES.
-#
-
-# Be consistent in results from FindBoost.cmake.
 # This is required because cmake-boost may return to Boost_{component}_LIBRARY:
 # - /usr/lib64/libboost_foo.so
 # - Boost::foo
+# While pkgconf's .pc file consumers expect argument which can be passed as
+# part of the command line arguments
 set (Boost_NO_BOOST_CMAKE ON)
 
-if (CMAKE_CXX_STANDARD LESS 20)
-  set (_seastar_boost_version 1.64.0)
-else ()
-  # for including the fix of https://github.com/boostorg/test/pull/252
-  set (_seastar_boost_version 1.73.0)
-endif ()
+# for including the fix of https://github.com/boostorg/test/pull/252
+set (_seastar_boost_version 1.73.0)
 
 # This is the minimum version of Boost we need the CMake-bundled `FindBoost.cmake` to know about.
-find_package (Boost ${_seastar_boost_version} MODULE)
+find_package (Boost ${_seastar_boost_version})
+if (Boost_VERSION_STRING VERSION_LESS 1.81.0)
+  set_target_properties (Boost::boost PROPERTIES
+    INTERFACE_COMPILE_DEFINITIONS "BOOST_NO_CXX98_FUNCTION_BASE")
+endif ()
 
 # - set _seastar_dep_args_<package> for additional args for find_package().
 #   add REQUIRED if the corresponding option is explicitly enabled, so
@@ -84,7 +77,6 @@ macro (seastar_find_dependencies)
     # Public dependencies.
     Boost
     c-ares
-    cryptopp
     dpdk # No version information published.
     fmt
     lz4
@@ -92,13 +84,15 @@ macro (seastar_find_dependencies)
     GnuTLS
     LibUring
     LinuxMembarrier
+    # Protobuf is searched manually.
     Sanitizers
     SourceLocation
     StdAtomic
+    SystemTap-SDT
     hwloc
     lksctp-tools # No version information published.
-    numactl # No version information published.
     rt
+    ucontext
     yaml-cpp)
 
   # Arguments to `find_package` for each 3rd-party dependency.
@@ -116,12 +110,10 @@ macro (seastar_find_dependencies)
       unit_test_framework)
   seastar_set_dep_args (c-ares REQUIRED
     VERSION 1.13)
-  seastar_set_dep_args (cryptopp REQUIRED
-    VERSION 5.6.5)
   seastar_set_dep_args (dpdk
     OPTION ${Seastar_DPDK})
   seastar_set_dep_args (fmt REQUIRED
-    VERSION 5.0.0)
+    VERSION 8.1.1)
   seastar_set_dep_args (lz4 REQUIRED
     VERSION 1.7.3)
   seastar_set_dep_args (GnuTLS REQUIRED
@@ -135,8 +127,7 @@ macro (seastar_find_dependencies)
     OPTION ${Seastar_HWLOC})
   seastar_set_dep_args (lksctp-tools REQUIRED)
   seastar_set_dep_args (rt REQUIRED)
-  seastar_set_dep_args (numactl
-    OPTION ${Seastar_NUMA})
+  seastar_set_dep_args (ucontext REQUIRED)
   seastar_set_dep_args (yaml-cpp REQUIRED
     VERSION 0.5.1)
 
@@ -145,4 +136,27 @@ macro (seastar_find_dependencies)
       find_package ("${third_party}" ${_seastar_dep_args_${third_party}})
     endif ()
   endforeach ()
+
+  # workaround for https://gitlab.kitware.com/cmake/cmake/-/issues/25079
+  # since protobuf v22.0, it started using abseil, see
+  # https://github.com/protocolbuffers/protobuf/releases/tag/v22.0 .
+  # but due to https://gitlab.kitware.com/cmake/cmake/-/issues/25079,
+  # CMake's FindProtobuf does add this linkage yet. fortunately,
+  # ProtobufConfig.cmake provided by protobuf defines this linkage. so we try
+  # the CMake package configuration file first, and fall back to CMake's
+  # FindProtobuf module.
+  find_package (Protobuf QUIET CONFIG)
+  if (Protobuf_FOUND AND Protobuf_VERSION VERSION_GREATER_EQUAL 2.5.0)
+    # do it again, so the message is printed when the package is found
+    find_package(Protobuf CONFIG REQUIRED)
+  else ()
+    find_package(Protobuf 2.5.0 REQUIRED)
+  endif ()
+
+  if (c-ares_VERSION VERSION_GREATER_EQUAL 1.33.0 AND c-ares_VERSION VERSION_LESS 1.34.1)
+    # https://github.com/scylladb/seastar/issues/2472
+    message (FATAL_ERROR
+      "c-ares ${c-ares_VERSION} is not supported. "
+      "Seastar requires c-ares version <1.33 or >=1.34.1 ")
+  endif ()
 endmacro ()

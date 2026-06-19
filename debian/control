@@ -29,6 +29,7 @@ Build-Depends:
  libboost-date-time-dev,
  libboost-filesystem-dev,
  libboost-iostreams-dev,
+ libboost-locale-dev,
  libboost-program-options-dev,
  libboost-python-dev,
  libboost-random-dev,
@@ -36,6 +37,7 @@ Build-Depends:
  libboost-test-dev,
  libboost-thread-dev,
  libboost-timer-dev,
+ libboost-url-dev,
  libbz2-dev,
  libc-ares-dev,
  libcap-dev,
@@ -59,8 +61,10 @@ Build-Depends:
  libjerasure-dev,
  libkeyutils-dev,
  libldap2-dev,
+ liblmdb-dev,
  liblua5.3-dev,
  liblz4-dev,
+ libnbd-dev,
  libncurses-dev,
  libndctl-dev,
  libnl-3-dev,
@@ -85,6 +89,7 @@ Build-Depends:
  liburing-dev,
  libutf8proc-dev,
  libxml2-dev,
+ libxsimd-dev,
  libyaml-cpp-dev,
  libzstd-dev,
  lsb-release,
@@ -99,17 +104,22 @@ Build-Depends:
  python3-coverage,
  python3-dateutil,
  python3-dev,
+ python3-grpcio,
+ python3-jinja2,
+ python3-jmespath,
  python3-jwt,
+ python3-markupsafe,
  python3-natsort,
  python3-openssl,
  python3-packaging,
- python3-pecan,
+ python3-pip,
  python3-prettytable,
  python3-requests,
  python3-scipy,
  python3-setuptools,
  python3-sphinx,
- python3-werkzeug,
+ python3-venv,
+ python3-xmltodict,
  python3-yaml,
  ragel,
  systemd,
@@ -153,6 +163,7 @@ Depends:
  nvme-cli,
  parted,
  psmisc,
+ python3-packaging,
  smartmontools,
  uuid-runtime,
  xfsprogs,
@@ -467,9 +478,7 @@ Depends:
  python3-natsort,
  python3-openssl,
  python3-packaging,
- python3-pecan,
  python3-requests,
- python3-werkzeug,
  ${misc:Depends},
  ${python3:Depends},
  ${shlibs:Depends},
@@ -718,10 +727,38 @@ Description: top like utility for Ceph filesystem
  .
  This package contains utility for displaying filesystem metrics.
 
+Package: libcephfs-daemon
+Architecture: linux-any
+Depends:
+ libcephfs2 (= ${binary:Version}),
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: Libcephfs proxy daemon
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.  This allows applications to share
+ libcephfs' CephFS mounts to reduce resource consumption.
+
+Package: libcephfs-daemon-dbg
+Architecture: linux-any
+Section: debug
+Priority: extra
+Depends:
+ libcephfs-daemon (= ${binary:Version}),
+ ${misc:Depends},
+Description: debugging symbols for libcephfs-daemon
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.  This allows applications to share
+ libcephfs' CephFS mounts to reduce resource consumption.
+ .
+ This package contains debugging symbols for libcephfs-proxy2.
+
 Package: libcephfs-dev
 Architecture: linux-any
 Section: libdevel
 Depends:
+ libcephfs-proxy2 (= ${binary:Version}),
  libcephfs2 (= ${binary:Version}),
  ${misc:Depends},
 Conflicts:
@@ -768,6 +805,35 @@ Description: Java Native Interface library for CephFS Java bindings
  .
  This package contains the Java Native Interface library for interacting
  with the Ceph File System.
+
+Package: libcephfs-proxy2
+Architecture: linux-any
+Section: libs
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Recommends:
+ libcephfs-daemon (= ${binary:Version}),
+Description: Libcephfs proxy library
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.  This allows applications to share
+ libcephfs' CephFS mounts to reduce resource consumption.
+
+Package: libcephfs-proxy2-dbg
+Architecture: linux-any
+Section: debug
+Priority: extra
+Depends:
+ libcephfs-proxy2 (= ${binary:Version}),
+ ${misc:Depends},
+Description: debugging symbols for libcephfs-proxy2
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.  This allows applications to share
+ libcephfs' CephFS mounts to reduce resource consumption.
+ .
+ This package contains debugging symbols for libcephfs-proxy2.
 
 Package: libcephfs2
 Architecture: linux-any

@@ -15,10 +15,11 @@
 
 #include "test_suite.hpp"
 
-BOOST_JSON_NS_BEGIN
+namespace boost {
+namespace json {
 
 class checking_resource
-    : public memory_resource
+    : public container::pmr::memory_resource
 {
     storage_ptr upstream_;
     std::map<void const*, std::pair<std::size_t, std::size_t>> allocs_;
@@ -58,6 +59,7 @@ private:
     }
 };
 
-BOOST_JSON_NS_END
+} // namespace json
+} // namespace boost
 
 #endif // BOOST_JSON_CHECKING_RESOURCE_HPP

@@ -24,25 +24,10 @@
 #include <ranges>
 
 #include <seastar/core/circular_buffer.hh>
-#include <seastar/core/future-util.hh>
-#include <seastar/testing/test_case.hh>
-#include <seastar/core/sleep.hh>
-#include <seastar/util/later.hh>
-#include <seastar/core/thread.hh>
-#include <seastar/testing/random.hh>
-
-using namespace seastar;
-using namespace std::chrono_literals;
-
-#ifndef SEASTAR_COROUTINES_ENABLED
-
-SEASTAR_TEST_CASE(test_coroutines_not_compiled_in) {
-    return make_ready_future<>();
-}
-
-#else
-
 #include <seastar/core/coroutine.hh>
+#include <seastar/core/future-util.hh>
+#include <seastar/core/sleep.hh>
+#include <seastar/core/thread.hh>
 #include <seastar/coroutine/all.hh>
 #include <seastar/coroutine/maybe_yield.hh>
 #include <seastar/coroutine/switch_to.hh>
@@ -50,6 +35,30 @@ SEASTAR_TEST_CASE(test_coroutines_not_compiled_in) {
 #include <seastar/coroutine/as_future.hh>
 #include <seastar/coroutine/exception.hh>
 #include <seastar/coroutine/generator.hh>
+#include <seastar/testing/random.hh>
+#include <seastar/testing/test_case.hh>
+#include <seastar/util/later.hh>
+
+using seastar::broken_promise;
+using seastar::circular_buffer;
+using seastar::create_scheduling_group;
+using seastar::current_scheduling_group;
+using seastar::default_scheduling_group;
+using seastar::future;
+using seastar::make_exception_future;
+using seastar::make_ready_future;
+using seastar::need_preempt;
+using seastar::promise;
+using seastar::scheduling_group;
+using seastar::semaphore;
+using seastar::semaphore_timed_out;
+using seastar::sleep;
+using seastar::yield;
+
+namespace coroutine = seastar::coroutine;
+namespace testing = seastar::testing;
+
+using namespace std::chrono_literals;
 
 namespace {
 
@@ -91,7 +100,7 @@ future<int> failing_coroutine2() noexcept {
 SEASTAR_TEST_CASE(test_simple_coroutines) {
     BOOST_REQUIRE_EQUAL(co_await old_fashioned_continuations(), 42);
     BOOST_REQUIRE_EQUAL(co_await simple_coroutine(), 53);
-    BOOST_REQUIRE_EQUAL(ready_coroutine().get0(), 64);
+    BOOST_REQUIRE_EQUAL(ready_coroutine().get(), 64);
     BOOST_REQUIRE(co_await tuple_coroutine() == std::tuple(1, 2.));
     BOOST_REQUIRE_EXCEPTION((void)co_await failing_coroutine(), int, [] (auto v) { return v == 42; });
     BOOST_CHECK_EQUAL(co_await failing_coroutine().then_wrapped([] (future<int> f) -> future<int> {
@@ -280,7 +289,7 @@ SEASTAR_TEST_CASE(test_preemption) {
     // task queue shaffling in debug mode which may cause co-routine
     // continuation to run first.
     while(preempted < 1000 && !x) {
-        preempted += need_preempt(); 
+        preempted += need_preempt();
         co_await make_ready_future<>();
     }
     auto save_x = x;
@@ -358,11 +367,11 @@ SEASTAR_TEST_CASE(test_all_ready_exceptions) {
 SEASTAR_TEST_CASE(test_all_nonready_exceptions) {
     try {
         co_await coroutine::all(
-            [] () -> future<> { 
+            [] () -> future<> {
                 co_await sleep(1ms);
                 throw 1;
             },
-            [] () -> future<> { 
+            [] () -> future<> {
                 co_await sleep(1ms);
                 throw 2;
             }
@@ -374,14 +383,14 @@ SEASTAR_TEST_CASE(test_all_nonready_exceptions) {
 
 SEASTAR_TEST_CASE(test_all_heterogeneous_types) {
     auto [a, b] = co_await coroutine::all(
-        [] () -> future<int> { 
+        [] () -> future<int> {
             co_await sleep(1ms);
             co_return 1;
         },
-        [] () -> future<> { 
+        [] () -> future<> {
             co_await sleep(1ms);
         },
-        [] () -> future<long> { 
+        [] () -> future<long> {
             co_await sleep(1ms);
             co_return 2L;
         }
@@ -520,7 +529,7 @@ SEASTAR_TEST_CASE(test_maybe_yield) {
     BOOST_REQUIRE(true); // the test will hang if it doesn't work.
 }
 
-#if __has_include(<coroutine>) && !defined(__clang__)
+#ifndef __clang__
 
 #include "tl-generator.hh"
 tl::generator<int> simple_generator(int max)
@@ -679,7 +688,7 @@ SEASTAR_TEST_CASE(test_void_as_future_without_preemption_check) {
 
 SEASTAR_TEST_CASE(test_non_void_as_future) {
     auto f = co_await coroutine::as_future(make_ready_future<int>(42));
-    BOOST_REQUIRE_EQUAL(f.get0(), 42);
+    BOOST_REQUIRE_EQUAL(f.get(), 42);
 
     f = co_await coroutine::as_future(make_exception_future<int>(std::runtime_error("exception")));
     BOOST_REQUIRE_THROW(f.get(), std::runtime_error);
@@ -687,7 +696,7 @@ SEASTAR_TEST_CASE(test_non_void_as_future) {
     auto p = promise<int>();
     (void)sleep(1ms).then([&] { p.set_value(314); });
     f = co_await coroutine::as_future(p.get_future());
-    BOOST_REQUIRE_EQUAL(f.get0(), 314);
+    BOOST_REQUIRE_EQUAL(f.get(), 314);
 
     auto gen_exception = [] () -> future<int> {
         co_await sleep(1ms);
@@ -699,7 +708,7 @@ SEASTAR_TEST_CASE(test_non_void_as_future) {
 
 SEASTAR_TEST_CASE(test_non_void_as_future_without_preemption_check) {
     auto f = co_await coroutine::as_future_without_preemption_check(make_ready_future<int>(42));
-    BOOST_REQUIRE_EQUAL(f.get0(), 42);
+    BOOST_REQUIRE_EQUAL(f.get(), 42);
 
     f = co_await coroutine::as_future_without_preemption_check(make_exception_future<int>(std::runtime_error("exception")));
     BOOST_REQUIRE_THROW(f.get(), std::runtime_error);
@@ -707,7 +716,7 @@ SEASTAR_TEST_CASE(test_non_void_as_future_without_preemption_check) {
     auto p = promise<int>();
     (void)sleep(1ms).then([&] { p.set_value(314); });
     f = co_await coroutine::as_future_without_preemption_check(p.get_future());
-    BOOST_REQUIRE_EQUAL(f.get0(), 314);
+    BOOST_REQUIRE_EQUAL(f.get(), 314);
 
     auto gen_exception = [] () -> future<int> {
         co_await sleep(1ms);
@@ -749,8 +758,6 @@ SEASTAR_TEST_CASE(test_as_future_preemption) {
 
     BOOST_REQUIRE_THROW(f0.get(), std::runtime_error);
 }
-
-#ifndef __clang__
 
 template<template<typename> class Container>
 coroutine::experimental::generator<int, Container>
@@ -893,8 +900,6 @@ SEASTAR_TEST_CASE(test_async_generator_throws_from_consumer_unbuffered) {
     return test_async_generator_throws_from_consumer<std::optional>();
 }
 
-#endif
-
 SEASTAR_TEST_CASE(test_lambda_coroutine_in_continuation) {
     auto dist = std::uniform_real_distribution<>(0.0, 1.0);
     auto rand_eng = std::default_random_engine(std::random_device()());
@@ -921,5 +926,3 @@ SEASTAR_TEST_CASE(test_lambda_coroutine_in_continuation) {
     }));
     BOOST_REQUIRE_EQUAL(sin1, sin2);
 }
-
-#endif

@@ -4,6 +4,7 @@ if(${WITH_CEPHFS})
     alternate_name.cc
     ll_api.cc
     ops.cc
+    nonblocking.cc
     commands.cc
     syncio.cc
     )

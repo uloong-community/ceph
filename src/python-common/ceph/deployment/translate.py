@@ -5,7 +5,7 @@ try:
 except ImportError:
     pass
 
-from ceph.deployment.drive_selection.selector import DriveSelection
+from ceph.deployment.drive_selection.selector import DriveSelection  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +107,7 @@ class to_ceph_volume(object):
                     cmds.append(cmd)
                     dev_counter += 1
 
-            elif self.spec.objectstore == 'bluestore':
+            elif self.spec.objectstore in ['bluestore', 'seastore']:
                 # for lvm batch we can just do all devices in one command
 
                 cmd = "lvm batch --no-auto {}".format(" ".join(data_devices))
@@ -126,11 +126,16 @@ class to_ceph_volume(object):
 
                 if d != self.NO_CRUSH:
                     cmd += " --crush-device-class {}".format(d)
+
+                cmd += " --objectstore {}".format(self.spec.objectstore)
                 cmds.append(cmd)
 
         for i in range(len(cmds)):
             if self.spec.encrypted:
                 cmds[i] += " --dmcrypt"
+
+            if self.spec.tpm2:
+                cmds[i] += " --with-tpm"
 
             if self.spec.osds_per_device:
                 cmds[i] += " --osds-per-device {}".format(self.spec.osds_per_device)

@@ -4,13 +4,11 @@
 /**
  * \file fmtlib formatters for some types.h classes
  */
+#include "common/fmt_common.h"
+#include "include/types.h"
 
-#include <fmt/core.h>
-#if FMT_VERSION >= 90000
-#include <fmt/ostream.h>
-#endif
 
-#include <include/types.h>
-
-template <>
-struct fmt::formatter<shard_id_t> : fmt::ostream_formatter {};
+static inline auto format_as(shard_id_t sid)
+{
+  return (int)sid.id;
+}

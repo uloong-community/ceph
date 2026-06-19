@@ -6,10 +6,10 @@
 #include <regex>
 #include <system_error>
 
-#include <boost/process/v1.hpp>
+#include <boost/process.hpp>
 #include <boost/tokenizer.hpp>
 
-namespace bp = boost::process::v1;
+namespace bp = boost::process;
 using namespace std;
 
 int main(int argc, char** argv)

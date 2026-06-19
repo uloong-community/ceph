@@ -21,6 +21,7 @@
  */
 
 #include <seastar/core/thread.hh>
+#include <seastar/testing/random.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
 #include <seastar/testing/test_runner.hh>
@@ -28,6 +29,7 @@
 #include <seastar/core/fair_queue.hh>
 #include <seastar/core/do_with.hh>
 #include <seastar/util/later.hh>
+#include <seastar/util/assert.hh>
 #include <seastar/core/sleep.hh>
 #include <seastar/core/print.hh>
 #include <boost/range/irange.hpp>
@@ -42,8 +44,8 @@ struct request {
     unsigned index;
 
     template <typename Func>
-    request(unsigned weight, unsigned index, Func&& h)
-        : fqent(fair_queue_ticket(weight, 0))
+    request(fair_queue_entry::capacity_t cap, unsigned index, Func&& h)
+        : fqent(cap)
         , handle(std::move(h))
         , index(index)
     {}
@@ -64,8 +66,6 @@ class test_env {
 
     static fair_group::config fg_config(unsigned cap) {
         fair_group::config cfg;
-        cfg.weight_rate = 1'000'000;
-        cfg.size_rate = std::numeric_limits<int>::max();
         cfg.rate_limit_duration = std::chrono::microseconds(cap);
         return cfg;
     }
@@ -81,9 +81,16 @@ class test_env {
     }
 public:
     test_env(unsigned capacity)
-        : _fg(fg_config(capacity))
+        : _fg(fg_config(capacity), 1)
         , _fq(_fg, fq_config())
-    {}
+    {
+        // Move _fg._replenished_ts() to far future.
+        // This will prevent any `maybe_replenish_capacity` calls (indirectly done by `fair_queue::dispatch_requests()`)
+        // from replenishing tokens on its own, and ensure that the only source of replenishment will be tick().
+        //
+        // Otherwise the rate of replenishment might be greater than expected by the test, breaking the results.
+        _fg.replenish_capacity(fair_group::clock_type::now() + std::chrono::days(1));
+    }
 
     // As long as there is a request sitting in the queue, tick() will process
     // at least one request. The only situation in which tick() will return nothing
@@ -106,7 +113,7 @@ public:
             for (auto& req : curr) {
                 processed++;
                 _results[req.index]++;
-                _fq.notify_request_finished(req.fqent.ticket());
+                _fq.notify_request_finished(req.fqent.capacity());
             }
 
             _fg.replenish_capacity(_fg.replenished_ts() + std::chrono::microseconds(1));
@@ -133,13 +140,14 @@ public:
 
     void do_op(fair_queue::class_id id, unsigned weight) {
         unsigned index = id;
-        auto req = std::make_unique<request>(weight, index, [this, index] (request& req) mutable noexcept {
+        auto cap = _fq.tokens_capacity(double(weight) / 1'000'000);
+        auto req = std::make_unique<request>(cap, index, [this, index] (request& req) mutable noexcept {
             try {
                 _inflight.push_back(std::move(req));
             } catch (...) {
                 auto eptr = std::current_exception();
                 _exceptions[index].push_back(eptr);
-                _fq.notify_request_finished(req.fqent.ticket());
+                _fq.notify_request_finished(req.fqent.capacity());
             }
         });
 
@@ -162,7 +170,7 @@ public:
     //
     // The ratios argument is the ratios towards the first class
     void verify(sstring name, std::vector<unsigned> ratios, unsigned expected_error = 1) {
-        assert(ratios.size() == _results.size());
+        SEASTAR_ASSERT(ratios.size() == _results.size());
         auto str = name + ":";
         for (auto i = 0ul; i < _results.size(); ++i) {
             str += format(" r[{:d}] = {:d}", i, _results[i]);

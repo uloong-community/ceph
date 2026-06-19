@@ -3,28 +3,11 @@ import errno
 import cephfs
 
 from ..exception import VolumeException
-
-
-def _strtobool(val):
-    """Convert a string representation of truth to true (1) or false (0).
-
-    True values are 'y', 'yes', 't', 'true', 'on', and '1'; false values
-    are 'n', 'no', 'f', 'false', 'off', and '0'.  Raises ValueError if
-    'val' is anything else.
-    """
-    # Copied from distutils
-    val = val.lower()
-    if val in ('y', 'yes', 't', 'true', 'on', '1'):
-        return 1
-    elif val in ('n', 'no', 'f', 'false', 'off', '0'):
-        return 0
-    else:
-        raise ValueError("invalid truth value %r" % (val,))
-
+from ceph.utils import strtobool
 
 _pin_value = {
     "export": lambda x: int(x),
-    "distributed": lambda x: int(_strtobool(x)),
+    "distributed": lambda x: int(strtobool(x)),
     "random": lambda x: float(x),
 }
 _pin_xattr = {

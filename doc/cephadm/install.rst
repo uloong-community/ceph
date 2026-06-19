@@ -40,28 +40,30 @@ Ceph.
 Install cephadm
 ===============
 
-There are two ways to install ``cephadm``:
+When installing cephadm there are two key steps: first you need to acquire
+an initial copy of cephadm, then the second step is to ensure you have an
+up-to-date cephadm. There are two ways to get the initial ``cephadm``:
 
-#. a :ref:`curl-based installation<cephadm_install_curl>` method
 #. :ref:`distribution-specific installation methods<cephadm_install_distros>`
+#. a :ref:`curl-based installation<cephadm_install_curl>` method
 
 .. important:: These methods of installing ``cephadm`` are mutually exclusive.
    Choose either the distribution-specific method or the curl-based method. Do
    not attempt to use both these methods on one system.
 
-.. note:: Recent versions of cephadm are distributed as an executable compiled
-   from source code.  Unlike for earlier versions of Ceph it is no longer
-   sufficient to copy a single script from Ceph's git tree and run it. If you
-   wish to run cephadm using a development version you should create your own
-   build of cephadm. See :ref:`compiling-cephadm` for details on how to create
-   your own standalone cephadm executable.
+.. note:: Recent versions of cephadm are distributed as an executable compiled from source code.
+   Unlike for earlier versions of Ceph it is no longer sufficient to copy a
+   single script from Ceph's git tree and run it. If you wish to run
+   cephadm using a development version you should create your own build of
+   cephadm. See :ref:`compiling-cephadm` for details on how to create your own
+   standalone cephadm executable.
 
 .. _cephadm_install_distros:
 
 distribution-specific installations
 -----------------------------------
 
-Some Linux distributions  may already include up-to-date Ceph packages.  In
+Some Linux distributions may already include up-to-date Ceph packages.  In
 that case, you can install cephadm directly. For example:
 
   In Ubuntu:
@@ -93,85 +95,80 @@ that case, you can install cephadm directly. For example:
 
 .. _cephadm_install_curl:
 
-curl-based installation
------------------------
+Using curl to install cephadm 
+-----------------------------
 
-* First, determine what version of Ceph you wish to install. You can use the releases
-  page to find the `latest active releases <https://docs.ceph.com/en/latest/releases/#active-releases>`_.
-  For example, we might find that ``18.2.1`` is the latest
-  active release.
+#. Determine which version of Ceph you will install. Use the releases page to
+   find the `latest active releases
+   <https://docs.ceph.com/en/latest/releases/#active-releases>`_.  For example,
+   you might find that ``18.2.1`` is the latest active release.
 
-* Use ``curl`` to fetch a build of cephadm for that release.
+#. Use ``curl`` to fetch a build of cephadm for that release.
+
+   .. prompt:: bash #
+      :substitutions:
+
+      CEPH_RELEASE=18.2.0 # replace this with the active release
+      curl --silent --remote-name --location https://download.ceph.com/rpm-${CEPH_RELEASE}/el9/noarch/cephadm
+
+#.  Use ``chmod`` to make the ``cephadm`` file executable:
+
+   .. prompt:: bash #
+
+    chmod +x cephadm
+
+   After ``chmod`` has been run on cephadm, it can be run from the current
+   directory:
+
+   .. prompt:: bash #
+
+    ./cephadm <arguments...>
+
+cephadm Requires Python 3.6 or Later
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+* ``cephadm`` requires Python 3.6 or later. If you encounter difficulties
+  running ``cephadm``, then you may not have Python or the correct version of
+  Python installed. This includes any errors that include the message ``bad
+  interpreter``. 
+  
+  You can manually run cephadm with a particular version of Python by prefixing
+  the command with your installed Python version. For example:
 
   .. prompt:: bash #
-     :substitutions:
-
-     CEPH_RELEASE=18.2.0 # replace this with the active release
-     curl --silent --remote-name --location https://download.ceph.com/rpm-${CEPH_RELEASE}/el9/noarch/cephadm
-
-  Ensure the ``cephadm`` file is executable:
-
-  .. prompt:: bash #
-
-   chmod +x cephadm
-
-  This file can be run directly from the current directory:
-
-  .. prompt:: bash #
-
-   ./cephadm <arguments...>
-
-* If you encounter any issues with running cephadm due to errors including
-  the message ``bad interpreter``, then you may not have Python or
-  the correct version of Python installed. The cephadm tool requires Python 3.6
-  or later. You can manually run cephadm with a particular version of Python by
-  prefixing the command with your installed Python version. For example:
-
-  .. prompt:: bash #
-     :substitutions:
 
      python3.8 ./cephadm <arguments...>
 
-* Although the standalone cephadm is sufficient to bootstrap a cluster, it is
-  best to have the ``cephadm`` command installed on the host.  To install
-  the packages that provide the ``cephadm`` command, run the following
-  commands:
+Installing cephadm on the Host
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-.. _cephadm_update:
+Although the standalone ``cephadm`` is sufficient to bootstrap a cluster, it is
+best to have the ``cephadm`` command installed on the host. To install the
+packages that provide the ``cephadm`` command, run the following commands:
 
-update cephadm
---------------
+#. Add the repository:
 
-The cephadm binary can be used to bootstrap a cluster and for a variety
-of other management and debugging tasks. The Ceph team strongly recommends
-using an actively supported version of cephadm. Additionally, although
-the standalone cephadm is sufficient to get a cluster started, it is
-convenient to have the ``cephadm`` command installed on the host. Older or LTS
-distros may also have ``cephadm`` packages that are out-of-date and
-running the commands below can help install a more recent version
-from the Ceph project's repositories.
+   .. prompt:: bash #
 
-To install the packages provided by the Ceph project that provide the
-``cephadm`` command, run the following commands:
+      ./cephadm add-repo --release |stable-release|
 
-.. prompt:: bash #
-   :substitutions:
+#. Run ``cephadm install``:
 
-   ./cephadm add-repo --release |stable-release|
-   ./cephadm install
+   .. prompt:: bash #
 
-Confirm that ``cephadm`` is now in your PATH by running ``which`` or
-``command -v``:
+      ./cephadm install
 
-.. prompt:: bash #
+#. Confirm that ``cephadm`` is now in your PATH by running ``which``:
 
-   which cephadm
+   .. prompt:: bash #
 
-A successful ``which cephadm`` command will return this:
+      which cephadm
 
-.. code-block:: bash
+   A successful ``which cephadm`` command will return this:
 
-   /usr/sbin/cephadm
+   .. code-block:: bash
+
+     /usr/sbin/cephadm
 
 Bootstrap a new cluster
 =======================
@@ -187,7 +184,7 @@ You must pass the IP address of the Ceph cluster's first host to the ``ceph
 bootstrap`` command, so you'll need to know the IP address of that host.
 
 .. important:: ``ssh`` must be installed and running in order for the
-   bootstrapping procedure to succeed. 
+   bootstrapping procedure to succeed.
 
 .. note:: If there are multiple networks and interfaces, be sure to choose one
    that will be accessible by any host accessing the Ceph cluster.
@@ -263,7 +260,7 @@ available options.
 
 * The ``--ssh-user *<user>*`` option makes it possible to designate which SSH
   user cephadm will use to connect to hosts. The associated SSH key will be
-  added to ``/home/*<user>*/.ssh/authorized_keys``. The user that you
+  added to ``~*<user>*/.ssh/authorized_keys``. The user that you
   designate with this option must have passwordless sudo access.
 
 * If you are using a container image from a registry that requires

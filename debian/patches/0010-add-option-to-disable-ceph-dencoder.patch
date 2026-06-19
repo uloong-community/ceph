@@ -2,7 +2,7 @@ Index: ceph/src/tools/CMakeLists.txt
 ===================================================================
 --- ceph.orig/src/tools/CMakeLists.txt
 +++ ceph/src/tools/CMakeLists.txt
-@@ -149,5 +149,7 @@ if(WITH_RBD)
+@@ -142,6 +142,8 @@ if(WITH_RBD)
  endif(WITH_RBD)
  
  add_subdirectory(immutable_object_cache)
@@ -10,3 +10,4 @@ Index: ceph/src/tools/CMakeLists.txt
  add_subdirectory(ceph-dencoder)
 +endif(DISABLE_DENCODER)
  add_subdirectory(erasure-code)
+ add_subdirectory(ceph_dedup)

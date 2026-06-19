@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 # Copyright 2003 Dave Abrahams
 # Copyright 2006 Rene Rivera
@@ -13,10 +13,9 @@ import BoostBuild
 import os
 import re
 
-t = BoostBuild.Tester(["-d+1"], pass_toolset=0)
+t = BoostBuild.Tester(["-d+1", "-f", "bare.jam"], pass_toolset=0)
 
-t.write("boost-build.jam", "boost-build . ;")
-t.write("bootstrap.jam", """\
+t.write("bare.jam", """\
 # Top-level rule causing a target to be built by invoking the specified action.
 rule make ( target : sources * : act )
 {

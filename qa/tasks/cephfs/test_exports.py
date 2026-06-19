@@ -142,6 +142,56 @@ class TestExportPin(CephFSTestCase):
         self.assertEqual(self.mount_a.getfattr("1", "ceph.dir.pin"), '1')
         self.assertEqual(self.mount_a.getfattr("1/2", "ceph.dir.pin"), '0')
 
+    def test_export_pin_many(self):
+        """
+        That large numbers of export pins don't slow down the MDS in unexpected ways.
+        """
+
+        def getlrg():
+            return self.fs.rank_asok(['perf', 'dump', 'mds_log'])['mds_log']['evlrg']
+
+        # vstart.sh sets mds_debug_subtrees to True. That causes a ESubtreeMap
+        # to be written out every event. Yuck!
+        self.config_set('mds', 'mds_debug_subtrees', False)
+        # make sure ESubtreeMap is written frequently enough:
+        self.config_set('mds', 'mds_log_minor_segments_per_major_segment', '4')
+        self.config_rm('mds', 'mds bal split size') # don't split /top
+        self.mount_a.run_shell_payload("rm -rf 1")
+
+        # flush everything out so ESubtreeMap is the only event in the log
+        self.fs.rank_asok(["flush", "journal"], rank=0)
+        lrg = getlrg()
+
+        n = 5000
+        self.mount_a.run_shell_payload(f"""
+mkdir top
+setfattr -n ceph.dir.pin -v 1 top
+for i in `seq 0 {n-1}`; do
+    path=$(printf top/%08d $i)
+    mkdir "$path"
+    touch "$path/file"
+    setfattr -n ceph.dir.pin -v 0 "$path"
+done
+""")
+
+        subtrees = []
+        subtrees.append(('/top', 1))
+        for i in range(0, n):
+            subtrees.append((f"/top/{i:08}", 0))
+        self._wait_subtrees(subtrees, status=self.status, timeout=300, rank=1)
+
+        self.assertGreater(getlrg(), lrg)
+
+        # flush everything out so ESubtreeMap is the only event in the log
+        self.fs.rank_asok(["flush", "journal"], rank=0)
+
+        # now do some trivial work on rank 0, verify journaling is not slowed down by thousands of subtrees
+        start = time.time()
+        lrg = getlrg()
+        self.mount_a.run_shell_payload('cd top/00000000 && for i in `seq 1 10000`; do mkdir $i; done;')
+        self.assertLessEqual(getlrg()-1, lrg) # at most one ESubtree separating events
+        self.assertLess(time.time()-start, 120)
+
     def test_export_pin_cache_drop(self):
         """
         That the export pin does not prevent empty (nothing in cache) subtree merging.
@@ -582,96 +632,6 @@ done
         # rebalancing from 3 -> 2 may cause half of rank 0/1 to move and all of rank 2
         self.assertLessEqual((count/len(subtrees_old)), (1.0/3.0/2.0 + 1.0/3.0/2.0 + 1.0/3.0)*1.25) # aka .66 with 25% overbudget
 
-
-class TestKillExports(CephFSTestCase):
-    MDSS_REQUIRED = 2
-    CLIENTS_REQUIRED = 1
-
-    def setUp(self):
-        CephFSTestCase.setUp(self)
-
-        self.fs.set_max_mds(self.MDSS_REQUIRED)
-        self.status = self.fs.wait_for_daemons()
-
-        self.mount_a.run_shell_payload('mkdir -p test/export')
-
-    def tearDown(self):
-        super().tearDown()
-
-    def _kill_export_as(self, rank, kill):
-        self.fs.rank_asok(['config', 'set', 'mds_kill_export_at', str(kill)], rank=rank, status=self.status)
-
-    def _export_dir(self, path, source, target):
-        self.fs.rank_asok(['export', 'dir', path, str(target)], rank=source, status=self.status)
-
-    def _wait_failover(self):
-        self.wait_until_true(lambda: self.fs.status().hadfailover(self.status), timeout=self.fs.beacon_timeout)
-
-    def _clear_coredump(self, rank):
-        crash_rank = self.fs.get_rank(rank=rank, status=self.status)
-        self.delete_mds_coredump(crash_rank['name'])
-
-    def _run_kill_export(self, kill_at, exporter_rank=0, importer_rank=1, restart=True):
-        self._kill_export_as(exporter_rank, kill_at)
-        self._export_dir("/test", exporter_rank, importer_rank)
-        self._wait_failover()
-        self._clear_coredump(exporter_rank)
-
-        if restart:
-            self.fs.rank_restart(rank=exporter_rank, status=self.status)
-        self.status = self.fs.wait_for_daemons()
-
-    def test_session_cleanup(self):
-        """
-        Test importer's session cleanup after an export subtree task is interrupted.
-        Set 'mds_kill_export_at' to 9 or 10 so that the importer will wait for the exporter
-        to restart while the state is 'acking'.
-
-        See https://tracker.ceph.com/issues/61459
-        """
-
-        kill_export_at = [9, 10]
-
-        exporter_rank = 0
-        importer_rank = 1
-
-        for kill in kill_export_at:
-            log.info(f"kill_export_at: {kill}")
-            self._run_kill_export(kill, exporter_rank, importer_rank)
-
-            if len(self._session_list(importer_rank, self.status)) > 0:
-                client_id = self.mount_a.get_global_id()
-                self.fs.rank_asok(['session', 'evict', "%s" % client_id], rank=importer_rank, status=self.status)
-
-                # timeout if buggy
-                self.wait_until_evicted(client_id, importer_rank)
-
-            # for multiple tests
-            self.mount_a.remount()
-
-    def test_client_eviction(self):
-        # modify the timeout so that we don't have to wait too long
-        timeout = 30
-        self.fs.set_session_timeout(timeout)
-        self.fs.set_session_autoclose(timeout + 5)
-
-        kill_export_at = [9, 10]
-
-        exporter_rank = 0
-        importer_rank = 1
-
-        for kill in kill_export_at:
-            log.info(f"kill_export_at: {kill}")
-            self._run_kill_export(kill, exporter_rank, importer_rank)
-
-            client_id = self.mount_a.get_global_id()
-            self.wait_until_evicted(client_id, importer_rank, timeout + 10)
-            time.sleep(1)
-
-            # failed if buggy
-            self.mount_a.ls()
-
-
 class TestDumpExportStates(CephFSTestCase):
     MDSS_REQUIRED = 2
     CLIENTS_REQUIRED = 1
@@ -766,3 +726,91 @@ class TestDumpExportStates(CephFSTestCase):
         self._test_freeze_tree(state, 0)
 
         self.assertTrue(type(state['notify_ack_waiting']) is list)
+
+class TestKillExports(CephFSTestCase):
+    MDSS_REQUIRED = 2
+    CLIENTS_REQUIRED = 1
+
+    def setUp(self):
+        CephFSTestCase.setUp(self)
+
+        self.fs.set_max_mds(self.MDSS_REQUIRED)
+        self.status = self.fs.wait_for_daemons()
+
+        self.mount_a.run_shell_payload('mkdir -p test/export')
+
+    def tearDown(self):
+        super().tearDown()
+
+    def _kill_export_as(self, rank, kill):
+        self.fs.rank_asok(['config', 'set', 'mds_kill_export_at', str(kill)], rank=rank, status=self.status)
+
+    def _export_dir(self, path, source, target):
+        self.fs.rank_asok(['export', 'dir', path, str(target)], rank=source, status=self.status)
+
+    def _wait_failover(self):
+        self.wait_until_true(lambda: self.fs.status().hadfailover(self.status), timeout=self.fs.beacon_timeout)
+
+    def _clear_coredump(self, rank):
+        crash_rank = self.fs.get_rank(rank=rank, status=self.status)
+        self.delete_mds_coredump(crash_rank['name'])
+
+    def _run_kill_export(self, kill_at, exporter_rank=0, importer_rank=1, restart=True):
+        self._kill_export_as(exporter_rank, kill_at)
+        self._export_dir("/test", exporter_rank, importer_rank)
+        self._wait_failover()
+        self._clear_coredump(exporter_rank)
+
+        if restart:
+            self.fs.rank_restart(rank=exporter_rank, status=self.status)
+        self.status = self.fs.wait_for_daemons()
+
+    def test_session_cleanup(self):
+        """
+        Test importer's session cleanup after an export subtree task is interrupted.
+        Set 'mds_kill_export_at' to 9 or 10 so that the importer will wait for the exporter
+        to restart while the state is 'acking'.
+
+        See https://tracker.ceph.com/issues/61459
+        """
+
+        kill_export_at = [9, 10]
+
+        exporter_rank = 0
+        importer_rank = 1
+
+        for kill in kill_export_at:
+            log.info(f"kill_export_at: {kill}")
+            self._run_kill_export(kill, exporter_rank, importer_rank)
+
+            if len(self._session_list(importer_rank, self.status)) > 0:
+                client_id = self.mount_a.get_global_id()
+                self.fs.rank_asok(['session', 'evict', "%s" % client_id], rank=importer_rank, status=self.status)
+
+                # timeout if buggy
+                self.wait_until_evicted(client_id, importer_rank)
+
+            # for multiple tests
+            self.mount_a.remount()
+
+    def test_client_eviction(self):
+        # modify the timeout so that we don't have to wait too long
+        timeout = 30
+        self.fs.set_session_timeout(timeout)
+        self.fs.set_session_autoclose(timeout + 5)
+
+        kill_export_at = [9, 10]
+
+        exporter_rank = 0
+        importer_rank = 1
+
+        for kill in kill_export_at:
+            log.info(f"kill_export_at: {kill}")
+            self._run_kill_export(kill, exporter_rank, importer_rank)
+
+            client_id = self.mount_a.get_global_id()
+            self.wait_until_evicted(client_id, importer_rank, timeout + 10)
+            time.sleep(1)
+
+            # failed if buggy
+            self.mount_a.ls()

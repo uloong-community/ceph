@@ -1,6 +1,6 @@
 #
 # Copyright (c) 2019 Vinnie Falco (vinnie.falco@gmail.com)
-# Copyright (c) 2021 DMitry Arkhipov (grisumbras@gmail.com)
+# Copyright (c) 2021 Dmitry Arkhipov (grisumbras@gmail.com)
 #
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -51,8 +51,22 @@ if(BOOST_JSON_IS_ROOT)
     unset(CMAKE_FOLDER)
 endif()
 
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/pretty_printers")
+find_package(BoostPrettyPrinters QUIET)
+if(BoostPrettyPrinters_FOUND)
+    boost_pretty_printers_gdb_python_header(
+        TARGET boost_json_regenerate_printers
+        INPUT src/boost_json_gdb_printers.py
+        OUTPUT include/boost/json/detail/gdb_printers.hpp
+        HEADER_GUARD BOOST_JSON_DETAIL_GDB_PRINTERS_HPP
+        NO_DISABLE_MACRO
+        EXCLUDE_FROM_ALL)
+endif()
 
 function(boost_json_setup_properties target)
+    if(MSVC)
+        target_compile_definitions(${target} PRIVATE _SCL_SECURE_NO_WARNINGS)
+    endif()
     target_compile_features(${target} PUBLIC cxx_constexpr)
     target_compile_definitions(${target} PUBLIC BOOST_JSON_NO_LIB=1)
 
@@ -66,18 +80,20 @@ function(boost_json_setup_properties target)
         )
     endif()
 
-  target_link_libraries(${target}
-      PUBLIC
-          Boost::align
-          Boost::assert
-          Boost::config
-          Boost::container
-          Boost::exception
-          Boost::mp11
-          Boost::system
-          Boost::throw_exception
-          Boost::utility
-  )
+    target_link_libraries(${target}
+        PUBLIC
+            Boost::align
+            Boost::assert
+            Boost::config
+            Boost::container
+            Boost::container_hash
+            Boost::core
+            Boost::describe
+            Boost::endian
+            Boost::mp11
+            Boost::system
+            Boost::throw_exception
+    )
 endfunction()
 
 

@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.5)
+
 find_package(PkgConfig QUIET REQUIRED)
 pkg_get_variable(SYSTEMD_SYSTEM_UNIT_DIR "systemd" "systemd_system_unit_dir")
 if(NOT SYSTEMD_SYSTEM_UNIT_DIR)
@@ -22,6 +24,7 @@ foreach(service
     ceph-osd@
     ceph-radosgw@
     ceph-rbd-mirror@
+    ceph-volume@
     ceph-immutable-object-cache@
     cephfs-mirror@
     rbdmap)
@@ -44,6 +47,5 @@ install(FILES
   ceph-radosgw.target
   ceph-rbd-mirror.target
   ceph-immutable-object-cache.target
-  ceph-volume@.service
   cephfs-mirror.target
   DESTINATION ${SYSTEMD_SYSTEM_UNIT_DIR})

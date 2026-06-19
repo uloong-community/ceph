@@ -2,6 +2,10 @@
 
 See https://ceph.com/ for current information about Ceph.
 
+## Status
+
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/2220/badge)](https://www.bestpractices.dev/projects/2220)
+[![Issue Backporting](https://github.com/ceph/ceph/actions/workflows/create-backport-trackers.yml/badge.svg)](https://github.com/ceph/ceph/actions/workflows/create-backport-trackers.yml)
 
 ## Contributing Code
 
@@ -40,7 +44,7 @@ following commands to move into the cloned `ceph/ceph` repository and to check
 out the git submodules associated with it:
 
     cd ceph
-	git submodule update --init --recursive
+	git submodule update --init --recursive --progress
 
 
 ## Build Prerequisites
@@ -117,52 +121,95 @@ To build Ceph, follow this procedure:
 
    To build only certain targets, run a command of the following form:
 
-	``ninja [target name]``
+       ninja [target name]
 
 5. Install the vstart cluster:
 
-	``ninja install``
+       ninja install
+
+    
+
  
 ### CMake Options
 
-If you run the `cmake` command by hand, there are many options you can
-set with "-D". For example, the option to build the RADOS Gateway is
-defaulted to ON. To build without the RADOS Gateway:
+The `-D` flag can be used with `cmake` to speed up the process of building Ceph
+and to customize the build.
+
+#### Building without RADOS Gateway
+
+The RADOS Gateway is built by default. To build Ceph without the RADOS Gateway,
+run a command of the following form:
 
 	cmake -DWITH_RADOSGW=OFF [path to top-level ceph directory]
 
-Another example below is building with debugging and alternate locations 
-for a couple of external dependencies:
+#### Building with debugging and arbitrary dependency locations 
 
-	cmake -DLEVELDB_PREFIX="/opt/hyperleveldb" \
-	-DCMAKE_INSTALL_PREFIX=/opt/ceph -DCMAKE_C_FLAGS="-Og -g3 -gdwarf-4" \
+Run a command of the following form to build Ceph with debugging and alternate
+locations for some external dependencies:
+
+	cmake -DCMAKE_INSTALL_PREFIX=/opt/ceph -DCMAKE_C_FLAGS="-Og -g3 -gdwarf-4" \
 	..
 
 Ceph has several bundled dependencies such as Boost, RocksDB and Arrow. By
-default, cmake will build these bundled dependencies from source instead of
-using libraries that are already installed on the system. You can opt-in to
-using these system libraries, provided they meet the minimum version required
-by Ceph, with cmake options like `WITH_SYSTEM_BOOST`:
+default, `cmake` builds these bundled dependencies from source instead of using
+libraries that are already installed on the system. You can opt to use these
+system libraries, as long as they meet Ceph's version requirements. To use
+system libraries, use `cmake` options like `WITH_SYSTEM_BOOST`, as in the
+following example:
 
 	cmake -DWITH_SYSTEM_BOOST=ON [...]
 
-To view an exhaustive list of -D options, you can invoke `cmake` with:
+To view an exhaustive list of -D options, invoke `cmake -LH`:
 
 	cmake -LH
 
-If you often pipe `ninja` to `less` and would like to maintain the
-diagnostic colors for errors and warnings (and if your compiler
-supports it), you can invoke `cmake` with:
+#### Preserving diagnostic colors
+
+If you pipe `ninja` to `less` and would like to preserve the diagnostic colors
+in the output in order to make errors and warnings more legible, run the
+following command:  
 
 	cmake -DDIAGNOSTICS_COLOR=always ...
 
-Then you'll get the diagnostic colors when you execute:
+The above command works only with supported compilers.
+
+The diagnostic colors will be visible when the following command is run: 
 
 	ninja | less -R
 
-Other available values for 'DIAGNOSTICS_COLOR' are 'auto' (default) and
-'never'.
+Other available values for `DIAGNOSTICS_COLOR` are `auto` (default) and
+`never`.
 
+## Tips and Tricks
+
+   * Use "debug builds" only when needed. Debugging builds are helpful for
+     development, but they can slow down performance. Use
+     `-DCMAKE_BUILD_TYPE=Release` when debugging isn't necessary.
+   * Enable Selective Daemons when testing specific components. Don't start
+     unnecessary daemons.
+   * Preserve Existing Data skip cluster reinitialization between tests by
+     using the `-n` flag.
+   * To manage a vstart cluster, stop daemons using `./stop.sh` and start them
+     with `./vstart.sh --daemon osd.${ID} [--nodaemonize]`. 
+   * Restart the sockets by stopping and restarting the daemons associated with
+     them. This ensures that there are no stale sockets in the cluster.
+   * To track RocksDB performance, set `export ROCKSDB_PERF=true` and start
+     the cluster by using the command `./vstart.sh -n -d -x --bluestore`. 
+   * Build with `vstart-base` using debug flags in cmake, compile, and deploy
+     via `./vstart.sh -d -n --bluestore`.
+   * To containerize, generate configurations with `vstart.sh`, and deploy with
+     Docker, mapping directories and configuring the network.
+   * Manage containers using `docker run`, `stop`, and `rm`. For detailed
+     setups, consult the Ceph-Container repository.
+
+##  Troubleshooting     
+ 
+   * Cluster Fails to Start: Look for errors in the logs under the `out/`
+     directory.
+   * OSD Crashes: Check the OSD logs for errors.
+   * Cluster in a `Health Error` State: Run the `ceph status` command to
+     identify the issue.
+   * RocksDB Errors: Look for RocksDB-related errors in the OSD logs.
 
 ## Building a source tarball
 

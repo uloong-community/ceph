@@ -43,7 +43,7 @@ Index: ceph/cmake/modules/BuildRocksDB.cmake
 ===================================================================
 --- ceph.orig/cmake/modules/BuildRocksDB.cmake
 +++ ceph/cmake/modules/BuildRocksDB.cmake
-@@ -102,6 +102,9 @@ function(build_rocksdb)
+@@ -103,6 +103,9 @@ function(build_rocksdb)
    # make sure all the link libraries are built first
    add_dependencies(rocksdb_ext ${rocksdb_INTERFACE_LINK_LIBRARIES})
  

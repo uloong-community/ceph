@@ -6,7 +6,8 @@ Description: use --release 7 instead of -source/-target (Closes: LP:1756854, LP:
  .
  OpenJDK 21 minimum compatibility release has been updated to 8.
 
-diff -Naurp ceph.orig/src/java/CMakeLists.txt ceph/src/java/CMakeLists.txt
+Index: ceph/src/java/CMakeLists.txt
+===================================================================
 --- ceph.orig/src/java/CMakeLists.txt
 +++ ceph/src/java/CMakeLists.txt
 @@ -21,7 +21,7 @@ set(java_srcs

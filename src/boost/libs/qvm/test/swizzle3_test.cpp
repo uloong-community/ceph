@@ -1,5 +1,4 @@
-// Copyright 2008-2022 Emil Dotchevski and Reverge Studios, Inc.
-
+// Copyright 2008-2024 Emil Dotchevski and Reverge Studios, Inc.
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
@@ -40,7 +39,7 @@ main()
         BOOST_TEST(v2.a[1]==0);
         BOOST_TEST(v2.a[2]==42);
         float s=42.0f;
-        BOOST_TEST(&X(X01(s))==&s);
+        BOOST_TEST(X(X01(s))==s);
         }
         {
         test_qvm::vector<V2,3> r;

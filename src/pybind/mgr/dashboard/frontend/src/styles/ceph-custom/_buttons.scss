@@ -53,10 +53,6 @@
   }
 }
 
-.btn-primary {
-  @extend .btn-accent;
-}
-
 // We have some inputs that don't have a corresponding formControlName,
 // to be able to get the same styling and no JS errors we need use a different
 // class name
@@ -84,7 +80,7 @@
   @extend .btn-light;
 }
 
-.btn-primary .badge {
+.btn-primary .tag {
   background-color: vv.$gray-200;
   color: vv.$primary;
 }

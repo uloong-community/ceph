@@ -11,12 +11,17 @@
  *
  */
 
+#include "include/interval_set.h"
 #include "gtest/gtest.h"
 #include "include/cephfs/libcephfs.h"
 #include "include/stat.h"
 #include "include/ceph_assert.h"
 #include "include/object.h"
 #include "include/stringify.h"
+#include "common/ceph_context.h"
+#include "common/config_proxy.h"
+#include "json_spirit/json_spirit.h"
+#include "boost/format/alt_sstream.hpp"
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -27,12 +32,16 @@
 #include <algorithm>
 #include <limits.h>
 #include <dirent.h>
+#include <optional>
 #include <random>
 
 using namespace std;
 class TestMount {
   ceph_mount_info* cmount = nullptr;
   char dir_path[64];
+
+  const uint64_t BLOCK_SIZE_FACTOR = 1*1024*1024;
+  const uint64_t BLOCK_SIZE=4*BLOCK_SIZE_FACTOR;
 
 public:
   TestMount( const char* root_dir_name = "dir0") {
@@ -57,7 +66,56 @@ public:
     return ceph_conf_get(cmount, option, buf, len);
   }
 
-  string make_file_path(const char* relpath) {
+  json_spirit::mValue tell_rank0(const std::string& prefix, cmdmap_t&& cmdmap = {}) {
+    cmdmap["prefix"] = prefix;
+    cmdmap["format"] = std::string("json");
+
+    JSONFormatter jf;
+    jf.open_object_section("");
+    ceph::common::cmdmap_dump(cmdmap, &jf);
+    jf.close_section();
+
+    boost::io::basic_oaltstringstream<char> oss;
+    jf.flush(oss);
+
+    const char *cmdv[] = {oss.begin()};
+
+    char *outb, *outs;
+    size_t outb_len, outs_len;
+    int status = ceph_mds_command(cmount, "0", cmdv, sizeof(cmdv)/sizeof(cmdv[0]), nullptr, 0, &outb, &outb_len, &outs, &outs_len);
+    if (status < 0)
+    {
+      outs[outs_len] = 0;
+      std::cout << "couldn't tell rank 0 '" << oss.begin() << "'\n" << strerror(-status) << ": " << outs << std::endl;
+      return json_spirit::mValue::null;
+    }
+
+    json_spirit::mValue dump;
+    if (!json_spirit::read(outb, dump))
+    {
+      std::cout << "couldn't parse '" << prefix << "'response json" << std::endl;
+      return json_spirit::mValue::null;
+    }
+    return dump;
+  }
+
+  bool tell_rank0_config(const std::string &var, const std::optional<const std::string> val = {}) {
+    cmdmap_t cmdmap;
+    std::string prefix;
+    cmdmap["var"] = var;
+
+    if (val.has_value()) {
+      cmdmap["val"] = std::vector{val.value()};
+      prefix = "config set";
+    }
+    else {
+      prefix = "config unset";
+    }
+
+    return !tell_rank0(prefix, std::move(cmdmap)).is_null();
+  }
+
+  string make_file_path(const char *relpath) {
     char path[PATH_MAX];
     sprintf(path, "%s/%s", dir_path, relpath);
     return path;
@@ -107,20 +165,58 @@ public:
     return r;
   }
 
-  int write_full(const char* relpath, const string& data)
+  int write_full(const char* relpath, const string& data, int64_t offset=0, bool trunc=true)
   {
     auto file_path = make_file_path(relpath);
     int fd = ceph_open(cmount, file_path.c_str(), O_WRONLY | O_CREAT, 0666);
     if (fd < 0) {
       return -EACCES;
     }
-    int r = ceph_write(cmount, fd, data.c_str(), data.size(), 0);
+    int r = ceph_write(cmount, fd, data.c_str(), data.size(), offset);
     if (r >= 0) {
-      ceph_truncate(cmount, file_path.c_str(), data.size());
+      if (trunc) {
+	ceph_truncate(cmount, file_path.c_str(), data.size());
+      }
       ceph_fsync(cmount, fd, 0);
     }
+    return r;
+
     ceph_close(cmount, fd);
     return r;
+  }
+  void generate_random_string_n(uint64_t count, uint64_t block_size,
+				const std::function<void(const std::string&)> &f)
+  {
+    static const char alphabet[] =
+      "abcdefghijklmnopqrstuvwxyz"
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+      "0123456789";
+
+    std::random_device rd;
+    std::default_random_engine rng(rd());
+    std::uniform_int_distribution<> dist(0,sizeof(alphabet)/sizeof(*alphabet)-2);
+
+    std::vector<std::string> strs;
+    strs.reserve(count);
+    std::generate_n(std::back_inserter(strs), strs.capacity(),
+		    [&] { std::string str;
+		      str.reserve(block_size);
+		      std::generate_n(std::back_inserter(str), block_size,
+				      [&]() { return alphabet[dist(rng)];});
+		      return str; });
+    for (auto &str : strs) {
+      f(str);
+    }
+  }
+  int write_random(const char* relpath, uint64_t count, uint64_t block_size, int64_t offset=-1, bool trunc=false)
+  {
+    std::string s;
+    generate_random_string_n(count, block_size, [&s](const std::string& str) {
+      s.append(str);
+    });
+
+    std::cout << "write: [" << offset << "~" << count*block_size << " (trunc:" << trunc << ")]" << std::endl;
+    return write_full(relpath, s.c_str(), offset, trunc);
   }
   string concat_path(string_view path, string_view name) {
     string s(path);
@@ -134,6 +230,12 @@ public:
   {
     auto file_path = make_file_path(relpath);
     return ceph_unlink(cmount, file_path.c_str());
+  }
+  int symlink(const char* relpath, const char* target)
+  {
+    auto src_path = make_file_path(relpath);
+    auto target_path = make_file_path(target);
+    return ceph_symlink(cmount, target_path.c_str(), src_path.c_str());
   }
 
   int test_open(const char* relpath)
@@ -283,6 +385,58 @@ public:
     return r;
   }
 
+  int for_each_file_blockdiff(const char* relpath,
+			      const char* snap1,
+			      const char* snap2,
+			      interval_set<uint64_t> *expected=nullptr)
+  {
+    auto s1 = make_snap_name(snap1);
+    auto s2 = make_snap_name(snap2);
+    ceph_file_blockdiff_info info;
+    int r = ceph_file_blockdiff_init(cmount,
+				     dir_path,
+				     relpath,
+				     s1.c_str(),
+				     s2.c_str(),
+				     &info);
+    if (r != 0) {
+      std::cerr << " Failed to init file block snapdiff, ret:" << r << std::endl;
+      return r;
+    }
+
+    r = 1;
+    while (r > 0) {
+      ceph_file_blockdiff_changedblocks blocks;
+      r = ceph_file_blockdiff(&info, &blocks);
+      if (r < 0) {
+	std::cerr << " Failed to get next changed block, ret:" << r << std::endl;
+	return r;
+      }
+
+      int nr_blocks = blocks.num_blocks;
+      struct cblock *b = blocks.b;
+      while (nr_blocks > 0) {
+	std::cout << " == [" << b->offset << "~" << b->len << "] == " << std::endl;
+	if (expected) {
+	  expected->erase(b->offset, b->len);
+	}
+	++b;
+	--nr_blocks;
+      }
+
+      ceph_free_file_blockdiff_buffer(&blocks);
+    }
+
+    ceph_assert(0 == ceph_file_blockdiff_finish(&info));
+    if (r < 0) {
+      std::cerr << " Failed to block diff, ret:" << r
+                << " " << relpath << ", " << snap1 << " vs. " << snap2
+                << std::endl;
+    }
+
+    return r;
+  }
+
   int mkdir(const char* relpath)
   {
     auto path = make_file_path(relpath);
@@ -332,9 +486,18 @@ public:
 		       const char* snap1,
                        const char* snap2);
 
+  void write_blocks(const std::vector<std::tuple<int64_t,uint64_t,bool>> &changes,
+		    interval_set<uint64_t> *expected=nullptr);
+
   void prepareSnapDiffLib1Cases();
   void prepareSnapDiffLib2Cases();
   void prepareSnapDiffLib3Cases();
+  void prepareBlockDiffNoChangeWithUnchangedHead();
+  void prepareBlockDiffNoChangeWithChangedHead();
+  void prepareBlockDiffChangedBlockWithUnchangedHead(interval_set<uint64_t> *expected);
+  void prepareBlockDiffChangedBlockWithChangedHead(interval_set<uint64_t> *expected);
+  void prepareBlockDiffChangedBlockWithTruncatedBlock(interval_set<uint64_t> *expected);
+  void prepareBlockDiffChangedBlockWithCustomObjectSize(interval_set<uint64_t> *expected);
   void prepareHugeSnapDiff(const std::string& name_prefix_start,
                            const std::string& name_prefix_bulk,
                            const std::string& name_prefix_end,
@@ -370,6 +533,136 @@ void TestMount::print_snap_diff(const char* relpath,
     }));
 };
 
+void TestMount::prepareBlockDiffNoChangeWithUnchangedHead()
+{
+  //************ snap1 *************
+  //************ snap2 *************
+  ASSERT_LE(0, write_random("fileA", 2, 4*1024*1024));
+  ASSERT_EQ(0, mksnap("snap1"));
+  ASSERT_EQ(0, mksnap("snap2"));
+  /* head is not modified */
+}
+
+void TestMount::prepareBlockDiffNoChangeWithChangedHead()
+{
+  //************ snap1 *************
+  //************ snap2 *************
+  ASSERT_LE(0, write_random("fileA", 2, 4*1024*1024));
+  ASSERT_EQ(0, mksnap("snap1"));
+  ASSERT_EQ(0, mksnap("snap2"));
+
+  /* modify head - fill up one object */
+  ASSERT_LE(0, write_random("fileA", 1, 4 * 1024 * 1024, -1, true));
+}
+
+// make thos helper track file holes
+void TestMount::write_blocks(const std::vector<std::tuple<int64_t,uint64_t,bool>> &changes,
+			     interval_set<uint64_t> *expected)
+{
+  for (auto &change : changes) {
+    int64_t offset = std::get<0>(change);
+    uint64_t len = std::get<1>(change);
+    bool trunc = std::get<2>(change);
+
+    uint64_t count = (len / BLOCK_SIZE);
+    uint64_t rem = (len % BLOCK_SIZE);
+    if (count) {
+      ASSERT_LE(0, write_random("fileA", count, BLOCK_SIZE, offset, trunc));
+      if (expected) {
+	expected->union_insert(offset, count*BLOCK_SIZE);
+      }
+    }
+    if (rem) {
+      offset += count * BLOCK_SIZE;
+      ASSERT_LE(0, write_random("fileA", 1, rem, offset, trunc));
+      if (expected) {
+	expected->union_insert(offset, rem);
+      }
+    }
+  }
+}
+
+void TestMount::prepareBlockDiffChangedBlockWithUnchangedHead(interval_set<uint64_t> *expected)
+{
+  //************ snap1 *************
+  ASSERT_LE(0, write_random("fileA", 5, BLOCK_SIZE));
+  ASSERT_EQ(0, mksnap("snap1"));
+
+  //************ snap2 *************
+  // overwrite first object w/ truncate
+  // partly fill fourth object (creating a hole in previous blocks)
+  srand(100);
+  std::vector<std::tuple<int64_t,uint64_t,bool>> changes{
+    std::make_tuple(0, BLOCK_SIZE, true),
+    std::make_tuple((12*BLOCK_SIZE_FACTOR)+(rand()%100), 0.5*BLOCK_SIZE_FACTOR, false)
+  };
+  // we'll prepare expected set ourselves
+  write_blocks(changes);
+
+  ASSERT_EQ(0, mksnap("snap2"));
+  /* head is not modified */
+  auto &l = changes.back();
+  /* blockdiff swallows holes */
+  expected->union_insert(0, std::get<0>(l)+std::get<1>(l));
+}
+
+void TestMount::prepareBlockDiffChangedBlockWithChangedHead(interval_set<uint64_t> *expected)
+{
+  //************ snap1 *************
+  ASSERT_LE(0, write_random("fileA", 5, 4*1024*1024));
+  ASSERT_EQ(0, mksnap("snap1"));
+
+  //************ snap2 *************
+  // overwrite first object w/o truncate
+  // partly fill third object (no holes)
+  srand(100);
+  std::vector<std::tuple<int64_t,uint64_t,bool>> changes{
+    std::make_tuple(0, BLOCK_SIZE, false),
+    std::make_tuple((8*BLOCK_SIZE_FACTOR)+(rand()%100), 0.5*BLOCK_SIZE_FACTOR, false)
+  };
+  write_blocks(changes, expected);
+  ASSERT_EQ(0, mksnap("snap2"));
+
+  /* modify head - fill up some objects */
+  ASSERT_LE(0, write_random("fileA", 2, 4 * 1024 * 1024, -1, false));
+}
+
+void TestMount::prepareBlockDiffChangedBlockWithTruncatedBlock(interval_set<uint64_t> *expected)
+{
+  //************ snap1 *************
+  ASSERT_LE(0, write_random("fileA", 4, 4*1024*1024));
+  ASSERT_EQ(0, mksnap("snap1"));
+
+  //************ snap2 *************
+  // write some bytes in few objects
+  // extend the file size
+  std::vector<std::tuple<int64_t,uint64_t,bool>> changes{
+    std::make_tuple(1*BLOCK_SIZE_FACTOR, 10, false),
+    std::make_tuple((5*BLOCK_SIZE_FACTOR), 20, false),
+    std::make_tuple((14*BLOCK_SIZE_FACTOR), 10*BLOCK_SIZE_FACTOR, false)
+  };
+  write_blocks(changes, expected);
+  ASSERT_EQ(0, mksnap("snap2"));
+}
+
+void TestMount::prepareBlockDiffChangedBlockWithCustomObjectSize(interval_set<uint64_t> *expected)
+{
+  //************ snap1 *************
+  auto file_path = make_file_path("fileA");
+  ASSERT_EQ(0, ceph_mknod(cmount, file_path.c_str(), 0666, 0));
+  std::string val = std::to_string(8 * BLOCK_SIZE_FACTOR);
+  ASSERT_EQ(0, ceph_setxattr(cmount, file_path.c_str(), "ceph.file.layout.object_size", val.c_str(),
+			     val.size(), 0));
+
+  ASSERT_LE(0, write_random("fileA", 10, 4 * BLOCK_SIZE_FACTOR));
+  ASSERT_EQ(0, mksnap("snap1"));
+
+  std::vector<std::tuple<int64_t,uint64_t,bool>> changes{
+    std::make_tuple(0, 40 * BLOCK_SIZE_FACTOR, false),
+  };
+  write_blocks(changes, expected);
+  ASSERT_EQ(0, mksnap("snap2"));
+}
 
 /* The following method creates some files/folders/snapshots layout,
    described in the sheet below.
@@ -379,29 +672,36 @@ void TestMount::print_snap_diff(const char* relpath,
   - xN denotes file 'x' version N.
   - X denotes folder name
   - * denotes no/removed file/folder
+  - x(i) denotes file 'x' inode number 'i'
+  - x(t) denotes file 'x' type 't' (symlink, reg)
 
-#    snap1         snap2
-# fileA1      | fileA2      |
-# *           | fileB2      |
-# fileC1      | *           |
-# fileD1      | fileD1      |
-# dirA        | dirA        |
-# dirA/fileA1 | dirA/fileA2 |
-# *           | dirB        |
-# *           | dirB/fileb2 |
-# dirC        | *           |
-# dirC/filec1 | *           |
-# dirD        | dirD        |
-# dirD/fileD1 | dirD/fileD1 |
+#    snap1            snap2
+# fileA1         | fileA2          |
+# *              | fileB2          |
+# fileC1         | *               |
+# fileD1         | fileD1          |
+# fileE1(i)      | fileE1(i')      |
+# dirA           | dirA            |
+# dirA/fileA1    | dirA/fileA2     |
+# dirA/fileB1(t) | dirA/FileB1(t') |
+# *              | dirB            |
+# *              | dirB/fileb2     |
+# dirC           | *               |
+# dirC/filec1    | *               |
+# dirD           | dirD            |
+# dirD/fileD1    | dirD/fileD1     |
 */
+
 void TestMount::prepareSnapDiffLib1Cases()
 {
   //************ snap1 *************
   ASSERT_LE(0, write_full("fileA", "hello world"));
   ASSERT_LE(0, write_full("fileC", "hello world to be removed"));
   ASSERT_LE(0, write_full("fileD", "hello world unmodified"));
+  ASSERT_LE(0, write_full("fileE", "hello world inode i"));
   ASSERT_EQ(0, mkdir("dirA"));
   ASSERT_LE(0, write_full("dirA/fileA", "file 'A/a' v1"));
+  ASSERT_EQ(0, symlink("dirA/fileB", "dirA/fileA"));
   ASSERT_EQ(0, mkdir("dirC"));
   ASSERT_LE(0, write_full("dirC/filec", "file 'C/c' v1"));
   ASSERT_EQ(0, mkdir("dirD"));
@@ -413,8 +713,12 @@ void TestMount::prepareSnapDiffLib1Cases()
   ASSERT_LE(0, write_full("fileA", "hello world again in A"));
   ASSERT_LE(0, write_full("fileB", "hello world in B"));
   ASSERT_EQ(0, unlink("fileC"));
+  ASSERT_EQ(0, unlink("fileE"));
+  ASSERT_LE(0, write_full("fileE", "hello world inode i'"));
 
   ASSERT_LE(0, write_full("dirA/fileA", "file 'A/a' v2"));
+  ASSERT_EQ(0, unlink("dirA/fileB"));
+  ASSERT_LE(0, write_full("dirA/fileB", "file 'A/b' v1"));
   ASSERT_EQ(0, purge_dir("dirC"));
   ASSERT_EQ(0, mkdir("dirB"));
   ASSERT_LE(0, write_full("dirB/fileb", "file 'B/b' v2"));
@@ -454,6 +758,7 @@ TEST(LibCephFS, SnapDiffLib)
     expected.push_back("fileA");
     expected.push_back("fileC");
     expected.push_back("fileD");
+    expected.push_back("fileE");
     expected.push_back("dirA");
     expected.push_back("dirC");
     expected.push_back("dirD");
@@ -471,6 +776,7 @@ TEST(LibCephFS, SnapDiffLib)
     expected.push_back("fileA");
     expected.push_back("fileB");
     expected.push_back("fileD");
+    expected.push_back("fileE");
     expected.push_back("dirA");
     expected.push_back("dirB");
     expected.push_back("dirD");
@@ -491,6 +797,8 @@ TEST(LibCephFS, SnapDiffLib)
     expected.emplace_back("fileA", snapid2);
     expected.emplace_back("fileB", snapid2);
     expected.emplace_back("fileC", snapid1);
+    expected.emplace_back("fileE", snapid1);
+    expected.emplace_back("fileE", snapid2);
     expected.emplace_back("dirA", snapid2);
     expected.emplace_back("dirB", snapid2);
     expected.emplace_back("dirC", snapid1);
@@ -498,71 +806,125 @@ TEST(LibCephFS, SnapDiffLib)
     test_mount.verify_snap_diff(expected, "", "snap1", "snap2");
   }
 
-  //
-  // Make sure snap1 vs. snap2 delta for /dirA is as expected
-  //
+  json_spirit::mValue dump;
   {
-    vector<pair<string, uint64_t>> expected;
-    expected.emplace_back("fileA", snapid2);
-    test_mount.verify_snap_diff(expected, "dirA", "snap1", "snap2");
+    struct Cleanup
+    {
+      TestMount &test_mount;
+      ~Cleanup()
+      {
+        // make sure to restore the default settings before leaving this block
+        test_mount.tell_rank0_config("mds_max_caps_per_client");
+        test_mount.tell_rank0_config("mds_session_cap_acquisition_throttle");
+        test_mount.tell_rank0_config("mds_session_cap_acquisition_decay_rate");
+        test_mount.tell_rank0_config("mds_op_history_size");
+        test_mount.tell_rank0_config("mds_op_history_duration");
+      }
+    } cleanup {test_mount};
+    // the following commands will be run with cap_acquisition_throttle triggered
+    // to verify that such event is logged on the operations
+    ASSERT_TRUE(test_mount.tell_rank0_config("mds_max_caps_per_client", "1"));
+    ASSERT_TRUE(test_mount.tell_rank0_config("mds_session_cap_acquisition_throttle", "1"));
+    ASSERT_TRUE(test_mount.tell_rank0_config("mds_session_cap_acquisition_decay_rate", "1"));
+    ASSERT_TRUE(test_mount.tell_rank0_config("mds_op_history_size", "100"));
+    ASSERT_TRUE(test_mount.tell_rank0_config("mds_op_history_duration", "600"));
+
+    //
+    // Make sure snap1 vs. snap2 delta for /dirA is as expected
+    //
+    {
+      vector<pair<string, uint64_t>> expected;
+      expected.emplace_back("fileA", snapid2);
+      expected.emplace_back("fileB", snapid1);
+      expected.emplace_back("fileB", snapid2);
+      test_mount.verify_snap_diff(expected, "dirA", "snap1", "snap2");
+    }
+
+    //
+    // Make sure snap1 vs. snap2 delta for /dirB is as expected
+    //
+    {
+      vector<pair<string, uint64_t>> expected;
+      expected.emplace_back("fileb", snapid2);
+      test_mount.verify_snap_diff(expected, "dirB", "snap1", "snap2");
+    }
+
+    //
+    // Make sure snap1 vs. snap2 delta for /dirC is as expected
+    //
+    {
+      vector<pair<string, uint64_t>> expected;
+      expected.emplace_back("filec", snapid1);
+      test_mount.verify_snap_diff(expected, "dirC", "snap2", "snap1");
+    }
+
+    //
+    // Make sure snap1 vs. snap2 delta for /dirD is as expected
+    //
+    {
+      vector<pair<string, uint64_t>> expected;
+      test_mount.verify_snap_diff(expected, "dirD", "snap1", "snap2");
+    }
+
+    // Make sure SnapDiff returns an error when provided with the same
+    // snapshot name for both parties A and B.
+    {
+      string snap_path = test_mount.make_snap_path("snap2");
+      string snap_other_path = snap_path;
+      std::cout << "---------invalid snapdiff params, the same snaps---------" << std::endl;
+      ASSERT_EQ(-EINVAL, test_mount.for_each_readdir_snapdiff(
+        "",
+        "snap2",
+        "snap2",
+        [&](const dirent* dire, uint64_t snapid) {
+          return true;
+        }));
+    }
+    // Make sure SnapDiff returns an error when provided with an empty
+    // snapshot name for one of the parties
+    {
+      std::cout << "---------invalid snapdiff params, no snap_other ---------" << std::endl;
+      string snap_path = test_mount.make_snap_path("snap2");
+      string snap_other_path;
+      ASSERT_EQ(-EINVAL, test_mount.for_each_readdir_snapdiff(
+        "",
+        "snap2",
+        "",
+        [&](const dirent* dire, uint64_t snapid) {
+          return true;
+        }));
+    }
+
+    // do this before the scope ends and cleanup is run
+    dump = test_mount.tell_rank0("dump_historic_ops");
   }
 
-  //
-  // Make sure snap1 vs. snap2 delta for /dirB is as expected
-  //
-  {
-    vector<pair<string, uint64_t>> expected;
-    expected.emplace_back("fileb", snapid2);
-    test_mount.verify_snap_diff(expected, "dirB", "snap1", "snap2");
+  ASSERT_FALSE(dump.is_null());
+  bool seen_cap_throttle_in_recent_op_events = false;
+  try {
+    for (const auto& op: dump.get_obj().at("ops").get_array()) {
+      for (const auto& ev: op.get_obj().at("type_data").get_obj().at("events").get_array()) {
+        if (ev.get_obj().at("event") == "cap_acquisition_throttle") {
+	  seen_cap_throttle_in_recent_op_events = true;
+	  goto done;
+	}
+      }
+    }
+    done:;
+  }
+  catch (const std::runtime_error &e) {
+    std::cout << "error while parsing dump_historic_ops: " << e.what() << std::endl;
   }
 
-  //
-  // Make sure snap1 vs. snap2 delta for /dirC is as expected
-  //
-  {
-    vector<pair<string, uint64_t>> expected;
-    expected.emplace_back("filec", snapid1);
-    test_mount.verify_snap_diff(expected, "dirC", "snap2", "snap1");
+  if (!seen_cap_throttle_in_recent_op_events) {
+    std::cout << "couldn't find 'cap_acquisition_throttle' event in:" << std::endl;
+    json_spirit::write(dump, std::cout, json_spirit::pretty_print);
   }
 
-  //
-  // Make sure snap1 vs. snap2 delta for /dirD is as expected
-  //
-  {
-    vector<pair<string, uint64_t>> expected;
-    test_mount.verify_snap_diff(expected, "dirD", "snap1", "snap2");
-  }
-
-  // Make sure SnapDiff returns an error when provided with the same
-  // snapshot name for both parties A and B.
-  {
-    string snap_path = test_mount.make_snap_path("snap2");
-    string snap_other_path = snap_path;
-    std::cout << "---------invalid snapdiff params, the same snaps---------" << std::endl;
-    ASSERT_EQ(-EINVAL, test_mount.for_each_readdir_snapdiff(
-      "",
-      "snap2",
-      "snap2",
-      [&](const dirent* dire, uint64_t snapid) {
-        return true;
-      }));
-  }
-  // Make sure SnapDiff returns an error when provided with an empty
-  // snapshot name for one of the parties
-  {
-    std::cout << "---------invalid snapdiff params, no snap_other ---------" << std::endl;
-    string snap_path = test_mount.make_snap_path("snap2");
-    string snap_other_path;
-    ASSERT_EQ(-EINVAL, test_mount.for_each_readdir_snapdiff(
-      "",
-      "snap2",
-      "",
-      [&](const dirent* dire, uint64_t snapid) {
-        return true;
-      }));
-  }
+  ASSERT_TRUE(seen_cap_throttle_in_recent_op_events);
 
   std::cout << "------------- closing -------------" << std::endl;
+
   ASSERT_EQ(0, test_mount.purge_dir(""));
   ASSERT_EQ(0, test_mount.rmsnap("snap1"));
   ASSERT_EQ(0, test_mount.rmsnap("snap2"));
@@ -789,6 +1151,7 @@ TEST(LibCephFS, SnapDiffLib2)
   vector<pair<string, uint64_t>> snap1_3_diff_expected;
   snap1_3_diff_expected.emplace_back("fileA", snapid3);
   snap1_3_diff_expected.emplace_back("fileB", snapid3);
+  snap1_3_diff_expected.emplace_back("fileC", snapid1);
   snap1_3_diff_expected.emplace_back("fileC", snapid3);
   snap1_3_diff_expected.emplace_back("fileD", snapid3);
   snap1_3_diff_expected.emplace_back("fileE", snapid3);
@@ -1430,6 +1793,7 @@ TEST(LibCephFS, SnapDiffCases1_3)
     expected.emplace_back("e", snapid1);  // file 'e' is removed in snap3
     expected.emplace_back("f", snapid1);  // file 'f' is removed in snap3
     expected.emplace_back("ff", snapid1); // file 'ff' is removed in snap3
+    expected.emplace_back("g", snapid1);  // file 'g' removed in snap2
     expected.emplace_back("g", snapid3);  // file 'g' removed in snap2 and
                                           // re-appeared in snap3
     expected.emplace_back("S", snapid3);  // folder 'S' is present in snap3 hence reported
@@ -1677,6 +2041,96 @@ TEST(LibCephFS, HugeSnapDiffLargeDelta)
     expected.emplace_back(name_prefix_end + "D", snapid2);
     test_mount.verify_snap_diff(expected, "", "snap1", "snap2");
   }
+
+  std::cout << "------------- closing -------------" << std::endl;
+  ASSERT_EQ(0, test_mount.purge_dir(""));
+  ASSERT_EQ(0, test_mount.rmsnap("snap1"));
+  ASSERT_EQ(0, test_mount.rmsnap("snap2"));
+}
+
+TEST(LibCephFS, SnapDiffNoChangeWithUnchangedHead)
+{
+  TestMount test_mount;
+
+  test_mount.prepareBlockDiffNoChangeWithUnchangedHead();
+  test_mount.for_each_file_blockdiff("fileA", "snap1", "snap2");
+
+  std::cout << "------------- closing -------------" << std::endl;
+  ASSERT_EQ(0, test_mount.purge_dir(""));
+  ASSERT_EQ(0, test_mount.rmsnap("snap1"));
+  ASSERT_EQ(0, test_mount.rmsnap("snap2"));
+}
+
+TEST(LibCephFS, SnapDiffNoChangeWithChangedHead)
+{
+  TestMount test_mount;
+
+  test_mount.prepareBlockDiffNoChangeWithChangedHead();
+  test_mount.for_each_file_blockdiff("fileA", "snap1", "snap2");
+
+  std::cout << "------------- closing -------------" << std::endl;
+  ASSERT_EQ(0, test_mount.purge_dir(""));
+  ASSERT_EQ(0, test_mount.rmsnap("snap1"));
+  ASSERT_EQ(0, test_mount.rmsnap("snap2"));
+}
+
+TEST(LibCephFS, SnapDiffChangedBlockWithUnchangedHead)
+{
+  TestMount test_mount;
+
+  interval_set<uint64_t> expected;
+  test_mount.prepareBlockDiffChangedBlockWithUnchangedHead(&expected);
+  std::cout << "expected=" << expected << std::endl;
+  test_mount.for_each_file_blockdiff("fileA", "snap1", "snap2", &expected);
+  ASSERT_TRUE(expected.empty());
+
+  std::cout << "------------- closing -------------" << std::endl;
+  ASSERT_EQ(0, test_mount.purge_dir(""));
+  ASSERT_EQ(0, test_mount.rmsnap("snap1"));
+  ASSERT_EQ(0, test_mount.rmsnap("snap2"));
+}
+
+TEST(LibCephFS, SnapDiffChangedBlockWithChangedHead)
+{
+  TestMount test_mount;
+
+  interval_set<uint64_t> expected;
+  test_mount.prepareBlockDiffChangedBlockWithChangedHead(&expected);
+  std::cout << "expected=" << expected << std::endl;
+  test_mount.for_each_file_blockdiff("fileA", "snap1", "snap2", &expected);
+  ASSERT_TRUE(expected.empty());
+
+  std::cout << "------------- closing -------------" << std::endl;
+  ASSERT_EQ(0, test_mount.purge_dir(""));
+  ASSERT_EQ(0, test_mount.rmsnap("snap1"));
+  ASSERT_EQ(0, test_mount.rmsnap("snap2"));
+}
+
+TEST(LibCephFS, SnapDiffChangedBlockWithTruncatedBlock)
+{
+  TestMount test_mount;
+
+  interval_set<uint64_t> expected;
+  test_mount.prepareBlockDiffChangedBlockWithTruncatedBlock(&expected);
+  std::cout << "expected=" << expected << std::endl;
+  test_mount.for_each_file_blockdiff("fileA", "snap1", "snap2", &expected);
+  ASSERT_TRUE(expected.empty());
+
+  std::cout << "------------- closing -------------" << std::endl;
+  ASSERT_EQ(0, test_mount.purge_dir(""));
+  ASSERT_EQ(0, test_mount.rmsnap("snap1"));
+  ASSERT_EQ(0, test_mount.rmsnap("snap2"));
+}
+
+TEST(LibCephFS, SnapDiffChangedBlockWithCustomObjectSize)
+{
+  TestMount test_mount;
+
+  interval_set<uint64_t> expected;
+  test_mount.prepareBlockDiffChangedBlockWithCustomObjectSize(&expected);
+  std::cout << "expected=" << expected << std::endl;
+  test_mount.for_each_file_blockdiff("fileA", "snap1", "snap2", &expected);
+  ASSERT_TRUE(expected.empty());
 
   std::cout << "------------- closing -------------" << std::endl;
   ASSERT_EQ(0, test_mount.purge_dir(""));

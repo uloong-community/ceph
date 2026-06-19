@@ -81,7 +81,7 @@ click on `New issue`_.
 Slack
 -----
 
-Ceph's Slack is https://ceph-storage.slack.com/.
+.. _`Ceph's Slack`: https://join.slack.com/t/ceph-storage/shared_invite/zt-32hkefbs5-f6qZDZLd5U8CYj7drBTHFw
 
 .. _mailing-list:
 
@@ -90,7 +90,7 @@ Mailing lists
 
 Ceph developers and users discuss the project on `Ceph-related mailing lists`_.
 
-.. _`Ceph-related mailing lists`: https://ceph.com/en/community/connect
+.. _`Ceph-related mailing lists`: https://ceph.io/en/community/connect/
 
 Ceph Development Mailing List
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

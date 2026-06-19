@@ -6,7 +6,7 @@ Index: ceph/CMakeLists.txt
 ===================================================================
 --- ceph.orig/CMakeLists.txt
 +++ ceph/CMakeLists.txt
-@@ -30,6 +30,7 @@ endif()
+@@ -28,6 +28,7 @@ set(CEPH_BUILD_TYPE ${CMAKE_BUILD_TYPE})
  
  if(CMAKE_SYSTEM_NAME MATCHES "Linux")
    set(LINUX ON)

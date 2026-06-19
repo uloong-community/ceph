@@ -46,13 +46,6 @@ feature.extend toolset : darwin ;
 import gcc ;
 toolset.inherit-generators darwin : gcc : gcc.mingw.link gcc.mingw.link.dll ;
 
-generators.override darwin.prebuilt : builtin.prebuilt ;
-generators.override darwin.searched-lib-generator : searched-lib-generator ;
-
-# Override default do-nothing generators.
-generators.override darwin.compile.c.pch   : pch.default-c-pch-generator   ;
-generators.override darwin.compile.c++.pch : pch.default-cpp-pch-generator ;
-
 type.set-generated-target-suffix PCH : <toolset>darwin : gch ;
 
 toolset.inherit-rules darwin : gcc : localize ;
@@ -509,3 +502,8 @@ actions piecemeal archive
 {
     "$(.LIBTOOL)" -static -o "$(<:T)"  $(ARFLAGS)  "$(>:T)"
 }
+
+# This is a temporary solution for doing combined architecture builds on macOS.
+flags darwin
+    OPTIONS <target-os>darwin/<architecture>arm+x86/<address-model>64
+    : "-arch arm64" "-arch x86_64" ;

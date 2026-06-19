@@ -22,16 +22,19 @@
 
 #pragma once
 
+#ifndef SEASTAR_MODULE
 #include <signal.h>
 #include <atomic>
 #include <limits>
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <linux/perf_event.h>
+#endif
 #include <seastar/core/posix.hh>
 #include <seastar/core/metrics_registration.hh>
 #include <seastar/core/scheduling.hh>
-#include <linux/perf_event.h>
+#include <seastar/util/modules.hh>
 
 namespace seastar {
 
@@ -52,7 +55,6 @@ struct cpu_stall_detector_config {
 class cpu_stall_detector {
 protected:
     std::atomic<uint64_t> _last_tasks_processed_seen{};
-    unsigned _stall_detector_reports_per_minute;
     std::atomic<uint64_t> _stall_detector_missed_ticks = { 0 };
     unsigned _reported = 0;
     unsigned _total_reported = 0;

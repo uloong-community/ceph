@@ -39,8 +39,8 @@ create_image_and_enable_mirror ${CLUSTER1} ${POOL}/${NS1} image1
 
 wait_for_image_replay_started ${CLUSTER2} ${POOL} image1
 write_image ${CLUSTER1} ${POOL} image1 100
-wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${POOL} image1
-wait_for_status_in_pool_dir ${CLUSTER2} ${POOL} image1 'up+replaying'
+wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${POOL} ${POOL} image1
+wait_for_replaying_status_in_pool_dir ${CLUSTER2} ${POOL} image1
 
 POOL_STATUS=$(get_pool_status_json ${CLUSTER1} ${POOL})
 jq -e '.summary.states == {"replaying": 1}' <<< ${POOL_STATUS}
@@ -49,8 +49,8 @@ jq -e '.summary.states == {"replaying": 1}' <<< ${POOL_STATUS}
 
 wait_for_image_replay_started ${CLUSTER2} ${POOL}/${NS1} image1
 write_image ${CLUSTER1} ${POOL}/${NS1} image1 100
-wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${POOL}/${NS1} image1
-wait_for_status_in_pool_dir ${CLUSTER2} ${POOL}/${NS1} image1 'up+replaying'
+wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${POOL}/${NS1} ${POOL}/${NS1} image1
+wait_for_replaying_status_in_pool_dir ${CLUSTER2} ${POOL}/${NS1} image1
 
 POOL_STATUS=$(get_pool_status_json ${CLUSTER1} ${POOL}/${NS1})
 jq -e '.summary.states == {"replaying": 1}' <<< ${POOL_STATUS}
@@ -69,13 +69,13 @@ create_image_and_enable_mirror ${CLUSTER2} ${PARENT_POOL}/${NS1} image2
 
 wait_for_image_replay_started ${CLUSTER2} ${PARENT_POOL} image1
 write_image ${CLUSTER1} ${PARENT_POOL} image1 100
-wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${PARENT_POOL} image1
-wait_for_status_in_pool_dir ${CLUSTER2} ${PARENT_POOL} image1 'up+replaying'
+wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${PARENT_POOL} ${PARENT_POOL} image1
+wait_for_replaying_status_in_pool_dir ${CLUSTER2} ${PARENT_POOL} image1
 
 wait_for_image_replay_started ${CLUSTER1} ${PARENT_POOL} image2
 write_image ${CLUSTER2} ${PARENT_POOL} image2 100
-wait_for_replay_complete ${CLUSTER1} ${CLUSTER2} ${PARENT_POOL} image2
-wait_for_status_in_pool_dir ${CLUSTER1} ${PARENT_POOL} image2 'up+replaying'
+wait_for_replay_complete ${CLUSTER1} ${CLUSTER2} ${PARENT_POOL} ${PARENT_POOL} image2
+wait_for_replaying_status_in_pool_dir ${CLUSTER1} ${PARENT_POOL} image2
 
 POOL_STATUS=$(get_pool_status_json ${CLUSTER1} ${PARENT_POOL})
 jq -e '.summary.states == {"replaying": 2}' <<< ${POOL_STATUS}
@@ -84,13 +84,13 @@ jq -e '.summary.states == {"replaying": 2}' <<< ${POOL_STATUS}
 
 wait_for_image_replay_started ${CLUSTER2} ${PARENT_POOL}/${NS1} image1
 write_image ${CLUSTER1} ${PARENT_POOL}/${NS1} image1 100
-wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${PARENT_POOL}/${NS1} image1
-wait_for_status_in_pool_dir ${CLUSTER2} ${PARENT_POOL}/${NS1} image1 'up+replaying'
+wait_for_replay_complete ${CLUSTER2} ${CLUSTER1} ${PARENT_POOL}/${NS1} ${PARENT_POOL}/${NS1} image1
+wait_for_replaying_status_in_pool_dir ${CLUSTER2} ${PARENT_POOL}/${NS1} image1
 
 wait_for_image_replay_started ${CLUSTER1} ${PARENT_POOL}/${NS1} image2
 write_image ${CLUSTER2} ${PARENT_POOL}/${NS1} image2 100
-wait_for_replay_complete ${CLUSTER1} ${CLUSTER2} ${PARENT_POOL}/${NS1} image2
-wait_for_status_in_pool_dir ${CLUSTER1} ${PARENT_POOL}/${NS1} image2 'up+replaying'
+wait_for_replay_complete ${CLUSTER1} ${CLUSTER2} ${PARENT_POOL}/${NS1} ${PARENT_POOL}/${NS1} image2
+wait_for_replaying_status_in_pool_dir ${CLUSTER1} ${PARENT_POOL}/${NS1} image2
 
 POOL_STATUS=$(get_pool_status_json ${CLUSTER1} ${PARENT_POOL}/${NS1})
 jq -e '.summary.states == {"replaying": 2}' <<< ${POOL_STATUS}

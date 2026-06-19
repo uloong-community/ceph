@@ -20,6 +20,7 @@
  * Copyright (C) 2015 Cloudius Systems, Ltd.
  */
 
+#include <ranges>
 #include <iostream>
 
 #include <seastar/core/do_with.hh>
@@ -39,6 +40,7 @@
 #include <seastar/net/inet_address.hh>
 #include <seastar/testing/test_case.hh>
 #include <seastar/testing/thread_test_case.hh>
+#include <seastar/util/defer.hh>
 
 #include <boost/dll.hpp>
 
@@ -67,7 +69,7 @@ using namespace seastar;
 
 static future<> connect_to_ssl_addr(::shared_ptr<tls::certificate_credentials> certs, socket_address addr, const sstring& name = {}) {
     return repeat_until_value([=]() mutable {
-        return tls::connect(certs, addr, name).then([](connected_socket s) {
+        return tls::connect(certs, addr, tls::tls_options{.server_name = name}).then([](connected_socket s) {
             return do_with(std::move(s), [](connected_socket& s) {
                 return do_with(s.output(), [&s](auto& os) {
                     static const sstring msg("GET / HTTP/1.0\r\n\r\n");
@@ -156,7 +158,7 @@ SEASTAR_TEST_CASE(test_x509_client_with_builder_system_trust_multiple) {
         (void)b.set_system_trust();
         auto creds = b.build_certificate_credentials();
 
-        return parallel_for_each(boost::irange(0, 20), [creds](auto i) { return connect_to_ssl_google(creds); });
+        return parallel_for_each(std::views::iota(0, 20), [creds](auto i) { return connect_to_ssl_google(creds); });
     });
 }
 
@@ -216,7 +218,7 @@ class https_server {
           "--key", key,
           "--cert", cert,
         };
-        return experimental::spawn_process(httpd.string(), {.argv = argv}).get0();
+        return experimental::spawn_process(httpd.string(), {.argv = argv}).get();
     }
 
     // https-server.py picks an available port and listens on it. when it is
@@ -241,7 +243,7 @@ class https_server {
             std::string line;
         };
         auto reader = ::make_shared<consumer>();
-        process.stdout().consume(*reader).get();
+        process.cout().consume(*reader).get();
         return std::stoul(reader->line);
     }
 
@@ -292,7 +294,7 @@ SEASTAR_THREAD_TEST_CASE(test_x509_client_with_builder_multiple) {
     b.set_x509_trust_file(server.cert(), tls::x509_crt_format::PEM).get();
     auto creds = b.build_certificate_credentials();
     auto addr = server.addr();
-    parallel_for_each(boost::irange(0, 20), [creds, addr](auto i) {
+    parallel_for_each(std::views::iota(0, 20), [creds, addr](auto i) {
         return connect_to_ssl_addr(creds, addr);
     }).get();
 }
@@ -409,16 +411,15 @@ SEASTAR_TEST_CASE(test_abort_accept_after_handshake) {
         tls::credentials_builder b;
         b.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
 
-        auto c = tls::connect(b.build_certificate_credentials(), addr).get0();
+        auto c = tls::connect(b.build_certificate_credentials(), addr).get();
+        auto s = sa.get();
         server.abort_accept(); // should not affect the socket we got.
-
-        auto s = sa.get0();
         auto out = c.output();
         auto in = s.connection.input();
 
         out.write("apa").get();
         auto f = out.flush();
-        auto buf = in.read().get0();
+        auto buf = in.read().get();
         f.get();
         BOOST_CHECK(sstring(buf.begin(), buf.end()) == "apa");
 
@@ -451,7 +452,7 @@ SEASTAR_TEST_CASE(test_abort_accept_on_server_before_handshake) {
         try {
             // the connect as such should succeed, but the handshare following it
             // should not.
-            auto c = f.get0();
+            auto c = f.get();
             auto out = c.output();
             out.write("apa").get();
             out.flush().get();
@@ -487,7 +488,7 @@ class echoserver {
 public:
     echoserver(size_t message_size, bool use_dh_params = true)
             : _certs(
-                    use_dh_params 
+                    use_dh_params
                         ? ::make_shared<tls::server_credentials>(::make_shared<tls::dh_params>())
                         : ::make_shared<tls::server_credentials>()
                     )
@@ -571,7 +572,7 @@ static future<> run_echo_test(sstring message,
     auto server = ::make_shared<seastar::sharded<echoserver>>();
     auto addr = ::make_ipv4_address( {0x7f000001, port});
 
-    assert(do_read || loops == 1);
+    SEASTAR_ASSERT(do_read || loops == 1);
 
     future<> f = make_ready_future();
 
@@ -592,9 +593,9 @@ static future<> run_echo_test(sstring message,
             }
             return server->invoke_on_all(&echoserver::listen, addr, crt, key, ca, server_trust);
         }).then([=] {
-            return tls::connect(certs, addr, name).then([loops, msg, do_read](::connected_socket s) {
+            return tls::connect(certs, addr, tls::tls_options{.server_name=name}).then([loops, msg, do_read](::connected_socket s) {
                 auto strms = ::make_lw_shared<streams>(std::move(s));
-                auto range = boost::irange(0, loops);
+                auto range = std::views::iota(0, loops);
                 return do_for_each(range, [strms, msg](auto) {
                     auto f = strms->out.write(*msg);
                     return f.then([strms, msg]() {
@@ -665,13 +666,16 @@ SEASTAR_TEST_CASE(test_simple_server_default_dhparams) {
 #endif
 
 SEASTAR_TEST_CASE(test_x509_client_server_cert_validation_fail) {
-    // Load a real trust authority here, which out certs are _not_ signed with.
+    // Load a real trust authority here, which our certs are _not_ signed with.
     return run_echo_test(message, 1, certfile("tls-ca-bundle.pem"), {}).then([] {
             BOOST_FAIL("Should have gotten validation error");
     }).handle_exception([](auto ep) {
         try {
             std::rethrow_exception(ep);
-        } catch (tls::verification_error&) {
+        } catch (tls::verification_error& e) {
+            // Verify exception contains info on subject/issuer
+            BOOST_REQUIRE_NE(sstring(e.what()).find("Issuer"), sstring::npos);
+            BOOST_REQUIRE_NE(sstring(e.what()).find("Subject"), sstring::npos);
             // ok.
         } catch (...) {
             BOOST_FAIL("Unexpected exception");
@@ -762,7 +766,7 @@ SEASTAR_TEST_CASE(test_many_large_message_x509_client_server) {
     // Sending a huge-ish message a and immediately closing the session (see params)
     // provokes case where tls::vec_push entered race and asserted on broken IO state
     // machine.
-    auto range = boost::irange(0, 20);
+    auto range = std::views::iota(0, 20);
     return do_for_each(range, [msg = std::move(msg)](auto) {
         return run_echo_test(std::move(msg), 1, certfile("catest.pem"), "test.scylladb.org", certfile("test.crt"), certfile("test.key"), tls::client_auth::NONE, {}, {}, false);
     });
@@ -825,7 +829,7 @@ SEASTAR_THREAD_TEST_CASE(test_close_timout) {
     };
 
     auto constexpr iterations = 500;
-        
+
     for (int i = 0; i < iterations; ++i) {
         auto b1 = ::make_lw_shared<loopback_buffer>(nullptr, loopback_buffer::type::SERVER_TX);
         auto b2 = ::make_lw_shared<loopback_buffer>(nullptr, loopback_buffer::type::CLIENT_TX);
@@ -835,8 +839,8 @@ SEASTAR_THREAD_TEST_CASE(test_close_timout) {
         auto& ssir = *ssi;
         auto& csir = *csi;
 
-        auto ss = tls::wrap_server(serv, connected_socket(std::move(ssi))).get0();
-        auto cs = tls::wrap_client(creds, connected_socket(std::move(csi))).get0();
+        auto ss = tls::wrap_server(serv, connected_socket(std::move(ssi))).get();
+        auto cs = tls::wrap_client(creds, connected_socket(std::move(csi))).get();
 
         auto os = cs.output().detach();
         auto is = ss.input();
@@ -845,7 +849,7 @@ SEASTAR_THREAD_TEST_CASE(test_close_timout) {
         auto f2 = is.read();
         f1.get();
         f2.get();
-        
+
         // block further writes
         ssir._close = true;
         csir._close = true;
@@ -860,7 +864,7 @@ SEASTAR_THREAD_TEST_CASE(test_reload_certificates) {
     namespace fs = std::filesystem;
 
     // copy the wrong certs. We don't trust these
-    // blocking calls, but this is a test and seastar does not have a copy 
+    // blocking calls, but this is a test and seastar does not have a copy
     // util and I am lazy...
     fs::copy_file(certfile("other.crt"), tmp.path() / "test.crt");
     fs::copy_file(certfile("other.key"), tmp.path() / "test.key");
@@ -882,7 +886,7 @@ SEASTAR_THREAD_TEST_CASE(test_reload_certificates) {
         if (changed.count(cert) && changed.count(key)) {
             p.set_value();
         }
-    }).get0();
+    }).get();
 
     ::listen_options opts;
     opts.reuse_address = true;
@@ -894,8 +898,8 @@ SEASTAR_THREAD_TEST_CASE(test_reload_certificates) {
 
     {
         auto sa = server.accept();
-        auto c = tls::connect(b2.build_certificate_credentials(), addr).get0();
-        auto s = sa.get0();
+        auto c = tls::connect(b2.build_certificate_credentials(), addr).get();
+        auto s = sa.get();
         auto in = s.connection.input();
 
         output_stream<char> out(c.output().detach(), 4096);
@@ -943,15 +947,15 @@ SEASTAR_THREAD_TEST_CASE(test_reload_certificates) {
     // now it should work
     {
         auto sa = server.accept();
-        auto c = tls::connect(b2.build_certificate_credentials(), addr).get0();
-        auto s = sa.get0();
+        auto c = tls::connect(b2.build_certificate_credentials(), addr).get();
+        auto s = sa.get();
         auto in = s.connection.input();
 
         output_stream<char> out(c.output().detach(), 4096);
 
         out.write("apa").get();
         auto f = out.flush();
-        auto buf = in.read().get0();
+        auto buf = in.read().get();
         f.get();
         out.close().get();
         in.read().get(); // ignore - just want eof
@@ -989,7 +993,7 @@ SEASTAR_THREAD_TEST_CASE(test_reload_broken_certificates) {
         if (changed.count(cert) && changed.count(key)) {
             p.set_value();
         }
-    }).get0();
+    }).get();
 
     // very intentionally use blocking calls. We want all our modifications to happen
     // before any other continuation is allowed to process.
@@ -1015,8 +1019,8 @@ SEASTAR_THREAD_TEST_CASE(test_reload_broken_certificates) {
 
 using namespace std::chrono_literals;
 
-// the same as previous test, but we set a big tolerance for 
-// reload errors, and verify that either our scheduling/fs is 
+// the same as previous test, but we set a big tolerance for
+// reload errors, and verify that either our scheduling/fs is
 // super slow, or we got through the changes without failures.
 SEASTAR_THREAD_TEST_CASE(test_reload_tolerance) {
     tmpdir tmp;
@@ -1047,7 +1051,7 @@ SEASTAR_THREAD_TEST_CASE(test_reload_tolerance) {
         if (changed.count(cert) && changed.count(key)) {
             p.set_value();
         }
-    }, std::chrono::milliseconds(5000)).get0();
+    }, std::chrono::milliseconds(5000)).get();
 
     // very intentionally use blocking calls. We want all our modifications to happen
     // before any other continuation is allowed to process.
@@ -1071,7 +1075,7 @@ SEASTAR_THREAD_TEST_CASE(test_reload_tolerance) {
 
     auto end = std::chrono::system_clock::now();
 
-    BOOST_ASSERT(nfails == 0 || (end - start) > 4s);
+    SEASTAR_ASSERT(nfails == 0 || (end - start) > 4s);
 }
 
 SEASTAR_THREAD_TEST_CASE(test_reload_by_move) {
@@ -1109,7 +1113,7 @@ SEASTAR_THREAD_TEST_CASE(test_reload_by_move) {
         if (changed.count(cert) && changed.count(key)) {
             p.set_value();
         }
-    }, std::chrono::milliseconds(5000)).get0();
+    }, std::chrono::milliseconds(5000)).get();
 
     // very intentionally use blocking calls. We want all our modifications to happen
     // before any other continuation is allowed to process.
@@ -1151,12 +1155,12 @@ SEASTAR_THREAD_TEST_CASE(test_reload_by_move) {
     // it should reload here as well.
     p.get_future().get();
 
-    // could get two notifications. but not more. 
+    // could get two notifications. but not more.
     for (int i = 0;; ++i) {
         p = promise();
         try {
             with_timeout(std::chrono::steady_clock::now() + 3s, p.get_future()).get();
-            BOOST_ASSERT(i == 0);
+            SEASTAR_ASSERT(i == 0);
         } catch (timed_out_error&) {
             // ok
             break;
@@ -1171,6 +1175,7 @@ SEASTAR_THREAD_TEST_CASE(test_closed_write) {
     b.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
     b.set_dh_level();
     b.set_system_trust().get();
+    b.set_client_auth(tls::client_auth::REQUIRE);
 
     auto creds = b.build_certificate_credentials();
     auto serv = b.build_server_credentials();
@@ -1220,8 +1225,8 @@ SEASTAR_THREAD_TEST_CASE(test_closed_write) {
 
     {
         auto sa = server.accept();
-        auto c = tls::connect(creds, addr).get0();
-        auto s = sa.get0();
+        auto c = tls::connect(creds, addr).get();
+        auto s = sa.get();
         auto in = s.connection.input();
 
         output_stream<char> out(c.output().detach(), 4096);
@@ -1233,8 +1238,8 @@ SEASTAR_THREAD_TEST_CASE(test_closed_write) {
 
     {
         auto sa = server.accept();
-        auto c = tls::connect(creds, addr).get0();
-        auto s = sa.get0();
+        auto c = tls::connect(creds, addr).get();
+        auto s = sa.get();
         auto in = s.connection.input();
 
         output_stream<char> out(c.output().detach(), 4096);
@@ -1361,4 +1366,416 @@ SEASTAR_THREAD_TEST_CASE(test_dn_name_handling) {
 
     fetch_dn("client1.org", client1_creds);
     fetch_dn("client2.org", client2_creds);
+}
+
+SEASTAR_THREAD_TEST_CASE(test_alt_names) {
+    tls::credentials_builder b;
+
+    b.set_x509_key_file(certfile("test.crt"), certfile("test.key"), tls::x509_crt_format::PEM).get();
+    b.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
+    b.set_client_auth(tls::client_auth::REQUIRE);
+
+    auto creds = b.build_certificate_credentials();
+    auto serv = b.build_server_credentials();
+
+    ::listen_options opts;
+    opts.reuse_address = true;
+    opts.set_fixed_cpu(this_shard_id());
+
+    auto addr = ::make_ipv4_address( {0x7f000001, 4712});
+    auto server = tls::listen(serv, addr, opts);
+
+    {
+        auto sa = server.accept();
+        auto c = tls::connect(creds, addr).get();
+        auto s = sa.get();
+
+        auto in = s.connection.input();
+        output_stream<char> out(c.output().detach(), 1024);
+        out.write("nils").get();
+
+        auto falt_names = tls::get_alt_name_information(s.connection);
+
+        auto fout = out.flush();
+        auto fin = in.read();
+
+        fout.get();
+
+        auto alt_names = falt_names.get();
+        fin.get();
+
+        in.close().get();
+        out.close().get();
+
+        s.connection.shutdown_input();
+        s.connection.shutdown_output();
+
+        c.shutdown_input();
+        c.shutdown_output();
+
+        auto ensure_alt_name = [&](tls::subject_alt_name_type type, size_t min_count) {
+            for (auto& v : alt_names) {
+                if (type != v.type) {
+                    continue;
+                }
+                std::visit([&](auto& val) {
+                    BOOST_TEST_MESSAGE(fmt::format("Alt name type: {}: {}", int(type), val).c_str());
+                }, v.value);
+                if (--min_count == 0) {
+                    return;
+                }
+            }
+            BOOST_FAIL("Missing " + std::to_string(min_count) + " alt name attributes of type " + std::to_string(int(type)));
+        };
+
+        ensure_alt_name(tls::subject_alt_name_type::ipaddress, 1);
+        ensure_alt_name(tls::subject_alt_name_type::rfc822name, 2);
+        ensure_alt_name(tls::subject_alt_name_type::dnsname, 1);
+    }
+
+}
+
+SEASTAR_THREAD_TEST_CASE(test_peer_certificate_chain_handling) {
+    tls::credentials_builder b;
+
+    b.set_x509_key_file(certfile("test.crt"), certfile("test.key"), tls::x509_crt_format::PEM).get();
+    b.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
+    b.set_client_auth(tls::client_auth::REQUIRE);
+
+    auto creds = b.build_certificate_credentials();
+    auto serv = b.build_server_credentials();
+
+    ::listen_options opts;
+    opts.reuse_address = true;
+    opts.set_fixed_cpu(this_shard_id());
+
+    auto addr = ::make_ipv4_address( {0x7f000001, 4712});
+    auto server = tls::listen(serv, addr, opts);
+
+    {
+        auto sa = server.accept();
+        auto c = tls::connect(creds, addr).get();
+        auto s = sa.get();
+
+        auto in = s.connection.input();
+        output_stream<char> out(c.output().detach(), 1024);
+        out.write("nils").get();
+
+        auto fscrts = tls::get_peer_certificate_chain(s.connection);
+        auto fccrts = tls::get_peer_certificate_chain(c);
+
+        auto fout = out.flush();
+        auto fin = in.read();
+
+        fout.get();
+
+        auto scrts = fscrts.get();
+        auto ccrts = fccrts.get();
+        fin.get();
+
+        in.close().get();
+        out.close().get();
+
+        s.connection.shutdown_input();
+        s.connection.shutdown_output();
+
+        c.shutdown_input();
+        c.shutdown_output();
+
+        auto read_file = [](std::filesystem::path const& path) {
+            auto contents = tls::certificate_data(std::filesystem::file_size(path));
+            std::ifstream{path, std::ios_base::binary}.read(reinterpret_cast<char *>(contents.data()), contents.size());
+            return contents;
+        };
+
+        auto ders = {read_file(certfile("test.crt.der"))};
+
+        BOOST_REQUIRE(std::ranges::equal(scrts, ders));
+        BOOST_REQUIRE(std::ranges::equal(ccrts, ders));
+    }
+}
+
+SEASTAR_THREAD_TEST_CASE(test_skip_wait_for_eof) {
+    tls::credentials_builder b;
+
+    b.set_x509_key_file(certfile("test.crt"), certfile("test.key"), tls::x509_crt_format::PEM).get();
+    b.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
+    b.set_client_auth(tls::client_auth::REQUIRE);
+
+    auto creds = b.build_certificate_credentials();
+    auto serv = b.build_server_credentials();
+
+    ::listen_options opts;
+    opts.reuse_address = true;
+    opts.set_fixed_cpu(this_shard_id());
+
+    auto addr = ::make_ipv4_address({0x7f000001, 4712});
+    auto server = tls::listen(serv, addr, opts);
+
+    {
+        // Initiate a connection while specifying that it should not wait for eof on shutdown.
+        auto sa = server.accept();
+        auto c = engine().connect(addr).get();
+        auto c_tls = tls::wrap_client(creds, std::move(c),
+                                      tls::tls_options{.wait_for_eof_on_shutdown = false}).get();
+        auto s = sa.get();
+
+        auto in = s.connection.input();
+        auto out = c_tls.output();
+
+        // Write some data in the socket to handshake.
+        out.write("apa").get();
+        auto f = out.flush();
+        auto buf = in.read().get();
+        f.get();
+        BOOST_CHECK(sstring(buf.begin(), buf.end()) == "apa");
+
+        // Prevent the server from reading from the connection.
+        // This ensures that it will miss the bye message and not
+        // reply with an eof.
+        server.abort_accept();
+
+        // Initiate closing of the TLS session
+        c_tls.shutdown_input();
+        c_tls.shutdown_output();
+
+        // Ensure that the session is closed promptly. When wait_for_eof_on_shutdown is not
+        // specified, the call to wait_input_shutdown will hang for 10 seconds waiting for
+        // and eof from the server.
+        try {
+            with_timeout(std::chrono::steady_clock::now() + 1s, c_tls.wait_input_shutdown()).get();
+        } catch (timed_out_error&) {
+            BOOST_FAIL("Timed out while waiting for input shutdown."
+                       "This indicates the EOF wait was not skipped");
+        }
+    }
+}
+
+/**
+ * Test TLS13 session ticket support.
+*/
+SEASTAR_THREAD_TEST_CASE(test_tls13_session_tickets) {
+    tls::credentials_builder b;
+
+    b.set_x509_key_file(certfile("test.crt"), certfile("test.key"), tls::x509_crt_format::PEM).get();
+    b.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
+    b.set_session_resume_mode(tls::session_resume_mode::TLS13_SESSION_TICKET);
+    b.set_priority_string("SECURE128:+SECURE192:-VERS-TLS-ALL:+VERS-TLS1.3");
+
+    auto creds = b.build_certificate_credentials();
+    auto serv = b.build_server_credentials();
+
+    ::listen_options opts;
+    opts.reuse_address = true;
+    opts.set_fixed_cpu(this_shard_id());
+
+    auto addr = ::make_ipv4_address( {0x7f000001, 4712});
+    auto server = tls::listen(serv, addr, opts);
+
+    tls::session_data sess_data;
+
+    {
+        auto sa = server.accept();
+        auto c = tls::connect(creds, addr).get();
+        auto s = sa.get();
+
+        auto in = s.connection.input();
+        auto cin = c.input();
+        output_stream<char> out(c.output().detach(), 1024);
+        output_stream<char> sout(s.connection.output().detach(), 1024);
+
+        // write data in both directions. Required for session data to
+        // become available.
+        out.write("nils").get();
+        auto fin = in.read();
+        auto fout = out.flush();
+
+        fout.get();
+        fin.get();
+
+        sout.write("banan").get();
+        fin = cin.read();
+        fout = sout.flush();
+
+        fout.get();
+        fin.get();
+
+        BOOST_REQUIRE(!tls::check_session_is_resumed(c).get()); // no resume data
+
+        // get ticket data
+        sess_data = tls::get_session_resume_data(c).get();
+        BOOST_REQUIRE(!sess_data.empty());
+
+        in.close().get();
+        out.close().get();
+
+        s.connection.shutdown_input();
+        s.connection.shutdown_output();
+
+        c.shutdown_input();
+        c.shutdown_output();
+    }
+
+
+    {
+        auto sa = server.accept();
+
+        // tell client to try resuming.
+        tls::tls_options tls_opts;
+        tls_opts.session_resume_data = sess_data;
+
+        auto c = tls::connect(creds, addr, tls_opts).get();
+        auto s = sa.get();
+
+        // This is ok. Will force a handshake.
+        auto f = tls::check_session_is_resumed(c);
+
+        // But we need to force some IO to make the
+        // handshake actually happen.
+        auto in = s.connection.input();
+        output_stream<char> out(c.output().detach(), 1024);
+
+        auto fin = in.read();
+
+        out.write("nils").get();
+        auto fout = out.flush();
+
+        fout.get();
+        fin.get();
+
+        BOOST_REQUIRE(f.get()); // Should work
+
+        in.close().get();
+        out.close().get();
+
+        s.connection.shutdown_input();
+        s.connection.shutdown_output();
+
+        c.shutdown_input();
+        c.shutdown_output();
+    }
+
+}
+
+SEASTAR_THREAD_TEST_CASE(test_reload_certificates_with_only_shard0_notify) {
+    tmpdir tmp;
+
+    namespace fs = std::filesystem;
+
+    // copy the wrong certs. We don't trust these
+    // blocking calls, but this is a test and seastar does not have a copy 
+    // util and I am lazy...
+    fs::copy_file(certfile("other.crt"), tmp.path() / "test.crt");
+    fs::copy_file(certfile("other.key"), tmp.path() / "test.key");
+
+    auto cert = (tmp.path() / "test.crt").native();
+    auto key = (tmp.path() / "test.key").native();
+    promise<> p;
+
+    tls::credentials_builder b;
+    b.set_x509_key_file(cert, key, tls::x509_crt_format::PEM).get();
+    b.set_dh_level();
+
+    auto certs = b.build_server_credentials();
+
+    auto shard_1_certs = smp::submit_to(1, [&]() -> future<shared_ptr<tls::server_credentials>> {
+        co_return co_await b.build_reloadable_server_credentials([&, changed = std::unordered_set<sstring>{}](const tls::credentials_builder& builder, const std::unordered_set<sstring>& files, std::exception_ptr ep) mutable -> future<> {
+            if (ep) {
+                co_return;
+            }
+            changed.insert(files.begin(), files.end());
+            if (changed.count(cert) && changed.count(key)) {
+                // shard one certs are not reloadable. We issue a reload of them from shard 0
+                // - to save inotify instances.
+                co_await smp::submit_to(0, [&] {
+                    builder.rebuild(*certs);
+                    p.set_value();
+                });
+            }
+        });
+    }).get();
+
+    auto def = defer([&]() noexcept {
+        try {
+            smp::submit_to(1, [&] {
+                shard_1_certs = nullptr;
+            }).get();
+        } catch (...) {}
+    });
+
+    ::listen_options opts;
+    opts.reuse_address = true;
+    auto addr = ::make_ipv4_address( {0x7f000001, 4712});
+    auto server = tls::listen(certs, addr, opts);
+
+    tls::credentials_builder b2;
+    b2.set_x509_trust_file(certfile("catest.pem"), tls::x509_crt_format::PEM).get();
+
+    {
+        auto sa = server.accept();
+        auto c = tls::connect(b2.build_certificate_credentials(), addr).get();
+        auto s = sa.get();
+        auto in = s.connection.input();
+
+        output_stream<char> out(c.output().detach(), 4096);
+
+        try {
+            out.write("apa").get();
+            auto f = out.flush();
+            auto f2 = in.read();
+
+            try {
+                f.get();
+                BOOST_FAIL("should not reach");
+            } catch (tls::verification_error&) {
+                // ok
+            }
+            try {
+                out.close().get();
+            } catch (...) {
+            }
+
+            try {
+                f2.get();
+                BOOST_FAIL("should not reach");
+            } catch (...) {
+                // ok
+            }
+            try {
+                in.close().get();
+            } catch (...) {
+            }
+        } catch (tls::verification_error&) {
+            // ok
+        }
+    }
+
+    // copy the right (trusted) certs over the old ones.
+    fs::copy_file(certfile("test.crt"), tmp.path() / "test0.crt");
+    fs::copy_file(certfile("test.key"), tmp.path() / "test0.key");
+
+    rename_file((tmp.path() / "test0.crt").native(), (tmp.path() / "test.crt").native()).get();
+    rename_file((tmp.path() / "test0.key").native(), (tmp.path() / "test.key").native()).get();
+
+    p.get_future().get();
+
+    // now it should work
+    {
+        auto sa = server.accept();
+        auto c = tls::connect(b2.build_certificate_credentials(), addr).get();
+        auto s = sa.get();
+        auto in = s.connection.input();
+
+        output_stream<char> out(c.output().detach(), 4096);
+
+        out.write("apa").get();
+        auto f = out.flush();
+        auto buf = in.read().get();
+        f.get();
+        out.close().get();
+        in.read().get(); // ignore - just want eof
+        in.close().get();
+
+        BOOST_CHECK_EQUAL(sstring(buf.begin(), buf.end()), "apa");
+    }
 }

@@ -1,12 +1,12 @@
 <div class="row">
-  <div class="col-sm-1"
+  <div class="col-sm-2"
        *ngIf="subVolumeGroups$ | async as subVolumeGroups">
     <cd-vertical-navigation title="Groups"
                             [items]="subvolumeGroupList"
                             inputIdentifier="group-filter"
                             (emitActiveItem)="selectSubVolumeGroup($event)"></cd-vertical-navigation>
   </div>
-  <div class="col-11 vertical-line">
+  <div class="col-10 vertical-line">
     <cd-table [data]="subVolumes$ | async"
               columnMode="flex"
               [columns]="columns"
@@ -15,7 +15,7 @@
               (fetchData)="fetchData()"
               (updateSelection)="updateSelection($event)">
 
-      <div class="table-actions btn-toolbar">
+      <div class="table-actions">
         <cd-table-actions [permission]="permissions.cephfs"
                           [selection]="selection"
                           class="btn-group"
@@ -28,14 +28,11 @@
 </div>
 
 <ng-template #quotaUsageTpl
-             let-row="row">
+             let-row="data.row">
   <cd-usage-bar *ngIf="row.info.bytes_pcent && row.info.bytes_pcent !== 'undefined'; else noLimitTpl"
                 [total]="row.info.bytes_quota"
                 [used]="row.info.bytes_used"
                 [title]="row.name"
-                [showFreeToolTip]="false"
-                customLegend="Quota"
-                [customLegendValue]="row.info.bytes_quota"
                 decimals="2"></cd-usage-bar>
 
   <ng-template #noLimitTpl>
@@ -47,24 +44,24 @@
 </ng-template>
 
 <ng-template #typeTpl
-             let-value="value">
+             let-value="data.value">
   <cd-label [value]="value"></cd-label>
 </ng-template>
 
 <ng-template #modeToHumanReadableTpl
-             let-value="value">
-  <span *ngFor="let result of (value | octalToHumanReadable)"
-        [ngClass]="result.class"
-        [ngbTooltip]="result.toolTip">
+             let-value="data.value">
+  <cds-tag *ngFor="let result of (value | octalToHumanReadable)"
+           [class]="result.class"
+           [ngbTooltip]="result.toolTip">
     {{ result.content }}
-  </span>
+</cds-tag>
 </ng-template>
 
 <ng-template #nameTpl
-             let-row="row">
+             let-row="data.row">
   <span class="fw-bold">{{row.name}}</span>
 
-  <span *ngIf="row.info.state === 'complete'; else snapshotRetainedTpl">
+  <span *ngIf="row?.info?.state === 'complete'; else snapshotRetainedTpl">
     <i [ngClass]="[icons.success, icons.large]"
        ngbTooltip="{{row.name}} is ready to use"
        class="text-success"></i>
@@ -92,20 +89,19 @@
                       type="error">
               {{errorMessage}}
       </cd-alert-panel>
-      <div class="form-group">
-        <div class="custom-control custom-checkbox">
-          <input type="checkbox"
-                 class="custom-control-input"
-                 name="retainSnapshots"
-                 id="retainSnapshots"
-                 formControlName="retainSnapshots">
-          <label class="custom-control-label"
-                 for="retainSnapshots"
-                 i18n>Retain snapshots <cd-helper>The subvolume can be removed retaining
+      <div class="form-item cds-pt-3">
+        <cds-checkbox id="retainSnapshots"
+                      formControlName="retainSnapshots"
+                      autofocus
+                      [required]="true"
+                      modal-primary-focus
+                      ariaLabel="confirmation"
+                      i18n>Retain snapshots
+          <cd-help-text>The subvolume can be removed retaining
                   existing snapshots using this option.
                    If snapshots are retained, the subvolume is considered empty for all
-                    operations not involving the retained snapshots.</cd-helper></label>
-        </div>
+                    operations not involving the retained snapshots.</cd-help-text>
+        </cds-checkbox>
       </div>
     </ng-container>
   </ng-container>

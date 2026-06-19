@@ -201,8 +201,8 @@ a set of Visual Studio project files using these commands:
 cd libs/beast
 mkdir bin
 cd bin
-cmake ..                                    # for 32-bit Windows builds, or
-cmake -G"Visual Studio 15 2017 Win64" ..    # for 64-bit Windows builds (VS2017)
+cmake -G "Visual Studio 17 2022" -A Win32 ..  # for 32-bit Windows builds, or
+cmake -G "Visual Studio 17 2022" -A x64 ..    # for 64-bit Windows builds
 ```
 
 The files in the repository are laid out thusly:
@@ -268,7 +268,7 @@ code reviews:
 * <a href="http://www.evoketechnologies.com/blog/code-review-checklist-perform-effective-code-reviews/">Code Review Checklist – To Perform Effective Code Reviews</a>
 * <a href="https://www.codeproject.com/Articles/524235/Codeplusreviewplusguidelines">Code review guidelines</a>
 * <a href="https://github.com/isocpp/CppCoreGuidelines/blob/master/CppCoreGuidelines.md">C++ Core Guidelines</a>
-* <a href="https://www.oreilly.com/library/view/c-coding-standards/0321113586/">C++ Coding Standards (Sutter & Andrescu)</a>
+* <a href="https://www.oreilly.com/library/view/c-coding-standards/0321113586/">C++ Coding Standards (Sutter & Alexandrescu)</a>
 
 Beast thrives on code reviews and any sort of feedback from users and
 stakeholders about its interfaces. Even if you just have questions,

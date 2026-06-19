@@ -18,8 +18,9 @@ one-third to one-half of the total cluster).
 
 Ceph is designed with the expectation that all parts of its network and cluster
 will be reliable and that failures will be distributed randomly across the
-CRUSH topology. If a host or network switch goes down and causes the loss of many OSDs, Ceph is
-designed so that the remaining OSDs and monitors will route around such a loss. 
+CRUSH topology. If a host or network switch goes down and causes the loss of
+many OSDs, Ceph is designed so that the remaining OSDs and monitors will route
+around such a loss. 
 
 Sometimes this cannot be relied upon. If you have a "stretched-cluster"
 deployment in which much of your cluster is behind a single network component,
@@ -83,20 +84,53 @@ Data Center B. In this situation, the loss of Data Center A means
 that the data is unavailable and Ceph and clients will not be able to operate on it. This
 situation is difficult to avoid using only conventional CRUSH rules.
 
-.. The Section "Individual Stretch Pools" is not to be backported to the Reef
-   release branch, according to https://tracker.ceph.com/issues/68338.
+Individual Stretch Pools
+========================
+Setting individual ``stretch pool`` attributes allows for
+specific pools to be distributed across two or more data centers.
+This is done by executing the ``ceph osd pool stretch set`` command on each desired pool,
+contrasted with a cluster-wide strategy with *stretch mode*.
+See :ref:`setting_values_for_a_stretch_pool`
+
+Use stretch mode when you have exactly two data centers and require a uniform
+configuration across the entire cluster. Conversely, opt for a stretch pool
+when you need only a particular pool to be replicated across more than two data centers,
+providing a more granular level of control.
+
+Limitations
+-----------
+
+Individual stretch pools do not support I/O operations during a netsplit
+scenario between two or more zones. While the cluster remains accessible for
+basic Ceph commands, I/O remains unavailable until the netsplit is
+resolved. This is different from stretch mode, where the tiebreaker monitor
+can isolate one CRUSH ``datacenter`` and serve I/O operations in degraded
+mode during a netsplit. See :ref:`stretch_mode1`
+
+Ceph is designed to tolerate multiple component failures. However, if more than 25% of
+the OSDs in the cluster go down, Ceph may stop marking OSDs ``out``, which prevents rebalancing
+and may result in PGs becoming ``inactive``. This behavior
+is controlled by the ``mon_osd_min_in_ratio`` option.
+The default value is ``0.75``, meaning that at least 75% of the OSDs
+in the cluster must be ``active`` for any additional OSDs to be marked out.
+This setting prevents too many OSDs from being marked out as this might lead to
+cascading failures and an impactful thundering herd of data movement. This can
+cause substantial client impact and long recovery times when OSDs return to
+service. If Ceph stops marking OSDs ``out``, some PGs may fail to
+rebalance to surviving OSDs, potentially leading to ``inactive`` PGs.
+See https://tracker.ceph.com/issues/68338 for more information.
+
+.. _stretch_mode1:
 
 Stretch Mode
 ============
 
-Stretch mode is designed to handle netsplit scenarios between two data centers
-as well as the loss of one data center. It handles the netsplit scenario by
-choosing the surviving zone that has the best connection to the tiebreaker
-Monitor. It handles the loss of one data center by reducing the ``min_size`` of
-all pools to ``1``, allowing the cluster to continue operating within the
-surviving data center. When the unavailable data center comes back, Ceph will
-converge according to configured replication policy and return to normal
-operation.
+Stretch mode is designed to handle netsplit scenarios between two data centers as well
+as the loss of one data center. It handles the netsplit scenario by choosing the surviving zone
+that has the best connection to the tiebreaker Monitor. It handles the loss of one data center by
+reducing the ``min_size`` of all pools to ``1``, allowing the cluster to continue operating
+within the surviving data center. When the unavailable data center comes back, Ceph will
+converge according to configured replication policy and return to normal operation.
 
 Connectivity Monitor Election Strategy
 ---------------------------------------
@@ -152,7 +186,7 @@ with the CRUSH topology.
              step emit
      }
 
-   .. warning:: If a CRUSH rule is defined in a stretch mode cluster and the
+   .. warning:: If a CRUSH rule is defined in stretch mode cluster and the
       rule has multiple ``take`` steps, then ``MAX AVAIL`` for the pools
       associated with the CRUSH rule will report that the available size is all
       of the available space from the datacenter, not the available space for
@@ -228,10 +262,10 @@ with the CRUSH topology.
       ceph mon set_location e datacenter=site3
       ceph mon enable_stretch_mode e stretch_rule datacenter
 
-When stretch mode is enabled, PGs will become active only when they peer
-across CRUSH ``datacenter``s (or across whichever CRUSH bucket type was specified),
-assuming both are available. Pools will increase in size from the default ``3`` to
-``4``, and two replicas will be placed at each site. OSDs will be allowed to
+When stretch mode is enabled, PGs will become active only when they peer across
+CRUSH ``datacenter``s (or across whichever CRUSH bucket type was specified),
+assuming both are available. Pools will increase in size from the default ``3``
+to ``4``, and two replicas will be placed at each site. OSDs will be allowed to
 connect to Monitors only if they are in the same data center as the Monitors.
 New Monitors will not be allowed to join the cluster if they do not specify a
 CRUSH location.
@@ -259,7 +293,7 @@ possible, if needed.
 .. _Changing Monitor elections: ../change-mon-elections
 
 Exiting Stretch Mode
-====================
+--------------------
 To exit stretch mode, run the following command:
 
 .. prompt:: bash $
@@ -275,11 +309,11 @@ To exit stretch mode, run the following command:
    :Type: String
    :Required: No.
 
-This command moves the cluster back to normal mode;
-the cluster will no longer be in stretch mode.
-All pools will be set with their prior ``size`` and ``min_size``
-values. At this point the user is responsible for scaling down the cluster
-to the desired number of OSDs if they choose to operate with fewer OSDs.
+This command moves the cluster back to normal mode; the cluster will no longer
+be in stretch mode.  All pools will be set with their prior ``size`` and
+``min_size`` values. At this point the user is responsible for scaling down the
+cluster to the desired number of OSDs if they choose to operate with fewer
+OSDs.
 
 Please note that the command will not execute when the cluster is in
 recovery stretch mode. The command will only execute when the cluster

@@ -1,8 +1,7 @@
 #ifndef BOOST_QVM_VEC_HPP_INCLUDED
 #define BOOST_QVM_VEC_HPP_INCLUDED
 
-// Copyright 2008-2022 Emil Dotchevski and Reverge Studios, Inc.
-
+// Copyright 2008-2024 Emil Dotchevski and Reverge Studios, Inc.
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
@@ -17,7 +16,11 @@ struct
 vec
     {
     T a[D];
-    template <class R>
+    template <class R
+#if __cplusplus >= 201103L
+        , class = typename enable_if<is_vec<R> >::type
+#endif
+    >
     operator R() const
         {
         R r;

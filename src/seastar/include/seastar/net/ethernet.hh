@@ -21,10 +21,14 @@
 
 #pragma once
 
+#if FMT_VERSION >= 90000
+#include <fmt/ostream.h>
+#endif
+
 #include <array>
-#include <assert.h>
 #include <algorithm>
 #include <seastar/net/byteorder.hh>
+#include <seastar/util/assert.hh>
 
 namespace seastar {
 
@@ -39,14 +43,14 @@ struct ethernet_address {
     }
 
     ethernet_address(std::initializer_list<uint8_t> eaddr) noexcept {
-        assert(eaddr.size() == mac.size());
+        SEASTAR_ASSERT(eaddr.size() == mac.size());
         std::copy(eaddr.begin(), eaddr.end(), mac.begin());
     }
 
     std::array<uint8_t, 6> mac;
 
     template <typename Adjuster>
-    void adjust_endianness(Adjuster a) noexcept {}
+    void adjust_endianness(Adjuster) noexcept {}
 
     static ethernet_address read(const char* p) noexcept {
         ethernet_address ea;

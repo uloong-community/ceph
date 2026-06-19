@@ -4,6 +4,17 @@ import { RouterModule } from '@angular/router';
 
 import { NgbCollapseModule, NgbDropdownModule } from '@ng-bootstrap/ng-bootstrap';
 import { SimplebarAngularModule } from 'simplebar-angular';
+import {
+  UIShellModule,
+  IconService,
+  IconModule,
+  ThemeModule,
+  DialogModule,
+  GridModule,
+  BreadcrumbModule,
+  ModalModule,
+  TagModule
+} from 'carbon-components-angular';
 
 import { AppRoutingModule } from '~/app/app-routing.module';
 import { SharedModule } from '~/app/shared/shared.module';
@@ -17,6 +28,37 @@ import { IdentityComponent } from './identity/identity.component';
 import { NavigationComponent } from './navigation/navigation.component';
 import { NotificationsComponent } from './notifications/notifications.component';
 
+// Icons
+import UserFilledIcon from '@carbon/icons/es/user--filled/20';
+import SettingsIcon from '@carbon/icons/es/settings/20';
+import HelpIcon from '@carbon/icons/es/help/20';
+import NotificationIcon from '@carbon/icons/es/notification/20';
+import LaunchIcon from '@carbon/icons/es/launch/16';
+import DashboardIcon from '@carbon/icons/es/template/20';
+import ClusterIcon from '@carbon/icons/es/web-services--cluster/20';
+import MultiClusterIcon from '@carbon/icons/es/edge-cluster/20';
+import BlockIcon from '@carbon/icons/es/datastore/20';
+import ObjectIcon from '@carbon/icons/es/object-storage/20';
+import FileIcon from '@carbon/icons/es/file-storage/20';
+import ObservabilityIcon from '@carbon/icons/es/observed--hail/20';
+import AdminIcon from '@carbon/icons/es/network--admin-control/20';
+import LockedIcon from '@carbon/icons/es/locked/16';
+import LogoutIcon from '@carbon/icons/es/logout/16';
+import { ModalCdsService } from '~/app/shared/services/modal-cds.service';
+import CheckmarkFilledIcon from '@carbon/icons/es/checkmark--filled/16';
+import ErrorFilledIcon from '@carbon/icons/es/error--filled/16';
+import InformationFilledIcon from '@carbon/icons/es/information--filled/16';
+import WarningFilledIcon from '@carbon/icons/es/warning--filled/16';
+import NotificationFilledIcon from '@carbon/icons/es/notification--filled/16';
+import CircleDashIcon20 from '@carbon/icons/es/circle-dash/20';
+import CheckmarkOutlineIcon20 from '@carbon/icons/es/checkmark--outline/20';
+import ArrowRightIcon from '@carbon/icons/es/arrow--right/20';
+import IbmCloudBareMetalServerIcon from '@carbon/icons/es/ibm-cloud--bare-metal-server/20';
+import IbmCloudDedicatedHostIcon from '@carbon/icons/es/ibm-cloud--dedicated-host/20';
+import VmdkDiskIcon from '@carbon/icons/es/vmdk-disk/20';
+
+import CloseIcon from '@carbon/icons/es/close/16';
+
 @NgModule({
   imports: [
     CommonModule,
@@ -26,7 +68,15 @@ import { NotificationsComponent } from './notifications/notifications.component'
     AppRoutingModule,
     SharedModule,
     SimplebarAngularModule,
-    RouterModule
+    RouterModule,
+    UIShellModule,
+    IconModule,
+    ThemeModule,
+    DialogModule,
+    GridModule,
+    BreadcrumbModule,
+    ModalModule,
+    TagModule
   ],
   declarations: [
     AboutComponent,
@@ -38,6 +88,39 @@ import { NotificationsComponent } from './notifications/notifications.component'
     AdministrationComponent,
     IdentityComponent
   ],
+  providers: [ModalCdsService],
   exports: [NavigationComponent, BreadcrumbsComponent]
 })
-export class NavigationModule {}
+export class NavigationModule {
+  constructor(private iconService: IconService) {
+    this.iconService.registerAll([
+      UserFilledIcon,
+      SettingsIcon,
+      HelpIcon,
+      NotificationIcon,
+      LaunchIcon,
+      DashboardIcon,
+      ClusterIcon,
+      MultiClusterIcon,
+      BlockIcon,
+      ObjectIcon,
+      FileIcon,
+      ObservabilityIcon,
+      AdminIcon,
+      IbmCloudBareMetalServerIcon,
+      IbmCloudDedicatedHostIcon,
+      LockedIcon,
+      LogoutIcon,
+      CheckmarkFilledIcon,
+      ErrorFilledIcon,
+      InformationFilledIcon,
+      WarningFilledIcon,
+      NotificationFilledIcon,
+      CloseIcon,
+      CircleDashIcon20,
+      CheckmarkOutlineIcon20,
+      ArrowRightIcon,
+      VmdkDiskIcon
+    ]);
+  }
+}

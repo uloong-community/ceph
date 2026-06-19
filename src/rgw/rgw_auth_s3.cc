@@ -12,6 +12,7 @@
 #include "common/armor.h"
 #include "common/utf8.h"
 #include "common/split.h"
+#include "include/timegm.h"
 #include "rgw_rest_s3.h"
 #include "rgw_auth_s3.h"
 #include "rgw_common.h"
@@ -191,6 +192,7 @@ static inline void get_v2_qs_map(const req_info& info,
  * compute a request's signature
  */
 bool rgw_create_s3_canonical_header(const DoutPrefixProvider *dpp,
+                                    RGWOpType op_type,
                                     const req_info& info,
                                     utime_t* const header_time,
                                     std::string& dest,
@@ -253,7 +255,8 @@ bool rgw_create_s3_canonical_header(const DoutPrefixProvider *dpp,
     request_uri = info.effective_uri;
   }
 
-  rgw_create_s3_canonical_header(dpp, info.method, content_md5, content_type,
+  auto method = rgw::auth::s3::get_canonical_method(dpp, op_type, info);
+  rgw_create_s3_canonical_header(dpp, method.c_str(), content_md5, content_type,
                                  date.c_str(), meta_map, qs_map,
 				 request_uri.c_str(), sub_resources, dest);
   return true;
@@ -307,15 +310,15 @@ static inline int parse_v4_query_string(const req_info& info,              /* in
      you can set is 1, and the maximum is 604800 (seven days) */
   time_t exp = atoll(expires.data());
   if ((exp < 1) || (exp > 7*24*60*60)) {
-    dout(10) << "NOTICE: exp out of range, exp = " << exp << dendl;
+    dout(10) << "ERROR: exp out of range, exp = " << exp << dendl;
     return -EPERM;
   }
   /* handle expiration in epoch time */
   uint64_t req_sec = (uint64_t)internal_timegm(&date_t);
   uint64_t now = ceph_clock_now();
   if (now >= req_sec + exp) {
-    dout(10) << "NOTICE: now = " << now << ", req_sec = " << req_sec << ", exp = " << exp << dendl;
-    return -EPERM;
+    dout(10) << "ERROR: presigned URL has expired, now = " << now << ", req_sec = " << req_sec << ", exp = " << exp << dendl;
+    return -ERR_PRESIGNED_URL_EXPIRED;
   }
 
   signedheaders = info.args.get("x-amz-signedheaders");
@@ -468,37 +471,74 @@ static inline int parse_v4_auth_header(const req_info& info,               /* in
 
 bool is_non_s3_op(RGWOpType op_type)
 {
-  if (op_type == RGW_STS_GET_SESSION_TOKEN ||
-      op_type == RGW_STS_ASSUME_ROLE ||
-      op_type == RGW_STS_ASSUME_ROLE_WEB_IDENTITY ||
-      op_type == RGW_OP_CREATE_ROLE ||
-      op_type == RGW_OP_DELETE_ROLE ||
-      op_type == RGW_OP_GET_ROLE ||
-      op_type == RGW_OP_MODIFY_ROLE_TRUST_POLICY ||
-      op_type == RGW_OP_LIST_ROLES ||
-      op_type == RGW_OP_PUT_ROLE_POLICY ||
-      op_type == RGW_OP_GET_ROLE_POLICY ||
-      op_type == RGW_OP_LIST_ROLE_POLICIES ||
-      op_type == RGW_OP_DELETE_ROLE_POLICY ||
-      op_type == RGW_OP_PUT_USER_POLICY ||
-      op_type == RGW_OP_GET_USER_POLICY ||
-      op_type == RGW_OP_LIST_USER_POLICIES ||
-      op_type == RGW_OP_DELETE_USER_POLICY ||
-      op_type == RGW_OP_CREATE_OIDC_PROVIDER ||
-      op_type == RGW_OP_DELETE_OIDC_PROVIDER ||
-      op_type == RGW_OP_GET_OIDC_PROVIDER ||
-      op_type == RGW_OP_LIST_OIDC_PROVIDERS ||
-      op_type == RGW_OP_PUBSUB_TOPIC_CREATE ||
-      op_type == RGW_OP_PUBSUB_TOPICS_LIST ||
-      op_type == RGW_OP_PUBSUB_TOPIC_GET ||
-      op_type == RGW_OP_PUBSUB_TOPIC_DELETE ||
-      op_type == RGW_OP_TAG_ROLE ||
-      op_type == RGW_OP_LIST_ROLE_TAGS ||
-      op_type == RGW_OP_UNTAG_ROLE ||
-      op_type == RGW_OP_UPDATE_ROLE) {
+  switch (op_type) {
+  case RGW_STS_GET_SESSION_TOKEN:
+  case RGW_STS_ASSUME_ROLE:
+  case RGW_STS_ASSUME_ROLE_WEB_IDENTITY:
+  case RGW_OP_CREATE_ROLE:
+  case RGW_OP_DELETE_ROLE:
+  case RGW_OP_GET_ROLE:
+  case RGW_OP_MODIFY_ROLE_TRUST_POLICY:
+  case RGW_OP_LIST_ROLES:
+  case RGW_OP_PUT_ROLE_POLICY:
+  case RGW_OP_GET_ROLE_POLICY:
+  case RGW_OP_LIST_ROLE_POLICIES:
+  case RGW_OP_DELETE_ROLE_POLICY:
+  case RGW_OP_ATTACH_ROLE_POLICY:
+  case RGW_OP_DETACH_ROLE_POLICY:
+  case RGW_OP_LIST_ATTACHED_ROLE_POLICIES:
+  case RGW_OP_PUT_USER_POLICY:
+  case RGW_OP_GET_USER_POLICY:
+  case RGW_OP_LIST_USER_POLICIES:
+  case RGW_OP_DELETE_USER_POLICY:
+  case RGW_OP_ATTACH_USER_POLICY:
+  case RGW_OP_DETACH_USER_POLICY:
+  case RGW_OP_LIST_ATTACHED_USER_POLICIES:
+  case RGW_OP_CREATE_OIDC_PROVIDER:
+  case RGW_OP_DELETE_OIDC_PROVIDER:
+  case RGW_OP_GET_OIDC_PROVIDER:
+  case RGW_OP_LIST_OIDC_PROVIDERS:
+  case RGW_OP_ADD_CLIENTID_TO_OIDC_PROVIDER:
+  case RGW_OP_REMOVE_CLIENTID_FROM_OIDC_PROVIDER:
+  case RGW_OP_UPDATE_OIDC_PROVIDER_THUMBPRINT:
+  case RGW_OP_PUBSUB_TOPIC_CREATE:
+  case RGW_OP_PUBSUB_TOPICS_LIST:
+  case RGW_OP_PUBSUB_TOPIC_GET:
+  case RGW_OP_PUBSUB_TOPIC_SET:
+  case RGW_OP_PUBSUB_TOPIC_DELETE:
+  case RGW_OP_TAG_ROLE:
+  case RGW_OP_LIST_ROLE_TAGS:
+  case RGW_OP_UNTAG_ROLE:
+  case RGW_OP_UPDATE_ROLE:
+
+  case RGW_OP_CREATE_USER:
+  case RGW_OP_GET_USER:
+  case RGW_OP_UPDATE_USER:
+  case RGW_OP_DELETE_USER:
+  case RGW_OP_LIST_USERS:
+  case RGW_OP_CREATE_ACCESS_KEY:
+  case RGW_OP_UPDATE_ACCESS_KEY:
+  case RGW_OP_DELETE_ACCESS_KEY:
+  case RGW_OP_LIST_ACCESS_KEYS:
+  case RGW_OP_CREATE_GROUP:
+  case RGW_OP_GET_GROUP:
+  case RGW_OP_UPDATE_GROUP:
+  case RGW_OP_DELETE_GROUP:
+  case RGW_OP_LIST_GROUPS:
+  case RGW_OP_ADD_USER_TO_GROUP:
+  case RGW_OP_REMOVE_USER_FROM_GROUP:
+  case RGW_OP_LIST_GROUPS_FOR_USER:
+  case RGW_OP_PUT_GROUP_POLICY:
+  case RGW_OP_GET_GROUP_POLICY:
+  case RGW_OP_LIST_GROUP_POLICIES:
+  case RGW_OP_DELETE_GROUP_POLICY:
+  case RGW_OP_ATTACH_GROUP_POLICY:
+  case RGW_OP_DETACH_GROUP_POLICY:
+  case RGW_OP_LIST_ATTACHED_GROUP_POLICIES:
     return true;
+  default:
+    return false;
   }
-  return false;
 }
 
 int parse_v4_credentials(const req_info& info,                     /* in */
@@ -666,35 +706,6 @@ std::string gen_v4_canonical_qs(const req_info& info, bool is_non_s3_op)
   }
 
   return canonical_qs;
-}
-
-std::string get_v4_canonical_method(const req_state* s)
-{
-  /* If this is a OPTIONS request we need to compute the v4 signature for the
-   * intended HTTP method and not the OPTIONS request itself. */
-  if (s->op_type == RGW_OP_OPTIONS_CORS) {
-    const char *cors_method = s->info.env->get("HTTP_ACCESS_CONTROL_REQUEST_METHOD");
-
-    if (cors_method) {
-      /* Validate request method passed in access-control-request-method is valid. */
-      auto cors_flags = get_cors_method_flags(cors_method);
-      if (!cors_flags) {
-          ldpp_dout(s, 1) << "invalid access-control-request-method header = "
-                          << cors_method << dendl;
-          throw -EINVAL;
-      }
-
-      ldpp_dout(s, 10) << "canonical req method = " << cors_method
-                       << ", due to access-control-request-method header" << dendl;
-      return cors_method;
-    } else {
-      ldpp_dout(s, 1) << "invalid http options req missing "
-                      << "access-control-request-method header" << dendl;
-      throw -EINVAL;
-    }
-  }
-
-  return s->info.method;
 }
 
 boost::optional<std::string>
@@ -1435,7 +1446,7 @@ inline void AWSv4ComplMulti::extract_trailing_headers(
 	/* populate trailer map with expected headers and their values, if sent */
 	trailer_map.insert(trailer_map_t::value_type(k, v));
 	/* populate to req_info.env as well */
-	put_prop(ys_header_mangle(k), v);
+	put_prop(ys_header_mangle(fmt::format("HTTP-{}", k)), v);
       });
       consumed += get<2>(ex_header);
     } /* one trailer */
@@ -1551,11 +1562,21 @@ bool AWSv4ComplMulti::complete()
     std::string_view expected_trailer_signature;
     std::string calculated_trailer_signature;
 
-    /* the trailer boundary is just "\r\n0" when we have no trailer
-     * signature */
+    /* I have seen variations in the 0-byte case, with and without
+     * ssl transport. I have observed "\r\n0;" but also "0;" in the
+     * trailer-signature case.  I have observed only "\r\n0" in the
+     * no-trailer-signature case--but assume "0" might be possible.
+     * The logic below handles all 4 cases. */
     if (tbuf_pos > sarrlen("\r\n0")) {
-      auto trailer_off = sarrlen("\r\n0");
-      if (*(trailer_vec.data() + trailer_off) == ';') {
+      const char* tv_data = trailer_vec.data();
+      auto trailer_off = 0;
+      if (*(tv_data + trailer_off) == '\r') {
+	trailer_off += 2;
+      }
+      if (*(tv_data + trailer_off) == '0') {
+	++trailer_off;
+      }
+      if (*(tv_data + trailer_off) == ';') {
 	++trailer_off;
       }
       const std::string_view sv_trailer(
@@ -1694,4 +1715,63 @@ AWSv4ComplSingle::create(const req_state* const s,
   return std::make_shared<AWSv4ComplSingle>(s);
 }
 
+std::string get_canonical_method(const DoutPrefixProvider *dpp, RGWOpType op_type, const req_info& info)
+{
+  /* If this is a OPTIONS request we need to compute the v4 signature for the
+   * intended HTTP method and not the OPTIONS request itself. */
+  if (op_type == RGW_OP_OPTIONS_CORS) {
+    const char *cors_method = info.env->get("HTTP_ACCESS_CONTROL_REQUEST_METHOD");
+
+    if (cors_method) {
+      /* Validate request method passed in access-control-request-method is valid. */
+      auto cors_flags = get_cors_method_flags(cors_method);
+      if (!cors_flags) {
+          ldpp_dout(dpp, 1) << "invalid access-control-request-method header = "
+                          << cors_method << dendl;
+          throw -EINVAL;
+      }
+
+      ldpp_dout(dpp, 10) << "canonical req method = " << cors_method
+                       << ", due to access-control-request-method header" << dendl;
+      return cors_method;
+    } else {
+      ldpp_dout(dpp, 1) << "invalid http options req missing "
+                      << "access-control-request-method header" << dendl;
+      throw -EINVAL;
+    }
+  }
+
+  return info.method;
+}
+
+void get_aws_version_and_auth_type(const req_state* s, string& aws_version, string& auth_type)
+{
+  const char* http_auth = s->info.env->get("HTTP_AUTHORIZATION");
+  if (http_auth && http_auth[0]) {
+    auth_type = "AuthHeader";
+    /* Authorization in Header */
+    if (!strncmp(http_auth, AWS4_HMAC_SHA256_STR,
+                 strlen(AWS4_HMAC_SHA256_STR))) {
+      /* AWS v4 */
+      aws_version = "SigV4";
+    } else if (!strncmp(http_auth, "AWS ", 4)) {
+      /* AWS v2 */
+      aws_version = "SigV2";
+    }
+  } else {
+    if (!s->info.args.get("x-amz-credential").empty()) {
+      auth_type = "QueryString";
+      if (s->info.args.get("x-amz-algorithm") == AWS4_HMAC_SHA256_STR) {
+      /* AWS v4 */
+	aws_version = "SigV4";
+      } else if (!s->info.args.get("AWSAccessKeyId").empty()) {
+      /* AWS v2 */
+	aws_version = "SigV2";
+      }
+    } else {
+      // Unauthenticated
+      auth_type.clear();
+    }
+  }
+}
 } // namespace rgw::auth::s3

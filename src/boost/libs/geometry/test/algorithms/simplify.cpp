@@ -17,57 +17,15 @@
 // http://www.boost.org/LICENSE_1_0.txt)
 
 #include <iterator>
-
+#include <vector>
 
 #include <algorithms/test_simplify.hpp>
 #include <boost/geometry/geometries/geometries.hpp>
 #include <boost/geometry/geometries/point_xy.hpp>
+#include <boost/geometry/geometries/register/ring.hpp>
 
 #include <test_geometries/wrapped_boost_array.hpp>
 #include <test_common/test_point.hpp>
-
-// #define TEST_PULL89
-#ifdef TEST_PULL89
-#include <boost/geometry/strategies/cartesian/distance_projected_point_ax.hpp>
-#endif
-
-
-#ifdef TEST_PULL89
-template <typename Geometry, typename T>
-void test_with_ax(std::string const& wkt,
-        std::string const& expected,
-        T const& adt,
-        T const& xdt)
-{
-    typedef typename bg::point_type<Geometry>::type point_type;
-    typedef bg::strategy::distance::detail::projected_point_ax<> ax_type;
-    typedef typename bg::strategy::distance::services::return_type
-    <
-        bg::strategy::distance::detail::projected_point_ax<>,
-        point_type,
-        point_type
-    >::type return_type;
-
-    typedef bg::strategy::distance::detail::projected_point_ax_less
-    <
-        return_type
-    > comparator_type;
-
-    typedef bg::strategy::simplify::detail::douglas_peucker
-    <
-        point_type,
-        bg::strategy::distance::detail::projected_point_ax<>,
-        comparator_type
-    > dp_ax;
-
-    return_type max_distance(adt, xdt);
-    comparator_type comparator(max_distance);
-    dp_ax strategy(comparator);
-
-    test_geometry<Geometry>(wkt, expected, max_distance, strategy);
-}
-#endif
-
 
 template <typename P>
 void test_all()
@@ -252,13 +210,6 @@ void test_all()
     test_geometry<bg::model::ring<P> >(
         "POLYGON((4 0,8 2,8 7,4 9,0 7,0 2,2 1,4 0))",
         "POLYGON((4 0,8 2,8 7,4 9,0 7,0 2,4 0))", 1.0);
-
-
-#ifdef TEST_PULL89
-    test_with_ax<bg::model::linestring<P> >(
-        "LINESTRING(0 0,120 6,80 10,200 0)",
-        "LINESTRING(0 0,80 10,200 0)", 10, 7);
-#endif
 }
 
 template <typename P>
@@ -274,16 +225,6 @@ void test_zigzag()
     test_geometry<bg::model::linestring<P> >(zigzag, expected150, 1.5001);
     test_geometry<bg::model::linestring<P> >(zigzag, expected200, 2.0001);
     test_geometry<bg::model::linestring<P> >(zigzag, expected225, 2.25); // should be larger than sqrt(5)=2.236
-
-#ifdef TEST_PULL89
-    // This should work (results might vary but should have LESS points then expected above
-    // Small xtd, larger adt,
-    test_with_ax<bg::model::linestring<P> >(zigzag, expected100, 1.0001, 1.0001);
-    test_with_ax<bg::model::linestring<P> >(zigzag, expected150, 1.5001, 1.0001);
-    test_with_ax<bg::model::linestring<P> >(zigzag, expected200, 2.0001, 1.0001);
-    test_with_ax<bg::model::linestring<P> >(zigzag, expected225, 2.25, 1.0001);
-#endif
-
 }
 
 
@@ -308,6 +249,53 @@ void test_spherical()
 }
 
 
+template <typename P>
+struct quad
+{
+    using iterator = P const*;
+    using const_iterator = P const*;
+
+    quad(P const& p0, P const& p1, P const& p2, P const& p3)
+        : m_arr{p0, p1, p2, p3, p0}
+    {}
+
+    const_iterator begin() const { return m_arr; }
+    const_iterator end() const { return m_arr + 5; }
+
+private:
+    P m_arr[5];
+};
+BOOST_GEOMETRY_REGISTER_RING_TEMPLATED(quad)
+
+void test_different_types()
+{
+    using point_t = bg::model::d2::point_xy<double>;
+    using quad_t = ::quad<point_t>;
+    using bg_ring_t = bg::model::ring<point_t>;
+    quad_t quad{{0, 0}, {10, 1}, {20, 2}, {30, 0}};
+    bg_ring_t result;
+    bg::simplify(quad, result, 0.1);
+    BOOST_CHECK(boost::size(result) == 4);
+    BOOST_CHECK_CLOSE(bg::area(result), 30.0, 0.00001);
+
+    using var_t = boost::variant<point_t, quad_t>;
+    using bg_var_t = boost::variant<point_t, bg_ring_t>;
+    var_t var = quad;
+    bg_var_t result_var;
+    bg::simplify(var, result_var, 0.1);
+    BOOST_CHECK(bg::num_points(result_var) == 4);
+    BOOST_CHECK_CLOSE(bg::area(result_var), 30.0, 0.00001);
+
+    using gc_t = bg::model::geometry_collection<var_t>;
+    using bg_gc_t = bg::model::geometry_collection<bg_var_t>;
+    gc_t gc = {var};
+    bg_gc_t result_gc;
+    bg::simplify(gc, result_gc, 0.1);
+    BOOST_CHECK(bg::num_points(result_gc) == 4);
+    BOOST_CHECK_CLOSE(bg::area(result_gc), 30.0, 0.00001);
+}
+
+
 int test_main(int, char* [])
 {
     // Integer compiles, but simplify-process fails (due to distances)
@@ -319,14 +307,15 @@ int test_main(int, char* [])
 
     test_all<bg::model::d2::point_xy<float> >();
 
+#endif
+
     test_3d<bg::model::point<double, 3, bg::cs::cartesian> >();
 
     test_spherical<bg::model::point<double, 2, bg::cs::spherical_equatorial<bg::degree> > >();
 
     test_zigzag<bg::model::d2::point_xy<double> >();
 
-#endif
-
+    test_different_types();
 
     return 0;
 }

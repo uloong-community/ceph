@@ -24,7 +24,7 @@ public:
     v = boost::endian::native_to_little(nv);
     return *this;
   }
-  operator T() const { return boost::endian::little_to_native(v); }
+  constexpr operator T() const { return boost::endian::little_to_native(v); }
   friend inline bool operator==(ceph_le a, ceph_le b) {
     return a.v == b.v;
   }
@@ -52,9 +52,4 @@ inline ceph_les16 init_les16(__s16 x) {
   ceph_les16 v;
   v = x;
   return v;
-}
-
-template <typename T>
-auto format_as(ceph_le<T> c) {
-  return (T)c;
 }

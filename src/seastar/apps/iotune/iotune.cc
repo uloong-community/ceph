@@ -25,11 +25,11 @@
 #include <chrono>
 #include <random>
 #include <memory>
+#include <ranges>
 #include <vector>
 #include <cmath>
 #include <sys/vfs.h>
 #include <sys/sysmacros.h>
-#include <boost/range/irange.hpp>
 #include <boost/program_options.hpp>
 #include <boost/iterator/counting_iterator.hpp>
 #include <fstream>
@@ -173,8 +173,8 @@ public:
 
     future<> discover_directory() {
         return seastar::async([this] {
-            auto f = open_directory(_name).get0();
-            auto st = f.stat().get0();
+            auto f = open_directory(_name).get();
+            auto st = f.stat().get();
             f.close().get();
 
             scan_device(major(st.st_dev), minor(st.st_dev));
@@ -417,6 +417,7 @@ private:
     fs::path _dirpath;
     uint64_t _file_size;
     file _file;
+    uint64_t _forced_random_io_buffer_size;
 
     std::unique_ptr<position_generator> get_position_generator(size_t buffer_size, pattern access_pattern) {
         if (access_pattern == pattern::sequential) {
@@ -425,10 +426,20 @@ private:
             return std::make_unique<random_issuer>(buffer_size, _file_size);
         }
     }
+
+    uint64_t calculate_buffer_size(pattern access_pattern, uint64_t buffer_size, uint64_t operation_alignment) const {
+        if (access_pattern == pattern::random && _forced_random_io_buffer_size != 0u) {
+            return _forced_random_io_buffer_size;
+        }
+
+        return std::max(buffer_size, operation_alignment);
+    }
+
 public:
-    test_file(const ::evaluation_directory& dir, uint64_t maximum_size)
+    test_file(const ::evaluation_directory& dir, uint64_t maximum_size, uint64_t random_io_buffer_size)
         : _dirpath(dir.path() / fs::path(fmt::format("ioqueue-discovery-{}", this_shard_id())))
         , _file_size(maximum_size)
+        , _forced_random_io_buffer_size(random_io_buffer_size)
     {}
 
     future<> create_data_file() {
@@ -439,6 +450,9 @@ public:
             options.extent_allocation_size_hint = _file_size;
             return open_file_dma(testfile.string(), open_flags::rw | open_flags::create, std::move(options)).then([this, testfile] (file file) {
                 _file = file;
+                if (this_shard_id() == 0) {
+                    iotune_logger.info("Filesystem parameters: read alignment {}, write alignment {}", _file.disk_read_dma_alignment(), _file.disk_write_dma_alignment());
+                }
                 return remove_file(testfile.string()).then([this] {
                     return remove_file(_dirpath.string());
                 });
@@ -454,7 +468,7 @@ public:
         }
 
         auto worker = worker_ptr.get();
-        auto concurrency = boost::irange<unsigned, unsigned>(0, max_os_concurrency, 1);
+        auto concurrency = std::views::iota(0u, max_os_concurrency);
         return parallel_for_each(std::move(concurrency), [worker] (unsigned idx) {
             auto bufptr = worker->get_buffer();
             auto buf = bufptr.get();
@@ -479,13 +493,13 @@ public:
     }
 
     future<io_rates> read_workload(size_t buffer_size, pattern access_pattern, unsigned max_os_concurrency, std::chrono::duration<double> duration, std::vector<unsigned>& rates) {
-        buffer_size = std::max(buffer_size, _file.disk_read_dma_alignment());
+        buffer_size = calculate_buffer_size(access_pattern, buffer_size, _file.disk_read_dma_alignment());
         auto worker = std::make_unique<io_worker>(buffer_size, duration, std::make_unique<read_request_issuer>(_file), get_position_generator(buffer_size, access_pattern), rates);
         return do_workload(std::move(worker), max_os_concurrency);
     }
 
     future<io_rates> write_workload(size_t buffer_size, pattern access_pattern, unsigned max_os_concurrency, std::chrono::duration<double> duration, std::vector<unsigned>& rates) {
-        buffer_size = std::max(buffer_size, _file.disk_write_dma_alignment());
+        buffer_size = calculate_buffer_size(access_pattern, buffer_size, _file.disk_write_dma_alignment());
         auto worker = std::make_unique<io_worker>(buffer_size, duration, std::make_unique<write_request_issuer>(_file), get_position_generator(buffer_size, access_pattern), rates);
         bool update_file_size = worker->is_sequential();
         return do_workload(std::move(worker), max_os_concurrency, update_file_size).then([this] (io_rates r) {
@@ -496,12 +510,13 @@ public:
     }
 
     future<> stop() {
-        return _file.close();
+        return _file ? _file.close() : make_ready_future<>();
     }
 };
 
 class iotune_multi_shard_context {
     ::evaluation_directory _test_directory;
+    uint64_t _random_io_buffer_size;
 
     unsigned per_shard_io_depth() const {
         auto iodepth = _test_directory.max_iodepth() / smp::count;
@@ -521,7 +536,8 @@ public:
     }
 
     future<> start() {
-       return _iotune_test_file.start(_test_directory, _test_directory.available_space() / (2 * smp::count)).then([this] {
+       const auto maximum_size = (_test_directory.available_space() / (2 * smp::count));
+       return _iotune_test_file.start(_test_directory, maximum_size, _random_io_buffer_size).then([this] {
            return sharded_rates.start();
        });
     }
@@ -563,13 +579,23 @@ public:
 
     future<io_rates> write_random_data(size_t buffer_size, std::chrono::duration<double> duration) {
         return _iotune_test_file.map_reduce0([buffer_size, this, duration] (test_file& tf) {
-            return tf.write_workload(buffer_size, test_file::pattern::random, per_shard_io_depth(), duration, sharded_rates.local());
+            const auto shard_io_depth = per_shard_io_depth();
+            if (shard_io_depth == 0) {
+                return make_ready_future<io_rates>();
+            } else {
+                return tf.write_workload(buffer_size, test_file::pattern::random, shard_io_depth, duration, sharded_rates.local());
+            }
         }, io_rates(), std::plus<io_rates>());
     }
 
     future<io_rates> read_random_data(size_t buffer_size, std::chrono::duration<double> duration) {
         return _iotune_test_file.map_reduce0([buffer_size, this, duration] (test_file& tf) {
-            return tf.read_workload(buffer_size, test_file::pattern::random, per_shard_io_depth(), duration, sharded_rates.local());
+            const auto shard_io_depth = per_shard_io_depth();
+            if (shard_io_depth == 0) {
+                return make_ready_future<io_rates>();
+            } else {
+                return tf.read_workload(buffer_size, test_file::pattern::random, shard_io_depth, duration, sharded_rates.local());
+            }
         }, io_rates(), std::plus<io_rates>());
     }
 
@@ -599,8 +625,9 @@ public:
         return saturate(rate_threshold, buffer_size, duration, &test_file::read_workload);
     }
 
-    iotune_multi_shard_context(::evaluation_directory dir)
+    iotune_multi_shard_context(::evaluation_directory dir, uint64_t random_io_buffer_size)
         : _test_directory(dir)
+        , _random_io_buffer_size(random_io_buffer_size)
     {}
 };
 
@@ -666,8 +693,8 @@ fs::path mountpoint_of(sstring filename) {
     std::optional<dev_t> candidate_id = {};
     auto current = mnt_candidate;
     do {
-        auto f = open_directory(current.string()).get0();
-        auto st = f.stat().get0();
+        auto f = open_directory(current.string()).get();
+        auto st = f.stat().get();
         if ((candidate_id) && (*candidate_id != st.st_dev)) {
             return mnt_candidate;
         }
@@ -697,6 +724,7 @@ int main(int ac, char** av) {
         ("fs-check", bpo::bool_switch(&fs_check), "perform FS check only")
         ("accuracy", bpo::value<unsigned>()->default_value(3), "acceptable deviation of measurements (percents)")
         ("saturation", bpo::value<sstring>()->default_value(""), "measure saturation lengths (read | write | both) (this is very slow!)")
+        ("random-io-buffer-size", bpo::value<unsigned>()->default_value(0), "force buffer size for random write and random read")
     ;
 
     return app.run(ac, av, [&] {
@@ -707,6 +735,7 @@ int main(int ac, char** av) {
             auto duration = std::chrono::duration<double>(configuration["duration"].as<unsigned>() * 1s);
             auto accuracy = configuration["accuracy"].as<unsigned>();
             auto saturation = configuration["saturation"].as<sstring>();
+            auto random_io_buffer_size = configuration["random-io-buffer-size"].as<unsigned>();
 
             bool read_saturation, write_saturation;
             if (saturation == "") {
@@ -740,12 +769,12 @@ int main(int ac, char** av) {
                 auto eval_dir = eval.second;
 
                 if (!filesystem_has_good_aio_support(eval_dir, false)) {
-                    iotune_logger.error("Exception when qualifying filesystem at {}", eval_dir);
+                    iotune_logger.error("Linux AIO is not supported by filesystem at {}", eval_dir);
                     return 1;
                 }
 
                 auto rec = 10000000000ULL;
-                auto avail = fs_avail(eval_dir).get0();
+                auto avail = fs_avail(eval_dir).get();
                 if (avail < rec) {
                     uint64_t val;
                     const char* units;
@@ -774,7 +803,17 @@ int main(int ac, char** av) {
                 iotune_logger.info("Disk parameters: max_iodepth={} disks_per_array={} minimum_io_size={}",
                         test_directory.max_iodepth(), test_directory.disks_per_array(), test_directory.minimum_io_size());
 
-                ::iotune_multi_shard_context iotune_tests(test_directory);
+                if (test_directory.max_iodepth() < smp::count) {
+                    iotune_logger.warn("smp::count={} is greater than max_iodepth={} - shards above max_io_depth "
+                                       "will be ignored during random read and random write measurements",
+                                       smp::count, test_directory.max_iodepth());
+                }
+
+                if (random_io_buffer_size != 0u) {
+                    iotune_logger.info("Forcing buffer_size={} for random IO!", random_io_buffer_size);
+                }
+
+                ::iotune_multi_shard_context iotune_tests(test_directory, random_io_buffer_size);
                 iotune_tests.start().get();
                 auto stop = defer([&iotune_tests] () noexcept {
                     try {
@@ -799,10 +838,10 @@ int main(int ac, char** av) {
                 io_rates write_bw;
                 size_t sequential_buffer_size = 1 << 20;
                 for (unsigned shard = 0; shard < smp::count; ++shard) {
-                    write_bw += iotune_tests.write_sequential_data(shard, sequential_buffer_size, duration * 0.70 / smp::count).get0();
+                    write_bw += iotune_tests.write_sequential_data(shard, sequential_buffer_size, duration * 0.70 / smp::count).get();
                 }
                 write_bw.bytes_per_sec /= smp::count;
-                rates = iotune_tests.get_serial_rates().get0();
+                rates = iotune_tests.get_serial_rates().get();
                 fmt::print("{} MB/s{}\n", uint64_t(write_bw.bytes_per_sec / (1024 * 1024)), accuracy_msg());
 
                 std::optional<uint64_t> write_sat;
@@ -810,14 +849,14 @@ int main(int ac, char** av) {
                 if (write_saturation) {
                     fmt::print("Measuring write saturation length: ");
                     std::cout.flush();
-                    write_sat = iotune_tests.saturate_write(write_bw.bytes_per_sec * (1.0 - rates.stdev_percents()), sequential_buffer_size/2, duration * 0.70).get0();
+                    write_sat = iotune_tests.saturate_write(write_bw.bytes_per_sec * (1.0 - rates.stdev_percents()), sequential_buffer_size/2, duration * 0.70).get();
                     fmt::print("{}\n", *write_sat);
                 }
 
                 fmt::print("Measuring sequential read bandwidth: ");
                 std::cout.flush();
-                auto read_bw = iotune_tests.read_sequential_data(0, sequential_buffer_size, duration * 0.1).get0();
-                rates = iotune_tests.get_serial_rates().get0();
+                auto read_bw = iotune_tests.read_sequential_data(0, sequential_buffer_size, duration * 0.1).get();
+                rates = iotune_tests.get_serial_rates().get();
                 fmt::print("{} MB/s{}\n", uint64_t(read_bw.bytes_per_sec / (1024 * 1024)), accuracy_msg());
 
                 std::optional<uint64_t> read_sat;
@@ -825,20 +864,20 @@ int main(int ac, char** av) {
                 if (read_saturation) {
                     fmt::print("Measuring read saturation length: ");
                     std::cout.flush();
-                    read_sat = iotune_tests.saturate_read(read_bw.bytes_per_sec * (1.0 - rates.stdev_percents()), sequential_buffer_size/2, duration * 0.1).get0();
+                    read_sat = iotune_tests.saturate_read(read_bw.bytes_per_sec * (1.0 - rates.stdev_percents()), sequential_buffer_size/2, duration * 0.1).get();
                     fmt::print("{}\n", *read_sat);
                 }
 
                 fmt::print("Measuring random write IOPS: ");
                 std::cout.flush();
-                auto write_iops = iotune_tests.write_random_data(test_directory.minimum_io_size(), duration * 0.1).get0();
-                rates = iotune_tests.get_sharded_worst_rates().get0();
+                auto write_iops = iotune_tests.write_random_data(test_directory.minimum_io_size(), duration * 0.1).get();
+                rates = iotune_tests.get_sharded_worst_rates().get();
                 fmt::print("{} IOPS{}\n", uint64_t(write_iops.iops), accuracy_msg());
 
                 fmt::print("Measuring random read IOPS: ");
                 std::cout.flush();
-                auto read_iops = iotune_tests.read_random_data(test_directory.minimum_io_size(), duration * 0.1).get0();
-                rates = iotune_tests.get_sharded_worst_rates().get0();
+                auto read_iops = iotune_tests.read_random_data(test_directory.minimum_io_size(), duration * 0.1).get();
+                rates = iotune_tests.get_sharded_worst_rates().get();
                 fmt::print("{} IOPS{}\n", uint64_t(read_iops.iops), accuracy_msg());
 
                 struct disk_descriptor desc;

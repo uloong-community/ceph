@@ -2,7 +2,7 @@
   <ng-container i18n="form title"
                 class="modal-title">Migrate Single Site to Multi-site
     <cd-helper>
-      <span>Migrate from a single-site deployment with a default zone group and zone to a multi-site system</span>
+      <span>Migrate from a single-site deployment with a default zonegroup and zone to a multi-site system</span>
     </cd-helper>
   </ng-container>
 
@@ -34,11 +34,11 @@
       <div class="form-group row">
         <label class="cd-col-form-label required"
                for="zonegroupName"
-               i18n>Rename default zone group</label>
+               i18n>Rename default zonegroup</label>
         <div class="cd-col-form-input">
           <input class="form-control"
                  type="text"
-                 placeholder="Zone group name..."
+                 placeholder="Zonegroup name..."
                  id="zonegroupName"
                  name="zonegroupName"
                  formControlName="zonegroupName">
@@ -47,18 +47,18 @@
                 i18n>This field is required.</span>
           <span class="invalid-feedback"
                 *ngIf="multisiteMigrateForm.showError('zonegroupName', formDir, 'uniqueName')"
-                i18n>The chosen zone group name is already in use.</span>
+                i18n>The chosen zonegroup name is already in use.</span>
         </div>
       </div>
       <div class="form-group row">
         <label class="cd-col-form-label required"
                for="zonegroup_endpoints"
-               i18n>Zone group Endpoints
+               i18n>Zonegroup Endpoints
         </label>
         <div class="cd-col-form-input">
           <input class="form-control"
                  type="text"
-                 placeholder="e.g, http://ceph-node-00.com:80"
+                 placeholder="http://ceph-node-00.com:80"
                  id="zonegroup_endpoints"
                  name="zonegroup_endpoints"
                  formControlName="zonegroup_endpoints">
@@ -90,6 +90,19 @@
         </div>
       </div>
       <div class="form-group row">
+        <div class="cd-col-form-offset">
+          <input type="checkbox"
+                 formControlName="archive_zone"
+                 id="archive_zone">
+          <label for="archive_zone"
+                 class="custom-control-label cds-ml-3"
+                 i18n>Archive</label>
+          <cd-help-text>
+            <span i18n>Enable archival storage to keep all object versions and protect data from deletion or corruption.</span>
+          </cd-help-text>
+        </div>
+      </div>
+      <div class="form-group row">
         <label class="cd-col-form-label required"
                for="zone_endpoints"
                i18n>Zone Endpoints
@@ -97,7 +110,7 @@
         <div class="cd-col-form-input">
           <input class="form-control"
                  type="text"
-                 placeholder="e.g, http://ceph-node-00.com:80"
+                 placeholder="http://ceph-node-00.com:80"
                  id="zone_endpoints"
                  name="zone_endpoints"
                  formControlName="zone_endpoints">
@@ -111,42 +124,27 @@
       </div>
       <div class="form-group row">
         <label class="cd-col-form-label required"
-               for="access_key"
-               i18n>S3 access key
-          <cd-helper>
-            <span>To see or copy your S3 access key, go to <b>Object Gateway > Users</b> and click on your user name. In <b>Keys</b>, click <b>Show</b>. View the access key by clicking Show and copy the key by clicking <b>Copy to Clipboard</b>.</span>
-          </cd-helper>
-        </label>
+               for="username"
+               i18n>Username</label>
         <div class="cd-col-form-input">
           <input class="form-control"
                  type="text"
-                 placeholder="e.g."
-                 id="access_key"
-                 name="access_key"
-                 formControlName="access_key">
-        </div>
-      </div>
-      <div class="form-group row">
-        <label class="cd-col-form-label required"
-               for="access_key"
-               i18n>S3 secret key
-          <cd-helper>
-            <span>To see or copy your S3 access key, go to <b>Object Gateway > Users</b> and click on your user name. In <b>Keys</b>, click <b>Show</b>. View the secret key by clicking Show and copy the key by clicking <b>Copy to Clipboard</b>.</span>
-          </cd-helper>
-        </label>
-        <div class="cd-col-form-input">
-          <input class="form-control"
-                 type="text"
-                 placeholder="e.g."
-                 id="secret_key"
-                 name="secret_key"
-                 formControlName="secret_key">
+                 placeholder="username"
+                 id="username"
+                 name="username"
+                 formControlName="username">
+          <cd-help-text>
+            <span i18n>Specify the username for the system user. This user will be created automatically as part of the process.</span>
+          </cd-help-text>
+          <span class="invalid-feedback"
+                *ngIf="multisiteMigrateForm.showError('username', formDir, 'required')"
+                i18n>This field is required.</span>
         </div>
       </div>
     </div>
     <div class="modal-footer">
       <cd-form-button-panel (submitActionEvent)="submit()"
-                            [submitText]="actionLabels.MIGRATE"
+                            [submitText]="actionLabels.MIGRATE + ' ' + 'to Multi-site'"
                             [form]="multisiteMigrateForm"></cd-form-button-panel>
     </div>
     </form>
