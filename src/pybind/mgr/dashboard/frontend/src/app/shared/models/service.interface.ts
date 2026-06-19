@@ -7,6 +7,13 @@ export interface CephServiceStatus {
   created: Date;
 }
 
+export enum DaemonAction {
+  START = 'start',
+  STOP = 'stop',
+  RESTART = 'restart',
+  REDEPLOY = 'redeploy'
+}
+
 // This will become handy when creating arbitrary services
 export interface CephServiceSpec {
   service_name: string;
@@ -17,6 +24,9 @@ export interface CephServiceSpec {
   spec: CephServiceAdditionalSpec;
   placement: CephServicePlacement;
 }
+
+// Type for service spec update payload (excludes read-only status field)
+export type CephServiceSpecUpdate = Omit<CephServiceSpec, 'status'>;
 
 export interface CephServiceAdditionalSpec {
   backend_service: string;
@@ -31,20 +41,53 @@ export interface CephServiceAdditionalSpec {
   monitor_port: number;
   virtual_interface_networks: string[];
   pool: string;
+  group: string;
+  root_ca_cert: string;
+  client_cert: string;
+  client_key: string;
+  server_cert: string;
+  server_key: string;
   rgw_frontend_ssl_certificate: string;
   ssl: boolean;
   ssl_cert: string;
+  ssl_certificate: string;
   ssl_key: string;
+  ssl_certificate_key: string;
+  ssl_protocols: string[];
+  ssl_ciphers: string[];
   port: number;
   initial_admin_password: string;
   rgw_realm: string;
   rgw_zonegroup: string;
   rgw_zone: string;
+  cluster_id: string;
+  features: string[];
+  config_uri: string;
+  custom_dns: string[];
+  join_sources: string[];
+  include_ceph_users: string[];
+  https_address: string;
+  provider_display_name: string;
+  client_id: string;
+  client_secret: string;
+  oidc_issuer_url: string;
+  enable_auth: boolean;
+  qat: QatSepcs;
 }
 
 export interface CephServicePlacement {
-  count: number;
-  placement: string;
-  hosts: string[];
-  label: string;
+  count?: number;
+  placement?: string;
+  hosts?: string[];
+  label?: string | string[];
+}
+
+export interface QatSepcs {
+  [key: string]: string;
+}
+
+export enum QatOptions {
+  hw = 'hw',
+  sw = 'sw',
+  none = 'none'
 }

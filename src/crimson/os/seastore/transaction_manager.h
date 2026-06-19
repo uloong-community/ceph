@@ -23,6 +23,7 @@
 #include "crimson/os/seastore/logging.h"
 #include "crimson/os/seastore/seastore_types.h"
 #include "crimson/os/seastore/cache.h"
+#include "crimson/os/seastore/root_meta.h"
 #include "crimson/os/seastore/lba_manager.h"
 #include "crimson/os/seastore/backref_manager.h"
 #include "crimson/os/seastore/journal.h"
@@ -65,7 +66,8 @@ public:
     CacheRef cache,
     LBAManagerRef lba_manager,
     ExtentPlacementManagerRef &&epm,
-    BackrefManagerRef&& backref_manager);
+    BackrefManagerRef&& backref_manager,
+    shard_stats_t& shard_stats);
 
   /// Writes initial metadata to disk
   using mkfs_ertr = base_ertr;
@@ -79,6 +81,16 @@ public:
   using close_ertr = base_ertr;
   close_ertr::future<> close();
 
+  device_stats_t get_device_stats(
+      bool report_detail, double seconds) const {
+    writer_stats_t journal_stats = journal->get_writer_stats();
+    return epm->get_device_stats(journal_stats, report_detail, seconds);
+  }
+
+  cache_stats_t get_cache_stats(bool report_detail, double seconds) const {
+    return cache->get_stats(report_detail, seconds);
+  }
+
   /// Resets transaction
   void reset_transaction_preserve_handle(Transaction &t) {
     return cache->reset_transaction_preserve_handle(t);
@@ -90,13 +102,17 @@ public:
    * Get the logical pin at offset
    */
   using get_pin_iertr = LBAManager::get_mapping_iertr;
-  using get_pin_ret = LBAManager::get_mapping_iertr::future<LBAMappingRef>;
+  using get_pin_ret = LBAManager::get_mapping_iertr::future<LBAMapping>;
   get_pin_ret get_pin(
     Transaction &t,
     laddr_t offset) {
     LOG_PREFIX(TransactionManager::get_pin);
-    SUBTRACET(seastore_tm, "{}", t, offset);
-    return lba_manager->get_mapping(t, offset);
+    SUBDEBUGT(seastore_tm, "{} ...", t, offset);
+    return lba_manager->get_mapping(t, offset
+    ).si_then([FNAME, &t](LBAMapping pin) {
+      SUBDEBUGT(seastore_tm, "got {}", t, pin);
+      return pin;
+    });
   }
 
   /**
@@ -105,17 +121,75 @@ public:
    * Get logical pins overlapping offset~length
    */
   using get_pins_iertr = LBAManager::get_mappings_iertr;
-  using get_pins_ret = get_pins_iertr::future<lba_pin_list_t>;
+  using get_pins_ret = get_pins_iertr::future<lba_mapping_list_t>;
   get_pins_ret get_pins(
     Transaction &t,
     laddr_t offset,
     extent_len_t length) {
     LOG_PREFIX(TransactionManager::get_pins);
-    SUBDEBUGT(seastore_tm, "{}~{}", t, offset, length);
+    SUBDEBUGT(seastore_tm, "{}~0x{:x} ...", t, offset, length);
     return lba_manager->get_mappings(
-      t, offset, length);
+      t, offset, length
+    ).si_then([FNAME, &t](lba_mapping_list_t pins) {
+      SUBDEBUGT(seastore_tm, "got {} pins", t, pins.size());
+      return pins;
+    });
   }
 
+  /**
+   * maybe_indirect_extent_t
+   *
+   * Contains necessary information in case the extent is loaded from an
+   * indirect pin.
+   */
+  struct indirect_info_t {
+    extent_len_t intermediate_offset = 0;
+    extent_len_t length = 0;
+  };
+  template <typename T>
+  struct maybe_indirect_extent_t {
+    TCachedExtentRef<T> extent;
+    std::optional<indirect_info_t> maybe_indirect_info;
+    bool is_clone = false;
+
+    bool is_indirect() const {
+      return maybe_indirect_info.has_value();
+    }
+
+    ceph::bufferlist get_bl() const {
+      if (is_indirect()) {
+        return do_get_indirect_range(0, maybe_indirect_info->length);
+      } else {
+        assert(extent->is_fully_loaded());
+        bufferlist bl;
+        bl.append(extent->get_bptr());
+        return bl;
+      }
+    }
+
+    ceph::bufferlist get_range(
+        extent_len_t offset, extent_len_t length) const {
+      if (is_indirect()) {
+        return do_get_indirect_range(offset, length);
+      } else {
+        return extent->get_range(offset, length);
+      }
+    }
+  private:
+    ceph::bufferlist do_get_indirect_range(
+        extent_len_t offset, extent_len_t length) const {
+      assert(is_indirect());
+      assert(maybe_indirect_info->intermediate_offset + offset + length <=
+             extent->get_length());
+      assert(offset + length <= maybe_indirect_info->length);
+      return extent->get_range(
+          maybe_indirect_info->intermediate_offset + offset,
+          length);
+    }
+  };
+
+  template <typename T>
+  using lextent_init_func_t = std::function<void (T&)>;
   /**
    * read_extent
    *
@@ -123,26 +197,28 @@ public:
    */
   using read_extent_iertr = get_pin_iertr;
   template <typename T>
-  using read_extent_ret = read_extent_iertr::future<
-    TCachedExtentRef<T>>;
+  using read_extent_ret =
+    read_extent_iertr::future<maybe_indirect_extent_t<T>>;
   template <typename T>
   read_extent_ret<T> read_extent(
     Transaction &t,
     laddr_t offset,
-    extent_len_t length) {
+    extent_len_t length,
+    lextent_init_func_t<T> maybe_init = [](T&) {}) {
     LOG_PREFIX(TransactionManager::read_extent);
-    SUBTRACET(seastore_tm, "{}~{}", t, offset, length);
+    SUBDEBUGT(seastore_tm, "{}~0x{:x} {} ...",
+              t, offset, length, T::TYPE);
     return get_pin(
       t, offset
-    ).si_then([this, FNAME, &t, offset, length] (auto pin)
+    ).si_then([this, FNAME, &t, offset, length,
+	      maybe_init=std::move(maybe_init)] (auto pin) mutable
       -> read_extent_ret<T> {
-      if (length != pin->get_length() || !pin->get_val().is_real()) {
-        SUBERRORT(seastore_tm,
-            "offset {} len {} got wrong pin {}",
-            t, offset, length, *pin);
-        ceph_assert(0 == "Should be impossible");
+      if (length != pin.get_length() || !pin.get_val().is_real_location()) {
+        SUBERRORT(seastore_tm, "{}~0x{:x} {} got wrong pin {}",
+                  t, offset, length, T::TYPE, pin);
+        ceph_abort("Impossible");
       }
-      return this->read_pin<T>(t, std::move(pin));
+      return this->read_pin<T>(t, std::move(pin), std::move(maybe_init));
     });
   }
 
@@ -154,149 +230,237 @@ public:
   template <typename T>
   read_extent_ret<T> read_extent(
     Transaction &t,
-    laddr_t offset) {
+    laddr_t offset,
+    lextent_init_func_t<T> maybe_init = [](T&) {}) {
     LOG_PREFIX(TransactionManager::read_extent);
-    SUBTRACET(seastore_tm, "{}", t, offset);
+    SUBDEBUGT(seastore_tm, "{} {} ...",
+              t, offset, T::TYPE);
     return get_pin(
       t, offset
-    ).si_then([this, FNAME, &t, offset] (auto pin)
+    ).si_then([this, FNAME, &t, offset,
+	      maybe_init=std::move(maybe_init)] (auto pin) mutable
       -> read_extent_ret<T> {
-      if (!pin->get_val().is_real()) {
-        SUBERRORT(seastore_tm,
-            "offset {} got wrong pin {}",
-            t, offset, *pin);
-        ceph_assert(0 == "Should be impossible");
+      if (!pin.get_val().is_real_location()) {
+        SUBERRORT(seastore_tm, "{} {} got wrong pin {}",
+                  t, offset, T::TYPE, pin);
+        ceph_abort("Impossible");
       }
-      return this->read_pin<T>(t, std::move(pin));
+      return this->read_pin<T>(t, std::move(pin), std::move(maybe_init));
     });
   }
 
   template <typename T>
-  base_iertr::future<TCachedExtentRef<T>> read_pin(
+  base_iertr::future<maybe_indirect_extent_t<T>> read_pin(
     Transaction &t,
-    LBAMappingRef pin)
+    LBAMapping pin,
+    extent_len_t partial_off,
+    extent_len_t partial_len,
+    lextent_init_func_t<T> maybe_init = [](T&) {})
   {
-    auto v = pin->get_logical_extent(t);
-    if (v.has_child()) {
-      return v.get_child_fut().safe_then([pin=std::move(pin)](auto extent) {
-#ifndef NDEBUG
-        auto lextent = extent->template cast<LogicalCachedExtent>();
-        auto pin_laddr = pin->get_key();
-        if (pin->is_indirect()) {
-          pin_laddr = pin->get_intermediate_base();
-        }
-        assert(lextent->get_laddr() == pin_laddr);
-#endif
-	return extent->template cast<T>();
-      });
-    } else {
-      return pin_to_extent<T>(t, std::move(pin));
+    static_assert(is_logical_type(T::TYPE));
+    assert(is_aligned(partial_off, get_block_size()));
+    assert(is_aligned(partial_len, get_block_size()));
+    // must be user-oriented required by maybe_init
+    assert(is_user_transaction(t.get_src()));
+
+    extent_len_t direct_partial_off = partial_off;
+    bool is_clone = pin.is_clone();
+    std::optional<indirect_info_t> maybe_indirect_info;
+    if (pin.is_indirect()) {
+      auto intermediate_offset = pin.get_intermediate_offset();
+      direct_partial_off = intermediate_offset + partial_off;
+      maybe_indirect_info = indirect_info_t{
+        intermediate_offset, pin.get_length()};
     }
+
+    LOG_PREFIX(TransactionManager::read_pin);
+    SUBDEBUGT(seastore_tm, "{} {} 0x{:x}~0x{:x} direct_off=0x{:x} ...",
+              t, T::TYPE, pin, partial_off, partial_len, direct_partial_off);
+
+    return lba_manager->refresh_lba_mapping(t, std::move(pin)
+    ).si_then([&t, this, direct_partial_off, partial_len,
+	       maybe_init=std::move(maybe_init)](auto npin) mutable {
+      // checking the lba child must be atomic with creating
+      // and linking the absent child
+      auto ret = get_extent_if_linked<T>(t, std::move(npin));
+      if (ret.index() == 1) {
+	return std::get<1>(ret
+        ).si_then([direct_partial_off, partial_len, this, &t](auto extent) {
+          return cache->read_extent_maybe_partial(
+            t, std::move(extent), direct_partial_off, partial_len);
+        }).si_then([maybe_init=std::move(maybe_init)](auto extent) {
+          if (!extent->is_seen_by_users()) {
+            maybe_init(*extent);
+            extent->set_seen_by_users();
+          }
+          return std::move(extent);
+        });
+      } else {
+	auto &r = std::get<0>(ret);
+	return this->pin_to_extent<T>(
+          t, std::move(r.mapping), std::move(r.child_pos),
+	  direct_partial_off, partial_len,
+	  std::move(maybe_init));
+      }
+    }).si_then([FNAME, maybe_indirect_info, is_clone, &t](TCachedExtentRef<T> ext) {
+      if (maybe_indirect_info.has_value()) {
+        SUBDEBUGT(seastore_tm, "got indirect +0x{:x}~0x{:x} is_clone={} {}",
+                  t, maybe_indirect_info->intermediate_offset,
+                  maybe_indirect_info->length, is_clone, *ext);
+      } else {
+        SUBDEBUGT(seastore_tm, "got direct is_clone={} {}",
+                  t, is_clone, *ext);
+      }
+      return maybe_indirect_extent_t<T>{ext, maybe_indirect_info, is_clone};
+    });
   }
 
-  base_iertr::future<LogicalCachedExtentRef> read_pin_by_type(
+  template <typename T>
+  base_iertr::future<maybe_indirect_extent_t<T>> read_pin(
     Transaction &t,
-    LBAMappingRef pin,
-    extent_types_t type)
+    LBAMapping pin,
+    lextent_init_func_t<T> maybe_init = [](T&) {})
   {
-    auto v = pin->get_logical_extent(t);
-    if (v.has_child()) {
-      return std::move(v.get_child_fut());
-    } else {
-      return pin_to_extent_by_type(t, std::move(pin), type);
-    }
+    auto len = pin.get_length();
+    return read_pin<T>(
+      t, std::move(pin), 0, len,
+      std::move(maybe_init));
   }
 
   /// Obtain mutable copy of extent
-  LogicalCachedExtentRef get_mutable_extent(Transaction &t, LogicalCachedExtentRef ref) {
-    LOG_PREFIX(TransactionManager::get_mutable_extent);
-    auto ret = cache->duplicate_for_write(
-      t,
-      ref)->cast<LogicalCachedExtent>();
-    if (!ret->has_laddr()) {
-      SUBDEBUGT(seastore_tm,
-	"duplicating extent for write -- {} -> {}",
-	t,
-	*ref,
-	*ret);
-      ret->set_laddr(ref->get_laddr());
-    } else {
-      SUBTRACET(seastore_tm,
-	"extent is already duplicated -- {}",
-	t,
-	*ref);
-      assert(ref->is_mutable());
-      assert(&*ref == &*ret);
-    }
-    return ret;
+  LogicalChildNodeRef get_mutable_extent(Transaction &t, LogicalChildNodeRef ref) {
+    return cache->duplicate_for_write(t, ref)->cast<LogicalChildNode>();
   }
 
-
   using ref_iertr = LBAManager::ref_iertr;
-  using ref_ret = ref_iertr::future<unsigned>;
+  using ref_ret = ref_iertr::future<extent_ref_count_t>;
 
-  /// Add refcount for ref
-  ref_ret inc_ref(
+  /** 
+   * remove
+   *
+   * Remove the extent and the corresponding lba mapping,
+   * users must make sure that lba mapping's refcount > 1
+   */
+  ref_ret remove(
     Transaction &t,
-    LogicalCachedExtentRef &ref);
+    LogicalChildNodeRef &ref);
 
-  /// Add refcount for offset
-  ref_ret inc_ref(
+  ref_ret remove(
     Transaction &t,
     laddr_t offset);
 
-  /// Remove refcount for ref
-  ref_ret dec_ref(
-    Transaction &t,
-    LogicalCachedExtentRef &ref);
-
-  /// Remove refcount for offset
-  ref_ret dec_ref(
-    Transaction &t,
-    laddr_t offset) {
-    return _dec_ref(t, offset, true);
-  }
-
   /// remove refcount for list of offset
   using refs_ret = ref_iertr::future<std::vector<unsigned>>;
-  refs_ret dec_ref(
+  refs_ret remove(
     Transaction &t,
     std::vector<laddr_t> offsets);
 
   /**
-   * alloc_extent
+   * alloc_non_data_extent
    *
    * Allocates a new block of type T with the minimum lba range of size len
    * greater than laddr_hint.
    */
-  using alloc_extent_iertr = LBAManager::alloc_extent_iertr;
+  using alloc_extent_iertr = LBAManager::alloc_extent_iertr::extend<
+    crimson::ct_error::enospc>;
   template <typename T>
   using alloc_extent_ret = alloc_extent_iertr::future<TCachedExtentRef<T>>;
   template <typename T>
-  alloc_extent_ret<T> alloc_extent(
+  alloc_extent_ret<T> alloc_non_data_extent(
     Transaction &t,
     laddr_t laddr_hint,
     extent_len_t len,
     placement_hint_t placement_hint = placement_hint_t::HOT) {
-    LOG_PREFIX(TransactionManager::alloc_extent);
-    SUBTRACET(seastore_tm, "{} len={}, placement_hint={}, laddr_hint={}",
-              t, T::TYPE, len, placement_hint, laddr_hint);
-    ceph_assert(is_aligned(laddr_hint, epm->get_block_size()));
-    auto ext = cache->alloc_new_extent<T>(
+    static_assert(is_logical_metadata_type(T::TYPE));
+    LOG_PREFIX(TransactionManager::alloc_non_data_extent);
+    SUBDEBUGT(seastore_tm, "{} hint {}~0x{:x} phint={} ...",
+              t, T::TYPE, laddr_hint, len, placement_hint);
+    auto ext = cache->alloc_new_non_data_extent<T>(
       t,
       len,
       placement_hint,
       INIT_GENERATION);
+    // user must initialize the logical extent themselves.
+    assert(is_user_transaction(t.get_src()));
+    ext->set_seen_by_users();
     return lba_manager->alloc_extent(
       t,
       laddr_hint,
-      len,
-      ext->get_paddr(),
-      *ext
-    ).si_then([ext=std::move(ext), laddr_hint, &t](auto &&) mutable {
-      LOG_PREFIX(TransactionManager::alloc_extent);
-      SUBDEBUGT(seastore_tm, "new extent: {}, laddr_hint: {}", t, *ext, laddr_hint);
+      *ext,
+      EXTENT_DEFAULT_REF_COUNT
+    ).si_then([ext=std::move(ext), &t, FNAME](auto &&) mutable {
+      SUBDEBUGT(seastore_tm, "allocated {}", t, *ext);
       return alloc_extent_iertr::make_ready_future<TCachedExtentRef<T>>(
+	std::move(ext));
+    });
+  }
+
+  /**
+   * alloc_data_extents
+   *
+   * Allocates a new block of type T with the minimum lba range of size len
+   * greater than laddr_hint.
+   */
+  using alloc_extents_iertr = alloc_extent_iertr;
+  template <typename T>
+  using alloc_extents_ret = alloc_extents_iertr::future<
+    std::vector<TCachedExtentRef<T>>>;
+  template <typename T>
+  alloc_extents_ret<T> alloc_data_extents(
+    Transaction &t,
+    laddr_t laddr_hint,
+    extent_len_t len,
+    placement_hint_t placement_hint = placement_hint_t::HOT) {
+    static_assert(is_data_type(T::TYPE));
+    LOG_PREFIX(TransactionManager::alloc_data_extents);
+    SUBDEBUGT(seastore_tm, "{} hint {}~0x{:x} phint={} ...",
+              t, T::TYPE, laddr_hint, len, placement_hint);
+    auto exts = cache->alloc_new_data_extents<T>(
+      t,
+      len,
+      placement_hint,
+      INIT_GENERATION);
+    // user must initialize the logical extent themselves
+    assert(is_user_transaction(t.get_src()));
+    for (auto& ext : exts) {
+      ext->set_seen_by_users();
+    }
+    return lba_manager->alloc_extents(
+      t,
+      laddr_hint,
+      std::vector<LogicalChildNodeRef>(
+	exts.begin(), exts.end()),
+      EXTENT_DEFAULT_REF_COUNT
+    ).si_then([exts=std::move(exts), &t, FNAME](auto &&) mutable {
+      for (auto &ext : exts) {
+	SUBDEBUGT(seastore_tm, "allocated {}", t, *ext);
+      }
+      return alloc_extent_iertr::make_ready_future<
+	std::vector<TCachedExtentRef<T>>>(std::move(exts));
+    });
+  }
+
+  template <typename T>
+  get_pin_iertr::future<TCachedExtentRef<T>>
+  get_mutable_extent_by_laddr(
+      Transaction &t,
+      laddr_t laddr,
+      extent_len_t len) {
+    LOG_PREFIX(TransactionManager::get_mutable_extent_by_laddr);
+    SUBDEBUGT(seastore_tm, "{}~0x{:x} ...", t, laddr, len);
+    return get_pin(t, laddr
+    ).si_then([this, &t, len](auto pin) {
+      ceph_assert(pin.is_data_stable() && !pin.is_zero_reserved());
+      ceph_assert(!pin.is_clone());
+      ceph_assert(pin.get_length() == len);
+      return this->read_pin<T>(t, std::move(pin));
+    }).si_then([this, &t, FNAME](auto maybe_indirect_extent) {
+      assert(!maybe_indirect_extent.is_indirect());
+      assert(!maybe_indirect_extent.is_clone);
+      auto ext = get_mutable_extent(
+          t, maybe_indirect_extent.extent)->template cast<T>();
+      SUBDEBUGT(seastore_tm, "got mutable {}", t, *ext);
+      return read_extent_iertr::make_ready_future<TCachedExtentRef<T>>(
 	std::move(ext));
     });
   }
@@ -307,29 +471,26 @@ public:
    * Remap original extent to new extents.
    * Return the pins of new extent.
    */
-  struct remap_entry {
-    extent_len_t offset;
-    extent_len_t len;
-    remap_entry(extent_len_t _offset, extent_len_t _len) {
-      offset = _offset;
-      len = _len;
-    }
-  };
+  using remap_entry_t = LBAManager::remap_entry_t;
   using remap_pin_iertr = base_iertr;
-  template <std::size_t N>
-  using remap_pin_ret = remap_pin_iertr::future<std::array<LBAMappingRef, N>>;
+  using remap_pin_ret = remap_pin_iertr::future<std::vector<LBAMapping>>;
   template <typename T, std::size_t N>
-  remap_pin_ret<N> remap_pin(
+  remap_pin_ret remap_pin(
     Transaction &t,
-    LBAMappingRef &&pin,
-    std::array<remap_entry, N> remaps) {
+    LBAMapping &&pin,
+    std::array<remap_entry_t, N> remaps) {
+    static_assert(std::is_base_of_v<LogicalChildNode, T>);
+    // data extents don't need maybe_init yet, currently,
+    static_assert(is_data_type(T::TYPE));
+    // must be user-oriented required by (the potential) maybe_init
+    assert(is_user_transaction(t.get_src()));
 
 #ifndef NDEBUG
     std::sort(remaps.begin(), remaps.end(),
-      [](remap_entry x, remap_entry y) {
+      [](remap_entry_t x, remap_entry_t y) {
         return x.offset < y.offset;
     });
-    auto original_len = pin->get_length();
+    auto original_len = pin.get_length();
     extent_len_t total_remap_len = 0;
     extent_len_t last_offset = 0;
     extent_len_t last_len = 0;
@@ -337,145 +498,154 @@ public:
     for (auto &remap : remaps) {
       auto remap_offset = remap.offset;
       auto remap_len = remap.len;
+      assert(remap_len > 0);
       total_remap_len += remap.len;
-      ceph_assert(remap_offset >= (last_offset + last_len));
+      assert(remap_offset >= (last_offset + last_len));
       last_offset = remap_offset;
       last_len = remap_len;
     }
-    ceph_assert(total_remap_len < original_len);
+    if (remaps.size() == 1) {
+      assert(total_remap_len < original_len);
+    } else {
+      assert(total_remap_len <= original_len);
+    }
 #endif
 
-    // FIXME: paddr can be absolute and pending
-    ceph_assert(pin->get_val().is_absolute());
-    return cache->get_extent_if_cached(
-      t, pin->get_val(), T::TYPE
-    ).si_then([this, &t, remaps,
-              original_laddr = pin->get_key(),
-	      intermediate_base = pin->is_indirect()
-				  ? pin->get_intermediate_base()
-				  : L_ADDR_NULL,
-	      intermediate_key = pin->is_indirect()
-				  ? pin->get_intermediate_key()
-				  : L_ADDR_NULL,
-              original_paddr = pin->get_val(),
-              original_len = pin->get_length()](auto ext) mutable {
-      std::optional<ceph::bufferptr> original_bptr;
+    return seastar::do_with(
+      std::vector<LogicalChildNodeRef>(),
+      std::move(pin),
+      std::move(remaps),
+      [&t, this](auto &extents, auto &pin, auto &remaps) {
+      laddr_t original_laddr = pin.get_key();
+      extent_len_t original_len = pin.get_length();
+      paddr_t original_paddr = pin.get_val();
       LOG_PREFIX(TransactionManager::remap_pin);
-      SUBDEBUGT(seastore_tm,
-        "original laddr: {}, original paddr: {}, original length: {},"
-	" intermediate_base: {}, intermediate_key: {},"
-        " remap to {} extents",
-        t, original_laddr, original_paddr, original_len,
-	intermediate_base, intermediate_key, remaps.size());
-      ceph_assert(
-	(intermediate_base == L_ADDR_NULL)
-	  == (intermediate_key == L_ADDR_NULL));
-      if (ext) {
-        // FIXME: cannot and will not remap a dirty extent for now.
-        ceph_assert(!ext->is_dirty());
-        ceph_assert(!ext->is_mutable());
-        ceph_assert(ext->get_length() >= original_len);
-	ceph_assert(ext->get_paddr() == original_paddr);
-        original_bptr = ext->get_bptr();
-      }
-      return seastar::do_with(
-        std::array<LBAMappingRef, N>(),
-        0,
-        std::move(original_bptr),
-        std::vector<remap_entry>(remaps.begin(), remaps.end()),
-        [this, &t, original_laddr, original_paddr,
-	original_len, intermediate_base, intermediate_key]
-        (auto &ret, auto &count, auto &original_bptr, auto &remaps) {
-        return _dec_ref(t, original_laddr, false
-        ).si_then([this, &t, &original_bptr, &ret, &count,
-		   &remaps, intermediate_base, intermediate_key,
-                   original_laddr, original_paddr, original_len](auto) {
-          return trans_intr::do_for_each(
-            remaps.begin(),
-            remaps.end(),
-            [this, &t, &original_bptr, &ret,
-	    &count, intermediate_base, intermediate_key,
-	    original_laddr, original_paddr, original_len](auto &remap) {
-            LOG_PREFIX(TransactionManager::remap_pin);
-            auto remap_offset = remap.offset;
-            auto remap_len = remap.len;
-            auto remap_laddr = original_laddr + remap_offset;
-            auto remap_paddr = original_paddr.add_offset(remap_offset);
-            ceph_assert(remap_len < original_len);
-            ceph_assert(remap_offset + remap_len <= original_len);
-            ceph_assert(remap_len != 0);
-            ceph_assert(remap_offset % cache->get_block_size() == 0);
-            ceph_assert(remap_len % cache->get_block_size() == 0);
-            SUBDEBUGT(seastore_tm,
-              "remap laddr: {}, remap paddr: {}, remap length: {}", t,
-              remap_laddr, remap_paddr, remap_len);
-	    auto remapped_intermediate_key = intermediate_key;
-	    if (remapped_intermediate_key != L_ADDR_NULL) {
-	      assert(intermediate_base != L_ADDR_NULL);
-	      remapped_intermediate_key += remap_offset;
-	    }
-            return alloc_remapped_extent<T>(
-              t,
-              remap_laddr,
-              remap_paddr,
-              remap_len,
-              original_laddr,
-	      intermediate_base,
-	      remapped_intermediate_key,
-              std::move(original_bptr)
-            ).si_then([&ret, &count, remap_laddr](auto &&npin) {
-              ceph_assert(npin->get_key() == remap_laddr);
-              ret[count++] = std::move(npin);
+      SUBDEBUGT(seastore_tm, "{}~0x{:x} {} into {} remaps ... {}",
+                t, original_laddr, original_len, original_paddr, remaps.size(), pin);
+      // The according extent might be stable or pending.
+      auto fut = base_iertr::now();
+      if (!pin.is_indirect()) {
+        ceph_assert(!pin.is_clone());
+	fut = fut.si_then([this, &t, &pin]() mutable {
+	  return lba_manager->refresh_lba_mapping(t, std::move(pin));
+	}).si_then([this, &t, &pin](auto newpin) {
+	  pin = std::move(newpin);
+	  if (full_extent_integrity_check) {
+	    return read_pin<T>(t, pin.duplicate()
+            ).si_then([](auto maybe_indirect_extent) {
+              assert(!maybe_indirect_extent.is_indirect());
+              assert(!maybe_indirect_extent.is_clone);
+              return maybe_indirect_extent.extent;
             });
-          });
-        }).si_then([this, &t, intermediate_base, intermediate_key] {
-	  if (N > 1 && intermediate_key != L_ADDR_NULL) {
-	    return lba_manager->incref_extent(
-	      t, intermediate_base, N - 1
-	    ).si_then([](auto) {
-	      return seastar::now();
-	    });
+	  } else {
+	    auto ret = get_extent_if_linked<T>(t, pin.duplicate());
+	    if (ret.index() == 1) {
+	      return std::get<1>(ret
+	      ).si_then([](auto extent) {
+	        if (!extent->is_seen_by_users()) {
+	          // Note, no maybe_init available for data extents
+	          extent->set_seen_by_users();
+	        }
+	        return std::move(extent);
+	      });
+	    } else {
+	      // absent
+	      return base_iertr::make_ready_future<TCachedExtentRef<T>>();
+	    }
 	  }
-	  return LBAManager::ref_iertr::now();
-	}).handle_error_interruptible(
-           remap_pin_iertr::pass_further{},
-           crimson::ct_error::assert_all{
-              "TransactionManager::remap_pin hit invalid error"
-           }
-        ).si_then([&ret, &count] {
-          ceph_assert(count == N);
-          return remap_pin_iertr::make_ready_future<
-            std::array<LBAMappingRef, N>>(std::move(ret));
-        });
-      });
+	}).si_then([this, &t, &remaps, original_paddr,
+			    original_laddr, original_len,
+			    &extents, FNAME](auto ext) mutable {
+	  ceph_assert(full_extent_integrity_check
+	      ? (ext && ext->is_fully_loaded())
+	      : true);
+	  std::optional<ceph::bufferptr> original_bptr;
+	  // TODO: preserve the bufferspace if partially loaded
+	  if (ext && ext->is_fully_loaded()) {
+	    ceph_assert(!ext->is_mutable());
+	    ceph_assert(ext->get_length() >= original_len);
+	    ceph_assert(ext->get_paddr() == original_paddr);
+	    original_bptr = ext->get_bptr();
+	  }
+	  if (ext) {
+	    assert(ext->is_seen_by_users());
+	    cache->retire_extent(t, ext);
+	  } else {
+	    cache->retire_absent_extent_addr(t, original_paddr, original_len);
+	  }
+	  for (auto &remap : remaps) {
+	    auto remap_offset = remap.offset;
+	    auto remap_len = remap.len;
+	    auto remap_laddr = (original_laddr + remap_offset).checked_to_laddr();
+	    auto remap_paddr = original_paddr.add_offset(remap_offset);
+	    SUBDEBUGT(seastore_tm, "remap direct pin into {}~0x{:x} {} ...",
+	              t, remap_laddr, remap_len, remap_paddr);
+	    ceph_assert(remap_len < original_len);
+	    ceph_assert(remap_offset + remap_len <= original_len);
+	    ceph_assert(remap_len != 0);
+	    ceph_assert(remap_offset % cache->get_block_size() == 0);
+	    ceph_assert(remap_len % cache->get_block_size() == 0);
+	    auto extent = cache->alloc_remapped_extent<T>(
+	      t,
+	      remap_laddr,
+	      remap_paddr,
+	      remap_len,
+	      original_laddr,
+	      original_bptr);
+	    // user must initialize the logical extent themselves.
+	    extent->set_seen_by_users();
+	    extents.emplace_back(std::move(extent));
+	  }
+	});
+      }
+      return fut.si_then([this, &t, &pin, &remaps, &extents, FNAME] {
+	return lba_manager->remap_mappings(
+	  t,
+	  std::move(pin),
+	  std::vector<remap_entry_t>(remaps.begin(), remaps.end()),
+	  std::move(extents)
+	).si_then([FNAME, &t](auto ret) {
+	  SUBDEBUGT(seastore_tm, "remapped {} pins", t, ret.size());
+	  return Cache::retire_extent_iertr::make_ready_future<
+	    std::vector<LBAMapping>>(std::move(ret));
+	});
+      }).handle_error_interruptible(
+	remap_pin_iertr::pass_further{},
+	crimson::ct_error::assert_all{
+	  "TransactionManager::remap_pin hit invalid error"
+	}
+      );
     });
   }
 
   using reserve_extent_iertr = alloc_extent_iertr;
-  using reserve_extent_ret = reserve_extent_iertr::future<LBAMappingRef>;
+  using reserve_extent_ret = reserve_extent_iertr::future<LBAMapping>;
   reserve_extent_ret reserve_region(
     Transaction &t,
     laddr_t hint,
     extent_len_t len) {
     LOG_PREFIX(TransactionManager::reserve_region);
-    SUBDEBUGT(seastore_tm, "len={}, laddr_hint={}", t, len, hint);
-    ceph_assert(is_aligned(hint, epm->get_block_size()));
+    SUBDEBUGT(seastore_tm, "hint {}~0x{:x} ...", t, hint, len);
     return lba_manager->reserve_region(
       t,
       hint,
-      len);
+      len
+    ).si_then([FNAME, &t](auto pin) {
+      SUBDEBUGT(seastore_tm, "reserved {}", t, pin);
+      return pin;
+    });
   }
 
   /*
-   * clone_pin
+   * clone_mapping
    *
-   * create an indirect lba mapping pointing to the physical
+   * create an indirect lba mapping pointing to the direct
    * lba mapping whose key is intermediate_key. Resort to btree_lba_manager.h
-   * for the definition of "indirect lba mapping" and "physical lba mapping"
-   *
+   * for the definition of "indirect lba mapping" and "direct lba mapping".
+   * Note that the cloned extent must be stable
    */
   using clone_extent_iertr = alloc_extent_iertr;
-  using clone_extent_ret = clone_extent_iertr::future<LBAMappingRef>;
+  using clone_extent_ret = clone_extent_iertr::future<LBAMapping>;
   clone_extent_ret clone_pin(
     Transaction &t,
     laddr_t hint,
@@ -486,28 +656,20 @@ public:
 	: mapping.get_key();
     auto intermediate_base =
       mapping.is_indirect()
-      ? mapping.get_intermediate_base()
-      : mapping.get_key();
+        ? mapping.get_intermediate_base()
+        : mapping.get_key();
 
     LOG_PREFIX(TransactionManager::clone_pin);
-    SUBDEBUGT(seastore_tm, "len={}, laddr_hint={}, clone_offset {}",
-      t, mapping.get_length(), hint, intermediate_key);
-    ceph_assert(is_aligned(hint, epm->get_block_size()));
-    return lba_manager->clone_extent(
+    SUBDEBUGT(seastore_tm, "{} clone to hint {} ...", t, mapping, hint);
+    return lba_manager->clone_mapping(
       t,
       hint,
       mapping.get_length(),
       intermediate_key,
-      mapping.get_val(),
-      intermediate_key
-    ).si_then([this, &t, intermediate_base](auto pin) {
-      return inc_ref(t, intermediate_base
-      ).si_then([pin=std::move(pin)](auto) mutable {
-	return std::move(pin);
-      }).handle_error_interruptible(
-	crimson::ct_error::input_output_error::pass_further(),
-	crimson::ct_error::assert_all("not possible")
-      );
+      intermediate_base
+    ).si_then([FNAME, &t](auto pin) {
+      SUBDEBUGT(seastore_tm, "cloned as {}", t, pin);
+      return pin;
     });
   }
 
@@ -515,7 +677,6 @@ public:
    *
    * allocates more than one new blocks of type T.
    */
-   using alloc_extents_iertr = alloc_extent_iertr;
    template<class T>
    alloc_extents_iertr::future<std::vector<TCachedExtentRef<T>>>
    alloc_extents(
@@ -524,19 +685,20 @@ public:
      extent_len_t len,
      int num) {
      LOG_PREFIX(TransactionManager::alloc_extents);
-     SUBDEBUGT(seastore_tm, "len={}, laddr_hint={}, num={}",
-               t, len, hint, num);
+     SUBDEBUGT(seastore_tm, "hint {}~({} * 0x{:x}) ...",
+               t, hint, num, len);
      return seastar::do_with(std::vector<TCachedExtentRef<T>>(),
-       [this, &t, hint, len, num] (auto &extents) {
+       [this, &t, hint, len, num, FNAME](auto &extents) {
        return trans_intr::do_for_each(
                        boost::make_counting_iterator(0),
                        boost::make_counting_iterator(num),
          [this, &t, len, hint, &extents] (auto i) {
-         return alloc_extent<T>(t, hint, len).si_then(
+         return alloc_non_data_extent<T>(t, hint, len).si_then(
            [&extents](auto &&node) {
            extents.push_back(node);
          });
-       }).si_then([&extents] {
+       }).si_then([&extents, &t, FNAME] {
+         SUBDEBUGT(seastore_tm, "allocated {} extents", t, extents.size());
          return alloc_extents_iertr::make_ready_future
                 <std::vector<TCachedExtentRef<T>>>(std::move(extents));
        });
@@ -564,12 +726,17 @@ public:
    * ExtentCallbackInterface
    */
 
+  shard_stats_t& get_shard_stats() {
+    return shard_stats;
+  }
+
   /// weak transaction should be type READ
   TransactionRef create_transaction(
       Transaction::src_t src,
       const char* name,
+      cache_hint_t cache_hint = CACHE_HINT_TOUCH,
       bool is_weak=false) final {
-    return cache->create_transaction(src, name, is_weak);
+    return cache->create_transaction(src, name, cache_hint, is_weak);
   }
 
   using ExtentCallbackInterface::submit_transaction_direct_ret;
@@ -612,9 +779,14 @@ public:
     const std::string &key) {
     return cache->get_root(
       t
-    ).si_then([&key, &t](auto root) {
+    ).si_then([&t, this](auto root) {
+      return read_extent<RootMetaBlock>(t, root->root.meta);
+    }).si_then([key, &t](auto maybe_indirect_extent) {
       LOG_PREFIX(TransactionManager::read_root_meta);
-      auto meta = root->root.get_meta();
+      assert(!maybe_indirect_extent.is_indirect());
+      assert(!maybe_indirect_extent.is_clone);
+      auto& mblock = maybe_indirect_extent.extent;
+      auto meta = mblock->get_meta();
       auto iter = meta.find(key);
       if (iter == meta.end()) {
         SUBDEBUGT(seastore_tm, "{} -> nullopt", t, key);
@@ -623,7 +795,35 @@ public:
         SUBDEBUGT(seastore_tm, "{} -> {}", t, key, iter->second);
 	return seastar::make_ready_future<read_root_meta_bare>(iter->second);
       }
-    });
+    }).handle_error_interruptible(
+      crimson::ct_error::input_output_error::pass_further{},
+      crimson::ct_error::assert_all{"unexpected error!"}
+    );
+  }
+
+  /**
+   * init_root_meta
+   *
+   * create the root meta block
+   */
+  using init_root_meta_iertr = base_iertr;
+  using init_root_meta_ret = init_root_meta_iertr::future<>;
+  init_root_meta_ret init_root_meta(Transaction &t) {
+    return alloc_non_data_extent<RootMetaBlock>(
+      t, L_ADDR_MIN, RootMetaBlock::SIZE
+    ).si_then([this, &t](auto meta) {
+      meta->set_meta(RootMetaBlock::meta_t{});
+      return cache->get_root(t
+      ).si_then([this, &t, meta](auto root) {
+	auto mroot = cache->duplicate_for_write(
+	  t, root)->template cast<RootBlock>();
+	mroot->root.meta = meta->get_laddr();
+	return seastar::now();
+      });
+    }).handle_error_interruptible(
+      crimson::ct_error::input_output_error::pass_further{},
+      crimson::ct_error::assert_all{"unexpected error!"}
+    );
   }
 
   /**
@@ -638,18 +838,27 @@ public:
     const std::string& key,
     const std::string& value) {
     LOG_PREFIX(TransactionManager::update_root_meta);
-    SUBDEBUGT(seastore_tm, "seastore_tm, {} -> {}", t, key, value);
+    SUBDEBUGT(seastore_tm, "seastore_tm, {} -> {} ...", t, key, value);
     return cache->get_root(
       t
-    ).si_then([this, &t, &key, &value](RootBlockRef root) {
-      root = cache->duplicate_for_write(t, root)->cast<RootBlock>();
+    ).si_then([this, &t](RootBlockRef root) {
+      return read_extent<RootMetaBlock>(t, root->root.meta);
+    }).si_then([this, key, value, &t](auto maybe_indirect_extent) {
+      assert(!maybe_indirect_extent.is_indirect());
+      assert(!maybe_indirect_extent.is_clone);
+      auto& mblock = maybe_indirect_extent.extent;
+      mblock = get_mutable_extent(t, mblock
+	)->template cast<RootMetaBlock>();
 
-      auto meta = root->root.get_meta();
+      auto meta = mblock->get_meta();
       meta[key] = value;
 
-      root->root.set_meta(meta);
+      mblock->set_meta(meta);
       return seastar::now();
-    });
+    }).handle_error_interruptible(
+      crimson::ct_error::input_output_error::pass_further{},
+      crimson::ct_error::assert_all{"unexpected error!"}
+    );
   }
 
   /**
@@ -693,7 +902,7 @@ public:
     return cache->get_root(t).si_then([&t](auto croot) {
       LOG_PREFIX(TransactionManager::read_collection_root);
       auto ret = croot->get_root().collection_root.get();
-      SUBTRACET(seastore_tm, "{}~{}",
+      SUBTRACET(seastore_tm, "{}~0x{:x}",
                 t, ret.get_location(), ret.get_size());
       return ret;
     });
@@ -706,7 +915,7 @@ public:
    */
   void write_collection_root(Transaction &t, coll_root_t cmroot) {
     LOG_PREFIX(TransactionManager::write_collection_root);
-    SUBDEBUGT(seastore_tm, "{}~{}",
+    SUBDEBUGT(seastore_tm, "{}~0x{:x}",
               t, cmroot.get_location(), cmroot.get_size());
     auto croot = cache->get_root_fast(t);
     croot = cache->duplicate_for_write(t, croot)->cast<RootBlock>();
@@ -719,6 +928,10 @@ public:
 
   store_statfs_t store_stat() const {
     return epm->get_stat();
+  }
+
+  ExtentTransViewRetriever& get_etvr() {
+    return *cache;
   }
 
   ~TransactionManager();
@@ -734,25 +947,83 @@ private:
 
   WritePipeline write_pipeline;
 
+  bool full_extent_integrity_check = true;
+
+  shard_stats_t& shard_stats;
+
+  using LBALeafNode = lba::LBALeafNode;
+  struct unlinked_child_t {
+    LBAMapping mapping;
+    child_pos_t<LBALeafNode> child_pos;
+  };
+  template <typename T>
+  std::variant<unlinked_child_t, get_child_ifut<T>>
+  get_extent_if_linked(
+    Transaction &t,
+    LBAMapping pin)
+  {
+    ceph_assert(pin.is_viewable());
+    // checking the lba child must be atomic with creating
+    // and linking the absent child
+    auto v = pin.get_logical_extent(t);
+    if (v.has_child()) {
+      return v.get_child_fut(
+      ).si_then([pin=std::move(pin)](auto extent) {
+#ifndef NDEBUG
+        auto lextent = extent->template cast<LogicalChildNode>();
+        auto pin_laddr = pin.get_intermediate_base();
+        assert(lextent->get_laddr() == pin_laddr);
+#endif
+	return extent->template cast<T>();
+      });
+    } else {
+      return unlinked_child_t{
+	std::move(pin),
+	v.get_child_pos()};
+    }
+  }
+
+  base_iertr::future<LogicalChildNodeRef> read_pin_by_type(
+    Transaction &t,
+    LBAMapping pin,
+    extent_types_t type)
+  {
+    ceph_assert(pin.is_viewable());
+    assert(!pin.is_indirect());
+    // Note: pin might be a clone
+    auto v = pin.get_logical_extent(t);
+    // checking the lba child must be atomic with creating
+    // and linking the absent child
+    if (v.has_child()) {
+      return std::move(v.get_child_fut()
+      ).si_then([type](auto ext) {
+        ceph_assert(ext->get_type() == type);
+        return ext;
+      });
+    } else {
+      return pin_to_extent_by_type(t, std::move(pin), v.get_child_pos(), type);
+    }
+  }
+
   rewrite_extent_ret rewrite_logical_extent(
     Transaction& t,
-    LogicalCachedExtentRef extent);
+    LogicalChildNodeRef extent);
 
   submit_transaction_direct_ret do_submit_transaction(
     Transaction &t,
     ExtentPlacementManager::dispatch_result_t dispatch_result,
     std::optional<journal_seq_t> seq_to_trim = std::nullopt);
 
-  /// Remove refcount for offset
-  ref_ret _dec_ref(
+  using update_lba_mappings_ret = LBAManager::update_mappings_ret;
+  update_lba_mappings_ret update_lba_mappings(
     Transaction &t,
-    laddr_t offset,
-    bool cascade_remove);
+    std::list<CachedExtentRef> &pre_allocated_extents);
 
   /**
    * pin_to_extent
    *
    * Get extent mapped at pin.
+   * partially load buffer from direct_partial_off~partial_len if not present.
    */
   using pin_to_extent_iertr = base_iertr;
   template <typename T>
@@ -761,30 +1032,70 @@ private:
   template <typename T>
   pin_to_extent_ret<T> pin_to_extent(
     Transaction &t,
-    LBAMappingRef pin) {
-    LOG_PREFIX(TransactionManager::pin_to_extent);
-    SUBTRACET(seastore_tm, "getting extent {}", t, *pin);
+    LBAMapping pin,
+    child_pos_t<LBALeafNode> child_pos,
+    extent_len_t direct_partial_off,
+    extent_len_t partial_len,
+    lextent_init_func_t<T> &&maybe_init) {
     static_assert(is_logical_type(T::TYPE));
+    // must be user-oriented required by maybe_init
+    assert(is_user_transaction(t.get_src()));
     using ret = pin_to_extent_ret<T>;
-    auto &pref = *pin;
+    auto direct_length = pin.get_intermediate_length();
+    if (full_extent_integrity_check) {
+      direct_partial_off = 0;
+      partial_len = direct_length;
+    }
+    LOG_PREFIX(TransactionManager::pin_to_extent);
+    SUBTRACET(seastore_tm, "getting absent extent from pin {}, 0x{:x}~0x{:x} ...",
+              t, pin, direct_partial_off, partial_len);
     return cache->get_absent_extent<T>(
       t,
-      pref.get_val(),
-      pref.is_indirect() ?
-	pref.get_intermediate_length() :
-	pref.get_length(),
-      [pin=std::move(pin)]
+      pin.get_val(),
+      direct_length,
+      direct_partial_off,
+      partial_len,
+      [laddr=pin.get_intermediate_base(),
+       maybe_init=std::move(maybe_init),
+       child_pos=std::move(child_pos)]
       (T &extent) mutable {
+	assert(extent.is_logical());
 	assert(!extent.has_laddr());
 	assert(!extent.has_been_invalidated());
-	assert(!pin->has_been_invalidated());
-	assert(pin->get_parent());
-	pin->link_child(&extent);
-	extent.maybe_set_intermediate_laddr(*pin);
+	child_pos.link_child(&extent);
+	extent.set_laddr(laddr);
+	maybe_init(extent);
+	extent.set_seen_by_users();
       }
-    ).si_then([FNAME, &t](auto ref) mutable -> ret {
-      SUBTRACET(seastore_tm, "got extent -- {}", t, *ref);
-      assert(ref->is_fully_loaded());
+    ).si_then([FNAME, &t, pin=std::move(pin), this](auto ref) mutable -> ret {
+      if (ref->is_fully_loaded()) {
+        auto crc = ref->calc_crc32c();
+        SUBTRACET(
+	  seastore_tm,
+	  "got extent -- {}, chksum in the lba tree: 0x{:x}, actual chksum: 0x{:x}",
+	  t,
+	  *ref,
+	  pin.get_checksum(),
+	  crc);
+        bool inconsistent = false;
+        if (full_extent_integrity_check) {
+	  inconsistent = (pin.get_checksum() != crc);
+        } else { // !full_extent_integrity_check: remapped extent may be skipped
+	  inconsistent = !(pin.get_checksum() == 0 ||
+                           pin.get_checksum() == crc);
+        }
+        if (unlikely(inconsistent)) {
+	  SUBERRORT(seastore_tm,
+	    "extent checksum inconsistent, recorded: 0x{:x}, actual: 0x{:x}, {}",
+	    t,
+	    pin.get_checksum(),
+	    crc,
+	    *ref);
+	  ceph_abort();
+        }
+      } else {
+        assert(!full_extent_integrity_check);
+      }
       return pin_to_extent_ret<T>(
 	interruptible::ready_future_marker{},
 	std::move(ref));
@@ -797,105 +1108,73 @@ private:
    * Get extent mapped at pin.
    */
   using pin_to_extent_by_type_ret = pin_to_extent_iertr::future<
-    LogicalCachedExtentRef>;
+    LogicalChildNodeRef>;
   pin_to_extent_by_type_ret pin_to_extent_by_type(
       Transaction &t,
-      LBAMappingRef pin,
+      LBAMapping pin,
+      child_pos_t<LBALeafNode> child_pos,
       extent_types_t type)
   {
     LOG_PREFIX(TransactionManager::pin_to_extent_by_type);
-    SUBTRACET(seastore_tm, "getting extent {} type {}", t, *pin, type);
+    SUBTRACET(seastore_tm, "getting absent extent from pin {} type {} ...",
+              t, pin, type);
     assert(is_logical_type(type));
-    auto &pref = *pin;
+    assert(is_background_transaction(t.get_src()));
+    laddr_t direct_key = pin.get_intermediate_base();
+    extent_len_t direct_length = pin.get_intermediate_length();
     return cache->get_absent_extent_by_type(
       t,
       type,
-      pref.get_val(),
-      pref.get_key(),
-      pref.is_indirect() ?
-	pref.get_intermediate_length() :
-	pref.get_length(),
-      [pin=std::move(pin)](CachedExtent &extent) mutable {
-	auto &lextent = static_cast<LogicalCachedExtent&>(extent);
+      pin.get_val(),
+      direct_key,
+      direct_length,
+      [direct_key, child_pos=std::move(child_pos)](CachedExtent &extent) mutable {
+	assert(extent.is_logical());
+	auto &lextent = static_cast<LogicalChildNode&>(extent);
 	assert(!lextent.has_laddr());
 	assert(!lextent.has_been_invalidated());
-	assert(!pin->has_been_invalidated());
-	assert(pin->get_parent());
-	assert(!pin->get_parent()->is_pending());
-	pin->link_child(&lextent);
-	lextent.maybe_set_intermediate_laddr(*pin);
+	child_pos.link_child(&lextent);
+	lextent.set_laddr(direct_key);
+        // No change to extent::seen_by_user because this path is only
+        // for background cleaning.
       }
-    ).si_then([FNAME, &t](auto ref) {
-      SUBTRACET(seastore_tm, "got extent -- {}", t, *ref);
+    ).si_then([FNAME, &t, pin=std::move(pin), this](auto ref) {
+      auto crc = ref->calc_crc32c();
+      SUBTRACET(
+	seastore_tm,
+	"got extent -- {}, chksum in the lba tree: 0x{:x}, actual chksum: 0x{:x}",
+	t,
+	*ref,
+	pin.get_checksum(),
+	crc);
       assert(ref->is_fully_loaded());
+      bool inconsistent = false;
+      if (full_extent_integrity_check) {
+	inconsistent = (pin.get_checksum() != crc);
+      } else { // !full_extent_integrity_check: remapped extent may be skipped
+	inconsistent = !(pin.get_checksum() == 0 ||
+			 pin.get_checksum() == crc);
+      }
+      if (unlikely(inconsistent)) {
+	SUBERRORT(seastore_tm,
+	  "extent checksum inconsistent, recorded: 0x{:x}, actual: 0x{:x}, {}",
+	  t,
+	  pin.get_checksum(),
+	  crc,
+	  *ref);
+	ceph_abort();
+      }
       return pin_to_extent_by_type_ret(
 	interruptible::ready_future_marker{},
-	std::move(ref->template cast<LogicalCachedExtent>()));
+	std::move(ref->template cast<LogicalChildNode>()));
     });
   }
 
-  /**
-   * alloc_remapped_extent
-   *
-   * Allocates a new extent at given remap_paddr that must be absolute and
-   * use the buffer to fill the new extent if buffer exists. Otherwise, will
-   * not read disk to fill the new extent.
-   * Returns the new extent.
-   *
-   * Should make sure the end laddr of remap extent <= the end laddr of
-   * original extent when using this method.
-   */
-  using alloc_remapped_extent_iertr =
-    alloc_extent_iertr::extend_ertr<Device::read_ertr>;
-  using alloc_remapped_extent_ret =
-    alloc_remapped_extent_iertr::future<LBAMappingRef>;
-  template <typename T>
-  alloc_remapped_extent_ret alloc_remapped_extent(
-    Transaction &t,
-    laddr_t remap_laddr,
-    paddr_t remap_paddr,
-    extent_len_t remap_length,
-    laddr_t original_laddr,
-    laddr_t intermediate_base,
-    laddr_t intermediate_key,
-    std::optional<ceph::bufferptr> &&original_bptr) {
-    LOG_PREFIX(TransactionManager::alloc_remapped_extent);
-    SUBDEBUG(seastore_tm, "alloc remapped extent: remap_laddr: {}, "
-      "remap_paddr: {}, remap_length: {}, has data in cache: {} ",
-      remap_laddr, remap_paddr, remap_length,
-      original_bptr.has_value() ? "true":"false");
-    TCachedExtentRef<T> ext;
-    auto fut = LBAManager::alloc_extent_iertr::make_ready_future<
-      LBAMappingRef>();
-    assert((intermediate_key == L_ADDR_NULL)
-      == (intermediate_base == L_ADDR_NULL));
-    if (intermediate_key == L_ADDR_NULL) {
-      // remapping direct mapping
-      ext = cache->alloc_remapped_extent<T>(
-	t,
-	remap_laddr,
-	remap_paddr,
-	remap_length,
-	original_laddr,
-	std::move(original_bptr));
-      fut = lba_manager->alloc_extent(
-	t, remap_laddr, remap_length, remap_paddr, *ext);
-    } else {
-      fut = lba_manager->clone_extent(
-	t,
-	remap_laddr,
-	remap_length,
-	intermediate_key,
-	remap_paddr,
-	intermediate_base);
+  bool get_checksum_needed(paddr_t paddr) {
+    if (paddr.is_record_relative()) {
+      return journal->is_checksum_needed();
     }
-    return fut.si_then([remap_laddr, remap_length, remap_paddr](auto &&ref) {
-      assert(ref->get_key() == remap_laddr);
-      assert(ref->get_val() == remap_paddr);
-      assert(ref->get_length() == remap_length);
-      return alloc_remapped_extent_iertr::make_ready_future
-        <LBAMappingRef>(std::move(ref));
-    });
+    return epm->get_checksum_needed(paddr);
   }
 
 public:
@@ -924,5 +1203,6 @@ using TransactionManagerRef = std::unique_ptr<TransactionManager>;
 TransactionManagerRef make_transaction_manager(
     Device *primary_device,
     const std::vector<Device*> &secondary_devices,
+    shard_stats_t& shard_stats,
     bool is_test);
 }

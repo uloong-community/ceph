@@ -29,6 +29,7 @@ target_link_libraries(boost_beast
     Boost::optional
     Boost::smart_ptr
     Boost::static_assert
+    Boost::static_string
     Boost::system
     Boost::throw_exception
     Boost::type_traits
@@ -82,11 +83,12 @@ endfunction()
 #
 #-------------------------------------------------------------------------------
 
-project (Beast VERSION 330)
+project (Beast VERSION 356)
 
 set_property (GLOBAL PROPERTY USE_FOLDERS ON)
 option (Beast_BUILD_EXAMPLES "Build examples" ON)
-option (Beast_BUILD_TESTS "Build tests" ON)
+option (Beast_BUILD_TESTS "Build tests" ${BUILD_TESTING})
+option (Beast_BUILD_FUZZERS "Build fuzzers" OFF)
 option (Beast_ENABLE_HANDLER_TRACKING "Define BOOST_ASIO_ENABLE_HANDLER_TRACKING when building libraries" OFF)
 option (Boost_USE_STATIC_LIBS "Use Static Boost libraries" ON)
 
@@ -188,8 +190,8 @@ if (MSVC)
 else()
     set(BOOST_INCLUDEDIR ${BOOST_ROOT})
     set(BOOST_LIBRARYDIR ${BOOST_ROOT}/stage/lib)
-    find_package(Boost COMPONENTS coroutine filesystem system thread REQUIRED)
-    link_libraries(Boost::coroutine Boost::filesystem Boost::system Boost::thread)
+    find_package(Boost COMPONENTS context filesystem system thread REQUIRED)
+    link_libraries(Boost::context Boost::filesystem Boost::system Boost::thread)
 endif()
 
 link_directories(${BOOST_ROOT}/stage/lib)

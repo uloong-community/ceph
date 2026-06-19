@@ -64,7 +64,7 @@ where OPTIONS are:
 -l
 -h
 
-By default, cmake-cooking reads a file called `cooking_recipe.cmake`.
+By default, cmake-cooking reads a file called 'cooking_recipe.cmake'.
 
 If neither [-i] nor [-e] are specified with a recipe ([-r]), then all ingredients of the recipe
 will be fetched and built.
@@ -80,7 +80,7 @@ Option details:
 
 -r RECIPE
 
-    Instead of reading the recipe in a file called `cooking_recipe.cmake`, follow the recipe
+    Instead of reading the recipe in a file called 'cooking_recipe.cmake', follow the recipe
     in the named file.
 
     If the recipe file is a relative path, it is interpretted relative to the source directory
@@ -560,6 +560,8 @@ endfunction ()
 function (_cooking_determine_common_cmake_args output)
   string (REPLACE ";" ":::" prefix_path_with_colons "${CMAKE_PREFIX_PATH}")
 
+  set (cmake_args "-G" "${CMAKE_GENERATOR}")
+
   if (CMAKE_CXX_FLAGS)
     list(APPEND cmake_args -DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS})
   endif ()
@@ -572,7 +574,8 @@ function (_cooking_determine_common_cmake_args output)
     -DCMAKE_PREFIX_PATH=${prefix_path_with_colons}
     -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
     -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
-    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER})
+    -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+    -DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS})
 
   set (${output} ${cmake_args}
     PARENT_SCOPE)

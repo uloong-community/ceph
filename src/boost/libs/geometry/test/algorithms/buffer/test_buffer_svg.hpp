@@ -28,6 +28,7 @@
 #  endif
 #endif
 
+#include "debug_buffer_info.hpp"
 #include <boost/geometry/io/svg/svg_mapper.hpp>
 #include <boost/geometry/algorithms/buffer.hpp>
 #include <boost/geometry/algorithms/intersection.hpp>
@@ -85,20 +86,6 @@ get_labelpoint(Ring const& ring, Piece const& piece)
     }
 }
 
-inline char piece_type_char(bg::strategy::buffer::piece_type const& type)
-{
-    using namespace bg::strategy::buffer;
-    switch(type)
-    {
-        case buffered_segment : return 's';
-        case buffered_join : return 'j';
-        case buffered_round_end : return 'r';
-        case buffered_flat_end : return 'f';
-        case buffered_point : return 'p';
-        case buffered_concave : return 'c';
-        default : return '?';
-    }
-}
 
 template <typename SvgMapper, typename Box>
 class svg_visitor
@@ -297,7 +284,7 @@ private :
                 out << piece.index
                     << (piece.is_flat_start ? " FS" : "")
                     << (piece.is_flat_end ? " FE" : "")
-                    << " (" << piece_type_char(piece.type) << ") "
+                    << " (" << bg::debug::piece_type_char(piece.type) << ") "
                     << piece.first_seg_id.segment_index
                     << ".." << piece.beyond_last_segment_index - 1
                        ;
@@ -395,13 +382,13 @@ public :
         }
     }
 
-    template <typename Mapper, typename Geometry, typename Strategy, typename RescalePolicy>
-    void map_self_ips(Mapper& mapper, Geometry const& geometry, Strategy const& strategy, RescalePolicy const& rescale_policy)
+    template <typename Mapper, typename Geometry, typename Strategy>
+    void map_self_ips(Mapper& mapper, Geometry const& geometry, Strategy const& strategy)
     {
         using turn_info = bg::detail::overlay::turn_info
         <
             Point,
-            typename bg::detail::segment_ratio_type<Point, RescalePolicy>::type
+            typename bg::segment_ratio_type<Point>::type
         >;
 
         std::vector<turn_info> turns;
@@ -410,7 +397,7 @@ public :
         bg::self_turns
             <
                 bg::detail::overlay::assign_null_policy
-            >(geometry, strategy, rescale_policy, turns, policy);
+            >(geometry, strategy, turns, policy);
 
         for (turn_info const& turn : turns)
         {

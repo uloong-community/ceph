@@ -18,6 +18,32 @@
 /*
  * Copyright 2019 ScyllaDB
  */
+#ifdef SEASTAR_MODULE
+module;
+#endif
+
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <thread>
+#include <utility>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/epoll.h>
+#include <poll.h>
+#include <sys/syscall.h>
+#include <sys/resource.h>
+#include <boost/container/small_vector.hpp>
+#include <fmt/core.h>
+#include <seastar/util/assert.hh>
+
+#ifdef SEASTAR_HAVE_URING
+#include <liburing.h>
+#endif
+
+#ifdef SEASTAR_MODULE
+module seastar;
+#else
 #include "core/reactor_backend.hh"
 #include "core/thread_pool.hh"
 #include "core/syscall_result.hh"
@@ -26,21 +52,9 @@
 #include <seastar/core/internal/uname.hh>
 #include <seastar/core/print.hh>
 #include <seastar/core/reactor.hh>
+#include <seastar/core/smp.hh>
 #include <seastar/util/defer.hh>
 #include <seastar/util/read_first_line.hh>
-
-#include <chrono>
-#include <filesystem>
-#include <sys/poll.h>
-#include <sys/syscall.h>
-#include <sys/resource.h>
-
-#ifdef SEASTAR_HAVE_URING
-#include <liburing.h>
-#endif
-
-#ifdef HAVE_OSV
-#include <osv/newpoll.hh>
 #endif
 
 namespace seastar {
@@ -165,10 +179,21 @@ aio_storage_context::handle_aio_error(linux_abi::iocb* iocb, int ec) {
             // we will only remove it from _pending_io and try again.
             return 1;
         }
+        case EINVAL:
+            // happens when the filesystem does not implement aio read or write
+            [[fallthrough]];
+        case ENOTSUP: {
+            seastar_logger.error("io_submit failed: this happens when "
+                                 "accessing filesystem which does not supports "
+                                 "asynchronous direct I/O");
+            auto desc = get_user_data<kernel_completion>(*iocb);
+            _iocb_pool.put_one(iocb);
+            desc->complete_with(-ENOTSUP);
+            return 1;
+        }
         default:
             ++_r._io_stats.aio_errors;
-            throw_system_error_on(true, "io_submit");
-            abort();
+            throw std::system_error(ec, std::system_category(), "io_submit");
     }
 }
 
@@ -194,7 +219,7 @@ aio_storage_context::submit_work() {
         return true;
     });
 
-    if (__builtin_expect(_r._kernel_page_cache, false)) {
+    if (__builtin_expect(_r._cfg.kernel_page_cache, false)) {
         // linux-aio is not asynchronous when the page cache is used,
         // so we don't want to call io_submit() from the reactor thread.
         //
@@ -252,7 +277,7 @@ void aio_storage_context::schedule_retry() {
                 seastar_logger.warn("aio_storage_context::schedule_retry failed: {}", std::move(ex));
                 return;
             }
-            auto result = f.get0();
+            auto result = f.get();
             auto iocbs = _aio_retries.data();
             size_t nr_consumed = 0;
             if (result.result == -1) {
@@ -273,11 +298,11 @@ void aio_storage_context::schedule_retry() {
 bool aio_storage_context::reap_completions(bool allow_retry)
 {
     struct timespec timeout = {0, 0};
-    auto n = io_getevents(_io_context, 1, max_aio, _ev_buffer, &timeout, _r._force_io_getevents_syscall);
+    auto n = io_getevents(_io_context, 1, max_aio, _ev_buffer, &timeout, _r._cfg.force_io_getevents_syscall);
     if (n == -1 && errno == EINTR) {
         n = 0;
     }
-    assert(n >= 0);
+    SEASTAR_ASSERT(n >= 0);
     for (size_t i = 0; i < size_t(n); ++i) {
         auto iocb = get_iocb(_ev_buffer[i]);
         if (_ev_buffer[i].res == -EAGAIN && allow_retry) {
@@ -314,7 +339,7 @@ aio_general_context::~aio_general_context() {
 }
 
 void aio_general_context::queue(linux_abi::iocb* iocb) {
-    assert(last < end);
+    SEASTAR_ASSERT(last < end);
     *last++ = iocb;
 }
 
@@ -335,7 +360,7 @@ size_t aio_general_context::flush() {
             // allow retrying for 1 second
             retry_until = clock::now() + 1s;
         } else {
-            assert(clock::now() < retry_until);
+            SEASTAR_ASSERT(clock::now() < retry_until);
         }
     }
     auto nr = last - iocbs.get();
@@ -436,7 +461,7 @@ void preempt_io_context::reset_preemption_monitor() {
 bool preempt_io_context::service_preempting_io() {
     linux_abi::io_event a[2];
     auto r = io_getevents(_context.io_context, 0, 2, a, 0);
-    assert(r != -1);
+    SEASTAR_ASSERT(r != -1);
     bool did_work = r > 0;
     for (unsigned i = 0; i != unsigned(r); ++i) {
         auto desc = get_user_data<kernel_completion>(a[i]);
@@ -447,11 +472,6 @@ bool preempt_io_context::service_preempting_io() {
 
 file_desc reactor_backend_aio::make_timerfd() {
     return file_desc::timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC|TFD_NONBLOCK);
-}
-
-unsigned
-reactor_backend_aio::max_polls() const {
-    return _r._cfg.max_networking_aio_io_control_blocks;
 }
 
 bool reactor_backend_aio::await_events(int timeout, const sigset_t* active_sigmask) {
@@ -471,11 +491,16 @@ bool reactor_backend_aio::await_events(int timeout, const sigset_t* active_sigma
     bool did_work = false;
     int r;
     do {
+        const bool may_sleep = !tsp || (tsp->tv_nsec + tsp->tv_sec > 0);
+        const auto before_getevents = may_sleep ? sched_clock::now() : sched_clock::time_point{};
         r = io_pgetevents(_polling_io.io_context, 1, batch_size, batch, tsp, active_sigmask);
+        if (may_sleep) {
+            _r._total_sleep += sched_clock::now() - before_getevents;
+        }
         if (r == -1 && errno == EINTR) {
             return true;
         }
-        assert(r != -1);
+        SEASTAR_ASSERT(r != -1);
         for (unsigned i = 0; i != unsigned(r); ++i) {
             did_work = true;
             auto& event = batch[i];
@@ -498,6 +523,7 @@ reactor_backend_aio::reactor_backend_aio(reactor& r)
     , _hrtimer_timerfd(make_timerfd())
     , _storage_context(_r)
     , _preempting_io(_r, _r._task_quota_timer, _hrtimer_timerfd)
+    , _polling_io(_r._cfg.max_networking_aio_io_control_blocks)
     , _hrtimer_poll_completion(_r, _hrtimer_timerfd)
     , _smp_wakeup_aio_completion(_r._notify_eventfd)
 {
@@ -508,7 +534,7 @@ reactor_backend_aio::reactor_backend_aio(reactor& r)
 
     sigset_t mask = make_sigset_mask(hrtimer_signal());
     auto e = ::pthread_sigmask(SIG_BLOCK, &mask, NULL);
-    assert(e == 0);
+    SEASTAR_ASSERT(e == 0);
 }
 
 bool reactor_backend_aio::reap_kernel_completions() {
@@ -746,7 +772,7 @@ reactor_backend_epoll::task_quota_timer_thread_fn() {
         pfds[1].fd = _steady_clock_timer_timer_thread.get();
         pfds[1].events = POLL_IN;
         int r = poll(pfds, 2, -1);
-        assert(r != -1);
+        SEASTAR_ASSERT(r != -1);
 
         uint64_t events;
         if (pfds[0].revents & POLL_IN) {
@@ -820,11 +846,13 @@ reactor_backend_epoll::wait_and_process(int timeout, const sigset_t* active_sigm
       }
     });
     std::array<epoll_event, 128> eevt;
+    const auto before_pwait = sched_clock::now();
     int nr = ::epoll_pwait(_epollfd.get(), eevt.data(), eevt.size(), timeout, active_sigmask);
+    _r._total_sleep += sched_clock::now() - before_pwait;
     if (nr == -1 && errno == EINTR) {
         return false; // gdb can cause this
     }
-    assert(nr != -1);
+    SEASTAR_ASSERT(nr != -1);
     for (int i = 0; i < nr; ++i) {
         auto& evt = eevt[i];
         auto pfd = reinterpret_cast<pollable_fd_state*>(evt.data.ptr);
@@ -840,13 +868,14 @@ reactor_backend_epoll::wait_and_process(int timeout, const sigset_t* active_sigm
             _steady_clock_timer_deadline = {};
             continue;
         }
-        if (evt.events & (EPOLLHUP | EPOLLERR)) {
+        bool has_error = evt.events & (EPOLLHUP | EPOLLERR);
+        if (has_error) {
             // treat the events as required events when error occurs, let
             // send/recv/accept/connect handle the specific error.
             evt.events = pfd->events_requested;
         }
         auto events = evt.events & (EPOLLIN | EPOLLOUT | EPOLLRDHUP);
-        auto events_to_remove = events & ~pfd->events_requested;
+        auto events_to_remove = has_error ? pfd->events_requested : events & ~pfd->events_requested;
         complete_epoll_event(*pfd, events, EPOLLRDHUP);
         if (pfd->events_rw) {
             // accept() signals normal completions via EPOLLIN, but errors (due to shutdown())
@@ -975,7 +1004,7 @@ future<> reactor_backend_epoll::get_epoll_future(pollable_fd_state& pfd, int eve
         eevt.events = pfd.events_epoll;
         eevt.data.ptr = &pfd;
         int r = ::epoll_ctl(_epollfd.get(), ctl, pfd.fd.get(), &eevt);
-        assert(r == 0);
+        SEASTAR_ASSERT(r == 0);
         _need_epoll_events = true;
     }
 
@@ -1070,109 +1099,6 @@ void reactor_backend_epoll::reset_preemption_monitor() {
     _r._preemption_monitor.head.store(0, std::memory_order_relaxed);
 }
 
-#ifdef HAVE_OSV
-reactor_backend_osv::reactor_backend_osv() {
-}
-
-bool
-reactor_backend_osv::reap_kernel_completions() {
-    _poller.process();
-    // osv::poller::process runs pollable's callbacks, but does not currently
-    // have a timer expiration callback - instead if gives us an expired()
-    // function we need to check:
-    if (_poller.expired()) {
-        _timer_promise.set_value();
-        _timer_promise = promise<>();
-    }
-    return true;
-}
-
-reactor_backend_osv::kernel_submit_work() {
-}
-
-void
-reactor_backend_osv::wait_and_process_events(const sigset_t* sigset) {
-    return process_events_nowait();
-}
-
-future<>
-reactor_backend_osv::readable(pollable_fd_state& fd) {
-    std::cerr << "reactor_backend_osv does not support file descriptors - readable() shouldn't have been called!\n";
-    abort();
-}
-
-future<>
-reactor_backend_osv::writeable(pollable_fd_state& fd) {
-    std::cerr << "reactor_backend_osv does not support file descriptors - writeable() shouldn't have been called!\n";
-    abort();
-}
-
-void
-reactor_backend_osv::forget(pollable_fd_state& fd) noexcept {
-    std::cerr << "reactor_backend_osv does not support file descriptors - forget() shouldn't have been called!\n";
-    abort();
-}
-
-future<std::tuple<pollable_fd, socket_address>>
-reactor_backend_osv::accept(pollable_fd_state& listenfd) {
-    return engine().do_accept(listenfd);
-}
-
-future<> reactor_backend_osv::connect(pollable_fd_state& fd, socket_address& sa) {
-    return engine().do_connect(fd, sa);
-}
-
-void reactor_backend_osv::shutdown(pollable_fd_state& fd, int how) {
-    fd.fd.shutdown(how);
-}
-
-future<size_t>
-reactor_backend_osv::recv(pollable_fd_state& fd, void* buffer, size_t len) {
-    return engine().recv(fd, buffer, len);
-}
-
-future<size_t>
-reactor_backend_osv::read(pollable_fd_state& fd, void* buffer, size_t len) {
-    return engine().do_read_some(fd, buffer, len);
-}
-
-future<size_t>
-reactor_backend_osv::recvmsg(pollable_fd_state& fd, const std::vector<iovec>& iov) {
-    return engine().do_read_some(fd, iov);
-}
-
-future<temporary_buffer<char>>
-reactor_backend_osv::read_some(pollable_fd_state& fd, internal::buffer_allocator* ba) {
-    return engine().do_read_some(fd, ba);
-}
-
-future<size_t>
-reactor_backend_osv::send(pollable_fd_state& fd, const void* buffer, size_t len) {
-    return engine().do_send(fd, buffer, len);
-}
-
-future<size_t>
-reactor_backend_osv::sendmsg(pollable_fd_state& fd, net::packet& p) {
-    return engine().do_sendmsg(fd, p);
-}
-
-future<temporary_buffer<char>>
-reactor_backend_osv::recv_some(pollable_fd_state& fd, internal::buffer_allocator* ba) {
-    return engine().do_recv_some(fd, p);
-}
-
-void
-reactor_backend_osv::enable_timer(steady_clock_type::time_point when) {
-    _poller.set_timer(when);
-}
-
-pollable_fd_state_ptr
-reactor_backend_osv::make_pollable_fd_state(file_desc fd, pollable_fd::speculation speculate) {
-    std::cerr << "reactor_backend_osv does not support file descriptors - make_pollable_fd_state() shouldn't have been called!\n";
-    abort();
-}
-#endif
-
 #ifdef SEASTAR_HAVE_URING
 
 static
@@ -1201,9 +1127,7 @@ try_create_uring(unsigned queue_len, bool throw_on_error) {
         }
     };
 
-    auto params = ::io_uring_params{
-        .flags = 0,
-    };
+    auto params = ::io_uring_params{};
     ::io_uring ring;
     auto err = ::io_uring_queue_init_params(queue_len, &ring, &params);
     if (err != 0) {
@@ -1222,11 +1146,11 @@ try_create_uring(unsigned queue_len, bool throw_on_error) {
         maybe_throw(std::runtime_error("unable to create io_uring probe"));
         return std::nullopt;
     }
-    auto free_probe = defer([&] () noexcept { ::free(probe); });
+    auto free_probe = defer([&] () noexcept { ::io_uring_free_probe(probe); });
 
     for (auto op : required_ops) {
         if (!io_uring_opcode_supported(probe, op)) {
-            maybe_throw(std::runtime_error(fmt::format("required io_uring opcode {} not supported", op)));
+            maybe_throw(std::runtime_error(fmt::format("required io_uring opcode {} not supported", static_cast<int>(op))));
             return std::nullopt;
         }
     }
@@ -1279,7 +1203,7 @@ class reactor_backend_uring final : public reactor_backend {
     // s_queue_len is more or less arbitrary. Too low and we'll be
     // issuing too small batches, too high and we require too much locked
     // memory, but otherwise it doesn't matter.
-    static constexpr unsigned s_queue_len = 200;  
+    static constexpr unsigned s_queue_len = 200;
     reactor& _r;
     ::io_uring _uring;
     bool _did_work_while_getting_sqe = false;
@@ -1320,7 +1244,7 @@ class reactor_backend_uring final : public reactor_backend {
             // Note: for hrtimer_completion we can have spurious wakeups,
             // since we wait for this using both _preempt_io_context and the
             // ring. So don't assert that we read anything.
-            assert(!ret || *ret == 8);
+            SEASTAR_ASSERT(!ret || *ret == 8);
             _armed = false;
         }
         void maybe_rearm(reactor_backend_uring& be) {
@@ -1551,7 +1475,9 @@ public:
         }
         struct ::io_uring_cqe* cqe = nullptr;
         sigset_t sigs = *active_sigmask; // io_uring_wait_cqes() wants non-const
+        const auto before_wait_cqes = sched_clock::now();
         auto r = ::io_uring_wait_cqes(&_uring, &cqe, 1, nullptr, &sigs);
+        _r._total_sleep += sched_clock::now() - before_wait_cqes;
         if (__builtin_expect(r < 0, false)) {
             switch (-r) {
             case EINTR:

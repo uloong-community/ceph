@@ -11,6 +11,7 @@ import { DeploymentOptions } from '../models/osd-deployment-options';
 import { OsdSettings } from '../models/osd-settings';
 import { SmartDataResponseV1 } from '../models/smart';
 import { DeviceService } from '../services/device.service';
+import { CdFormGroup } from '../forms/cd-form-group';
 import { PaginateObservable } from './paginate.model';
 import { PaginateParams } from '../classes/paginate-params.class';
 import { Osd } from '../models/osd.model';
@@ -23,6 +24,8 @@ export class OsdService {
   private uiPath = 'ui-api/osd';
 
   osdDevices: InventoryDeviceType[] = [];
+  selectedFormValues: CdFormGroup;
+  isDeployementModeSimple: boolean = true;
 
   osdRecvSpeedModalPriorities = {
     KNOWN_PRIORITIES: [

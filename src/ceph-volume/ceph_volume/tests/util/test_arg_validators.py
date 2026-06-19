@@ -1,9 +1,8 @@
 import argparse
 import pytest
-import os
 from ceph_volume import exceptions, process
 from ceph_volume.util import arg_validators
-from mock.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock
 
 
 class TestOSDPath(object):
@@ -12,7 +11,7 @@ class TestOSDPath(object):
         self.validator = arg_validators.OSDPath()
 
     def test_is_not_root(self, monkeypatch):
-        monkeypatch.setattr(os, 'getuid', lambda: 100)
+        monkeypatch.setattr('ceph_volume.decorators.os.getuid', lambda : 100)
         with pytest.raises(exceptions.SuperUserError):
             self.validator('')
 
@@ -23,12 +22,11 @@ class TestOSDPath(object):
         with pytest.raises(argparse.ArgumentError):
             self.validator(fake_file.path)
 
-    def test_files_are_missing(self, is_root, tmpdir, monkeypatch):
-        tmppath = str(tmpdir)
-        monkeypatch.setattr(arg_validators.disk, 'is_partition', lambda x: False)
-        validator = arg_validators.OSDPath()
+    @patch('ceph_volume.decorators.os.getuid', return_value=0)
+    @patch('ceph_volume.util.arg_validators.disk.is_partition', return_value=False)
+    def test_files_are_missing(self, m_is_partition, m_getuid, fake_filesystem):
         with pytest.raises(argparse.ArgumentError) as error:
-            validator(tmppath)
+            self.validator('/tmp/osdpath')
         assert 'Required file (ceph_fsid) was not found in OSD' in str(error.value)
 
 

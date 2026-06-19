@@ -6,7 +6,7 @@ Index: ceph/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
 ===================================================================
 --- ceph.orig/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
 +++ ceph/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
-@@ -255,7 +255,8 @@ bool Replayer<I>::get_replay_status(std:
+@@ -269,7 +269,8 @@ bool Replayer<I>::get_replay_status(std:
  
    json_spirit::mObject root_obj;
    root_obj["replay_state"] = replay_state;
@@ -16,7 +16,7 @@ Index: ceph/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
    if (m_perf_counters) {
      m_perf_counters->tset(l_rbd_mirror_snapshot_remote_timestamp,
                            remote_snap_info->timestamp);
-@@ -273,8 +274,8 @@ bool Replayer<I>::get_replay_status(std:
+@@ -287,8 +288,8 @@ bool Replayer<I>::get_replay_status(std:
      // use the timestamp from the matching remote image since
      // the local snapshot would just be the time the snapshot was
      // synced and not the consistency point in time.
@@ -27,7 +27,7 @@ Index: ceph/src/tools/rbd_mirror/image_replayer/snapshot/Replayer.cc
      if (m_perf_counters) {
        m_perf_counters->tset(l_rbd_mirror_snapshot_local_timestamp,
                              matching_remote_snap_it->second.timestamp);
-@@ -286,7 +287,8 @@ bool Replayer<I>::get_replay_status(std:
+@@ -300,7 +301,8 @@ bool Replayer<I>::get_replay_status(std:
    if (m_remote_snap_id_end != CEPH_NOSNAP &&
        matching_remote_snap_it !=
          m_state_builder->remote_image_ctx->snap_info.end()) {
@@ -41,7 +41,7 @@ Index: ceph/src/os/bluestore/BlueFS.cc
 ===================================================================
 --- ceph.orig/src/os/bluestore/BlueFS.cc
 +++ ceph/src/os/bluestore/BlueFS.cc
-@@ -4610,11 +4610,11 @@ void BlueFS::_check_vselector_LNF() {
+@@ -5273,11 +5273,11 @@ void BlueFS::_check_vselector_LNF() {
  
  size_t BlueFS::probe_alloc_avail(int dev, uint64_t alloc_size)
  {
@@ -61,16 +61,16 @@ Index: ceph/src/tools/neorados.cc
 ===================================================================
 --- ceph.orig/src/tools/neorados.cc
 +++ ceph/src/tools/neorados.cc
-@@ -146,7 +146,7 @@ void create(R::RADOS& r, const std::vect
- 			     obj, pname));
+@@ -149,7 +149,7 @@ ba::awaitable<void> create(R::RADOS& r,
+   co_return;
  }
  
 -inline constexpr std::size_t io_size = 4 << 20;
 +inline constexpr std::uint64_t io_size = 4 << 20;
  
- void write(R::RADOS& r, const std::vector<std::string>& p, s::yield_context y)
+ ba::awaitable<void> write(R::RADOS& r, const std::vector<std::string>& p)
  {
-@@ -156,7 +156,7 @@ void write(R::RADOS& r, const std::vecto
+@@ -159,7 +159,7 @@ ba::awaitable<void> write(R::RADOS& r, c
  
    bs::error_code ec;
    std::unique_ptr<char[]> buf = std::make_unique<char[]>(io_size);
@@ -79,20 +79,20 @@ Index: ceph/src/tools/neorados.cc
    boost::io::ios_exception_saver ies(std::cin);
  
    std::cin.exceptions(std::istream::badbit);
-@@ -203,7 +203,7 @@ void read(R::RADOS& r, const std::vector
+@@ -208,7 +208,7 @@ ba::awaitable<void> read(R::RADOS& r, co
  		    obj, pname));
    }
  
 -  std::size_t off = 0;
 +  std::uint64_t off = 0;
    ceph::buffer::list bl;
-   while (auto toread = std::max(len - off, io_size)) {
+   while (auto toread = std::min(len - off, io_size)) {
      R::ReadOp op;
 Index: ceph/src/tools/cephfs_mirror/FSMirror.cc
 ===================================================================
 --- ceph.orig/src/tools/cephfs_mirror/FSMirror.cc
 +++ ceph/src/tools/cephfs_mirror/FSMirror.cc
-@@ -376,7 +376,7 @@ void FSMirror::handle_acquire_directory(
+@@ -378,7 +378,7 @@ void FSMirror::handle_acquire_directory(
      std::scoped_lock locker(m_lock);
      m_directories.emplace(dir_path);
      m_service_daemon->add_or_update_fs_attribute(m_filesystem.fscid, SERVICE_DAEMON_DIR_COUNT_KEY,
@@ -101,7 +101,7 @@ Index: ceph/src/tools/cephfs_mirror/FSMirror.cc
  
      for (auto &[peer, peer_replayer] : m_peer_replayers) {
        dout(10) << ": peer=" << peer << dendl;
-@@ -397,7 +397,7 @@ void FSMirror::handle_release_directory(
+@@ -399,7 +399,7 @@ void FSMirror::handle_release_directory(
      if (it != m_directories.end()) {
        m_directories.erase(it);
        m_service_daemon->add_or_update_fs_attribute(m_filesystem.fscid, SERVICE_DAEMON_DIR_COUNT_KEY,
@@ -114,7 +114,7 @@ Index: ceph/src/SimpleRADOSStriper.cc
 ===================================================================
 --- ceph.orig/src/SimpleRADOSStriper.cc
 +++ ceph/src/SimpleRADOSStriper.cc
-@@ -140,7 +140,7 @@ int SimpleRADOSStriper::remove()
+@@ -141,7 +141,7 @@ int SimpleRADOSStriper::remove()
    return 0;
  }
  

@@ -21,16 +21,24 @@
 
 #pragma once
 
+#include <seastar/core/format.hh>
 #include <seastar/core/sstring.hh>
-#include <seastar/core/print.hh>
+#include <seastar/util/modules.hh>
+
+#ifndef SEASTAR_MODULE
+#include <fmt/format.h>
 
 #include <boost/any.hpp>
 #include <boost/intrusive/list.hpp>
 
 #include <string>
 #include <unordered_map>
+#include <variant>
 #include <vector>
+#include <optional>
 #include <set>
+#include <memory>
+#endif
 
 /// \defgroup program-options Program Options
 ///
@@ -112,10 +120,10 @@ using list_base_hook = boost::intrusive::list_base_hook<boost::intrusive::link_m
 
 } // namespace program_options
 
+SEASTAR_MODULE_EXPORT_BEGIN
 enum class log_level;
 enum class logger_timestamp_style;
 enum class logger_ostream_type;
-
 namespace memory {
     enum class alloc_failure_kind;
 }
@@ -526,7 +534,7 @@ private:
     size_t _selected_candidate = no_selected_candidate;
     bool _defaulted = true;
 
-private:
+public:
     std::vector<std::string> get_candidate_names() const {
         std::vector<std::string> candidate_names;
         candidate_names.reserve(_candidates.size());
@@ -535,6 +543,7 @@ private:
         }
         return candidate_names;
     }
+private:
     virtual void do_describe(options_descriptor& descriptor) const override {
         descriptor.visit_selection_value(get_candidate_names(), _selected_candidate == no_selected_candidate ? nullptr : &_selected_candidate);
         for (auto& c : _candidates) {
@@ -615,5 +624,6 @@ public:
 /// @}
 
 }
+SEASTAR_MODULE_EXPORT_END
 
 }

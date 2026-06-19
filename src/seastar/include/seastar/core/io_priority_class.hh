@@ -21,79 +21,26 @@
 
 #pragma once
 
+#ifndef SEASTAR_MODULE
 #include <seastar/core/sstring.hh>
 #include <seastar/core/future.hh>
+#include <seastar/util/modules.hh>
 
-#include <array>
-#include <mutex>
+#endif
 
 namespace seastar {
 
 class io_queue;
+
+SEASTAR_MODULE_EXPORT_BEGIN
+
 using io_priority_class_id = unsigned;
-// We could very well just add the name to the io_priority_class. However, because that
-// structure is passed along all the time - and sometimes we can't help but copy it, better keep
-// it lean. The name won't really be used for anything other than monitoring.
-class io_priority_class {
-    io_priority_class_id _id;
 
-    io_priority_class() = delete;
-    explicit io_priority_class(io_priority_class_id id) noexcept
-        : _id(id)
-    { }
+SEASTAR_MODULE_EXPORT_END
 
-    bool rename_registered(sstring name);
-
-public:
-    io_priority_class_id id() const noexcept {
-        return _id;
-    }
-
-    static io_priority_class register_one(sstring name, uint32_t shares);
-
-    /// \brief Updates the current amount of shares for a given priority class
-    ///
-    /// \param pc the priority class handle
-    /// \param shares the new shares value
-    /// \return a future that is ready when the share update is applied
-    future<> update_shares(uint32_t shares) const;
-
-    /// \brief Updates the current bandwidth for a given priority class
-    ///
-    /// The bandwidth applied is NOT shard-local, instead it is applied so that
-    /// all shards cannot consume more bytes-per-second altogether
-    ///
-    /// \param bandwidth the new bandwidth value in bytes/second
-    /// \return a future that is ready when the bandwidth update is applied
-    future<> update_bandwidth(uint64_t bandwidth) const;
-
-    /// Renames an io priority class
-    ///
-    /// Renames an `io_priority_class` previously created with register_one_priority_class().
-    ///
-    /// The operation is global and affects all shards.
-    /// The operation affects the exported statistics labels.
-    ///
-    /// \param pc The io priority class to be renamed
-    /// \param new_name The new name for the io priority class
-    /// \return a future that is ready when the io priority class have been renamed
-    future<> rename(sstring new_name) noexcept;
-
-    unsigned get_shares() const;
-    sstring get_name() const;
-
-private:
-    struct class_info {
-        unsigned shares = 0;
-        sstring name;
-        bool registered() const noexcept { return shares != 0; }
-    };
-
-    static constexpr unsigned _max_classes = 2048;
-    static std::mutex _register_lock;
-    static std::array<class_info, _max_classes> _infos;
+namespace internal {
+struct maybe_priority_class_ref {
 };
-
-const io_priority_class& default_priority_class();
+}
 
 } // namespace seastar

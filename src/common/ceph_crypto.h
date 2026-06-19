@@ -59,6 +59,8 @@ namespace TOPNSPC::crypto {
       public:
 	OpenSSLDigest (const EVP_MD *_type);
 	~OpenSSLDigest ();
+	OpenSSLDigest(OpenSSLDigest&& o) noexcept;
+	OpenSSLDigest& operator=(OpenSSLDigest&& o) noexcept;
 	void Restart();
 	void SetFlags(int flags);
 	void Update (const unsigned char *input, size_t length);
@@ -88,7 +90,6 @@ namespace TOPNSPC::crypto {
         static constexpr size_t digest_size = CEPH_CRYPTO_SHA512_DIGESTSIZE;
         SHA512 () : OpenSSLDigest(EVP_sha512()) { }
     };
-
 
 # if OPENSSL_VERSION_NUMBER < 0x10100000L
   class HMAC {

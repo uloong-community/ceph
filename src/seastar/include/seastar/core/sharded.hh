@@ -24,15 +24,19 @@
 #include <seastar/core/smp.hh>
 #include <seastar/core/loop.hh>
 #include <seastar/core/map_reduce.hh>
+#include <seastar/core/internal/run_in_background.hh>
 #include <seastar/util/is_smart_ptr.hh>
 #include <seastar/util/tuple_utils.hh>
 #include <seastar/core/do_with.hh>
-#include <seastar/util/concepts.hh>
+#include <seastar/util/assert.hh>
 #include <seastar/util/log.hh>
-#include <boost/iterator/counting_iterator.hpp>
-#include <functional>
-#if __has_include(<concepts>)
+#include <seastar/util/modules.hh>
+
+#ifndef SEASTAR_MODULE
 #include <concepts>
+#include <functional>
+#include <ranges>
+#include <type_traits>
 #endif
 
 /// \defgroup smp-module Multicore
@@ -47,11 +51,15 @@
 
 namespace seastar {
 
+SEASTAR_MODULE_EXPORT_BEGIN
+
 template <typename Func, typename... Param>
 class sharded_parameter;
 
 template <typename Service>
 class sharded;
+
+SEASTAR_MODULE_EXPORT_END
 
 namespace internal {
 
@@ -94,11 +102,17 @@ using sharded_unwrap_evaluated_t = typename sharded_unwrap<T>::evaluated_type;
 template <typename T>
 using sharded_unwrap_t = typename sharded_unwrap<T>::type;
 
+template<typename R>
+concept unsigned_range = std::ranges::range<R>
+    && std::is_unsigned_v<std::ranges::range_value_t<R>>;
+
 } // internal
 
 
 /// \addtogroup smp-module
 /// @{
+
+SEASTAR_MODULE_EXPORT_BEGIN
 
 template <typename T>
 class sharded;
@@ -110,13 +124,14 @@ class sharded;
 /// pointer as long as object is in use.
 template<typename T>
 class async_sharded_service : public enable_shared_from_this<T> {
+    promise<> _freed;
 protected:
-    std::function<void()> _delete_cb;
     async_sharded_service() noexcept = default;
     virtual ~async_sharded_service() {
-        if (_delete_cb) {
-            _delete_cb();
-        }
+        _freed.set_value();
+    }
+    future<> freed() noexcept {
+        return _freed.get_future();
     }
     template <typename Service> friend class sharded;
 };
@@ -168,26 +183,32 @@ template <typename Service>
 class sharded {
     struct entry {
         shared_ptr<Service> service;
-        promise<> freed;
+
+        future<> track_deletion() noexcept {
+            // do not wait for instance to be deleted if it is not going to notify us
+            if constexpr (std::is_base_of_v<async_sharded_service<Service>, Service>) {
+                if (service) {
+                    return service->freed();
+                }
+            }
+            return make_ready_future<>();
+        }
     };
     std::vector<entry> _instances;
 private:
-    using invoke_on_all_func_type = std::function<future<> (Service&)>;
+    using invoke_on_multiple_func_type = std::function<future<> (Service&)>;
 private:
-    void service_deleted() noexcept {
-        _instances[this_shard_id()].freed.set_value();
-    }
     template <typename U, bool async>
     friend struct shared_ptr_make_helper;
 
     template <typename T>
-    std::enable_if_t<std::is_base_of<peering_sharded_service<T>, T>::value>
+    std::enable_if_t<std::is_base_of_v<peering_sharded_service<T>, T>>
     set_container(T& service) noexcept {
         service.set_container(this);
     }
 
     template <typename T>
-    std::enable_if_t<!std::is_base_of<peering_sharded_service<T>, T>::value>
+    std::enable_if_t<!std::is_base_of_v<peering_sharded_service<T>, T>>
     set_container(T&) noexcept {
     }
 
@@ -247,13 +268,7 @@ public:
     /// the message.
     /// Passes the default \ref smp_submit_to_options to the
     /// \ref smp::submit_to() called behind the scenes.
-    future<> invoke_on_all(std::function<future<> (Service&)> func) noexcept {
-      try {
-        return invoke_on_all(smp_submit_to_options{}, std::move(func));
-      } catch (...) {
-        return current_exception_as_future();
-      }
-    }
+    future<> invoke_on_all(std::function<future<> (Service&)> func) noexcept;
 
     /// Invoke a function on all instances of `Service`.
     /// The return value becomes ready when all instances have processed
@@ -270,7 +285,8 @@ public:
     ///        to be invoked on all shards
     /// \return Future that becomes ready once all calls have completed
     template <typename Func, typename... Args>
-    SEASTAR_CONCEPT(requires std::invocable<Func, Service&, internal::sharded_unwrap_t<Args>...>)
+    requires std::invocable<Func, Service&, internal::sharded_unwrap_t<Args>...>
+        && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
     future<> invoke_on_all(smp_submit_to_options options, Func func, Args... args) noexcept;
 
     /// Invoke a function on all instances of `Service`.
@@ -279,14 +295,9 @@ public:
     /// Passes the default \ref smp_submit_to_options to the
     /// \ref smp::submit_to() called behind the scenes.
     template <typename Func, typename... Args>
-    SEASTAR_CONCEPT(requires std::invocable<Func, Service&, internal::sharded_unwrap_t<Args>...>)
-    future<> invoke_on_all(Func func, Args... args) noexcept {
-      try {
-        return invoke_on_all(smp_submit_to_options{}, std::move(func), std::move(args)...);
-      } catch (...) {
-        return current_exception_as_future();
-      }
-    }
+    requires std::invocable<Func, Service&, internal::sharded_unwrap_t<Args>...>
+        && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
+    future<> invoke_on_all(Func func, Args... args) noexcept;
 
     /// Invoke a callable on all instances of  \c Service except the instance
     /// which is allocated on current shard.
@@ -299,7 +310,8 @@ public:
     /// \return a `future<>` that becomes ready when all cores but the current one have
     ///         processed the message.
     template <typename Func, typename... Args>
-    SEASTAR_CONCEPT(requires std::invocable<Func, Service&, Args...>)
+    requires std::invocable<Func, Service&, Args...>
+        && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, Args...>>, future<>>
     future<> invoke_on_others(smp_submit_to_options options, Func func, Args... args) noexcept;
 
     /// Invoke a callable on all instances of  \c Service except the instance
@@ -314,25 +326,85 @@ public:
     /// Passes the default \ref smp_submit_to_options to the
     /// \ref smp::submit_to() called behind the scenes.
     template <typename Func, typename... Args>
-    SEASTAR_CONCEPT(requires std::invocable<Func, Service&, Args...>)
-    future<> invoke_on_others(Func func, Args... args) noexcept {
-      try {
-        return invoke_on_others(smp_submit_to_options{}, std::move(func), std::move(args)...);
-      } catch (...) {
-        return current_exception_as_future();
-      }
-    }
+    requires std::invocable<Func, Service&, Args...>
+        && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, Args...>>, future<>>
+    future<> invoke_on_others(Func func, Args... args) noexcept;
+
+    /// Invoke a callable on a specific instance of `Service`.
+    ///
+    /// \param id shard id to call
+    /// \param options the options to forward to the \ref smp::submit_to()
+    ///         called behind the scenes.
+    /// \param func a callable with signature `Value (Service&, Args...)` or
+    ///        `future<Value> (Service&, Args...)` (for some `Value` type), or a pointer
+    ///        to a member function of Service
+    /// \param args parameters to the callable; will be copied or moved. To pass by reference,
+    ///              use std::ref().
+    ///
+    /// \return result of calling `func(instance)` on the designated instance
+    template <typename Func, typename... Args, typename Ret = futurize_t<std::invoke_result_t<Func, Service&, Args...>>>
+    requires std::invocable<Func, Service&, Args&&...>
+    Ret
+    invoke_on(unsigned id, smp_submit_to_options options, Func&& func, Args&&... args);
+
+    /// Invoke a callable on a specific instance of `Service`.
+    ///
+    /// \param id shard id to call
+    /// \param func a callable with signature `Value (Service&)` or
+    ///        `future<Value> (Service&)` (for some `Value` type), or a pointer
+    ///        to a member function of Service
+    /// \param args parameters to the callable
+    /// \return result of calling `func(instance)` on the designated instance
+    template <typename Func, typename... Args, typename Ret = futurize_t<std::invoke_result_t<Func, Service&, Args&&...>>>
+    requires std::invocable<Func, Service&, Args&&...>
+    Ret
+    invoke_on(unsigned id, Func&& func, Args&&... args);
+
+    /// Invoke a callable on a range of instances of `Service`.
+    ///
+    /// \param range std::ranges::range of unsigned integers
+    /// \param options the options to forward to the \ref smp::submit_to()
+    ///         called behind the scenes.
+    /// \param func a callable with signature `Value (Service&, Args...)` or
+    ///        `future<Value> (Service&, Args...)` (for some `Value` type), or a pointer
+    ///        to a member function of Service
+    /// \param args parameters to the callable; will be copied or moved. To pass by reference,
+    ///              use std::ref().
+    /// \return Future that becomes ready once all calls have completed
+    template <typename R, typename Func, typename... Args>
+    requires std::invocable<Func, Service&, Args...>
+        && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
+        && internal::unsigned_range<R>
+    future<>
+    invoke_on(R range, smp_submit_to_options options, Func func, Args... args) noexcept;
+
+    /// Invoke a callable on a range of instances of `Service`.
+    /// Passes the default \ref smp_submit_to_options to the
+    /// \ref smp::submit_to() called behind the scenes.
+    ///
+    /// \param range std::ranges::range of unsigned integers
+    /// \param func a callable with signature `Value (Service&, Args...)` or
+    ///        `future<Value> (Service&, Args...)` (for some `Value` type), or a pointer
+    ///        to a member function of Service
+    /// \param args parameters to the callable; will be copied or moved. To pass by reference,
+    ///              use std::ref().
+    /// \return Future that becomes ready once all calls have completed
+    template <typename R, typename Func, typename... Args>
+    requires std::invocable<Func, Service&, Args...>
+        && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
+        && internal::unsigned_range<R>
+    future<>
+    invoke_on(R range, Func func, Args... args) noexcept;
 
     /// Invoke a callable on all instances of `Service` and reduce the results using
     /// `Reducer`.
     ///
     /// \see map_reduce(Iterator begin, Iterator end, Mapper&& mapper, Reducer&& r)
     template <typename Reducer, typename Func, typename... Args>
-    inline
     auto map_reduce(Reducer&& r, Func&& func, Args&&... args) -> typename reducer_traits<Reducer>::future_type
     {
-        return ::seastar::map_reduce(boost::make_counting_iterator<unsigned>(0),
-                            boost::make_counting_iterator<unsigned>(_instances.size()),
+        auto rng = std::views::iota(size_t(0), _instances.size());
+        return ::seastar::map_reduce(rng.begin(), rng.end(),
             [this, func = std::forward<Func>(func), args = std::make_tuple(std::forward<Args>(args)...)] (unsigned c) mutable {
                 return smp::submit_to(c, [this, &func, args] () mutable {
                     return std::apply([this, &func] (Args&&... args) mutable {
@@ -345,11 +417,10 @@ public:
 
     /// The const version of \ref map_reduce(Reducer&& r, Func&& func)
     template <typename Reducer, typename Func, typename... Args>
-    inline
     auto map_reduce(Reducer&& r, Func&& func, Args&&... args) const -> typename reducer_traits<Reducer>::future_type
     {
-        return ::seastar::map_reduce(boost::make_counting_iterator<unsigned>(0),
-                            boost::make_counting_iterator<unsigned>(_instances.size()),
+        auto rng = std::views::iota(size_t(0), _instances.size());
+        return ::seastar::map_reduce(rng.begin(), rng.end(),
             [this, func = std::forward<Func>(func), args = std::make_tuple(std::forward<Args>(args)...)] (unsigned c) {
                 return smp::submit_to(c, [this, &func, args] () {
                     return std::apply([this, &func] (Args&&... args) {
@@ -377,7 +448,6 @@ public:
     /// \return  Result of invoking `map` with each instance in parallel, reduced by calling
     ///          `reduce()` on each adjacent pair of results.
     template <typename Mapper, typename Initial, typename Reduce>
-    inline
     future<Initial>
     map_reduce0(Mapper map, Initial initial, Reduce reduce) {
         auto wrapped_map = [this, map] (unsigned c) {
@@ -394,7 +464,6 @@ public:
 
     /// The const version of \ref map_reduce0(Mapper map, Initial initial, Reduce reduce)
     template <typename Mapper, typename Initial, typename Reduce>
-    inline
     future<Initial>
     map_reduce0(Mapper map, Initial initial, Reduce reduce) const {
         auto wrapped_map = [this, map] (unsigned c) {
@@ -419,11 +488,11 @@ public:
     /// \tparam  Mapper unary function taking `Service&` and producing some result.
     /// \return  Result vector of invoking `map` with each instance in parallel
     template <typename Mapper, typename Future = futurize_t<std::invoke_result_t<Mapper,Service&>>, typename return_type = decltype(internal::untuple(std::declval<typename Future::tuple_type>()))>
-    inline future<std::vector<return_type>> map(Mapper mapper) {
+    future<std::vector<return_type>> map(Mapper mapper) {
         return do_with(std::vector<return_type>(), std::move(mapper),
                 [this] (std::vector<return_type>& vec, Mapper& mapper) mutable {
             vec.resize(_instances.size());
-            return parallel_for_each(boost::irange<unsigned>(0, _instances.size()), [this, &vec, &mapper] (unsigned c) {
+            return parallel_for_each(std::views::iota(0u, _instances.size()), [this, &vec, &mapper] (unsigned c) {
                 return smp::submit_to(c, [this, &mapper] {
                     auto inst = get_local_service();
                     return mapper(*inst);
@@ -434,43 +503,6 @@ public:
                 return make_ready_future<std::vector<return_type>>(std::move(vec));
             });
         });
-    }
-
-    /// Invoke a callable on a specific instance of `Service`.
-    ///
-    /// \param id shard id to call
-    /// \param options the options to forward to the \ref smp::submit_to()
-    ///         called behind the scenes.
-    /// \param func a callable with signature `Value (Service&, Args...)` or
-    ///        `future<Value> (Service&, Args...)` (for some `Value` type), or a pointer
-    ///        to a member function of Service
-    /// \param args parameters to the callable; will be copied or moved. To pass by reference,
-    ///              use std::ref().
-    ///
-    /// \return result of calling `func(instance)` on the designated instance
-    template <typename Func, typename... Args, typename Ret = futurize_t<std::invoke_result_t<Func, Service&, Args...>>>
-    SEASTAR_CONCEPT(requires std::invocable<Func, Service&, Args&&...>)
-    Ret
-    invoke_on(unsigned id, smp_submit_to_options options, Func&& func, Args&&... args) {
-        return smp::submit_to(id, options, [this, func = std::forward<Func>(func), args = std::tuple(std::move(args)...)] () mutable {
-            auto inst = get_local_service();
-            return std::apply(std::forward<Func>(func), std::tuple_cat(std::forward_as_tuple(*inst), std::move(args)));
-        });
-    }
-
-    /// Invoke a callable on a specific instance of `Service`.
-    ///
-    /// \param id shard id to call
-    /// \param func a callable with signature `Value (Service&)` or
-    ///        `future<Value> (Service&)` (for some `Value` type), or a pointer
-    ///        to a member function of Service
-    /// \param args parameters to the callable
-    /// \return result of calling `func(instance)` on the designated instance
-    template <typename Func, typename... Args, typename Ret = futurize_t<std::invoke_result_t<Func, Service&, Args&&...>>>
-    SEASTAR_CONCEPT(requires std::invocable<Func, Service&, Args&&...>)
-    Ret
-    invoke_on(unsigned id, Func&& func, Args&&... args) {
-        return invoke_on(id, smp_submit_to_options(), std::forward<Func>(func), std::forward<Args>(args)...);
     }
 
     /// Gets a reference to the local instance.
@@ -486,20 +518,10 @@ public:
     bool local_is_initialized() const noexcept;
 
 private:
-    void track_deletion(shared_ptr<Service>&, std::false_type) noexcept {
-        // do not wait for instance to be deleted since it is not going to notify us
-        service_deleted();
-    }
-
-    void track_deletion(shared_ptr<Service>& s, std::true_type) {
-        s->_delete_cb = std::bind(std::mem_fn(&sharded<Service>::service_deleted), this);
-    }
-
     template <typename... Args>
     shared_ptr<Service> create_local_service(Args&&... args) {
         auto s = ::seastar::make_shared<Service>(std::forward<Args>(args)...);
         set_container(*s);
-        track_deletion(s, std::is_base_of<async_sharded_service<Service>, Service>());
         return s;
     }
 
@@ -539,7 +561,7 @@ public:
     ///                  instance will be passed. Anything else
     ///                  will be passed by value unchanged.
     explicit sharded_parameter(Func func, Params... params)
-            SEASTAR_CONCEPT(requires std::invocable<Func, internal::sharded_unwrap_evaluated_t<Params>...>)
+            requires std::invocable<Func, internal::sharded_unwrap_evaluated_t<Params>...>
             : _func(std::move(func)), _params(std::make_tuple(std::move(params)...)) {
     }
 private:
@@ -552,18 +574,17 @@ private:
 /// \example sharded_parameter_demo.cc
 ///
 /// Example use of \ref sharded_parameter.
-
+SEASTAR_MODULE_EXPORT_END
 /// @}
 
 template <typename Service>
 sharded<Service>::~sharded() {
-	assert(_instances.empty());
+	SEASTAR_ASSERT(_instances.empty());
 }
 
 namespace internal {
 
 template <typename T>
-inline
 T&&
 unwrap_sharded_arg(T&& arg) {
     return std::forward<T>(arg);
@@ -631,7 +652,7 @@ template <typename... Args>
 future<>
 sharded<Service>::start_single(Args&&... args) noexcept {
   try {
-    assert(_instances.empty());
+    SEASTAR_ASSERT(_instances.empty());
     _instances.resize(1);
     return smp::submit_to(0, [this, args = std::make_tuple(std::forward<Args>(args)...)] () mutable {
         _instances[0].service = std::apply([this] (Args... args) {
@@ -681,20 +702,17 @@ struct sharded_call_stop {
 
 template <>
 template <typename Service>
-inline
 future<> sharded_call_stop<true>::call(Service& instance) {
     return instance.stop();
 }
 
 template <>
 template <typename Service>
-inline
 future<> sharded_call_stop<false>::call(Service&) {
     return make_ready_future<>();
 }
 
 template <typename Service>
-inline
 future<>
 stop_sharded_instance(Service& instance) {
     constexpr bool has_stop = internal::sharded_has_stop::check<Service>(0);
@@ -718,11 +736,9 @@ sharded<Service>::stop() noexcept {
     }).then_wrapped([this] (future<> fut) {
         return sharded_parallel_for_each([this] (unsigned c) {
             return smp::submit_to(c, [this] {
-                if (_instances[this_shard_id()].service == nullptr) {
-                    return make_ready_future<>();
-                }
+                auto fut = _instances[this_shard_id()].track_deletion();
                 _instances[this_shard_id()].service = nullptr;
-                return _instances[this_shard_id()].freed.get_future();
+                return fut;
             });
         }).finally([this, fut = std::move(fut)] () mutable {
             _instances.clear();
@@ -750,15 +766,23 @@ sharded<Service>::invoke_on_all(smp_submit_to_options options, std::function<fut
 }
 
 template <typename Service>
+future<>
+sharded<Service>::invoke_on_all(std::function<future<> (Service&)> func) noexcept {
+    try {
+        return invoke_on_all(smp_submit_to_options{}, std::move(func));
+    } catch (...) {
+        return current_exception_as_future();
+    }
+}
+
+template <typename Service>
 template <typename Func, typename... Args>
-SEASTAR_CONCEPT(requires std::invocable<Func, Service&, internal::sharded_unwrap_t<Args>...>)
-inline
+requires std::invocable<Func, Service&, internal::sharded_unwrap_t<Args>...>
+    && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
 future<>
 sharded<Service>::invoke_on_all(smp_submit_to_options options, Func func, Args... args) noexcept {
-    static_assert(std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>,
-                  "invoke_on_all()'s func must return void or future<>");
   try {
-    return invoke_on_all(options, invoke_on_all_func_type([func = std::move(func), args = std::tuple(std::move(args)...)] (Service& service) mutable {
+    return invoke_on_all(options, invoke_on_multiple_func_type([func = std::move(func), args = std::tuple(std::move(args)...)] (Service& service) mutable {
         return std::apply([&service, &func] (Args&&... args) mutable {
             return futurize_apply(func, std::tuple_cat(std::forward_as_tuple(service), std::tuple(internal::unwrap_sharded_arg(std::forward<Args>(args))...)));
         }, std::move(args));
@@ -770,14 +794,25 @@ sharded<Service>::invoke_on_all(smp_submit_to_options options, Func func, Args..
 
 template <typename Service>
 template <typename Func, typename... Args>
-SEASTAR_CONCEPT(requires std::invocable<Func, Service&, Args...>)
-inline
+requires std::invocable<Func, Service&, internal::sharded_unwrap_t<Args>...>
+    && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
+future<>
+sharded<Service>::invoke_on_all(Func func, Args... args) noexcept {
+    try {
+        return invoke_on_all(smp_submit_to_options{}, std::move(func), std::move(args)...);
+    } catch (...) {
+        return current_exception_as_future();
+    }
+}
+
+template <typename Service>
+template <typename Func, typename... Args>
+requires std::invocable<Func, Service&, Args...>
+    && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, Args...>>, future<>>
 future<>
 sharded<Service>::invoke_on_others(smp_submit_to_options options, Func func, Args... args) noexcept {
-    static_assert(std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, Args...>>, future<>>,
-                  "invoke_on_others()'s func must return void or future<>");
   try {
-    return invoke_on_all(options, [orig = this_shard_id(), func = std::move(func), args = std::tuple(std::move(args)...)] (Service& s) -> future<> {
+    return invoke_on_all(options, [orig = this_shard_id(), func = std::move(func), args = std::tuple(std::move(args)...)] (Service& s) mutable -> future<> {
         return this_shard_id() == orig ? make_ready_future<>() : futurize_apply(func, std::tuple_cat(std::forward_as_tuple(s), args));;
     });
   } catch (...) {
@@ -786,32 +821,104 @@ sharded<Service>::invoke_on_others(smp_submit_to_options options, Func func, Arg
 }
 
 template <typename Service>
+template <typename Func, typename... Args>
+requires std::invocable<Func, Service&, Args...>
+    && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, Args...>>, future<>>
+future<>
+sharded<Service>::invoke_on_others(Func func, Args... args) noexcept {
+    try {
+        return invoke_on_others(smp_submit_to_options{}, std::move(func), std::move(args)...);
+    } catch (...) {
+        return current_exception_as_future();
+    }
+}
+
+template <typename Service>
+template <typename Func, typename... Args, typename Ret>
+requires std::invocable<Func, Service&, Args&&...>
+Ret
+sharded<Service>::invoke_on(unsigned id, smp_submit_to_options options, Func&& func, Args&&... args) {
+    return smp::submit_to(id, options, [this, func = std::forward<Func>(func), args = std::tuple(std::move(args)...)] () mutable {
+        auto inst = get_local_service();
+        return std::apply(std::forward<Func>(func), std::tuple_cat(std::forward_as_tuple(*inst), std::move(args)));
+    });
+}
+
+template <typename Service>
+template <typename Func, typename... Args, typename Ret>
+requires std::invocable<Func, Service&, Args&&...>
+Ret
+sharded<Service>::invoke_on(unsigned id, Func&& func, Args&&... args) {
+    return invoke_on(id, smp_submit_to_options(), std::forward<Func>(func), std::forward<Args>(args)...);
+}
+
+template <typename Service>
+template <typename R, typename Func, typename... Args>
+requires std::invocable<Func, Service&, Args...>
+    && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
+    && internal::unsigned_range<R>
+future<>
+sharded<Service>::invoke_on(R range, smp_submit_to_options options, Func func, Args... args) noexcept {
+    try {
+        auto func_futurized = invoke_on_multiple_func_type([func = std::move(func), args = std::tuple(std::move(args)...)] (Service& service) mutable {
+            // Avoid false-positive unused-lambda-capture warning on Clang
+            (void)args;
+            return futurize_apply(func, std::tuple_cat(std::forward_as_tuple(service), std::tuple(internal::unwrap_sharded_arg(std::forward<Args>(args))...)));
+        });
+        return parallel_for_each(range, [this, options, func = std::move(func_futurized)] (unsigned s) {
+            if (s > smp::count - 1) {
+                throw std::invalid_argument(format("Invalid shard id in range: {}. Must be in range [0,{})", s, smp::count));
+            }
+            return smp::submit_to(s, options, [this, func] {
+                return func(*get_local_service());
+            });
+        });
+    } catch(...) {
+        return current_exception_as_future();
+    }
+}
+
+template <typename Service>
+template <typename R, typename Func, typename... Args>
+requires std::invocable<Func, Service&, Args...>
+    && std::is_same_v<futurize_t<std::invoke_result_t<Func, Service&, internal::sharded_unwrap_t<Args>...>>, future<>>
+    && internal::unsigned_range<R>
+future<>
+sharded<Service>::invoke_on(R range, Func func, Args... args) noexcept {
+    try {
+        return invoke_on(std::forward<R>(range), smp_submit_to_options{}, std::move(func), std::move(args)...);
+    } catch(...) {
+        return current_exception_as_future();
+    }
+}
+
+template <typename Service>
 const Service& sharded<Service>::local() const noexcept {
-    assert(local_is_initialized());
+    SEASTAR_ASSERT(local_is_initialized());
     return *_instances[this_shard_id()].service;
 }
 
 template <typename Service>
 Service& sharded<Service>::local() noexcept {
-    assert(local_is_initialized());
+    SEASTAR_ASSERT(local_is_initialized());
     return *_instances[this_shard_id()].service;
 }
 
 template <typename Service>
 shared_ptr<Service> sharded<Service>::local_shared() noexcept {
-    assert(local_is_initialized());
+    SEASTAR_ASSERT(local_is_initialized());
     return _instances[this_shard_id()].service;
 }
 
 template <typename Service>
-inline bool sharded<Service>::local_is_initialized() const noexcept {
+bool sharded<Service>::local_is_initialized() const noexcept {
     return _instances.size() > this_shard_id() &&
            _instances[this_shard_id()].service;
 }
 
+SEASTAR_MODULE_EXPORT_BEGIN
 /// \addtogroup smp-module
 /// @{
-
 /// Smart pointer wrapper which makes it safe to move across CPUs.
 ///
 /// \c foreign_ptr<> is a smart pointer wrapper which, unlike
@@ -835,7 +942,7 @@ inline bool sharded<Service>::local_is_initialized() const noexcept {
 /// \c foreign_ptr<> is a move-only object; it cannot be copied.
 ///
 template <typename PtrType>
-SEASTAR_CONCEPT( requires (!std::is_pointer<PtrType>::value) )
+requires (!std::is_pointer_v<PtrType>)
 class foreign_ptr {
 private:
     PtrType _value;
@@ -845,7 +952,10 @@ private:
         // `destroy()` is called from the destructor and other
         // synchronous methods (like `reset()`), that have no way to
         // wait for this future.
-        (void)destroy_on(std::move(p), cpu);
+        auto f = destroy_on(std::move(p), cpu);
+        if (!f.available() || f.failed()) {
+            internal::run_in_background(std::move(f));
+        }
     }
 
     static future<> destroy_on(PtrType p, unsigned cpu) noexcept {
@@ -909,7 +1019,7 @@ public:
     /// Checks whether the wrapped pointer is non-null.
     operator bool() const noexcept(noexcept(static_cast<bool>(_value))) { return static_cast<bool>(_value); }
     /// Move-assigns a \c foreign_ptr<>.
-    foreign_ptr& operator=(foreign_ptr&& other) noexcept(std::is_nothrow_move_constructible<PtrType>::value) {
+    foreign_ptr& operator=(foreign_ptr&& other) noexcept(std::is_nothrow_move_constructible_v<PtrType>) {
          destroy(std::move(_value), _cpu);
         _value = std::move(other._value);
         _cpu = other._cpu;
@@ -962,5 +1072,7 @@ foreign_ptr<T> make_foreign(T ptr) {
 
 template<typename T>
 struct is_smart_ptr<foreign_ptr<T>> : std::true_type {};
+
+SEASTAR_MODULE_EXPORT_END
 
 }

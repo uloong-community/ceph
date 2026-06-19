@@ -16,7 +16,7 @@ Index: ceph/CMakeLists.txt
 ===================================================================
 --- ceph.orig/CMakeLists.txt
 +++ ceph/CMakeLists.txt
-@@ -257,6 +257,15 @@ if(WITH_LIBURING)
+@@ -292,6 +292,15 @@ if(WITH_LIBURING)
    endif()
  endif()
  

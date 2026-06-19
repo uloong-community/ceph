@@ -1,5 +1,6 @@
 usr/bin/ceph-client-debug
 usr/bin/ceph-coverage
+usr/bin/ceph-dedup-daemon
 usr/bin/ceph-dedup-tool
 usr/bin/ceph_bench_log
 usr/bin/ceph_erasure_code_benchmark

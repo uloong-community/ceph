@@ -11,11 +11,11 @@
  * Foundation.  See file COPYING.
  */
 
+#include "mgr/ClusterState.h"
 #include "messages/MMgrDigest.h"
 #include "messages/MMonMgrReport.h"
 #include "messages/MPGStats.h"
 
-#include "mgr/ClusterState.h"
 #include <time.h>
 #include <boost/range/adaptor/reversed.hpp>
 
@@ -223,14 +223,6 @@ void ClusterState::final_init()
     "dump_osd_network name=value,type=CephInt,req=false", asok_hook,
     "Dump osd heartbeat network ping times");
   ceph_assert(r == 0);
-}
-
-void ClusterState::shutdown()
-{
-  // unregister commands
-  g_ceph_context->get_admin_socket()->unregister_commands(asok_hook);
-  delete asok_hook;
-  asok_hook = NULL;
 }
 
 bool ClusterState::asok_command(

@@ -7,6 +7,7 @@
 #include <vld.h>
 #endif
 
+#include <utility>
 #include <functional>
 #include <numeric>
 #include <type_traits>
@@ -15,6 +16,7 @@
 #include <iomanip>
 #include "test.hpp"
 #include <boost/multiprecision/detail/standalone_config.hpp>
+#include <boost/multiprecision/integer.hpp>
 
 #ifndef BOOST_MP_STANDALONE
 #include <boost/integer/common_factor_rt.hpp>
@@ -39,7 +41,7 @@ struct is_checked_cpp_int : public std::integral_constant<bool, false>
 
 //
 // This works around some platforms which have missing typeinfo
-// for __int128 and/or __float128:
+// for boost::int128_type and/or __float128:
 //
 template <class T>
 inline const char* name_of()
@@ -48,14 +50,14 @@ inline const char* name_of()
 }
 #ifdef BOOST_HAS_INT128
 template <>
-inline const char* name_of<__int128>()
+inline const char* name_of<boost::int128_type>()
 {
-   return "__int128";
+   return "boost::int128_type";
 }
 template <>
-inline const char* name_of<unsigned __int128>()
+inline const char* name_of<boost::uint128_type>()
 {
-   return "unsigned __int128";
+   return "boost::uint128_type";
 }
 #endif
 #ifdef BOOST_HAS_FLOAT128
@@ -157,7 +159,7 @@ typename std::enable_if<boost::multiprecision::is_number<Real>::value>::type tes
 }
 
 template <class Real>
-typename std::enable_if<!boost::multiprecision::is_number<Real>::value>::type test_enum_conversions() 
+typename std::enable_if<!boost::multiprecision::is_number<Real>::value>::type test_enum_conversions()
 {}
 
 template <class Real, class Val>
@@ -370,6 +372,7 @@ void test_rational_signed(const std::integral_constant<bool, false>&)
 template <class Real>
 void test_rational(const std::integral_constant<bool, false>&)
 {
+   typedef typename Real::value_type value_type;
    Real a(2);
    a /= 3;
    BOOST_CHECK_EQUAL(numerator(a), 2);
@@ -381,6 +384,15 @@ void test_rational(const std::integral_constant<bool, false>&)
 #ifndef BOOST_NO_EXCEPTIONS
    BOOST_CHECK_THROW(Real(a / 0), std::overflow_error);
    BOOST_CHECK_THROW(Real("3.14"), std::runtime_error);
+   //
+   // Check construction/assignment from zero denominator:
+   //
+   BOOST_CHECK_THROW(Real(5, 0), std::overflow_error);
+   BOOST_CHECK_THROW(Real(value_type(5), value_type(0)), std::overflow_error);
+   BOOST_CHECK_THROW(Real("5", "0"), std::overflow_error);
+   BOOST_CHECK_THROW(Real(1).assign(5, 0), std::overflow_error);
+   BOOST_CHECK_THROW(Real(1).assign(value_type(5), value_type(0)), std::overflow_error);
+   BOOST_CHECK_THROW(Real(1).assign("5", "0"), std::overflow_error);
 #endif
    b = Real("2/3");
    BOOST_CHECK_EQUAL(a, b);
@@ -399,6 +411,69 @@ void test_rational(const std::integral_constant<bool, false>&)
    BOOST_CHECK_EQUAL(static_cast<std::uint32_t>(three), 3);
    BOOST_CHECK_EQUAL(static_cast<std::uint64_t>(three), 3);
    test_rational_signed<Real>(std::integral_constant<bool, std::numeric_limits<Real>::is_signed>());
+   //
+   // Verify normalization:
+   //
+   {
+      Real c(20, 6);
+      BOOST_CHECK_EQUAL(numerator(c), 10);
+      BOOST_CHECK_EQUAL(denominator(c), 3);
+      c.assign(15, 6);
+      BOOST_CHECK_EQUAL(numerator(c), 5);
+      BOOST_CHECK_EQUAL(denominator(c), 2);
+   }
+   {
+      typename Real::value_type v1(20), v2(6);
+      Real                      c(v1, v2);
+      BOOST_CHECK_EQUAL(numerator(c), 10);
+      BOOST_CHECK_EQUAL(denominator(c), 3);
+      v1 = 15;
+      v2 = 6;
+      c.assign(v1, v2);
+      BOOST_CHECK_EQUAL(numerator(c), 5);
+      BOOST_CHECK_EQUAL(denominator(c), 2);
+   }
+   {
+      Real c("20", "6");
+      BOOST_CHECK_EQUAL(numerator(c), 10);
+      BOOST_CHECK_EQUAL(denominator(c), 3);
+      c.assign("15", "6");
+      BOOST_CHECK_EQUAL(numerator(c), 5);
+      BOOST_CHECK_EQUAL(denominator(c), 2);
+   }
+   //
+   // Verify normalization of negative denominator:
+   //
+   BOOST_IF_CONSTEXPR(std::numeric_limits<value_type>::is_signed)
+   {
+      {
+         Real c(20, -6);
+         BOOST_CHECK_EQUAL(numerator(c), -10);
+         BOOST_CHECK_EQUAL(denominator(c), 3);
+         c.assign(15, -6);
+         BOOST_CHECK_EQUAL(numerator(c), -5);
+         BOOST_CHECK_EQUAL(denominator(c), 2);
+      }
+      {
+         typename Real::value_type v1(20), v2(-6);
+         Real                      c(v1, v2);
+         BOOST_CHECK_EQUAL(numerator(c), -10);
+         BOOST_CHECK_EQUAL(denominator(c), 3);
+         v1 = 15;
+         v2 = -6;
+         c.assign(v1, v2);
+         BOOST_CHECK_EQUAL(numerator(c), -5);
+         BOOST_CHECK_EQUAL(denominator(c), 2);
+      }
+      {
+         Real c("20", "-6");
+         BOOST_CHECK_EQUAL(numerator(c), -10);
+         BOOST_CHECK_EQUAL(denominator(c), 3);
+         c.assign("15", "-6");
+         BOOST_CHECK_EQUAL(numerator(c), -5);
+         BOOST_CHECK_EQUAL(denominator(c), 2);
+      }
+   }
 }
 
 template <class Real>
@@ -1112,16 +1187,16 @@ void test_float_funcs(const std::integral_constant<bool, true>&)
    a = -2;
    a = fabs(a);
    BOOST_CHECK_EQUAL(a, 2);
-   a = 2.5;
+   a = static_cast<Real>(2.5);
    a = floor(a);
    BOOST_CHECK_EQUAL(a, 2);
-   a = 2.5;
+   a = static_cast<Real>(2.5);
    a = ceil(a);
    BOOST_CHECK_EQUAL(a, 3);
-   a = 2.5;
+   a = static_cast<Real>(2.5);
    a = trunc(a);
    BOOST_CHECK_EQUAL(a, 2);
-   a = 2.25;
+   a = static_cast<Real>(2.25);
    a = round(a);
    BOOST_CHECK_EQUAL(a, 2);
    a = 2;
@@ -1129,7 +1204,10 @@ void test_float_funcs(const std::integral_constant<bool, true>&)
    BOOST_CHECK_EQUAL(a, 4);
    int i;
    a = frexp(a, &i);
-   BOOST_CHECK_EQUAL(a, 0.5);
+   BOOST_IF_CONSTEXPR(std::is_convertible<double, Real>::value)
+   {
+      BOOST_CHECK_EQUAL(a, 0.5);
+   }
 
    Real tol = std::numeric_limits<Real>::epsilon() * 3;
    a        = 4;
@@ -1145,31 +1223,31 @@ void test_float_funcs(const std::integral_constant<bool, true>&)
    a = log10(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(log10(Real(3))), tol);
 
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = sin(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(sin(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = cos(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(cos(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = tan(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(tan(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = asin(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(asin(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = acos(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(acos(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = atan(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(atan(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = sinh(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(sinh(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = cosh(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(cosh(Real(0.5))), tol);
-   a = 0.5;
+   a = static_cast<Real>(0.5);
    a = tanh(a);
    BOOST_CHECK_CLOSE_FRACTION(a, Real(tanh(Real(0.5))), tol);
    // fmod, need to check all the sign permutations:
@@ -1290,44 +1368,56 @@ void test_float_funcs(const std::integral_constant<bool, true>&)
    BOOST_CHECK_EQUAL(Real(arg(a)), 0);
    BOOST_CHECK_EQUAL(Real(arg(a - 20)), 0);
    #endif
+
+   //
+   // String construction errors:
+   //
+   BOOST_CHECK_THROW(Real("12x34.345"), std::runtime_error);
+   BOOST_CHECK_THROW(Real("1234x345"), std::runtime_error);
+   BOOST_CHECK_THROW(Real("1234.3x45"), std::runtime_error);
+   BOOST_CHECK_THROW(Real("1234.345e34b"), std::runtime_error);
+   BOOST_CHECK_THROW(Real("1234.345e3c4"), std::runtime_error);
 }
 
 template <class T, class U>
 void compare_NaNs(const T& a, const U& b)
 {
-   BOOST_CHECK_EQUAL(a == b, false);
-   BOOST_CHECK_EQUAL(a != b, true);
-   BOOST_CHECK_EQUAL(a <= b, false);
-   BOOST_CHECK_EQUAL(a >= b, false);
-   BOOST_CHECK_EQUAL(a > b, false);
-   BOOST_CHECK_EQUAL(a < b, false);
-   //
-   // Again where LHS may be an expression template:
-   //
-   BOOST_CHECK_EQUAL(1 * a == b, false);
-   BOOST_CHECK_EQUAL(1 * a != b, true);
-   BOOST_CHECK_EQUAL(1 * a <= b, false);
-   BOOST_CHECK_EQUAL(1 * a >= b, false);
-   BOOST_CHECK_EQUAL(1 * a > b, false);
-   BOOST_CHECK_EQUAL(1 * a < b, false);
-   //
-   // Again where RHS may be an expression template:
-   //
-   BOOST_CHECK_EQUAL(a == b * 1, false);
-   BOOST_CHECK_EQUAL(a != b * 1, true);
-   BOOST_CHECK_EQUAL(a <= b * 1, false);
-   BOOST_CHECK_EQUAL(a >= b * 1, false);
-   BOOST_CHECK_EQUAL(a > b * 1, false);
-   BOOST_CHECK_EQUAL(a < b * 1, false);
-   //
-   // Again where LHS and RHS may be an expression templates:
-   //
-   BOOST_CHECK_EQUAL(1 * a == b * 1, false);
-   BOOST_CHECK_EQUAL(1 * a != b * 1, true);
-   BOOST_CHECK_EQUAL(1 * a <= b * 1, false);
-   BOOST_CHECK_EQUAL(1 * a >= b * 1, false);
-   BOOST_CHECK_EQUAL(1 * a > b * 1, false);
-   BOOST_CHECK_EQUAL(1 * a < b * 1, false);
+   BOOST_IF_CONSTEXPR(std::is_convertible<U, T>::value)
+   {
+      BOOST_CHECK_EQUAL(a == b, false);
+      BOOST_CHECK_EQUAL(a != b, true);
+      BOOST_CHECK_EQUAL(a <= b, false);
+      BOOST_CHECK_EQUAL(a >= b, false);
+      BOOST_CHECK_EQUAL(a > b, false);
+      BOOST_CHECK_EQUAL(a < b, false);
+      //
+      // Again where LHS may be an expression template:
+      //
+      BOOST_CHECK_EQUAL(1 * a == b, false);
+      BOOST_CHECK_EQUAL(1 * a != b, true);
+      BOOST_CHECK_EQUAL(1 * a <= b, false);
+      BOOST_CHECK_EQUAL(1 * a >= b, false);
+      BOOST_CHECK_EQUAL(1 * a > b, false);
+      BOOST_CHECK_EQUAL(1 * a < b, false);
+      //
+      // Again where RHS may be an expression template:
+      //
+      BOOST_CHECK_EQUAL(a == b * 1, false);
+      BOOST_CHECK_EQUAL(a != b * 1, true);
+      BOOST_CHECK_EQUAL(a <= b * 1, false);
+      BOOST_CHECK_EQUAL(a >= b * 1, false);
+      BOOST_CHECK_EQUAL(a > b * 1, false);
+      BOOST_CHECK_EQUAL(a < b * 1, false);
+      //
+      // Again where LHS and RHS may be an expression templates:
+      //
+      BOOST_CHECK_EQUAL(1 * a == b * 1, false);
+      BOOST_CHECK_EQUAL(1 * a != b * 1, true);
+      BOOST_CHECK_EQUAL(1 * a <= b * 1, false);
+      BOOST_CHECK_EQUAL(1 * a >= b * 1, false);
+      BOOST_CHECK_EQUAL(1 * a > b * 1, false);
+      BOOST_CHECK_EQUAL(1 * a < b * 1, false);
+   }
 }
 
 template <class Real, class T>
@@ -1355,24 +1445,36 @@ void test_float_ops(const std::integral_constant<int, boost::multiprecision::num
    Real   v(512);
    e_type exponent;
    Real   r = frexp(v, &exponent);
-   BOOST_CHECK_EQUAL(r, 0.5);
+   BOOST_IF_CONSTEXPR(std::is_convertible<double, Real>::value)
+   {
+      BOOST_CHECK_EQUAL(r, 0.5);
+   }
    BOOST_CHECK_EQUAL(exponent, 10);
    BOOST_CHECK_EQUAL(v, 512);
    v = 1 / v;
    r = frexp(v, &exponent);
-   BOOST_CHECK_EQUAL(r, 0.5);
+   BOOST_IF_CONSTEXPR(std::is_convertible<double, Real>::value)
+   {
+      BOOST_CHECK_EQUAL(r, 0.5);
+   }
    BOOST_CHECK_EQUAL(exponent, -8);
    BOOST_CHECK_EQUAL(ldexp(Real(2), e_type(5)), 64);
    BOOST_CHECK_EQUAL(ldexp(Real(2), e_type(-5)), Real(2) / 32);
    v = 512;
    e_type exp2;
    r = frexp(v, &exp2);
-   BOOST_CHECK_EQUAL(r, 0.5);
+   BOOST_IF_CONSTEXPR(std::is_convertible<double, Real>::value)
+   {
+      BOOST_CHECK_EQUAL(r, 0.5);
+   }
    BOOST_CHECK_EQUAL(exp2, 10);
    BOOST_CHECK_EQUAL(v, 512);
    v = 1 / v;
    r = frexp(v, &exp2);
-   BOOST_CHECK_EQUAL(r, 0.5);
+   BOOST_IF_CONSTEXPR(std::is_convertible<double, Real>::value)
+   {
+      BOOST_CHECK_EQUAL(r, 0.5);
+   }
    BOOST_CHECK_EQUAL(exp2, -8);
    //
    // scalbn and logb, these are the same as ldexp and frexp unless the radix is
@@ -1380,8 +1482,11 @@ void test_float_ops(const std::integral_constant<int, boost::multiprecision::num
    //
    BOOST_IF_CONSTEXPR (std::numeric_limits<Real>::is_specialized && std::numeric_limits<Real>::radix)
    {
-      BOOST_CHECK_EQUAL(scalbn(Real(2), 5), 2 * pow(double(std::numeric_limits<Real>::radix), 5));
-      BOOST_CHECK_EQUAL(scalbn(Real(2), -5), Real(2) / pow(double(std::numeric_limits<Real>::radix), 5));
+      BOOST_IF_CONSTEXPR(std::is_convertible<double, Real>::value)
+      {
+         BOOST_CHECK_EQUAL(scalbn(Real(2), 5), 2 * pow(double(std::numeric_limits<Real>::radix), 5));
+         BOOST_CHECK_EQUAL(scalbn(Real(2), -5), Real(2) / pow(double(std::numeric_limits<Real>::radix), 5));
+      }
       v        = 512;
       exponent = ilogb(v);
       r        = scalbn(v, -exponent);
@@ -1401,23 +1506,72 @@ void test_float_ops(const std::integral_constant<int, boost::multiprecision::num
    // pow and exponent:
    //
    #ifndef BOOST_MP_STANDALONE
-   v = 3.25;
-   r = pow(v, 0);
-   BOOST_CHECK_EQUAL(r, 1);
-   r = pow(v, 1);
-   BOOST_CHECK_EQUAL(r, 3.25);
-   r = pow(v, 2);
-   BOOST_CHECK_EQUAL(r, boost::math::pow<2>(3.25));
-   r = pow(v, 3);
-   BOOST_CHECK_EQUAL(r, boost::math::pow<3>(3.25));
-   r = pow(v, 4);
-   BOOST_CHECK_EQUAL(r, boost::math::pow<4>(3.25));
-   r = pow(v, 5);
-   BOOST_CHECK_EQUAL(r, boost::math::pow<5>(3.25));
-   r = pow(v, 6);
-   BOOST_CHECK_EQUAL(r, boost::math::pow<6>(3.25));
-   r = pow(v, 25);
-   BOOST_CHECK_EQUAL(r, boost::math::pow<25>(Real(3.25)));
+   BOOST_IF_CONSTEXPR(std::is_convertible<double, Real>::value)
+   {
+      v = 3.25;
+      r = pow(v, 0);
+      BOOST_CHECK_EQUAL(r, 1);
+      r = pow(v, 1);
+      BOOST_CHECK_EQUAL(r, 3.25);
+      r = pow(v, 2);
+      BOOST_CHECK_EQUAL(r, boost::math::pow<2>(3.25));
+      r = pow(v, 3);
+      BOOST_CHECK_EQUAL(r, boost::math::pow<3>(3.25));
+
+      BOOST_IF_CONSTEXPR(std::numeric_limits<Real>::digits10 > 11)
+      {
+         // (13/4)^4
+         // 28561 / 256
+         // 111.56640625
+         r = pow(v, 4);
+         BOOST_CHECK_EQUAL(r, boost::math::pow<4>(Real(3.25)));
+      }
+
+      BOOST_IF_CONSTEXPR(std::numeric_limits<Real>::digits10 > 13)
+      {
+         // (13/4)^5
+         // 371293 / 1024
+         // 362.5908203125
+         r = pow(v, 5);
+         BOOST_CHECK_EQUAL(r, boost::math::pow<5>(Real(3.25)));
+      }
+
+      BOOST_IF_CONSTEXPR(std::numeric_limits<Real>::digits10 > 16)
+      {
+         // (13/4)^6
+         // 4826809 / 4096
+         // 1178.420166015625
+         r = pow(v, 6);
+         BOOST_CHECK_EQUAL(r, boost::math::pow<6>(Real(3.25)));
+      }
+
+      BOOST_IF_CONSTEXPR(std::numeric_limits<Real>::digits10 > 26)
+      {
+         // (13/4)^10
+         // 137858491849 / 1048576
+         // 131472.10297489166259765625
+         r = pow(v, 10);
+         BOOST_CHECK_EQUAL(r, boost::math::pow<10>(Real(3.25)));
+      }
+
+      BOOST_IF_CONSTEXPR(std::numeric_limits<Real>::digits10 > 38)
+      {
+         // (13/4)^15
+         // 51185893014090757 / 1073741824
+         // 47670577.665875439532101154327392578125
+         r = pow(v, 15);
+         BOOST_CHECK_EQUAL(r, boost::math::pow<15>(Real(3.25)));
+      }
+
+      BOOST_IF_CONSTEXPR(std::numeric_limits<Real>::digits10 > 63)
+      {
+         // (13/4)^25
+         // 7056410014866816666030739693 / 1125899906842624
+         // 6267351095760.54642313524184960016327750054188072681427001953125
+         r = pow(v, 25);
+         BOOST_CHECK_EQUAL(r, boost::math::pow<25>(Real(3.25)));
+      }
+   }
    #endif
 
 #ifndef BOOST_NO_EXCEPTIONS
@@ -1473,7 +1627,7 @@ void test_float_ops(const std::integral_constant<int, boost::multiprecision::num
    BOOST_IF_CONSTEXPR (std::numeric_limits<Real>::has_quiet_NaN)
    {
       #ifndef BOOST_MP_STANDALONE
-      v = 20.25;
+      v = static_cast<Real>(20.25);
       r = std::numeric_limits<Real>::quiet_NaN();
       BOOST_CHECK((boost::math::isnan)(v + r));
       BOOST_CHECK((boost::math::isnan)(r + v));
@@ -1506,9 +1660,9 @@ void test_float_ops(const std::integral_constant<int, boost::multiprecision::num
    //
    BOOST_IF_CONSTEXPR (std::numeric_limits<Real>::has_infinity)
    {
-      v = 20.25;
+      v = static_cast<Real>(20.25);
       r = std::numeric_limits<Real>::infinity();
-      
+
       #ifndef BOOST_MP_STANDALONE
       BOOST_CHECK((boost::math::isinf)(v + r));
       BOOST_CHECK((boost::math::isinf)(r + v));
@@ -2043,7 +2197,7 @@ struct is_definitely_unsigned_int
 {};
 #ifdef BOOST_HAS_INT128
 template <>
-struct is_definitely_unsigned_int<unsigned __int128>
+struct is_definitely_unsigned_int<boost::uint128_type>
     : public std::true_type
 {};
 #endif
@@ -2190,9 +2344,9 @@ void test_mixed(const std::integral_constant<bool, true>&)
    r = static_cast<cast_type>(Num(4) * n4) / Real(4);
    BOOST_CHECK_EQUAL(r, static_cast<cast_type>(n4));
 
-   typedef std::integral_constant<bool, 
-       (!std::numeric_limits<Num>::is_specialized || std::numeric_limits<Num>::is_signed) 
-      && (!std::numeric_limits<Real>::is_specialized || std::numeric_limits<Real>::is_signed) 
+   typedef std::integral_constant<bool,
+       (!std::numeric_limits<Num>::is_specialized || std::numeric_limits<Num>::is_signed)
+      && (!std::numeric_limits<Real>::is_specialized || std::numeric_limits<Real>::is_signed)
       && !is_definitely_unsigned_int<Num>::value>
        signed_tag;
 
@@ -3054,6 +3208,8 @@ const T& self(const T& a) { return a; }
 template <class Real>
 void test()
 {
+   using std::swap;
+
 #if !defined(NO_MIXED_OPS) && !defined(SLOW_COMPILER)
    boost::multiprecision::is_number<Real> tag;
    test_mixed<Real, unsigned char>(tag);
@@ -3070,10 +3226,10 @@ void test()
    test_mixed<Real, unsigned long long>(tag);
 #endif
 #if defined(BOOST_HAS_INT128) && !defined(BOOST_NO_CXX17_IF_CONSTEXPR)
-   if constexpr (std::is_constructible<Real, __int128>::value)
+   if constexpr (std::is_constructible<Real, boost::int128_type>::value)
    {
-      test_mixed<Real, __int128>(tag);
-      test_mixed<Real, unsigned __int128>(tag);
+      test_mixed<Real, boost::int128_type>(tag);
+      test_mixed<Real, boost::uint128_type>(tag);
    }
 #endif
    test_mixed<Real, float>(tag);
@@ -3131,7 +3287,10 @@ void test()
    BOOST_CHECK_EQUAL(ac, 8 * 500L);
    ac = 8 * 500L;
    ac = ac + b + c;
-   BOOST_CHECK_EQUAL(ac, 8 * 500L + 64 + 500);
+   if (std::numeric_limits<Real>::digits > boost::multiprecision::msb(8 * 500L + 64 + 500))
+   {
+      BOOST_CHECK_EQUAL(ac, 8 * 500L + 64 + 500);
+   }
    ac = a;
    ac = b + c + ac;
    BOOST_CHECK_EQUAL(ac, 8 + 64 + 500);
@@ -3206,7 +3365,10 @@ void test()
       BOOST_CHECK_EQUAL(ac, 8 - (500 - 64));
       ac = a;
       ac -= b * c;
-      BOOST_CHECK_EQUAL(ac, 8 - 500 * 64);
+      if (std::numeric_limits<Real>::digits > boost::multiprecision::msb(std::abs(8 - 500 * 64)))
+      {
+         BOOST_CHECK_EQUAL(ac, 8 - 500 * 64);
+      }
    }
    ac = a;
    ac += ac * b;
@@ -3310,9 +3472,12 @@ void test()
    a = 20;
    b = 30;
    c = (a * b) + 22;
-   BOOST_CHECK_EQUAL(c, 20 * 30 + 22);
-   c = 22 + (a * b);
-   BOOST_CHECK_EQUAL(c, 20 * 30 + 22);
+   if (std::numeric_limits<Real>::digits > boost::multiprecision::msb(20 * 30 + 22))
+   {
+      BOOST_CHECK_EQUAL(c, 20 * 30 + 22);
+      c = 22 + (a * b);
+      BOOST_CHECK_EQUAL(c, 20 * 30 + 22);
+   }
    c  = 10;
    ac = a + b * c;
    BOOST_CHECK_EQUAL(ac, 20 + 30 * 10);

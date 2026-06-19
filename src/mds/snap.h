@@ -15,13 +15,17 @@
 #ifndef CEPH_MDS_SNAP_H
 #define CEPH_MDS_SNAP_H
 
+#include <iosfwd>
+#include <list>
 #include <map>
+#include <string>
 #include <string_view>
 
 #include "mdstypes.h"
 #include "common/snap_types.h"
+#include "include/buffer.h"
 
-#include "Capability.h"
+namespace ceph { class Formatter; }
 
 /*
  * generic snap descriptor.
@@ -38,6 +42,7 @@ struct SnapInfo {
   inodeno_t ino;
   utime_t stamp;
   std::string name;
+  std::string alternate_name;
 
   mutable std::string long_name; ///< cached _$ino_$name
   std::map<std::string,std::string> metadata;

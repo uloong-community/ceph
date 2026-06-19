@@ -1,7 +1,7 @@
 import os
 import pytest
 from ceph_volume.devices.simple import activate
-from mock.mock import patch
+from unittest.mock import patch
 
 
 class TestActivate(object):
@@ -24,7 +24,7 @@ class TestActivate(object):
         stdout, stderr = capsys.readouterr()
         assert 'Activate OSDs by mounting devices previously configured' in stdout
 
-    def test_activate_all(self, is_root, monkeypatch):
+    def test_activate_all(self, monkeypatch):
         '''
         make sure Activate calls activate for each file returned by glob
         '''

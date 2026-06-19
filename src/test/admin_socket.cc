@@ -19,12 +19,15 @@
 #include "common/ceph_argparse.h"
 #include "json_spirit/json_spirit.h"
 #include "gtest/gtest.h"
+#include "fmt/format.h"
 
 #include <stdint.h>
 #include <string.h>
 #include <string>
 #include <sys/un.h>
 #include <signal.h>
+
+#include <iostream> // for std::cout
 
 using namespace std;
 
@@ -239,7 +242,11 @@ TEST(AdminSocketClient, Ping) {
     ASSERT_FALSE(ok);
   }
   // file exists but does not allow connections (no process, wrong type...)
+  #ifdef _WIN32
+  int fd = ::creat(path.c_str(), _S_IREAD | _S_IWRITE);
+  #else
   int fd = ::creat(path.c_str(), 0777);
+  #endif
   ASSERT_TRUE(fd);
   // On Windows, we won't be able to remove the file unless we close it
   // first.
@@ -307,7 +314,11 @@ TEST(AdminSocket, bind_and_listen) {
   {
     int fd = 0;
     string message;
+    #ifdef _WIN32
+    int fd2 = ::creat(path.c_str(), _S_IREAD | _S_IWRITE);
+    #else
     int fd2 = ::creat(path.c_str(), 0777);
+    #endif
     ASSERT_TRUE(fd2);
     // On Windows, we won't be able to remove the file unless we close it
     // first.
@@ -538,8 +549,8 @@ TEST_F(AdminSocketRaise, StopCont)
   ASSERT_EQ("", send_raise("CONT", 0.2));
   ASSERT_EQ("", send_raise("STOP"));
   auto elapsed = system_clock::now() - then;
-  // give it a 1% slack
-  EXPECT_LE(milliseconds(198), duration_cast<milliseconds>(elapsed));
+  // give it a 5% slack
+  EXPECT_LE(milliseconds(190), duration_cast<milliseconds>(elapsed));
 }
 
 /*

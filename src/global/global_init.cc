@@ -273,7 +273,7 @@ global_init(const std::map<std::string,std::string> *defaults,
 	// library documentation. If we're allocating on the heap,
 	// 64KiB seems at least reasonable.
 	static constexpr std::size_t size = 64 * 1024;
-	auto buf = std::make_unique<char[]>(size);
+	auto buf = std::make_unique_for_overwrite<char[]>(size);
 	struct group gr;
 	struct group *g = 0;
 	getgrnam_r(g_conf()->setgroup.c_str(), &gr, buf.get(), size, &g);

@@ -20,10 +20,24 @@
  * Copyright (C) 2018 Red Hat
  */
 
+#ifdef SEASTAR_MODULE
+module;
+#endif
+
+#include <compare>
+#include <atomic>
+#include <iterator>
+#include <memory>
+#include <vector>
+
+#ifdef SEASTAR_MODULE
+module seastar;
+#else
 #include <seastar/core/alien.hh>
 #include <seastar/core/reactor.hh>
 #include <seastar/core/metrics.hh>
 #include <seastar/core/prefetch.hh>
+#endif
 
 namespace seastar {
 namespace alien {
@@ -40,10 +54,7 @@ void
 message_queue::lf_queue::maybe_wakeup() {
     // see also smp_message_queue::lf_queue::maybe_wakeup()
     std::atomic_signal_fence(std::memory_order_seq_cst);
-    if (remote->_sleeping.load(std::memory_order_relaxed)) {
-        remote->_sleeping.store(false, std::memory_order_relaxed);
-        remote->wakeup();
-    }
+    remote->wakeup();
 }
 
 void message_queue::submit_item(std::unique_ptr<message_queue::work_item> item) {

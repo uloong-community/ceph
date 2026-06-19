@@ -7,7 +7,6 @@ import time
 from rados import Rados
 from rbd import (RBD,
                  Image,
-                 ImageExists,
                  ImageNotFound,
                  RBD_FEATURE_EXCLUSIVE_LOCK,
                  RBD_FEATURE_LAYERING,
@@ -105,13 +104,7 @@ def slave(ioctx):
     print("detected master")
 
     print("rename")
-    try:
-        RBD().rename(ioctx, CLONE_IMG_NAME, CLONE_IMG_RENAME)
-    except ImageExists as e:
-        if 'RBD_DISABLE_UPDATE_FEATURES' in os.environ:
-            print("ignoring {}".format(e))
-        else:
-            raise
+    RBD().rename(ioctx, CLONE_IMG_NAME, CLONE_IMG_RENAME);
 
     with Image(ioctx, CLONE_IMG_RENAME) as image:
         print("flatten")
@@ -124,13 +117,7 @@ def slave(ioctx):
         assert(image.stat()['size'] == IMG_SIZE // 2)
 
         print("create_snap")
-        try:
-            image.create_snap('snap1')
-        except ImageExists as e:
-            if 'RBD_DISABLE_UPDATE_FEATURES' in os.environ:
-                print("ignoring {}".format(e))
-            else:
-                raise
+        image.create_snap('snap1')
         assert(not image.is_exclusive_lock_owner())
         assert(any(snap['name'] == 'snap1'
                    for snap in image.list_snaps()))
@@ -152,28 +139,19 @@ def slave(ioctx):
                    for snap in image.list_snaps()))
 
         print("remove_snap")
-        try:
-            image.remove_snap('snap1-new')
-        except ImageNotFound as e:
-            if 'RBD_DISABLE_UPDATE_FEATURES' in os.environ:
-                print("ignoring {}".format(e))
-            else:
-                raise
+        image.remove_snap('snap1-new')
         assert(not image.is_exclusive_lock_owner())
         assert(list(image.list_snaps()) == [])
 
-        if 'RBD_DISABLE_UPDATE_FEATURES' not in os.environ:
-            print("update_features")
-            assert((image.features() & RBD_FEATURE_OBJECT_MAP) != 0)
-            image.update_features(RBD_FEATURE_OBJECT_MAP, False)
-            assert(not image.is_exclusive_lock_owner())
-            assert((image.features() & RBD_FEATURE_OBJECT_MAP) == 0)
-            image.update_features(RBD_FEATURE_OBJECT_MAP, True)
-            assert(not image.is_exclusive_lock_owner())
-            assert((image.features() & RBD_FEATURE_OBJECT_MAP) != 0)
-            assert((image.flags() & RBD_FLAG_OBJECT_MAP_INVALID) != 0)
-        else:
-            print("skipping update_features")
+        print("update_features")
+        assert((image.features() & RBD_FEATURE_OBJECT_MAP) != 0)
+        image.update_features(RBD_FEATURE_OBJECT_MAP, False)
+        assert(not image.is_exclusive_lock_owner())
+        assert((image.features() & RBD_FEATURE_OBJECT_MAP) == 0)
+        image.update_features(RBD_FEATURE_OBJECT_MAP, True)
+        assert(not image.is_exclusive_lock_owner())
+        assert((image.features() & RBD_FEATURE_OBJECT_MAP) != 0)
+        assert((image.flags() & RBD_FLAG_OBJECT_MAP_INVALID) != 0)
 
         print("rebuild object map")
         image.rebuild_object_map()

@@ -2,7 +2,7 @@
 // system_executor.cpp
 // ~~~~~~~~~~~~~~~~~~~
 //
-// Copyright (c) 2003-2022 Christopher M. Kohlhoff (chris at kohlhoff dot com)
+// Copyright (c) 2003-2024 Christopher M. Kohlhoff (chris at kohlhoff dot com)
 //
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
@@ -21,23 +21,14 @@
 // Test that header file is self-contained.
 #include <boost/asio/system_executor.hpp>
 
+#include <functional>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/post.hpp>
 #include "unit_test.hpp"
 
-#if defined(BOOST_ASIO_HAS_BOOST_BIND)
-# include <boost/bind/bind.hpp>
-#else // defined(BOOST_ASIO_HAS_BOOST_BIND)
-# include <functional>
-#endif // defined(BOOST_ASIO_HAS_BOOST_BIND)
-
 using namespace boost::asio;
 
-#if defined(BOOST_ASIO_HAS_BOOST_BIND)
-namespace bindns = boost;
-#else // defined(BOOST_ASIO_HAS_BOOST_BIND)
 namespace bindns = std;
-#endif
 
 void increment(boost::asio::detail::atomic_count* count)
 {
@@ -83,11 +74,6 @@ void system_executor_query_test()
 
   BOOST_ASIO_CHECK(
       boost::asio::query(system_executor(),
-        boost::asio::execution::bulk_guarantee)
-      == boost::asio::execution::bulk_guarantee.unsequenced);
-
-  BOOST_ASIO_CHECK(
-      boost::asio::query(system_executor(),
         boost::asio::execution::mapping)
       == boost::asio::execution::mapping.thread);
 
@@ -101,61 +87,52 @@ void system_executor_execute_test()
 {
   boost::asio::detail::atomic_count count(0);
 
-  boost::asio::execution::execute(system_executor(),
-      bindns::bind(increment, &count));
+  system_executor().execute(bindns::bind(increment, &count));
 
-  boost::asio::execution::execute(
-      boost::asio::require(system_executor(),
-        boost::asio::execution::blocking.possibly),
-      bindns::bind(increment, &count));
+  boost::asio::require(system_executor(),
+      boost::asio::execution::blocking.possibly
+    ).execute(bindns::bind(increment, &count));
 
-  boost::asio::execution::execute(
-      boost::asio::require(system_executor(),
-        boost::asio::execution::blocking.always),
-      bindns::bind(increment, &count));
+  boost::asio::require(system_executor(),
+      boost::asio::execution::blocking.always
+    ).execute(bindns::bind(increment, &count));
 
-  boost::asio::execution::execute(
-      boost::asio::require(system_executor(),
-        boost::asio::execution::blocking.never),
-      bindns::bind(increment, &count));
+  boost::asio::require(system_executor(),
+      boost::asio::execution::blocking.never
+    ).execute(bindns::bind(increment, &count));
 
-  boost::asio::execution::execute(
-      boost::asio::require(system_executor(),
-        boost::asio::execution::blocking.never,
-        boost::asio::execution::outstanding_work.untracked),
-      bindns::bind(increment, &count));
+  boost::asio::require(system_executor(),
+      boost::asio::execution::blocking.never,
+      boost::asio::execution::outstanding_work.untracked
+    ).execute(bindns::bind(increment, &count));
 
-  boost::asio::execution::execute(
-      boost::asio::require(system_executor(),
-        boost::asio::execution::blocking.never,
-        boost::asio::execution::outstanding_work.untracked,
-        boost::asio::execution::relationship.fork),
-      bindns::bind(increment, &count));
+  boost::asio::require(system_executor(),
+      boost::asio::execution::blocking.never,
+      boost::asio::execution::outstanding_work.untracked,
+      boost::asio::execution::relationship.fork
+    ).execute(bindns::bind(increment, &count));
 
-  boost::asio::execution::execute(
+  boost::asio::require(system_executor(),
+      boost::asio::execution::blocking.never,
+      boost::asio::execution::outstanding_work.untracked,
+      boost::asio::execution::relationship.continuation
+    ).execute(bindns::bind(increment, &count));
+
+  boost::asio::prefer(
       boost::asio::require(system_executor(),
         boost::asio::execution::blocking.never,
         boost::asio::execution::outstanding_work.untracked,
         boost::asio::execution::relationship.continuation),
-      bindns::bind(increment, &count));
+      boost::asio::execution::allocator(std::allocator<void>())
+    ).execute(bindns::bind(increment, &count));
 
-  boost::asio::execution::execute(
-      boost::asio::prefer(
-        boost::asio::require(system_executor(),
-          boost::asio::execution::blocking.never,
-          boost::asio::execution::outstanding_work.untracked,
-          boost::asio::execution::relationship.continuation),
-        boost::asio::execution::allocator(std::allocator<void>())),
-      bindns::bind(increment, &count));
-
-  boost::asio::execution::execute(
-      boost::asio::prefer(
-        boost::asio::require(system_executor(),
-          boost::asio::execution::blocking.never,
-          boost::asio::execution::outstanding_work.untracked,
-          boost::asio::execution::relationship.continuation),
-        boost::asio::execution::allocator),
-      bindns::bind(increment, &count));
+  boost::asio::prefer(
+      boost::asio::require(system_executor(),
+        boost::asio::execution::blocking.never,
+        boost::asio::execution::outstanding_work.untracked,
+        boost::asio::execution::relationship.continuation),
+      boost::asio::execution::allocator
+    ).execute(bindns::bind(increment, &count));
 
   boost::asio::query(system_executor(), execution::context).join();
 

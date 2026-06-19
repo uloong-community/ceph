@@ -1,8 +1,7 @@
 #ifndef BOOST_QVM_DETAIL_VEC_ASSIGN_HPP_INCLUDED
 #define BOOST_QVM_DETAIL_VEC_ASSIGN_HPP_INCLUDED
 
-// Copyright 2008-2022 Emil Dotchevski and Reverge Studios, Inc.
-
+// Copyright 2008-2024 Emil Dotchevski and Reverge Studios, Inc.
 // Distributed under the Boost Software License, Version 1.0. (See accompanying
 // file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
@@ -28,10 +27,25 @@ qvm_detail
         {
         template <class A,class B>
         static
-        void
+        BOOST_QVM_CONSTEXPR BOOST_QVM_INLINE_CRITICAL
+        typename enable_if_c<
+            vec_write_element_ref<A>::value,
+            void>::type
         f( A & a, B const & b )
             {
-            vec_traits<A>::template write_element<I>(a)=vec_traits<B>::template read_element<I>(b);
+            vec_traits<A>::template write_element<I>(a) = vec_traits<B>::template read_element<I>(b);
+            copy_vector_elements<I+1,N>::f(a,b);
+            }
+
+        template <class A,class B>
+        static
+        BOOST_QVM_CONSTEXPR BOOST_QVM_INLINE_CRITICAL
+        typename enable_if_c<
+            !vec_write_element_ref<A>::value,
+            void>::type
+        f( A & a, B const & b )
+            {
+            vec_traits<A>::template write_element<I>(a, vec_traits<B>::template read_element<I>(b));
             copy_vector_elements<I+1,N>::f(a,b);
             }
         };

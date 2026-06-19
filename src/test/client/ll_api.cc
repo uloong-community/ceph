@@ -25,10 +25,9 @@ TEST_F(TestClient, LL_Walk) {
   auto dir = fmt::format("/{}_{}", ::testing::UnitTest::GetInstance()->current_test_info()->name(), getpid());
   ASSERT_EQ(0, client->mkdir(dir.c_str(), 0777, myperm));
 
-  std::string newcwd;
-  ASSERT_EQ(0, client->chdir(dir.c_str(), newcwd, myperm));
+  ASSERT_EQ(0, client->chdir(dir.c_str(), myperm));
   std::string cwd;
-  client->getcwd(cwd, myperm);
+  ASSERT_EQ(0, client->getcwd(cwd, myperm));
   ASSERT_STREQ(cwd.c_str(), dir.c_str());
 
   Inode* in = nullptr;

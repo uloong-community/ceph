@@ -24,13 +24,11 @@ Monitoring OSDs
 ===============
 
 An OSD is either *in* service (``in``) or *out* of service (``out``). An OSD is
-either running and reachable (``up``), or it is not running and not reachable
-(``down``). 
+either running and reachable (``up``), or it is not running and not
+reachable (``down``). 
 
 If an OSD is ``up``, it may be either ``in`` service (clients can read and
-write data) or it is ``out`` of service. If the OSD was ``in`` but then due to
-a failure or a manual action was set to the ``out`` state, Ceph will migrate
-placement groups to the other OSDs to maintin the configured redundancy.  
+write data) or it is ``out`` of service. If the OSD was ``in`` but then due to a failure or a manual action was set to the ``out`` state, Ceph will migrate placement groups to the other OSDs to maintin the configured redundancy.  
 
 If an OSD is ``out`` of service, CRUSH will not assign placement groups to it.
 If an OSD is ``down``, it will also be ``out``.

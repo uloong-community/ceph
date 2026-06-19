@@ -17,7 +17,8 @@
 
 #include "test_suite.hpp"
 
-BOOST_JSON_NS_BEGIN
+namespace boost {
+namespace json {
 
 //----------------------------------------------------------
 
@@ -130,7 +131,7 @@ assert( str.storage().is_shared() );                    // shared ownership
 
 //----------------------------------------------------------
 //[doc_storage_ptr_10
-class logging_resource : public memory_resource
+class logging_resource : public boost::container::pmr::memory_resource
 {
 private:
     void* do_allocate( std::size_t bytes, std::size_t align ) override
@@ -173,4 +174,5 @@ public:
 
 TEST_SUITE(doc_storage_ptr_test, "boost.json.doc_storage_ptr");
 
-BOOST_JSON_NS_END
+} // namespace json
+} // namespace boost

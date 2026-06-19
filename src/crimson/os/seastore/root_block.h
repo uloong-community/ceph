@@ -41,7 +41,7 @@ struct RootBlock : CachedExtent {
   CachedExtent* lba_root_node = nullptr;
   CachedExtent* backref_root_node = nullptr;
 
-  RootBlock() : CachedExtent(zero_length_t()) {};
+  RootBlock() : CachedExtent(root_construct_t()) {};
 
   RootBlock(const RootBlock &rhs)
     : CachedExtent(rhs),
@@ -49,6 +49,8 @@ struct RootBlock : CachedExtent {
       lba_root_node(nullptr),
       backref_root_node(nullptr)
   {}
+
+  void on_rewrite(Transaction&, CachedExtent&, extent_len_t) final {}
 
   CachedExtentRef duplicate_for_write(Transaction&) final {
     return CachedExtentRef(new RootBlock(*this));
@@ -59,7 +61,7 @@ struct RootBlock : CachedExtent {
     return extent_types_t::ROOT;
   }
 
-  void on_replace_prior(Transaction &t) final;
+  void on_replace_prior() final;
 
   /// dumps root as delta
   ceph::bufferlist get_delta() final {

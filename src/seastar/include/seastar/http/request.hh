@@ -32,12 +32,13 @@
 
 #include <seastar/core/iostream.hh>
 #include <seastar/core/sstring.hh>
-#include <string>
-#include <vector>
 #include <strings.h>
 #include <seastar/http/common.hh>
 #include <seastar/http/mime_types.hh>
+#include <seastar/net/socket_defs.hh>
 #include <seastar/core/iostream.hh>
+#include <seastar/util/string_utils.hh>
+#include <seastar/util/iostream.hh>
 
 namespace seastar {
 
@@ -54,26 +55,15 @@ struct request {
             other, multipart, app_x_www_urlencoded,
     };
 
-    struct case_insensitive_cmp {
-        bool operator()(const sstring& s1, const sstring& s2) const {
-            return std::equal(s1.begin(), s1.end(), s2.begin(), s2.end(),
-                    [](char a, char b) { return ::tolower(a) == ::tolower(b); });
-        }
-    };
-
-    struct case_insensitive_hash {
-        size_t operator()(sstring s) const {
-            std::transform(s.begin(), s.end(), s.begin(), ::tolower);
-            return std::hash<sstring>()(s);
-        }
-    };
-
+    socket_address _client_address;
+    socket_address _server_address;
     sstring _method;
     sstring _url;
     sstring _version;
     ctclass content_type_class;
     size_t content_length = 0;
-    std::unordered_map<sstring, sstring, case_insensitive_hash, case_insensitive_cmp> _headers;
+    mutable size_t _bytes_written = 0;
+    std::unordered_map<sstring, sstring, seastar::internal::case_insensitive_hash, seastar::internal::case_insensitive_cmp> _headers;
     std::unordered_map<sstring, sstring> query_parameters;
     httpd::parameters param;
     sstring content; // server-side deprecated: use content_stream instead
@@ -89,6 +79,22 @@ struct request {
     noncopyable_function<future<>(output_stream<char>&&)> body_writer; // for client
 
     /**
+     * Get the address of the client that generated the request
+     * @return The address of the client that generated the request
+     */
+    const socket_address & get_client_address() const {
+        return _client_address;
+    }
+
+    /**
+     * Get the address of the server that handled the request
+     * @return The address of the server that handled the request
+     */
+    const socket_address & get_server_address() const {
+        return _server_address;
+    }
+
+    /**
      * Search for the first header of a given name
      * @param name the header name
      * @return a pointer to the header value, if it exists or empty string
@@ -102,16 +108,26 @@ struct request {
     }
 
     /**
-     * Search for the first header of a given name
-     * @param name the header name
-     * @return a pointer to the header value, if it exists or empty string
+     * Search for the last query parameter of a given key
+     * @param key the query paramerter key
+     * @return the query parameter value, if it exists or empty string
      */
-    sstring get_query_param(const sstring& name) const {
-        auto res = query_parameters.find(name);
+    sstring get_query_param(const sstring& key) const {
+        auto res = query_parameters.find(key);
         if (res == query_parameters.end()) {
             return "";
         }
         return res->second;
+    }
+
+    /**
+     * Search for the last path parameter of a given key
+     * @param key the path paramerter key
+     * @return the unescaped path parameter value, if it exists and can be path decoded successfully, otherwise it
+     *  returns an empty string
+     */
+    sstring get_path_param(const sstring& key) const {
+        return param.get_decoded_param(key);
     }
 
     /**
@@ -147,9 +163,9 @@ struct request {
         auto it = _headers.find("Connection");
         if (_version == "1.0") {
             return it != _headers.end()
-                 && case_insensitive_cmp()(it->second, "keep-alive");
+                 && seastar::internal::case_insensitive_cmp()(it->second, "keep-alive");
         } else { // HTTP/1.1
-            return it == _headers.end() || !case_insensitive_cmp()(it->second, "close");
+            return it == _headers.end() || !seastar::internal::case_insensitive_cmp()(it->second, "close");
         }
     }
 
@@ -216,6 +232,20 @@ struct request {
      */
     void write_body(const sstring& content_type, noncopyable_function<future<>(output_stream<char>&&)>&& body_writer);
 
+    /*!
+     * \brief use and output stream to write the message body
+     *
+     * The same as above, but the caller can only .write() data into the stream, it will be
+     * closed (and flushed) automatically after the writer fn resolves
+     */
+    template <typename W>
+    requires std::is_invocable_r_v<future<>, W, output_stream<char>&>
+    void write_body(const sstring& content_type, W&& body_writer) {
+        write_body(content_type, [body_writer = std::move(body_writer)] (output_stream<char>&& out) mutable -> future<> {
+            return util::write_to_stream_and_close(std::move(out), std::move(body_writer));
+        });
+    }
+
     /**
      * \brief Use an output stream to write the message body
      *
@@ -239,6 +269,20 @@ struct request {
      *
      */
     void write_body(const sstring& content_type, size_t len, noncopyable_function<future<>(output_stream<char>&&)>&& body_writer);
+
+    /*!
+     * \brief use and output stream to write the message body
+     *
+     * The same as above, but the caller can only .write() data into the stream, it will be
+     * closed (and flushed) automatically after the writer fn resolves
+     */
+    template <typename W>
+    requires std::is_invocable_r_v<future<>, W, output_stream<char>&>
+    void write_body(const sstring& content_type, size_t len, W&& body_writer) {
+        write_body(content_type, len, [body_writer = std::move(body_writer)] (output_stream<char>&& out) mutable -> future<> {
+            return util::write_to_stream_and_close(std::move(out), std::move(body_writer));
+        });
+    }
 
     /**
      * \brief Make request send Expect header
@@ -269,10 +313,10 @@ struct request {
      */
     static request make(httpd::operation_type type, sstring host, sstring path);
 
-private:
-    void add_param(const std::string_view& param);
     sstring request_line() const;
-    future<> write_request_headers(output_stream<char>& out);
+    future<> write_request_headers(output_stream<char>& out) const;
+private:
+    void add_query_param(std::string_view param);
     friend class experimental::connection;
 };
 

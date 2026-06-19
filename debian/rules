@@ -87,19 +87,20 @@ extraopts += -DWITH_PYTHON3=3
 extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_CEPHFS_SHELL=ON
 extraopts += -DWITH_TESTS=ON
-extraopts += -DWITH_SYSTEM_BOOST=ON
+extraopts += -DWITH_SYSTEM_BOOST=OFF
 extraopts += -DWITH_SYSTEM_LIBURING=ON
 extraopts += -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib/${DEB_HOST_MULTIARCH}
 extraopts += -DWITH_SYSTEMD=ON -DCEPH_SYSTEMD_ENV_DIR=/etc/default
 extraopts += -DCMAKE_INSTALL_SYSCONFDIR=/etc
-extraopts += -DCMAKE_INSTALL_SYSTEMD_SERVICEDIR=/lib/systemd/system
+extraopts += -DCMAKE_INSTALL_SYSTEMD_SERVICEDIR=/usr/lib/systemd/system
 extraopts += -DWITH_RADOSGW_KAFKA_ENDPOINT=OFF
 extraopts += -DCMAKE_BUILD_TYPE=RelWithDebInfo
 extraopts += -DWITH_GRAFANA=ON
 extraopts += -DCMAKE_C_FLAGS_RELWITHDEBINFO="$(CFLAGS)"
 extraopts += -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="$(CXXFLAGS)"
 extraopts += -DWITH_SYSTEM_PMDK=ON
+extraopts += -DCEPH_SYSTEMD_ENV_DIR=/etc/default
 
 ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el riscv64))
 extraopts += -DWITH_RBD_RWL=ON
@@ -176,6 +177,7 @@ override_dh_auto_install:
 	install -D -m 755 src/tools/rbd_nbd/rbd-nbd_quiesce $(DESTDIR)/usr/libexec/rbd-nbd/rbd-nbd_quiesce
 
 	install -m 644 -D monitoring/ceph-mixin/prometheus_alerts.yml $(DESTDIR)/etc/prometheus/ceph/ceph_default_alerts.yml
+	install -m 644 -D monitoring/ceph-mixin/dashboards_out/* ${DESTDIR}/etc/grafana/dashboards/ceph-dashboard
 
 	# NOTE: ensure that any versioned erasure coding test code is dropped
 	#       from the package install - package ships unversioned modules.
@@ -204,89 +206,36 @@ override_dh_installinit:
 	dh_installinit -pceph-common --name=rbdmap --no-start
 	dh_installinit -pceph-base --name ceph --no-start
 	# NOTE(jamespage): Install previous ceph-mon service from packaging for upgrades
-	install -d -m0755 debian/ceph-mon/lib/systemd/system
-	install -m0644 debian/lib-systemd/system/ceph-mon.service debian/ceph-mon/lib/systemd/system
+	install -d -m0755 debian/ceph-mon/usr/lib/systemd/system
+	install -m0644 debian/lib-systemd/system/ceph-mon.service debian/ceph-mon/usr/lib/systemd/system
 
-	# These aren't installing properly, let's do this by hand
+	# For a reason, the build system is not doing this.
+	set -e ; set -x ; cd $(CURDIR)/systemd ; \
+		cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_FULL_LIBEXECDIR=/usr/lib -DCEPH_SYSTEMD_ENV_DIR=/etc/default ; \
+	cd ..
 
-	# ceph-common's rbdmap.service
-	install -d -m0755 debian/ceph-common/lib/systemd/system
-	install -m0644 systemd/rbdmap.service.in debian/ceph-common/lib/systemd/system
-	mv debian/ceph-common/lib/systemd/system/rbdmap.service.in debian/ceph-common/lib/systemd/system/rbdmap.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-common/lib/systemd/system/rbdmap.service
-
-	# ceph-base's ceph-crash.service
-	install -d -m0755 debian/ceph-base/lib/systemd/system
-	install -m0644 systemd/ceph-crash.service.in debian/ceph-base/lib/systemd/system
-	mv debian/ceph-base/lib/systemd/system/ceph-crash.service.in debian/ceph-base/lib/systemd/system/ceph-crash.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-base/lib/systemd/system/ceph-crash.service
-
-	# ceph-fuse
-	install -d -m0755 debian/ceph-fuse/lib/systemd/system
-	install -m0644 systemd/ceph-fuse.target debian/ceph-fuse/lib/systemd/system
-	install -m0644 systemd/ceph-fuse@.service.in debian/ceph-fuse/lib/systemd/system
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-fuse/lib/systemd/system/ceph-fuse@.service.in
-	mv debian/ceph-fuse/lib/systemd/system/ceph-fuse@.service.in debian/ceph-fuse/lib/systemd/system/ceph-fuse@.service
-
-	# ceph-immutable-object-cache
-	install -d -m0755 debian/ceph-immutable-object-cache/lib/systemd/system
-	install -m0644 systemd/ceph-immutable-object-cache@.service.in debian/ceph-immutable-object-cache/lib/systemd/system
-	mv debian/ceph-immutable-object-cache/lib/systemd/system/ceph-immutable-object-cache@.service.in debian/ceph-immutable-object-cache/lib/systemd/system/ceph-immutable-object-cache@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-immutable-object-cache/lib/systemd/system/ceph-immutable-object-cache@.service
-
-	# ceph-mds
-	install -d -m0755 debian/ceph-mds/lib/systemd/system
-	install -m0644 systemd/ceph-mds@.service.in debian/ceph-mds/lib/systemd/system
-	mv debian/ceph-mds/lib/systemd/system/ceph-mds@.service.in debian/ceph-mds/lib/systemd/system/ceph-mds@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-mds/lib/systemd/system/ceph-mds@.service
-	install -m0644 systemd/ceph-mds.target debian/ceph-mds/lib/systemd/system/
-
-	# ceph-mgr
-	install -d -m0755 debian/ceph-mgr/lib/systemd/system
-	install -m0644 systemd/ceph-mgr@.service.in debian/ceph-mgr/lib/systemd/system
-	mv debian/ceph-mgr/lib/systemd/system/ceph-mgr@.service.in debian/ceph-mgr/lib/systemd/system/ceph-mgr@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-mgr/lib/systemd/system/ceph-mgr@.service
-	install -m0644 systemd/ceph-mgr.target debian/ceph-mgr/lib/systemd/system/
-
-	# ceph-mon
-	install -d -m0755 debian/ceph-mon/lib/systemd/system
-	install -m0644 systemd/ceph-mon@.service.in debian/ceph-mon/lib/systemd/system
-	mv debian/ceph-mon/lib/systemd/system/ceph-mon@.service.in debian/ceph-mon/lib/systemd/system/ceph-mon@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-mon/lib/systemd/system/ceph-mon@.service
-	install -m0644 systemd/ceph-mon.target debian/ceph-mon/lib/systemd/system/
-
-	# ceph-osd
-	install -d -m0755 debian/ceph-osd/lib/systemd/system
-	install -m0644 systemd/ceph-osd@.service.in debian/ceph-osd/lib/systemd/system
-	mv debian/ceph-osd/lib/systemd/system/ceph-osd@.service.in debian/ceph-osd/lib/systemd/system/ceph-osd@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/ceph-osd/lib/systemd/system/ceph-osd@.service
-	sed -i 's#@CMAKE_INSTALL_FULL_LIBEXECDIR@#/usr/lib#' debian/ceph-osd/lib/systemd/system/ceph-osd@.service
-	install -m0644 systemd/ceph-osd.target debian/ceph-osd/lib/systemd/system/
-
-	# ceph-volume
-	install -d -m0755 debian/ceph-volume/lib/systemd/system
-	install -m0644 systemd/ceph-volume@.service debian/ceph-volume/lib/systemd/system
-
-	# cephfs-mirror
-	install -d -m0755 debian/cephfs-mirror/lib/systemd/system
-	install -m0644 systemd/cephfs-mirror@.service.in debian/cephfs-mirror/lib/systemd/system
-	mv debian/cephfs-mirror/lib/systemd/system/cephfs-mirror@.service.in debian/cephfs-mirror/lib/systemd/system/cephfs-mirror@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/cephfs-mirror/lib/systemd/system/cephfs-mirror@.service
-	install -m0644 systemd/cephfs-mirror.target debian/cephfs-mirror/lib/systemd/system/
-
-	# radosgw
-	install -d -m0755 debian/radosgw/lib/systemd/system
-	install -m0644 systemd/ceph-radosgw@.service.in debian/radosgw/lib/systemd/system
-	mv debian/radosgw/lib/systemd/system/ceph-radosgw@.service.in debian/radosgw/lib/systemd/system/ceph-radosgw@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/radosgw/lib/systemd/system/ceph-radosgw@.service
-	install -m0644 systemd/ceph-radosgw.target debian/radosgw/lib/systemd/system/
-
-	# rbd-mirror
-	install -d -m0755 debian/rbd-mirror/lib/systemd/system
-	install -m0644 systemd/ceph-rbd-mirror@.service.in debian/rbd-mirror/lib/systemd/system
-	mv debian/rbd-mirror/lib/systemd/system/ceph-rbd-mirror@.service.in debian/rbd-mirror/lib/systemd/system/ceph-rbd-mirror@.service
-	sed -i 's#@SYSTEMD_ENV_FILE@#/etc/default/ceph#' debian/rbd-mirror/lib/systemd/system/ceph-rbd-mirror@.service
-	install -m0644 systemd/ceph-rbd-mirror.target debian/rbd-mirror/lib/systemd/system/
+	install -D -m0644 systemd/rbdmap.service           debian/ceph-common/usr/lib/systemd/system/rbdmap.service
+	install -D -m0644 systemd/ceph-crash.service       debian/ceph-base/usr/lib/systemd/system/ceph-crash.service
+	install -D -m0644 systemd/ceph-fuse.target         debian/ceph-fuse/usr/lib/systemd/system/ceph-fuse.target
+	install -D -m0644 systemd/ceph-fuse@.service       debian/ceph-fuse/usr/lib/systemd/system/ceph-fuse@.service
+	install -D -m0644 systemd/ceph-immutable-object-cache@.service \
+	                                                   debian/ceph-immutable-object-cache/usr/lib/systemd/system/ceph-immutable-object-cache@.service
+	install -D -m0644 systemd/ceph-mds@.service        debian/ceph-mds/usr/lib/systemd/system/ceph-mds@.service
+	install -D -m0644 systemd/ceph-mds.target          debian/ceph-mds/usr/lib/systemd/system/ceph-mds.target
+	install -D -m0644 systemd/ceph-mgr@.service        debian/ceph-mgr/usr/lib/systemd/system/ceph-mgr@.service
+	install -D -m0644 systemd/ceph-mgr.target          debian/ceph-mgr/usr/lib/systemd/system/ceph-mgr.target
+	install -D -m0644 systemd/ceph-mon@.service        debian/ceph-mon/usr/lib/systemd/system/ceph-mon@.service
+	install -D -m0644 systemd/ceph-mon.target          debian/ceph-mon/usr/lib/systemd/system/ceph-mon.target
+	install -D -m0644 systemd/ceph-osd@.service        debian/ceph-osd/usr/lib/systemd/system/ceph-osd@.service
+	install -D -m0644 systemd/ceph-osd.target          debian/ceph-osd/usr/lib/systemd/system/ceph-osd.target
+	install -D -m0644 systemd/ceph-volume@.service     debian/ceph-volume/usr/lib/systemd/system/ceph-volume@.service
+	install -D -m0644 systemd/cephfs-mirror@.service   debian/cephfs-mirror/usr/lib/systemd/system/cephfs-mirror@.service
+	install -D -m0644 systemd/cephfs-mirror.target     debian/cephfs-mirror/usr/lib/systemd/system/cephfs-mirror.target
+	install -D -m0644 systemd/ceph-radosgw@.service    debian/radosgw/usr/lib/systemd/system/ceph-radosgw@.service
+	echo "Alias=radosgw.service"                    >> debian/radosgw/usr/lib/systemd/system/ceph-radosgw@.service  
+	install -D -m0644 systemd/ceph-radosgw.target      debian/radosgw/usr/lib/systemd/system/ceph-radosgw.target
+	install -D -m0644 systemd/ceph-rbd-mirror@.service debian/rbd-mirror/usr/lib/systemd/system/ceph-rbd-mirror@.service
+	install -D -m0644 systemd/ceph-rbd-mirror.target   debian/rbd-mirror/usr/lib/systemd/system/ceph-rbd-mirror.target
 
 
 override_dh_installsystemd:
@@ -313,6 +262,8 @@ override_dh_strip:
 	dh_strip -plibradosstriper1 --dbg-package=libradosstriper1-dbg
 	dh_strip -plibrbd1 --dbg-package=librbd1-dbg
 	dh_strip -plibcephfs2 --dbg-package=libcephfs2-dbg
+	dh_strip -plibcephfs-proxy2 --dbg-package=libcephfs-proxy2-dbg
+	dh_strip -plibcephfs-daemon --dbg-package=libcephfs-daemon-dbg
 	dh_strip -plibrgw2 --dbg-package=librgw2-dbg
 	dh_strip -pradosgw --dbg-package=radosgw-dbg
 	dh_strip -pceph-test --dbg-package=ceph-test-dbg

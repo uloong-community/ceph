@@ -19,9 +19,21 @@
  * Copyright (C) 2022 Scylladb, Ltd.
  */
 
+#ifdef SEASTAR_MODULE
+module;
+#endif
+
+#include <string_view>
+#include <utility>
+
+#ifdef SEASTAR_MODULE
+module seastar;
+#else
 #include <seastar/http/request.hh>
 #include <seastar/http/url.hh>
 #include <seastar/http/common.hh>
+#endif
+#include <seastar/util/assert.hh>
 
 namespace seastar {
 namespace http {
@@ -40,18 +52,18 @@ sstring request::format_url() const {
 }
 
 sstring request::request_line() const {
-    assert(!_version.empty());
+    SEASTAR_ASSERT(!_version.empty());
     return _method + " " + format_url() + " HTTP/" + _version + "\r\n";
 }
 
 // FIXME -- generalize with reply::write_request_headers
-future<> request::write_request_headers(output_stream<char>& out) {
+future<> request::write_request_headers(output_stream<char>& out) const {
     return do_for_each(_headers, [&out] (auto& h) {
         return out.write(h.first + ": " + h.second + "\r\n");
     });
 }
 
-void request::add_param(const std::string_view& param) {
+void request::add_query_param(std::string_view param) {
     size_t split = param.find('=');
 
     if (split >= param.length() - 1) {
@@ -64,7 +76,7 @@ void request::add_param(const std::string_view& param) {
         sstring value;
         if (http::internal::url_decode(param.substr(0,split), key)
                 && http::internal::url_decode(param.substr(split + 1), value)) {
-            query_parameters[key] = value;
+            query_parameters[key] = std::move(value);
         }
     }
 
@@ -79,10 +91,10 @@ sstring request::parse_query_param() {
     size_t end_param;
     std::string_view url = _url;
     while ((end_param = _url.find('&', curr)) != sstring::npos) {
-        add_param(url.substr(curr, end_param - curr) );
+        add_query_param(url.substr(curr, end_param - curr) );
         curr = end_param + 1;
     }
-    add_param(url.substr(curr));
+    add_query_param(url.substr(curr));
     return _url.substr(0, pos);
 }
 

@@ -12,7 +12,10 @@
  *
  */
 
+#include "DataScan.h"
+
 #include "include/compat.h"
+#include "common/debug.h"
 #include "common/errno.h"
 #include "common/ceph_argparse.h"
 #include <fstream>
@@ -27,7 +30,6 @@
 #include "cls/cephfs/cls_cephfs_client.h"
 
 #include "PgFiles.h"
-#include "DataScan.h"
 #include "include/compat.h"
 
 #define dout_context g_ceph_context
@@ -103,13 +105,13 @@ bool DataScan::parse_kwarg(
     dout(10) << "Applying tag filter: '" << filter_tag << "'" << dendl;
     return true;
   } else if (arg == std::string("--filesystem")) {
-    std::shared_ptr<const Filesystem> fs;
+    Filesystem const* fs;
     *r = fsmap->parse_filesystem(val, &fs);
     if (*r != 0) {
       std::cerr << "Invalid filesystem '" << val << "'" << std::endl;
       return false;
     }
-    fscid = fs->fscid;
+    fscid = fs->get_fscid();
     return true;
   } else if (arg == std::string("--alternate-pool")) {
     metadata_pool_name = val;
@@ -223,14 +225,13 @@ int DataScan::main(const std::vector<const char*> &args)
   // one if only one exists
   if (fscid == FS_CLUSTER_ID_NONE) {
     if (fsmap->filesystem_count() == 1) {
-      fscid = fsmap->get_filesystem()->fscid;
+      fscid = fsmap->get_filesystem().get_fscid();
     } else {
       std::cerr << "Specify a filesystem with --filesystem" << std::endl;
       return -EINVAL;
     }
   }
-  auto fs =  fsmap->get_filesystem(fscid);
-  ceph_assert(fs != nullptr);
+  auto& fs = fsmap->get_filesystem(fscid);
 
   // Default to output to metadata pool
   if (driver == NULL) {
@@ -265,7 +266,7 @@ int DataScan::main(const std::vector<const char*> &args)
   if (command == "scan_inodes" ||
       command == "scan_extents" ||
       command == "cleanup") {
-    data_pool_id = fs->mds_map.get_first_data_pool();
+    data_pool_id = fs.get_mds_map().get_first_data_pool();
 
     std::string pool_name;
     r = rados.pool_reverse_lookup(data_pool_id, &pool_name);
@@ -309,7 +310,7 @@ int DataScan::main(const std::vector<const char*> &args)
     if (autodetect_data_pools) {
       ceph_assert(extra_data_pool_names.empty());
 
-      for (auto &pool_id : fs->mds_map.get_data_pools()) {
+      for (auto &pool_id : fs.get_mds_map().get_data_pools()) {
 	if (pool_id == data_pool_id) {
 	  continue;
 	}
@@ -335,7 +336,7 @@ int DataScan::main(const std::vector<const char*> &args)
 		<< dendl;
       }
 
-      if (!fs->mds_map.is_data_pool(pool_id)) {
+      if (!fs.get_mds_map().is_data_pool(pool_id)) {
 	std::cerr << "Warning: pool '" << data_pool_name << "' is not a "
 	  "CephFS data pool!" << std::endl;
 	if (!force_pool) {
@@ -355,12 +356,8 @@ int DataScan::main(const std::vector<const char*> &args)
 
   // Initialize metadata_io from MDSMap for scan_frags
   if (command == "scan_frags" || command == "scan_links") {
-    const auto fs = fsmap->get_filesystem(fscid);
-    if (fs == nullptr) {
-      std::cerr << "Filesystem id " << fscid << " does not exist" << std::endl;
-      return -ENOENT;
-    }
-    int64_t const metadata_pool_id = fs->mds_map.get_metadata_pool();
+    auto& fs = fsmap->get_filesystem(fscid);
+    int64_t const metadata_pool_id = fs.get_mds_map().get_metadata_pool();
 
     dout(4) << "resolving metadata pool " << metadata_pool_id << dendl;
     int r = rados.pool_reverse_lookup(metadata_pool_id, &metadata_pool_name);
@@ -375,7 +372,7 @@ int DataScan::main(const std::vector<const char*> &args)
       return r;
     }
 
-    data_pools = fs->mds_map.get_data_pools();
+    data_pools = fs.get_mds_map().get_data_pools();
   }
 
   // Finally, dispatch command
@@ -390,7 +387,7 @@ int DataScan::main(const std::vector<const char*> &args)
   } else if (command == "cleanup") {
     return cleanup();
   } else if (command == "init") {
-    return driver->init_roots(fs->mds_map.get_first_data_pool());
+    return driver->init_roots(fs.get_mds_map().get_first_data_pool());
   } else {
     std::cerr << "Unknown command '" << command << "'" << std::endl;
     return -EINVAL;
@@ -864,8 +861,8 @@ int DataScan::scan_inodes()
         // ID, so if the pool from loaded_layout is not found in the list of
         // the data pools, we'll force the injected layout to point to the
         // pool we read from.
-	if (!fsmap->get_filesystem(fscid)->mds_map.is_data_pool(
-	      guessed_layout.pool_id)) {
+        auto& fs = fsmap->get_filesystem(fscid);
+	if (!fs.get_mds_map().is_data_pool(guessed_layout.pool_id)) {
 	  dout(20) << "overwriting layout pool_id " << data_pool_id << dendl;
 	  guessed_layout.pool_id = data_pool_id;
 	}
@@ -1073,10 +1070,18 @@ int DataScan::scan_links()
     dirfrag_t dirfrag() const {
       return dirfrag_t(dirino, frag);
     }
+    void print(std::ostream& os) const {
+      os << "link_info_t(diri=" << dirino << "." << frag << " name=" << name << " v=" << version << " l=" << nlink << ")";
+    }
+    bool operator==(const link_info_t& o) const {
+      return dirino == o.dirino
+             && frag == o.frag
+             && name == o.name;
+    }
   };
   map<inodeno_t, list<link_info_t> > dup_primaries;
   map<inodeno_t, link_info_t> bad_nlink_inos;
-  map<inodeno_t, link_info_t> injected_inos;
+  multimap<inodeno_t, link_info_t> injected_inos;
 
   map<dirfrag_t, set<string> > to_remove;
 
@@ -1207,7 +1212,7 @@ int DataScan::scan_links()
 			     make_move_iterator(end(srnode.snaps)));
 	      }
 	      if (dnfirst == CEPH_NOSNAP) {
-                injected_inos[ino] = link_info_t(dir_ino, frag_id, dname, inode.inode);
+                injected_inos.insert({ino, link_info_t(dir_ino, frag_id, dname, inode.inode)});
                 dout(20) << "adding " << ino << " for future processing to fix dnfirst" << dendl;
               }
 	    }
@@ -1275,6 +1280,7 @@ int DataScan::scan_links()
 
     link_info_t newest;
     for (auto& q : p.second) {
+      dout(10) << " primary: " << q << dendl;
       if (q.version > newest.version) {
 	newest = q;
       } else if (q.version == newest.version &&
@@ -1283,10 +1289,11 @@ int DataScan::scan_links()
 	newest = q;
       }
     }
+    dout(10) << "newest is: " << newest << dendl;
 
     for (auto& q : p.second) {
       // in the middle of dir fragmentation?
-      if (newest.dirino == q.dirino && newest.name == q.name) {
+      if (newest == q) {
 	snaps.insert(make_move_iterator(begin(q.snaps)),
 		     make_move_iterator(end(q.snaps)));
 	continue;
@@ -1298,6 +1305,17 @@ int DataScan::scan_links()
       to_remove[q.dirfrag()].insert(key);
       derr << "Remove duplicated ino 0x" << p.first << " from "
 	   << q.dirfrag() << "/" << q.name << dendl;
+      {
+        /* we've removed the injected linkage: don't fix it later */
+        auto range = injected_inos.equal_range(p.first);
+        for (auto it = range.first; it != range.second; ) {
+          if (it->second == q) {
+            it = injected_inos.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
     }
 
     int nlink = 0;
@@ -1312,6 +1330,8 @@ int DataScan::scan_links()
 	   << " has " << newest.nlink << dendl;
       bad_nlink_inos[p.first] = newest;
       bad_nlink_inos[p.first].nlink = nlink;
+    } else {
+      bad_nlink_inos.erase(p.first);
     }
   }
   dup_primaries.clear();
@@ -1363,7 +1383,7 @@ int DataScan::scan_links()
       derr << "Unexpected error reading dentry "
 	   << p.second.dirfrag() << "/" << p.second.name
 	   << ": " << cpp_strerror(r) << dendl;
-      return r;
+      continue;
     }
 
     if (inode.inode->ino != p.first || inode.inode->version != p.second.version)
@@ -1389,7 +1409,7 @@ int DataScan::scan_links()
       derr << "Unexpected error reading dentry "
 	<< p.second.dirfrag() << "/" << p.second.name
 	<< ": " << cpp_strerror(r) << dendl;
-      return r;
+      continue;
     }
 
     if (first != CEPH_NOSNAP) {
@@ -2051,19 +2071,13 @@ int MetadataDriver::inject_with_backtrace(
       }
     }
 
-    if (!created_dirfrag) {
-      // If the parent dirfrag already existed, then stop traversing the
-      // backtrace: assume that the other ancestors already exist too.  This
-      // is an assumption rather than a truth, but it's a convenient way
-      // to avoid the risk of creating multiply-linked directories while
-      // injecting data.  If there are in fact missing ancestors, this
-      // should be fixed up using a separate tool scanning the metadata
-      // pool.
-      break;
-    } else {
-      // Proceed up the backtrace, creating parents
-      ino = parent_ino;
-    }
+    // N.B.: when the metadata pool has suffered a partial loss (like one PG), then
+    // an arbitrary ancestor dirfrag may be missing. We need to traverse up the
+    // backtrace ancestry to create those missing dirfrags/links. There is a risk
+    // that we create duplicate primary links to a directory this way. scan_links
+    // will catch this and pick either a legitimate link (with a version >1) or
+    // an arbitrary injected link, removing the others.
+    ino = parent_ino;
   }
 
   return 0;
@@ -2120,28 +2134,23 @@ int MetadataDriver::find_or_create_dirfrag(
     r = metadata_io.operate(frag_oid.name, &op);
     if (r == -EOVERFLOW || r == -EEXIST) {
       // Someone else wrote it (see case A above)
-      dout(10) << "Dirfrag creation race: 0x" << std::hex
-        << ino << " " << fragment << std::dec << dendl;
+      dout(10) << "Dirfrag creation race: " << ino << "." << fragment << dendl;
       *created = false;
       return 0;
     } else if (r < 0) {
       // We were unable to create or write it, error out
-      derr << "Failed to create dirfrag 0x" << std::hex
-        << ino << std::dec << ": " << cpp_strerror(r) << dendl;
+      derr << "Failed to create dirfrag " << ino << ": " << cpp_strerror(r) << dendl;
       return r;
     } else {
       // Success: the dirfrag object now exists with a value header
-      dout(10) << "Created dirfrag: 0x" << std::hex
-        << ino << std::dec << dendl;
+      dout(10) << "Created dirfrag: " << ino << dendl;
       *created = true;
     }
   } else if (r < 0) {
-    derr << "Unexpected error reading dirfrag 0x" << std::hex
-      << ino << std::dec << " : " << cpp_strerror(r) << dendl;
+    derr << "Unexpected error reading dirfrag " << ino << " : " << cpp_strerror(r) << dendl;
     return r;
   } else {
-    dout(20) << "Dirfrag already exists: 0x" << std::hex
-      << ino << " " << fragment << std::dec << dendl;
+    dout(20) << "Dirfrag already exists: " << ino << "." << fragment << dendl;
   }
 
   return 0;
@@ -2167,14 +2176,10 @@ int MetadataDriver::inject_linkage(
   vals[key] = dentry_bl;
   int r = metadata_io.omap_set(frag_oid.name, vals);
   if (r != 0) {
-    derr << "Error writing dentry 0x" << std::hex
-      << dir_ino << std::dec << "/"
-      << dname << ": " << cpp_strerror(r) << dendl;
+    derr << "Error writing dentry " << dir_ino << "/" << dname << ": " << cpp_strerror(r) << dendl;
     return r;
   } else {
-    dout(20) << "Injected dentry 0x" << std::hex
-      << dir_ino << "/" << dname << " pointing to 0x"
-      << inode.inode->ino << std::dec << dendl;
+    dout(20) << "Injected dentry " << dir_ino << "/" << dname << " pointing to " << inode.inode->ino << dendl;
     return 0;
   }
 }
@@ -2185,9 +2190,8 @@ int MetadataDriver::init(
   fs_cluster_id_t fscid)
 {
   if (metadata_pool_name.empty()) {
-    auto fs =  fsmap->get_filesystem(fscid);
-    ceph_assert(fs != nullptr);
-    int64_t const metadata_pool_id = fs->mds_map.get_metadata_pool();
+    auto& fs =  fsmap->get_filesystem(fscid);
+    int64_t const metadata_pool_id = fs.get_mds_map().get_metadata_pool();
 
     dout(4) << "resolving metadata pool " << metadata_pool_id << dendl;
     int r = rados.pool_reverse_lookup(metadata_pool_id, &metadata_pool_name);

@@ -19,6 +19,28 @@
  * Copyright (C) 2014 Cloudius Systems, Ltd.
  */
 
+#ifdef SEASTAR_MODULE
+module;
+#endif
+
+#include <chrono>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <queue>
+
+#include <seastar/util/assert.hh>
+
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+
+#ifdef SEASTAR_MODULE
+module seastar;
+#else
 #include <seastar/net/native-stack.hh>
 #include "net/native-stack-impl.hh"
 #include <seastar/net/net.hh>
@@ -32,16 +54,7 @@
 #include <seastar/net/dhcp.hh>
 #include <seastar/net/config.hh>
 #include <seastar/core/reactor.hh>
-#include <memory>
-#include <queue>
-#include <fstream>
-#ifdef HAVE_OSV
-#include <osv/firmware.hh>
-#include <gnu/libc-version.h>
 #endif
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace seastar {
 
@@ -73,8 +86,8 @@ void create_native_net_device(const native_stack_options& opts) {
              dev = create_dpdk_net_device(opts.dpdk_opts.dpdk_port_index.get_value(), smp::count,
                 !(opts.lro && opts.lro.get_value() == "off"),
                 !(opts.dpdk_opts.hw_fc && opts.dpdk_opts.hw_fc.get_value() == "off"));
-       } else 
-#endif  
+       } else
+#endif
         dev = create_virtio_net_device(opts.virtio_opts, opts.lro);
     }
     else {
@@ -85,15 +98,15 @@ void create_native_net_device(const native_stack_options& opts) {
         }
 
         for ( auto&& device_config : device_configs) {
-            auto& hw_config = device_config.second.hw_cfg;   
+            auto& hw_config = device_config.second.hw_cfg;
 #ifdef SEASTAR_HAVE_DPDK
             if ( hw_config.port_index || !hw_config.pci_address.empty() ) {
 	            dev = create_dpdk_net_device(hw_config);
-	        } else 
-#endif  
+	        } else
+#endif
             {
-                (void)hw_config;        
-                std::runtime_error("only DPDK supports new configuration format"); 
+                (void)hw_config;
+                std::runtime_error("only DPDK supports new configuration format");
             }
         }
     }
@@ -161,10 +174,12 @@ public:
     virtual server_socket listen(socket_address sa, listen_options opt) override;
     virtual ::seastar::socket socket() override;
     virtual udp_channel make_udp_channel(const socket_address& addr) override;
+    virtual net::datagram_channel make_unbound_datagram_channel(sa_family_t) override;
+    virtual net::datagram_channel make_bound_datagram_channel(const socket_address& local) override;
     virtual future<> initialize() override;
     static future<std::unique_ptr<network_stack>> create(const program_options::option_group& opts) {
         auto ns_opts = dynamic_cast<const native_stack_options*>(&opts);
-        assert(ns_opts);
+        SEASTAR_ASSERT(ns_opts);
         if (this_shard_id() == 0) {
             create_native_net_device(*ns_opts);
         }
@@ -180,6 +195,18 @@ public:
     friend class native_network_interface;
 
     std::vector<network_interface> network_interfaces() override;
+
+    virtual statistics stats(unsigned scheduling_group_id) override {
+        return statistics{
+            internal::native_stack_net_stats::bytes_sent[scheduling_group_id],
+            internal::native_stack_net_stats::bytes_received[scheduling_group_id],
+        };
+    }
+
+    virtual void clear_stats(unsigned scheduling_group_id) override {
+        internal::native_stack_net_stats::bytes_sent[scheduling_group_id] = 0;
+        internal::native_stack_net_stats::bytes_received[scheduling_group_id] = 0;
+    }
 };
 
 thread_local promise<std::unique_ptr<network_stack>> native_network_stack::ready_promise;
@@ -187,6 +214,18 @@ thread_local promise<std::unique_ptr<network_stack>> native_network_stack::ready
 udp_channel
 native_network_stack::make_udp_channel(const socket_address& addr) {
     return _inet.get_udp().make_channel(addr);
+}
+
+net::datagram_channel native_network_stack::make_unbound_datagram_channel(sa_family_t family) {
+    if (family != AF_INET) {
+        throw std::runtime_error("Unsupported address family");
+    }
+
+    return _inet.get_udp().make_channel({});
+}
+
+net::datagram_channel native_network_stack::make_bound_datagram_channel(const socket_address& local) {
+    return _inet.get_udp().make_channel(local);
 }
 
 native_network_stack::native_network_stack(const native_stack_options& opts, std::shared_ptr<device> dev)
@@ -205,7 +244,7 @@ native_network_stack::native_network_stack(const native_stack_options& opts, std
 
 server_socket
 native_network_stack::listen(socket_address sa, listen_options opts) {
-    assert(sa.family() == AF_INET || sa.is_unspecified());
+    SEASTAR_ASSERT(sa.family() == AF_INET || sa.is_unspecified());
     return tcpv4_listen(_inet.get_tcp(), ntohs(sa.as_posix_sockaddr_in().sin_port), opts);
 }
 
@@ -370,13 +409,13 @@ public:
         return name();
     }
     const std::vector<net::inet_address>& addresses() const override {
-        return _addresses;            
+        return _addresses;
     }
     const std::vector<uint8_t> hardware_address() const override {
         return _hardware_address;
     }
     bool is_loopback() const override {
-        return false;   
+        return false;
     }
     bool is_virtual() const override {
         return false;
@@ -401,6 +440,6 @@ std::vector<network_interface> native_network_stack::network_interfaces() {
     return res;
 }
 
-}
+} // namespace net
 
 }

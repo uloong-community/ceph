@@ -12,7 +12,8 @@
 
 #include "test_suite.hpp"
 
-BOOST_JSON_NS_BEGIN
+namespace boost {
+namespace json {
 
 class parser_test
 {
@@ -24,7 +25,7 @@ public:
     }
 
     bool
-    hasLocation(error_code const& ec)
+    hasLocation(system::error_code const& ec)
     {
         return ec.has_location();
     }
@@ -208,9 +209,7 @@ public:
             // partial json
             {
                 parser p;
-                BOOST_TEST_THROWS(
-                    p.write_some("nul", 3),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.write_some("nul", 3) );
             }
         }
 
@@ -227,9 +226,7 @@ public:
             // partial json
             {
                 parser p;
-                BOOST_TEST_THROWS(
-                    p.write_some("nul"),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.write_some("nul") );
             }
         }
 
@@ -308,17 +305,13 @@ public:
             // valid json with invalid trailing char
             {
                 parser p;
-                BOOST_TEST_THROWS(
-                    p.write("null*", 5),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.write("null*", 5) );
             }
 
             // partial json
             {
                 parser p;
-                BOOST_TEST_THROWS(
-                    p.write("nul", 3),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.write("nul", 3) );
             }
         }
 
@@ -335,17 +328,13 @@ public:
             // valid json with invalid trailing char
             {
                 parser p;
-                BOOST_TEST_THROWS(
-                    p.write("null*"),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.write("null*") );
             }
 
             // partial json
             {
                 parser p;
-                BOOST_TEST_THROWS(
-                    p.write("nul"),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.write("nul") );
             }
         }
 
@@ -362,9 +351,7 @@ public:
             // release with no write
             {
                 parser p;
-                BOOST_TEST_THROWS(
-                    p.release(),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.release() );
             }
 
             // release after error
@@ -374,9 +361,7 @@ public:
                 p.write("nul", ec);
                 BOOST_TEST(ec);
                 BOOST_TEST(hasLocation(ec));
-                BOOST_TEST_THROWS(
-                    p.release(),
-                    system_error);
+                BOOST_TEST_THROWS_WITH_LOCATION( p.release() );
             }
         }
     }
@@ -385,11 +370,12 @@ public:
     run()
     {
         testCtors();
-        testMembers<error_code>();
+        testMembers<system::error_code>();
         testMembers<std::error_code>();
     }
 };
 
 TEST_SUITE(parser_test, "boost.json.parser");
 
-BOOST_JSON_NS_END
+} // namespace json
+} // namespace boost

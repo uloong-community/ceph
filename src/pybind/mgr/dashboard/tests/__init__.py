@@ -18,6 +18,7 @@ from orchestrator import DaemonDescription, HostSpec, InventoryHost
 from pyfakefs import fake_filesystem
 
 from .. import mgr
+from ..cli import DBCLICommand
 from ..controllers import generate_controller_routes, json_error_page
 from ..controllers._version import APIVersion
 from ..module import Module
@@ -30,11 +31,12 @@ PLUGIN_MANAGER.hook.init()
 PLUGIN_MANAGER.hook.register_commands()
 
 
-logger = logging.getLogger('tests')
+logger = logging.getLogger(__name__)
 
 
 class ModuleTestClass(Module):
     """Dashboard module subclass for testing the module methods."""
+    CLICommand = DBCLICommand
 
     def __init__(self) -> None:
         pass
@@ -72,6 +74,10 @@ class KVStoreMockMixin(object):
     @classmethod
     def get_key(cls, key):
         return cls.CONFIG_KEY_DICT.get(key, None)
+
+    @classmethod
+    def set_key(cls, key, value):
+        cls.CONFIG_KEY_DICT[key] = value
 
 
 # pylint: disable=protected-access
@@ -120,7 +126,7 @@ class ControllerTestCase(helper.CPWebCase):
             inst = ctrl()
 
             # We need to cache the controller endpoints because
-            # BaseController#endpoints method is not idempontent
+            # BaseController#endpoints method is not idempotent
             # and a controller might be needed by more than one
             # unit test.
             if ctrl not in cls._endpoints_cache:
@@ -302,6 +308,7 @@ class RgwStub(Stub):
                     'id': 'daemon1',
                     'realm_name': 'realm1',
                     'zonegroup_name': 'zonegroup1',
+                    'zonegroup_id': 'zonegroup1-id',
                     'zone_name': 'zone1',
                     'hostname': 'daemon1.server.lan'
                 }
@@ -313,6 +320,7 @@ class RgwStub(Stub):
                     'id': 'daemon2',
                     'realm_name': 'realm2',
                     'zonegroup_name': 'zonegroup2',
+                    'zonegroup_id': 'zonegroup2-id',
                     'zone_name': 'zone2',
                     'hostname': 'daemon2.server.lan'
                 }
