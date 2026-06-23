@@ -1,0 +1,14 @@
+  * Make it work with -DWITH_SYSTEM_BOOST=ON.
+  * Also set -DWITH_SYSTEM_ARROW=ON.
+  * Also set:
+    - -DWITH_SYSTEM_ZSTD=ON
+    - -DWITH_SYSTEM_JERASURE=ON
+    - -DWITH_SYSTEM_QATLIB=ON
+    - -DWITH_SYSTEM_QATZIP=ON
+  * Set -DWITH_UADK=OFF to avoid download at build time on ARM.
+  * Add 0039-fix-MarkupSafe-cephadm-pinning.patch.
+  * Run cephadm unittests before build.
+  * Add 0040-fix-mock-import.patch.
+  * d/copyright: added full text of APSL as per suggestion from DFSG team.
+  * Add 0041-accept-any-openssl-version.patch (Closes: #1139227).
+  * Checked: this version builds properly with libfmt 11.1 (Closes: #1092838).
