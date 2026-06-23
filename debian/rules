@@ -118,6 +118,8 @@ extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
 extraopts += -DWITH_SPDK=ON
+# Avoid pip install in cephadm:
+extraopts += -DCEPHADM_BUNDLED_DEPENDENCIES=deb
 else
 # Disable SPDK as it generates a build which is no compatible
 # with older CPU's which are still supported by Ubuntu.
