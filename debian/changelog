@@ -1,3 +1,12 @@
+ceph (20.2.2+ds-3) experimental; urgency=medium
+
+  * Also fix src/cephadm/build.py so it accepts MarkupSafe 3, and doesn't
+    download it from pypi.
+  * Only use  libqat-dev and libqatzip-dev if arch is amd64, as it isn't
+    available on other arch.
+
+ -- Thomas Goirand <zigo@debian.org>  Tue, 23 Jun 2026 17:16:45 +0200
+
 ceph (20.2.2+ds-2) experimental; urgency=medium
 
   * Make it work with -DWITH_SYSTEM_BOOST=ON.
