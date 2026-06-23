@@ -1,0 +1,58 @@
+From 53a9c9d788bba96a346c19d989679a73a40df9ce Mon Sep 17 00:00:00 2001
+From: "Adam C. Emerson" <aemerson@redhat.com>
+Date: Sat, 10 Jan 2026 03:44:47 -0500
+Subject: [PATCH 4/5] {osdc,test}: Supply missing executors to a couple calls
+ in post
+
+Likely due to the `inline_executor` changes, a couple places we
+weren't finding an executor were erroring.
+
+https://www.boost.org/doc/libs/latest/doc/html/boost_asio/history.html#boost_asio.history.asio_1_37_0
+
+Signed-off-by: Adam C. Emerson <aemerson@redhat.com>
+---
+ src/osdc/Objecter.h                        | 5 +++--
+ src/test/common/test_blocked_completion.cc | 7 ++++---
+ 2 files changed, 7 insertions(+), 5 deletions(-)
+
+Index: ceph/src/osdc/Objecter.h
+===================================================================
+--- ceph.orig/src/osdc/Objecter.h
++++ ceph/src/osdc/Objecter.h
+@@ -2758,7 +2758,7 @@ private:
+ 	std::unique_lock l(rwlock);
+ 	if (osdmap->get_epoch()) {
+ 	  l.unlock();
+-	  boost::asio::post(std::move(handler));
++	  boost::asio::post(service.get_executor(), std::move(handler));
+ 	} else {
+ 	  auto e = boost::asio::get_associated_executor(
+ 	    handler, service.get_executor());
+@@ -2866,7 +2866,8 @@ public:
+     return boost::asio::async_initiate<decltype(consigned), OpSignature>(
+       [epoch, this](auto handler) {
+ 	if (osdmap->get_epoch() >= epoch) {
+-	  boost::asio::post(boost::asio::append(
++          boost::asio::post(service.get_executor(),
++                            boost::asio::append(
+ 			      std::move(handler),
+ 			      boost::system::error_code{}));
+ 	} else {
+Index: ceph/src/test/common/test_blocked_completion.cc
+===================================================================
+--- ceph.orig/src/test/common/test_blocked_completion.cc
++++ ceph/src/test/common/test_blocked_completion.cc
+@@ -72,9 +72,10 @@ auto id(const Executor& executor, Comple
+ 	Args&& ...args)
+ {
+   return asio::async_initiate<CompletionToken, void(Args...)>(
+-    []<typename ...Args2>(auto handler, Args2&& ...args2) mutable {
+-      asio::post(asio::append(std::move(handler),
+-			      std::forward<Args2>(args2)...));
++      [executor]<typename... Args2>(auto handler, Args2&&... args2) mutable {
++        asio::post(executor,
++                   asio::append(std::move(handler),
++                                std::forward<Args2>(args2)...));
+     }, token, std::forward<Args>(args)...);
+ }
+ 
