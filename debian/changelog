@@ -1,3 +1,10 @@
+ceph (20.2.2+ds-4) experimental; urgency=medium
+
+  * Add -DCEPHADM_BUNDLED_DEPENDENCIES=deb to avoid pip install in cephadm
+    build.
+
+ -- Thomas Goirand <zigo@debian.org>  Tue, 23 Jun 2026 22:00:59 +0200
+
 ceph (20.2.2+ds-3) experimental; urgency=medium
 
   * Also fix src/cephadm/build.py so it accepts MarkupSafe 3, and doesn't
