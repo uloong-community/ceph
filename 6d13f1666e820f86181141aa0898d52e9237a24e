@@ -1,0 +1,4 @@
+  * Also fix src/cephadm/build.py so it accepts MarkupSafe 3, and doesn't
+    download it from pypi.
+  * Only use  libqat-dev and libqatzip-dev if arch is amd64, as it isn't
+    available on other arch.
