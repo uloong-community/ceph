@@ -1,0 +1,14 @@
+  * New upstream release.
+  * Package systemd services directly in /usr.
+  * Commit changes in upstream packaging here, including:
+    - Some updates in debian/*.install
+    - Build and runtime depends changes in debian/control.
+    - New libcephfs-proxy2 and libcephfs-daemon packages, including their
+      matching dbg packages.
+  * Delete unrelevant patch, refresh others, disabled some.
+  * Temporarily build with -DWITH_SYSTEM_BOOST=OFF.
+  * Add python3-pip and python3-venv as build-depends, needed by cephadm.
+  * Correctly build systemd unit and target files with cmake before installing,
+    and avoid silly sed of variables.
+  * Add, currently disabled, do-not-search-for-boost-system.patch.
+  * Add fix-missing-cmake_minimum_required-in-systemd-folder.patch.
