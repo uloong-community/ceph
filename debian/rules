@@ -92,8 +92,11 @@ extraopts += -DWITH_SYSTEM_ARROW=ON
 extraopts += -DWITH_SYSTEM_LIBURING=ON
 extraopts += -DWITH_SYSTEM_ZSTD=ON
 extraopts += -DWITH_SYSTEM_JERASURE=ON
+# libqat-dev is only available on amd64 in Debian
+ifeq ($(DEB_HOST_ARCH),amd64)
 extraopts += -DWITH_SYSTEM_QATLIB=ON
 extraopts += -DWITH_SYSTEM_QATZIP=ON
+endif
 # UADK is mostly an acceleration lib for ARM, though it isn't in
 # Debian, and leaving it to ON will make Ceph download at build time.
 extraopts += -DWITH_UADK=OFF
