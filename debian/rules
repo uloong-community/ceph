@@ -87,8 +87,16 @@ extraopts += -DWITH_PYTHON3=3
 extraopts += -DWITH_CEPHFS_JAVA=ON
 extraopts += -DWITH_CEPHFS_SHELL=ON
 extraopts += -DWITH_TESTS=ON
-extraopts += -DWITH_SYSTEM_BOOST=OFF
+extraopts += -DWITH_SYSTEM_BOOST=ON
+extraopts += -DWITH_SYSTEM_ARROW=ON
 extraopts += -DWITH_SYSTEM_LIBURING=ON
+extraopts += -DWITH_SYSTEM_ZSTD=ON
+extraopts += -DWITH_SYSTEM_JERASURE=ON
+extraopts += -DWITH_SYSTEM_QATLIB=ON
+extraopts += -DWITH_SYSTEM_QATZIP=ON
+# UADK is mostly an acceleration lib for ARM, though it isn't in
+# Debian, and leaving it to ON will make Ceph download at build time.
+extraopts += -DWITH_UADK=OFF
 extraopts += -DWITH_EMBEDDED=OFF
 extraopts += -DCMAKE_INSTALL_LIBEXECDIR=/usr/lib/${DEB_HOST_MULTIARCH}
 extraopts += -DWITH_SYSTEMD=ON -DCEPH_SYSTEMD_ENV_DIR=/etc/default
@@ -147,6 +155,12 @@ override_dh_auto_clean:
 	rm -rf src/pybind/mgr/rook/rook_client/ceph
 
 override_dh_auto_build:
+	# Run cephadm unit tests before build.
+	# Note most blacklist is because insuficient
+	# rights to write in /var/lib/ceph.
+	set -e ; set -x ; cd src/cephadm ; \
+		PYTHONPATH=`pwd`/../python-common pytest -vv tests -k 'not test_config and not test_skip_mon_network and not test_mon_ip and not test_mon_addrv and not test_allow_fqdn_hostname and not test_fsid and not test_unit_run and not test_container_engine and not test_unit_run_V2c and not test_unit_run_V3_noPriv and not test_unit_run_V3_Priv and not test_single_es and not test_multiple_es and not test_jaeger_agent and not test_deploy_custom_container and not test_deploy_custom_container_and_inits and not test_can_create_all_daemon_forms and not test_deploy_nfs_container and not test_deploy_snmp_container and not test_deploy_keepalived_container and not test_deploy_haproxy_container and not test_deploy_iscsi_container and not test_deploy_nvmeof_container and not test_deploy_a_monitoring_container and not test_deploy_a_tracing_container and not test_deploy_ceph_mgr_container and not test_deploy_ceph_osd_container and not test_deploy_ceph_exporter_container and not test_deploy_and_rm_iscsi and not test_deploy_smb_container and not test_haproxy_create_daemon_dirs'
+
 	# Generate headers first, as it seems there's a race condition
 	# that appears on slower build hosts where the build happens
 	# before the headers are built.

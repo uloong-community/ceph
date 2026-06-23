@@ -1,0 +1,26 @@
+Description: Fix mock import
+Author: Thomas Goirand <zigo@debian.org>
+Forwarded: no
+Last-Update: 2026-06-23
+
++See [the docs](https://docs.pytest.org/en/stable/how-to/cache.html) for more information.
+--- ceph-20.2.2+ds.orig/src/cephadm/tests/fixtures.py
++++ ceph-20.2.2+ds/src/cephadm/tests/fixtures.py
+@@ -1,5 +1,5 @@
+ import contextlib
+-import mock
++from unittest import mock
+ import os
+ import pytest
+ import time
+--- ceph-20.2.2+ds.orig/src/cephadm/tests/test_cephadm.py
++++ ceph-20.2.2+ds/src/cephadm/tests/test_cephadm.py
+@@ -4,7 +4,7 @@ import contextlib
+ import copy
+ import errno
+ import json
+-import mock
++from unittest import mock
+ import os
+ import pytest
+ import socket

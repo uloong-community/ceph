@@ -29,13 +29,25 @@
 # To check if we still need it
 #0030-fix-ftbfs-with-fmt10.patch
 0031-cmake4.patch
-0001-build-Include-cstdint-more-places.patch
+0032-build-Include-cstdint-more-places.patch
 # To check if we still need it
-#0032-fix-ftbfs-with-boost-1.90.patch
+#0033-fix-ftbfs-with-boost-1.90.patch
+
+0033-fix-missing-cmake_minimum_required-in-systemd-folder.patch
 
 # This patch will be usefull whenever the upstream code
 # gain compat with Boost 1.90. Currently, if switching
 # -DWITH_SYSTEM_BOOST=ON (and even with this patch), the
 # package FTBFS.
-#do-not-search-for-boost-system.patch
-fix-missing-cmake_minimum_required-in-systemd-folder.patch
+0034-do-not-search-for-boost-system.patch
+
+# These are boost 1.90 compat commits
+0035-test-rgw-tools-Explicitly-use-Boost.Process-v1.patch
+0036-osdc-test-Supply-missing-executors-to-a-couple-calls.patch
+0037-rgw-rgw_ssd_driver-Include-asio-system_executor.hpp.patch
+0038-common-fix-TrackedOp-intrusive_ptr-compatibility-wit.patch
+
+# Without this, cephadm FTBFS in Sid.
+0039-fix-MarkupSafe-cephadm-pinning.patch
+0040-fix-mock-import.patch
+0041-accept-any-openssl-version.patch
