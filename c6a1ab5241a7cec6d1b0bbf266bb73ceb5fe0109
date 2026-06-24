@@ -1,0 +1,5 @@
+  [ Thomas Goirand ]
+  * Do not use system's libarrow-dev on s390x, because it's not available on
+    that arch. Set -DWITH_SYSTEM_ARROW=OFF for s390x.
+  [ Daniel Baumann ]
+  * Add additional build-depends to allow easier backport to Trixie.
