@@ -1,0 +1,2 @@
+  * Add -DCEPHADM_BUNDLED_DEPENDENCIES=deb to avoid pip install in cephadm
+    build.
