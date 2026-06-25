@@ -33,6 +33,7 @@ Build-Depends:
  libboost-date-time-dev (>= 1.90) | libboost-date-time1.88-dev,
  libboost-exception-dev (>= 1.90) | libboost-exception1.88-dev,
  libboost-filesystem-dev (>= 1.90) | libboost-filesystem1.88-dev,
+ libboost-graph-dev (>= 1.90) | libboost-graph1.88-dev,
  libboost-iostreams-dev (>= 1.90) | libboost-iostreams1.88-dev,
  libboost-locale-dev (>= 1.90) | libboost-locale1.88-dev,
  libboost-program-options-dev (>= 1.90) | libboost-program-options1.88-dev,
