@@ -118,18 +118,18 @@ extraopts += -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="$(CXXFLAGS)"
 extraopts += -DWITH_SYSTEM_PMDK=ON
 extraopts += -DCEPH_SYSTEMD_ENV_DIR=/etc/default
 
-ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el riscv64))
+ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el riscv64 loong64))
 extraopts += -DWITH_RBD_RWL=ON
 extraopts += -DWITH_RBD_SSD_CACHE=ON
 extraopts += -DWITH_BLUESTORE_PMEM=ON
 extraopts += -DWITH_SPDK=ON
-# Avoid pip install in cephadm:
-extraopts += -DCEPHADM_BUNDLED_DEPENDENCIES=deb
 else
 # Disable SPDK as it generates a build which is no compatible
 # with older CPU's which are still supported by Ubuntu.
 extraopts += -DWITH_SPDK=OFF
 endif
+# Avoid pip install in cephadm:
+extraopts += -DCEPHADM_BUNDLED_DEPENDENCIES=deb
 
 # Enable crimson build on supported architectures
 #ifneq (,$(findstring $(DEB_HOST_ARCH),amd64 arm64 ppc64el s390x))
