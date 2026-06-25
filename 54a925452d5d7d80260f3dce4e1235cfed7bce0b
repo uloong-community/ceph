@@ -1,0 +1,1 @@
+  * Do not enable SPDK on loong64, as libpmem-dev isn't available on that arch.
