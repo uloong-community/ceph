@@ -1,3 +1,15 @@
+ceph (20.2.2+ds-8) unstable; urgency=medium
+
+  [ Thomas Goirand ]
+  * Change 0039-fix-MarkupSafe-cephadm-pinning.patch so that cephadm/build.py
+    stops using apt-cache which isn't available in reproducible-build tests in
+    the Debian infra.
+
+  [ Daniel Baumann ]
+  * Updating watch file for tentacle.
+
+ -- Thomas Goirand <zigo@debian.org>  Fri, 26 Jun 2026 09:42:17 +0200
+
 ceph (20.2.2+ds-7) unstable; urgency=medium
 
   * Do not enable SPDK on loong64, as libpmem-dev isn't available on that arch.
@@ -6,6 +18,11 @@ ceph (20.2.2+ds-7) unstable; urgency=medium
 
 ceph (20.2.2+ds-6) unstable; urgency=medium
 
+  [ Daniel Baumann ]
+  * Adding missing libboost-graph-dev to build-depends to not rely on implicit
+    inclusion.
+
+  [ Thomas Goirand ]
   * Fix build on loong64 and s390x.
 
  -- Thomas Goirand <zigo@debian.org>  Thu, 25 Jun 2026 08:55:41 +0200
