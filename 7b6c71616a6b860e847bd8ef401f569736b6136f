@@ -1,0 +1,6 @@
+  [ Thomas Goirand ]
+  * Change 0039-fix-MarkupSafe-cephadm-pinning.patch so that cephadm/build.py
+    stops using apt-cache which isn't available in reproducible-build tests in
+    the Debian infra.
+  [ Daniel Baumann ]
+  * Updating watch file for tentacle.
