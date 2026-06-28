@@ -27,12 +27,14 @@ librbd.so.1 librbd1 #MINVER#
  rbd_aio_wait_for_complete@Base 0.72.2
  rbd_aio_write2@Base 0.93
  rbd_aio_write@Base 0.72.2
+ rbd_aio_write_with_crc32c@Base 20.2.2+ds
  rbd_aio_write_zeroes@Base 14.2.15
  rbd_aio_writesame@Base 12.0.3
  rbd_aio_writev@Base 12.0.3
  rbd_break_lock@Base 0.72.2
  rbd_clone2@Base 0.72.2
  rbd_clone3@Base 10.1.0
+ rbd_clone4@Base 20.2.2+ds
  rbd_clone@Base 0.72.2
  rbd_close@Base 0.72.2
  rbd_compare_and_write@Base 12.1.4
@@ -55,6 +57,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_deep_copy@Base 13.2.0
  rbd_deep_copy_with_progress@Base 13.2.0
  rbd_diff_iterate2@Base 9.2.0
+ rbd_diff_iterate3@Base 20.2.2+ds
  rbd_diff_iterate@Base 0.72.2
  rbd_discard@Base 0.72.2
  rbd_encryption_format@Base 16.2.6+ds
@@ -86,6 +89,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_get_stripe_count@Base 0.72.2
  rbd_get_stripe_unit@Base 0.72.2
  rbd_group_create@Base 13.2.0
+ rbd_group_get_id@Base 20.2.2+ds
  rbd_group_image_add@Base 13.2.0
  rbd_group_image_list@Base 13.2.0
  rbd_group_image_list_cleanup@Base 13.2.0
@@ -97,6 +101,10 @@ librbd.so.1 librbd1 #MINVER#
  rbd_group_rename@Base 13.2.0
  rbd_group_snap_create2@Base 16.2.6+ds
  rbd_group_snap_create@Base 13.2.0
+ rbd_group_snap_get_info@Base 20.2.2+ds-9
+ rbd_group_snap_get_info_cleanup@Base 20.2.2+ds
+ rbd_group_snap_list2@Base 20.2.2+ds
+ rbd_group_snap_list2_cleanup@Base 20.2.2+ds
  rbd_group_snap_list@Base 13.2.0
  rbd_group_snap_list_cleanup@Base 13.2.0
  rbd_group_snap_remove@Base 13.2.0
@@ -194,6 +202,8 @@ librbd.so.1 librbd1 #MINVER#
  rbd_mirror_peer_site_set_client_name@Base 16.2.6+ds
  rbd_mirror_peer_site_set_direction@Base 16.2.6+ds
  rbd_mirror_peer_site_set_name@Base 16.2.6+ds
+ rbd_mirror_remote_namespace_get@Base 20.2.2+ds
+ rbd_mirror_remote_namespace_set@Base 20.2.2+ds
  rbd_mirror_site_name_get@Base 14.2.5
  rbd_mirror_site_name_set@Base 14.2.5
  rbd_mirror_uuid_get@Base 16.2.6+ds
@@ -240,6 +250,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_snap_get_name@Base 16.2.6+ds
  rbd_snap_get_namespace_type@Base 13.2.0
  rbd_snap_get_timestamp@Base 12.0.3
+ rbd_snap_get_trash_namespace2@Base 20.2.2+ds
  rbd_snap_get_trash_namespace@Base 14.2.0
  rbd_snap_group_namespace_cleanup@Base 13.2.0
  rbd_snap_is_protected@Base 0.72.2
@@ -257,6 +268,7 @@ librbd.so.1 librbd1 #MINVER#
  rbd_snap_set_by_id@Base 13.2.0
  rbd_snap_set_limit@Base 12.0.3
  rbd_snap_spec_cleanup@Base 14.2.0
+ rbd_snap_trash_namespace_cleanup@Base 20.2.2+ds
  rbd_snap_unprotect@Base 0.72.2
  rbd_sparsify@Base 14.2.0
  rbd_sparsify_with_progress@Base 14.2.0

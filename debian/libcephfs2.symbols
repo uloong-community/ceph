@@ -33,9 +33,13 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_fchown@Base 12.0.3
  ceph_fdopendir@Base 16.2.6+ds
  ceph_fgetxattr@Base 12.0.3
+ ceph_file_blockdiff@Base 20.2.2+ds
+ ceph_file_blockdiff_finish@Base 20.2.2+ds
+ ceph_file_blockdiff_init@Base 20.2.2+ds-9
  ceph_finish_reclaim@Base 14.2.0
  ceph_flistxattr@Base 12.0.3
  ceph_flock@Base 12.0.3
+ ceph_free_file_blockdiff_buffer@Base 20.2.2+ds
  ceph_free_snap_info_buffer@Base 16.2.6+ds
  ceph_fremovexattr@Base 12.0.3
  ceph_fsetattrx@Base 12.0.3
@@ -71,6 +75,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_get_path_replication@Base 12.0.3
  ceph_get_path_stripe_count@Base 12.0.3
  ceph_get_path_stripe_unit@Base 12.0.3
+ ceph_get_perf_counters@Base 20.2.2+ds
  ceph_get_pool_id@Base 12.0.3
  ceph_get_pool_name@Base 12.0.3
  ceph_get_pool_replication@Base 12.0.3
@@ -80,6 +85,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_getcwd@Base 12.0.3
  ceph_getdents@Base 12.0.3
  ceph_getdnames@Base 12.0.3
+ ceph_getlk@Base 20.2.2+ds
  ceph_getxattr@Base 12.0.3
  ceph_init@Base 12.0.3
  ceph_is_mounted@Base 12.0.3
@@ -115,6 +121,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_ll_lseek@Base 12.0.3
  ceph_ll_mkdir@Base 12.0.3
  ceph_ll_mknod@Base 12.0.3
+ ceph_ll_nonblocking_readv_writev@Base 20.2.2+ds
  ceph_ll_num_osds@Base 12.0.3
  ceph_ll_open@Base 12.0.3
  ceph_ll_opendir@Base 12.0.3
@@ -151,6 +158,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_lstat@Base 14.2.0
  ceph_lutimes@Base 14.2.0
  ceph_may_delete@Base 16.2.6+ds
+ ceph_mds_command2@Base 20.2.2+ds
  ceph_mds_command@Base 12.0.3
  ceph_mkdir@Base 12.0.3
  ceph_mkdirat@Base 16.2.6+ds
@@ -192,6 +200,7 @@ libcephfs.so.2 libcephfs2 #MINVER#
  ceph_set_session_timeout@Base 14.2.0
  ceph_set_uuid@Base 14.2.0
  ceph_setattrx@Base 12.0.3
+ ceph_setlk@Base 20.2.2+ds
  ceph_setxattr@Base 12.0.3
  ceph_shutdown@Base 12.0.3
  ceph_start_reclaim@Base 14.2.0

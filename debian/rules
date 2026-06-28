@@ -164,6 +164,128 @@ override_dh_auto_clean:
 	rm -f src/liburing/src/liburing.so.* src/liburing/src/queue.ol src/liburing/src/queue.os src/liburing/src/register.ol src/liburing/src/register.os
 	rm -f src/liburing/src/setup.ol src/liburing/src/setup.os src/liburing/src/syscall.ol src/liburing/src/syscall.os
 	rm -rf src/pybind/mgr/rook/rook_client/ceph
+	rm -rf src/cephadm/.pytest_cache
+	find . -type d -iname .deps -exec rm -rf {} \; || true
+	find . -type d -iname .libs -exec rm -rf {} \; || true
+	find . -type d -iname .dirstamp -exec rm -rf {} \; || true
+	find . -type f -iname '*.lo' -delete || true
+	find . -type f -iname '*.la' -delete || true
+	find . -type f -iname '*.o' -delete || true
+	rm -rf src/isa-l/build-aux src/crypto/isa-l/isa-l_crypto/bin \
+		src/isa-l/Makefile \
+		src/isa-l/Makefile.in \
+		src/isa-l/aclocal.m4 \
+		src/isa-l/config.log \
+		src/isa-l/config.status \
+		src/isa-l/configure \
+		src/isa-l/isa-l.h \
+		src/isa-l/libisal.la \
+		src/isa-l/libisal.pc \
+		src/isa-l/mem/.dirstamp \
+		src/isa-l/programs/igzip \
+		src/isa-l/raid/.dirstamp
+	rm -rf src/qatlib/Makefile \
+		src/qatlib/Makefile.in \
+		src/qatlib/aclocal.m4 \
+		src/qatlib/algchaining_sample \
+		src/qatlib/ar-lib
+	rm -rf src/qatlib/ccm_sample \
+		src/qatlib/chaining_sample \
+		src/qatlib/cipher_sample \
+		src/qatlib/compile \
+		src/qatlib/config.guess \
+		src/qatlib/config.h \
+		src/qatlib/config.h.in \
+		src/qatlib/config.log \
+		src/qatlib/config.status \
+		src/qatlib/config.sub \
+		src/qatlib/configure \
+		src/qatlib/cpa_sample_code \
+		src/qatlib/dc_dp_sample \
+		src/qatlib/dc_stateless_multi_op_sample \
+		src/qatlib/dc_stateless_sample \
+		src/qatlib/depcomp \
+		src/qatlib/dh_sample \
+		src/qatlib/ec_montedwds_sample \
+		src/qatlib/eddsa_sample \
+		src/qatlib/gcm_sample \
+		src/qatlib/hash_file_sample \
+		src/qatlib/hash_sample \
+		src/qatlib/hkdf_sample \
+		src/qatlib/install-sh \
+		src/qatlib/ipsec_sample \
+		src/qatlib/libqat.pc \
+		src/qatlib/libtool \
+		src/qatlib/libusdm.pc \
+		src/qatlib/ltmain.sh \
+		src/qatlib/m4 \
+		src/qatlib/missing \
+		src/qatlib/prime_sample \
+		src/qatlib/qatlib.pc \
+		src/qatlib/qatlib.spec \
+		src/qatlib/qatmgr \
+		src/qatlib/ssl_sample \
+		src/qatlib/stamp-h1 \
+		src/qatlib/sym_dp_sample
+	rm -rf src/isa-l/crc/.dirstamp \
+		src/isa-l/erasure_code/.dirstamp \
+		src/isa-l/igzip/.dirstamp \
+		src/isa-l/libtool \
+		src/isa-l/programs/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/compression/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/asym/diffie_hellman/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/asym/dsa/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/asym/ecc/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/asym/large_number/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/asym/pke_common/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/asym/prime/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/asym/rsa/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/kpt/provision/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/sym/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/sym/key/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/sym/nrbg/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/ctrl/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/device/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/qat_comms/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/qat_direct/common/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/qat_direct/vfio/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/busy_loop/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/asym/ec_montedwds_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/asym/eddsa_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/asym/prime_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/common/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/dc/chaining_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/dc/dc_dp_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/dc/stateless_multi_op_checksum_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/dc/stateless_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/alg_chaining_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/ccm_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/cipher_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/gcm_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/hash_file_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/hash_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/hkdf_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/ipsec_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/ssl_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/sym/symdp_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/performance/common/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/performance/compression/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/performance/crypto/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/performance/framework/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/performance/framework/linux/user_space/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/user/.dirstamp \
+		src/qatlib/quickassist/utilities/libusdm_drv/user_space/.dirstamp \
+		src/qatlib/quickassist/utilities/libusdm_drv/user_space/vfio/.dirstamp \
+		src/qatlib/quickassist/utilities/osal/src/linux/user_space/.dirstamp \
+		src/qatlib/quickassist/utilities/qat_mgr/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/sym/drbg/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/crypto/sym/qat/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/common/utils/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/functional/asym/diffie_hellman_sample/.dirstamp \
+		src/qatlib/quickassist/lookaside/access_layer/src/sample_code/performance/.dirstamp \
+		src/qatlib/quickassist/utilities/service/qat_init.sh
+
+	rm -rf systemd/*.service systemd/CMakeFiles systemd/Makefile systemd/cmake_install.cmake systemd/CMakeCache.txt || true
 
 override_dh_auto_build:
 ifneq (nocheck,$(findstring nocheck,$(DEB_BUILD_OPTIONS)))
