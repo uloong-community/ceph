@@ -74,6 +74,11 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 export JAVAC=javac
 
 extraopts += -DWITH_JAEGER=OFF
+# I've seen segfaults on arm with tcmalloc, when starting ceph-osd,
+# so let's disable this by default.
+extraopts += -DWITH_TCMALLOC=OFF
+extraopts += -DALLOCATOR=libc
+extraopts += -DWITH_GPERFTOOLS=OFF
 # This makes it so that we don't need arrow. This removes
 # some features, but arrow is downloading xsimd at build time,
 # so we have no choice, unless we package arrow 9.0.0, which
