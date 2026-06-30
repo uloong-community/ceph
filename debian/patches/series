@@ -51,3 +51,4 @@
 0039-fix-MarkupSafe-cephadm-pinning.patch
 0040-fix-mock-import.patch
 0041-accept-any-openssl-version.patch
+0042-python3.14.patch

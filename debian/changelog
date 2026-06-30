@@ -1,3 +1,11 @@
+ceph (20.2.2+ds-10) sid; urgency=medium
+
+  * Removing not needed python3-all-dev build-depends.
+  * Adding patch from Adrian Bunk <bunk@debian.org> to accept Python 3.14
+    and 3.15 (Closes: #1140973).
+
+ -- Daniel Baumann <daniel@debian.org>  Tue, 30 Jun 2026 15:31:43 +0200
+
 ceph (20.2.2+ds-9) unstable; urgency=medium
 
   * Add python3-all build-depends (Closes: #1140973).
