@@ -1994,6 +1994,7 @@ enum {
 	EXTRA_MIME_TYPES,
 	SSL_CERTIFICATE,
 	SSL_CERTIFICATE_CHAIN,
+	SO_MAX_CONNECTIONS,
 	URL_REWRITE_PATTERN,
 	HIDE_FILES,
 	SSL_DO_VERIFY_PEER,
@@ -2141,6 +2142,7 @@ static const struct mg_option config_options[] = {
     {"extra_mime_types", MG_CONFIG_TYPE_STRING_LIST, NULL},
     {"ssl_certificate", MG_CONFIG_TYPE_FILE, NULL},
     {"ssl_certificate_chain", MG_CONFIG_TYPE_FILE, NULL},
+    {"max_connections", CONFIG_TYPE_NUMBER, "100"},
     {"url_rewrite_patterns", MG_CONFIG_TYPE_STRING_LIST, NULL},
     {"hide_files_patterns", MG_CONFIG_TYPE_EXT_PATTERN, NULL},
 
@@ -15139,7 +15141,15 @@ set_ports_option(struct mg_context *phys_ctx)
 			continue;
 		}
 
-		if (listen(so.sock, (int)opt_listen_backlog) != 0) {
+		char *p = ctx->config[SO_MAX_CONNECTIONS];
+		long opt_max_connections = strtol(p, NULL, 10);
+		if(opt_max_connections > INT_MAX || opt_max_connections < 1) {
+			mg_cry(fc(ctx),
+				"max_connections value \"%s\" is invalid", p);
+			continue;
+		}
+
+		if (listen(so.sock, (int)opt_max_connections) != 0) {
 
 			mg_cry_ctx_internal(phys_ctx,
 			                    "cannot listen to %.*s: %d (%s)",
