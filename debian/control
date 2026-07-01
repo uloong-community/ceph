@@ -64,6 +64,7 @@ Build-Depends:
  libhwloc-dev,
  libibverbs-dev,
  libicu-dev,
+ libjemalloc-dev [arm64],
  libjerasure-dev,
  libkeyutils-dev,
  libldap2-dev,
