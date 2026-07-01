@@ -1,3 +1,9 @@
+ceph (20.2.2+ds-12) unstable; urgency=medium
+
+  * Disable tcmalloc only on arm64, use jemalloc instead.
+
+ -- Thomas Goirand <zigo@debian.org>  Wed, 01 Jul 2026 13:23:58 +0200
+
 ceph (20.2.2+ds-11) unstable; urgency=medium
 
   * Disable the use of tcmalloc, as it crashes when starting ceph-osd.

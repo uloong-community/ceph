@@ -74,11 +74,15 @@ export JAVA_HOME=/usr/lib/jvm/default-java
 export JAVAC=javac
 
 extraopts += -DWITH_JAEGER=OFF
-# I've seen segfaults on arm with tcmalloc, when starting ceph-osd,
+# I've seen segfaults on arm with tcmalloc or arm64, when starting ceph-osd,
 # so let's disable this by default.
+# jemalloc can be used for rocksdb, so that should still be a speed-up
+ifneq (,$(findstring $(DEB_HOST_ARCH),arm64))
 extraopts += -DWITH_TCMALLOC=OFF
-extraopts += -DALLOCATOR=libc
+extraopts += -DALLOCATOR=jemalloc
 extraopts += -DWITH_GPERFTOOLS=OFF
+extraopts += -DWITH_JEMALLOC=ON
+endif
 # This makes it so that we don't need arrow. This removes
 # some features, but arrow is downloading xsimd at build time,
 # so we have no choice, unless we package arrow 9.0.0, which
