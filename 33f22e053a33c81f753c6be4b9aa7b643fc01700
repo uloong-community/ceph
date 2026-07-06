@@ -1,0 +1,1 @@
+  * Disable tcmalloc only on arm64, use jemalloc instead.
