@@ -2,16 +2,19 @@
 
 set -e
 
-if [ "${1}" = "configure" ] ; then
-	[ -f "/etc/default/ceph" ] && . /etc/default/ceph
-	[ -z "$SERVER_USER" ] && SERVER_USER=ceph
-	[ -z "$SERVER_GROUP" ] && SERVER_GROUP=ceph
-	if ! dpkg-statoverride --list /var/lib/ceph/radosgw >/dev/null; then
-		chown $SERVER_USER:$SERVER_GROUP /var/lib/ceph/radosgw
+[ -f "/etc/default/ceph" ] && . /etc/default/ceph
+[ -z "$SERVER_USER" ] && SERVER_USER=ceph
+[ -z "$SERVER_GROUP" ] && SERVER_GROUP=ceph
+[ -z "$SERVER_HOME" ] && SERVER_HOME=/var/lib/ceph
+
+if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
+	if ! dpkg-statoverride --list $SERVER_HOME >/dev/null; then
+		if ! dpkg-statoverride --list $SERVER_HOME/radosgw >/dev/null; then
+			chown $SERVER_USER:$SERVER_GROUP $SERVER_HOME/radosgw
+		fi
 	fi
 fi
+
 #DEBHELPER#
 
 exit 0
-
-

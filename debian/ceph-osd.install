@@ -1,4 +1,4 @@
-debian/udev/* lib/udev/rules.d
+debian/udev/* usr/lib/udev/rules.d/
 etc/sysctl.d/30-ceph-osd.conf
 src/ceph-osd-prestart.sh /usr/lib/ceph/
 usr/bin/ceph-bluestore-tool

@@ -1,3 +1,13 @@
+ceph (20.2.2+ds-13) unstable; urgency=medium
+
+  * Do not chown -R /var/log/ceph.
+  * ceph-base.postinst: do not chown in /var/lib/ceph if there's a
+    dpkg-statoverride, to avoid issues using Rocky-based Ceph containers.
+  * /var/log/ceph is now owned by adm group, as it should.
+  * Clean-up maintainer scripts for consistency and exactness.
+
+ -- Thomas Goirand <zigo@debian.org>  Wed, 08 Jul 2026 10:38:07 +0200
+
 ceph (20.2.2+ds-12) unstable; urgency=medium
 
   * Disable tcmalloc only on arm64, use jemalloc instead.

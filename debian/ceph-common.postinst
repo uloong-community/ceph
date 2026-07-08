@@ -64,7 +64,7 @@ if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 		chmod u=rwx,g=rx,o= $SERVER_HOME
 	fi
 	if ! dpkg-statoverride --list /var/log/ceph >/dev/null ; then
-		chown -R $SERVER_USER:$SERVER_GROUP /var/log/ceph
+		chown $SERVER_USER:adm /var/log/ceph
 		# members of group ceph can log here, but cannot remove
 		# others' files.  non-members cannot read any logs.
 		chmod u=rwx,g=rwxs,o=t /var/log/ceph

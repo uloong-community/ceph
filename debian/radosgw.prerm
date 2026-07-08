@@ -1,21 +1,15 @@
 #!/bin/sh
-# vim: set noet ts=8:
 
 set -e
 
-case "$1" in
-    remove)
+if [ "${1}" = "remove" ] ; then
 	invoke-rc.d radosgw stop || {
-	    RESULT=$?
-	    if [ $RESULT != 100 ]; then
-		exit $RESULT
-	    fi
+		RESULT=$?
+		if [ $RESULT != 100 ]; then
+			exit $RESULT
+		fi
 	}
-	;;
-
-    *)
-	;;
-esac
+fi
 
 #DEBHELPER#
 

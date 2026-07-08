@@ -3,7 +3,7 @@ usr/share/bash-completion/completions/ceph
 usr/share/bash-completion/completions/rados
 usr/share/bash-completion/completions/radosgw-admin
 usr/share/bash-completion/completions/rbd
-systemd/ceph.target /lib/systemd/system
+systemd/ceph.target usr/lib/systemd/system/
 etc/default/ceph
 usr/bin/ceph
 usr/bin/ceph-authtool
@@ -25,7 +25,7 @@ usr/bin/rbd
 usr/bin/rbdmap
 usr/bin/rbd-replay*
 usr/bin/ceph-post-file
-usr/sbin/mount.ceph sbin
+usr/sbin/mount.ceph
 usr/lib/*/ceph/compressor/*
 usr/lib/*/ceph/crypto/* [amd64]
 usr/share/man/man8/ceph-authtool.8
@@ -47,4 +47,4 @@ usr/share/ceph/known_hosts_drop.ceph.com
 usr/share/ceph/id_rsa_drop.ceph.com
 usr/share/ceph/id_rsa_drop.ceph.com.pub
 etc/ceph/rbdmap
-lib/udev/rules.d/50-rbd.rules
+usr/lib/udev/rules.d/50-rbd.rules

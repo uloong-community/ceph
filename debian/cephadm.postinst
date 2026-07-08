@@ -2,32 +2,38 @@
 
 set -e
 
-CEPHADM_HOME=/var/lib/cephadm
+[ -f "/etc/default/ceph" ] && . /etc/default/ceph
+
+[ -z "$CEPHADM_HOME" ]  && CEPHADM_HOME=/var/lib/cephadm
+[ -z "$CEPHADM_USER" ]  && CEPHADM_USER=cephadm
+[ -z "$CEPHADM_GROUP" ] && CEPHADM_GROUP=cephadm
 
 if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
-	if ! getent group cephadm > /dev/null 2>&1 ; then
-		addgroup --quiet --system cephadm ${ADDGROUP_PARAM}
+	if ! getent group $CEPHADM_GROUP > /dev/null 2>&1 ; then
+		addgroup --quiet --system $CEPHADM_GROUP ${ADDGROUP_PARAM}
 	fi
 
-	if ! getent passwd cephadm ; then
+	if ! getent passwd $CEPHADM_USER ; then
 		echo -n "Adding system user cephadm..."
 		adduser --system \
-			--home /var/lib/cephadm \
+			--home $CEPHADM_HOME \
 			--no-create-home \
 			--quiet \
 			--disabled-password \
 			--gecos 'cephadm user for mgr/cephadm' \
 			--shell /bin/bash \
-			--ingroup cephadm \
-			cephadm 2>/dev/null || true
+			--ingroup $CEPHADM_GROUP \
+			$CEPHADM_USER 2>/dev/null || true
 		echo "done"
 	fi
 
 	if [ ! -d ${CEPHADM_HOME} ] ; then
 		mkdir -p ${CEPHADM_HOME}
 	fi
-	chown cephadm:cephadm ${CEPHADM_HOME}
-	chmod 0755 ${CEPHADM_HOME}
+	if ! dpkg-statoverride ${CEPHADM_HOME} ; then
+		chown $CEPHADM_USER:$CEPHADM_GROUP ${CEPHADM_HOME}
+		chmod 0755 ${CEPHADM_HOME}
+	fi
 
 	if ! [ -d ${CEPHADM_HOME}/.ssh ] ; then
 		mkdir ${CEPHADM_HOME}/.ssh
