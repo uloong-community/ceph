@@ -1,0 +1,5 @@
+  * Do not chown -R /var/log/ceph.
+  * ceph-base.postinst: do not chown in /var/lib/ceph if there's a
+    dpkg-statoverride, to avoid issues using Rocky-based Ceph containers.
+  * /var/log/ceph is now owned by adm group, as it should.
+  * Clean-up maintainer scripts for consistency and exactness.
