@@ -1,3 +1,9 @@
+ceph (20.2.0-0ubuntu3) stonking; urgency=medium
+
+  * No-change rebuild against libssl4
+
+ -- Ravi Kant Sharma <ravi.kant.sharma@canonical.com>  Fri, 24 Jul 2026 10:31:09 +0000
+
 ceph (20.2.0-0ubuntu2) resolute; urgency=medium
 
   * SECURITY UPDATE: Improper certificate checking via Pybind
