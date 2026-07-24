@@ -9,6 +9,7 @@
 #include "encoding.h"
 #include "random.h"
 
+#include <cstdint>
 #include <ostream>
 #include <random>
 
@@ -60,11 +61,7 @@ struct uuid_d {
   }
 
   const char *bytes() const {
-#if BOOST_VERSION >= 108600
-    return (const char*)uuid.data();
-#else
-    return (const char*)uuid.data;
-#endif
+    return (const char *)(const uint8_t *)uuid.data;
   }
 
   void encode(::ceph::buffer::list::contiguous_appender& p) const {
