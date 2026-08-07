@@ -1,0 +1,12 @@
+  * New upstream point release (LP: #2151199)
+  * d/p/*: Refresh.
+  * d/p/boost-resolute-fix.patch: Add fix for RGW crash (LP: #2154304)
+  * d/p/cephadm-pyo3-fix.patch: Fix issue with pyo3 and cephadm (LP: #2150762)
+  * d/p/fix-ceph-volume-argparse.patch: Fix issue with ceph-volume argument parsing.
+  * d/p/cephadm-id-fix.patch: Fix expected UID/GID for cephadm (LP: #2152460)
+  * d/p/pyo3-fix.patch: Removed, no longer needed.
+  * d/p/CVE-2024-31884.patch: Removed, no longer needed.
+  * d/p/snapshot-upgrade-fix.patch: Removed, no longer needed
+  * d/control: Update dependencies for cephadm (LP: #2150665)
+  * d/crimson-osd.install: Removed, no longer needed.
+  * d/libsqlite3-mod-ceph.symbols: New file with debug symbols.
