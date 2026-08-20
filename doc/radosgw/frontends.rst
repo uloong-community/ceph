@@ -64,6 +64,17 @@ Options
 :Type: String
 :Default: None
 
+``ssl_reload``
+
+:Description: Optional interval in seconds to periodically recreate the SSL
+              context, which reloads the SSL certificate and private key from
+              their specified paths. A value of ``0`` disables this feature.
+              The reload is non-disruptive to existing connections. If the
+              reload fails, the previous context continues to be used.
+
+:Type: Integer
+:Default: 0
+
 ``ssl_options``
 
 :Description: Optional colon separated list of ssl context options:
@@ -87,11 +98,13 @@ Options
 :Type: String
 :Default: ``no_sslv2:no_sslv3:no_tlsv1:no_tlsv1_1``
 
-``ssl_ciphers``
+``ssl_ciphers`` and ``ssl_ciphersuites``
 
 :Description: Optional list of one or more cipher strings separated by colons.
-              The format of the string is described in openssl's ciphers(1)
-              manual.
+              The format of the string is described in OpenSSL's ciphers(1)
+              manual. The ``ssl_ciphers`` option only applies to connections
+              using TLS v1.2 and below, while ``ssl_ciphersuites`` only applies
+              to TLS v1.3.
 
 :Type: String
 :Default: None

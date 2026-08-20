@@ -1,4 +1,8 @@
 Description: Fix pyo3 issues with dashboard and cephadm
+ The cryptotools module is taken from upstream main, as squid does not
+ have it, and is kept in sync with main. It includes
+ https://github.com/ceph/ceph/commit/1dda56b1a00a6cbf520d932332ff097716ab256e
+ which drops X509Req.
 Subject: pyo3 dropped support for multiple sub-interpreters.
   Since the dashboard and cephadm components make use of them
   to implement dynamically loaded modules, a workaround had to
@@ -204,7 +208,7 @@ Forwarded: not-needed
 +    main()
 --- /dev/null
 +++ b/src/python-common/ceph/cryptotools/internal.py
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,128 @@
 +"""Internal execution of cryptographic functions for the ceph mgr
 +"""
 +
@@ -252,19 +256,13 @@ Forwarded: not-needed
 +    ) -> str:
 +        _pkey = crypto.load_privatekey(crypto.FILETYPE_PEM, pkey)
 +
-+        # Create a "subject" object
-+        with warnings.catch_warnings():
-+            warnings.simplefilter("ignore")
-+            req = crypto.X509Req()
-+        subj = req.get_subject()
-+
-+        # populate the subject with the dname settings
++        # create a self-signed cert and populate its subject with the dname
++        # settings
++        cert = crypto.X509()
++        subj = cert.get_subject()
 +        for k, v in dname.items():
 +            setattr(subj, k, v)
-+
-+        # create a self-signed cert
-+        cert = crypto.X509()
-+        cert.set_subject(req.get_subject())
++        cert.set_subject(subj)
 +        cert.set_serial_number(int(uuid4()))
 +        cert.gmtime_adj_notBefore(0)
 +        cert.gmtime_adj_notAfter(10 * 365 * 24 * 60 * 60)  # 10 years
@@ -694,7 +692,7 @@ Forwarded: not-needed
  
  T = TypeVar('T')
  
-@@ -531,20 +531,9 @@
+@@ -531,21 +531,9 @@
  
      """
  
@@ -708,14 +706,15 @@ Forwarded: not-needed
 -    pkey = crypto.PKey()
 -    pkey.generate_key(crypto.TYPE_RSA, 2048)
 -
--    # Create a "subject" object
--    req = crypto.X509Req()
--    subj = req.get_subject()
+-    # create a self-signed cert and populate its subject with the dname
+-    # settings
+-    cert = crypto.X509()
+-    subj = cert.get_subject()
 -
      if dname:
          # dname received, so check it contains valid RDNs
          if not all(field in valid_RDN_list for field in dname):
-@@ -552,43 +541,17 @@
+@@ -553,41 +541,17 @@
      else:
          dname = {"O": organisation, "CN": common_name}
  
@@ -723,9 +722,7 @@ Forwarded: not-needed
 -    for k, v in dname.items():
 -        setattr(subj, k, v)
 -
--    # create a self-signed cert
--    cert = crypto.X509()
--    cert.set_subject(req.get_subject())
+-    cert.set_subject(subj)
 -    cert.set_serial_number(int(uuid4()))
 -    cert.gmtime_adj_notBefore(0)
 -    cert.gmtime_adj_notAfter(10 * 365 * 24 * 60 * 60)  # 10 years

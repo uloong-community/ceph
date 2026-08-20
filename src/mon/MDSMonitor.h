@@ -23,8 +23,10 @@
 #include <vector>
 
 #include "include/types.h"
+#include "Monitor.h"
 #include "PaxosFSMap.h"
 #include "PaxosService.h"
+#include "mds/MDSMap.h"
 #include "msg/Messenger.h"
 #include "messages/MMDSBeacon.h"
 #include "CommandHandler.h"
@@ -53,6 +55,7 @@ class MDSMonitor : public PaxosService, public PaxosFSMap, protected CommandHand
   bool prepare_update(MonOpRequestRef op) override;
   bool should_propose(double& delay) override;
   bool has_health_warnings(std::vector<mds_metric_t> warnings);
+  bool has_any_health_warning();
 
   bool should_print_status() const {
     auto& fs = get_fsmap();

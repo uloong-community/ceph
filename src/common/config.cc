@@ -706,6 +706,8 @@ int md_config_t::parse_argv(ConfigValues& values,
       if (r >= 0) {
 	string k(bl.c_str(), bl.length());
 	set_val_or_die(values, tracker, "key", k.c_str());
+      } else {
+        std::cerr << "cannot read keyfile: " << cpp_strerror(r) << std::endl;
       }
     }
     else if (ceph_argparse_witharg(args, i, &val, "--keyring", "-k", (char*)NULL)) {
@@ -713,6 +715,9 @@ int md_config_t::parse_argv(ConfigValues& values,
     }
     else if (ceph_argparse_witharg(args, i, &val, "--client_mountpoint", "-r", (char*)NULL)) {
       set_val_or_die(values, tracker, "client_mountpoint", val.c_str());
+    }
+    else if (ceph_argparse_witharg(args, i, &val, "--service_unique_id", (char*)NULL)) {
+      set_val_or_die(values, tracker, "service_unique_id", val.c_str());
     }
     else {
       int r = parse_option(values, tracker, args, i, NULL, level);

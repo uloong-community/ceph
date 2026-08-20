@@ -206,11 +206,11 @@ Generic options
 
 .. option:: --id ID
 
-   Set ID portion of my name.
+   Set ID portion of a client entity. e.g. admin for client.admin
 
 .. option:: -n TYPE.ID, --name TYPE.ID
 
-   Set cephx user name.
+   Set the full entity name. e.g. client.admin
 
 .. option:: --cluster NAME
 
@@ -275,9 +275,6 @@ Pool specific commands
 
 :command:`lssnap`
   List snapshots for given pool.
-
-:command:`clonedata` *srcname* *dstname* --object-locator *key*
-  Clone object byte data from *srcname* to *dstname*.  Both objects must be stored with the locator key *key* (usually either *srcname* or *dstname*).  Object attributes and omap keys are not copied or cloned.
 
 :command:`mksnap` *foo*
   Create pool snapshot named *foo*.
