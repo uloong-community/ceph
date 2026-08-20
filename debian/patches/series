@@ -21,5 +21,3 @@ pass-build-flags.patch
 snapshot-upgrade-fix.patch
 pyo3-fix.patch
 patch-out-libnbd.patch
-CVE-2024-31884.patch
-CVE-2024-47866.patch

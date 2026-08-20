@@ -383,7 +383,7 @@ public:
     completed_requests_dirty = false;
   }
 
-  int check_access(CInode *in, unsigned mask, int caller_uid, int caller_gid,
+  int check_access(std::string_view fs_name, CInode *in, unsigned mask, int caller_uid, int caller_gid,
 		   const std::vector<uint64_t> *gid_list, int new_uid, int new_gid);
 
   bool fs_name_capable(std::string_view fs_name, unsigned mask) const {
@@ -416,6 +416,10 @@ public:
   Session *reclaiming_from = nullptr;
   session_info_t info;                         ///< durable bits
   MDSAuthCaps auth_caps;
+
+  // True if the session is opened by the client.
+  // False if the session is forced to open, until it is opened again by the client.
+  bool client_opened = false;
 
   xlist<Session*>::item item_session_list;
 

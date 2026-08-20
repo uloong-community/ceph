@@ -86,6 +86,11 @@ function rgw {
   echo "$mrgw $name $port $ssl_port $rgw_flags $@"
 }
 
+function ceph {
+  [ $# -lt 1 ] && echo "ceph() needs atleast 1 param" && exit 1
+  echo "$mrun $1 ceph"
+}
+
 function init_first_zone {
   [ $# -ne 7 ] && echo "init_first_zone() needs 7 params" && exit 1
 
@@ -99,7 +104,7 @@ function init_first_zone {
   secret=$7
 
 # initialize realm
-  x $(rgw_admin $cid) realm create --rgw-realm=$realm
+  x $(rgw_admin $cid) realm create --rgw-realm=$realm --default
 
 # create zonegroup, zone
   x $(rgw_admin $cid) zonegroup create --rgw-zonegroup=$zg --master --default
@@ -159,6 +164,13 @@ function call_rgw_admin {
   cid=$1
   shift 1
   x $(rgw_admin $cid) "$@"
+}
+
+function call_ceph {
+  cid=$1
+  shift 1
+  echo $@
+  x $(ceph $cid) "$@"
 }
 
 function get_mstart_parameters {

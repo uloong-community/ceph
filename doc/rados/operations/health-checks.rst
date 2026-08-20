@@ -99,23 +99,25 @@ manually.
 MON_DISK_LOW
 ____________
 
-One or more monitors are low on storage space. This health check is raised if
-the percentage of available space on the file system used by the monitor
-database (normally ``/var/lib/ceph/mon``) drops below the percentage value
+One or more Monitors are low on storage space. This health check is raised when
+available space on the file system used by the Monitor
+database (normally ``/var/lib/ceph/<fsid>/mon.<monid>``) drops below the threshold
 ``mon_data_avail_warn`` (default: 30%).
 
 This alert might indicate that some other process or user on the system is
-filling up the file system used by the monitor. It might also indicate that the
-monitor database is too large (see ``MON_DISK_BIG`` below).  Another common
+filling up the file system used by the Monitor. It might also indicate that the
+Monitor database is too large (see ``MON_DISK_BIG`` below).  Another common
 scenario is that Ceph logging subsystem levels have been raised for
 troubleshooting purposes without subsequent return to default levels.  Ongoing
 verbose logging can easily fill up the files system containing ``/var/log``. If
 you trim logs that are currently open, remember to restart or instruct your
-syslog or other daemon to re-open the log file.
+syslog or other daemon to re-open the log file. Another common dynamic is
+that users or processes have written a large amount of data to ``/tmp`` or ``/var/tmp``,
+which may be on the same filesystem.
 
 If space cannot be freed, the monitor's data directory might need to be moved
-to another storage device or file system (this relocation process must be
-carried out while the monitor daemon is not running).
+to another storage device or file system. This relocation process must be
+carried out while the Monitor daemon is not running.
 
 
 MON_DISK_CRIT
@@ -136,10 +138,12 @@ raised if the size of the monitor database is larger than
 A large database is unusual, but does not necessarily indicate a problem.
 Monitor databases might grow in size when there are placement groups that have
 not reached an ``active+clean`` state in a long time, or when extensive cluster
-recovery, expansion, or topology changes have recently occurred.
+recovery, expansion, or topology changes have recently occurred.  It is recommended
+that when conducting large scale cluster changes that the cluster thus be
+left to "rest" for at least a few hours once each week.
 
 This alert may also indicate that the monitor's database is not properly
-compacting, an issue that has been observed with some older versions of
+compacting, an issue that has been observed with older versions of
 RocksDB. Forcing compaction with ``ceph daemon mon.<id> compact`` may suffice
 to shrink the database's storage usage.
 
@@ -163,6 +167,12 @@ which are frequently updated. This warning only appears when
 the cluster is provisioned with at least three Ceph Monitors and are using the
 ``connectivity`` election strategy.
 
+To reduce false alarms from transient network issues, detected netsplits are
+not immediately reported as health warnings. Instead, they must persist for at
+least ``mon_netsplit_grace_period`` seconds (default: 9 seconds) before being
+reported. If the network partition resolves within this grace period, no health
+warning is emitted.
+
 Network partitions are reported in two ways:
 
 - As location-level netsplits (e.g., "Netsplit detected between dc1 and dc2") when
@@ -172,6 +182,18 @@ Network partitions are reported in two ways:
 
 The system prioritizes reporting at the highest topology level (``datacenter``, ``rack``, etc.)
 when possible, to better help operators identify infrastructure-level network issues.
+
+To adjust the grace period threshold, run the following command:
+
+.. prompt:: bash $
+
+   ceph config set mon mon_netsplit_grace_period <seconds>
+
+To disable the grace period entirely (immediate reporting), set the value to 0:
+
+.. prompt:: bash $
+
+   ceph config set mon mon_netsplit_grace_period 0
 
 AUTH_INSECURE_GLOBAL_ID_RECLAIM
 _______________________________
@@ -261,6 +283,327 @@ indefinitely by running the following command:
    ceph config set mon mon_warn_on_insecure_global_id_reclaim_allowed false
 
 
+.. _auth-insecure-keys-creatable:
+
+AUTH_INSECURE_KEYS_CREATABLE
+____________________________
+
+This warning indicates that the Ceph Monitors are configured to allow the
+creation or rotation of keys with insecure ciphers. This is controlled by the
+Monitor configuration ``mon_auth_allow_insecure_key``. By default, this
+configuration is ``false`` unless the cluster health warning
+``AUTH_INSECURE_KEYS_ALLOWED`` is raised. In other words, when the cluster
+allows insecure keys to authenticate, then it will, by default, also permit the
+creation of new insecure keys.
+
+This warning can be resolved by addressing ``AUTH_INSECURE_KEYS_ALLOWED`` or by
+manually setting this configuration to false.
+
+.. warning:: Only do this when you are sure that it is no longer necessary to
+             create or rotate keys for legacy clients.
+
+.. prompt:: bash $
+
+    ceph config set mon mon_auth_allow_insecure_key false
+
+.. note:: cephadm and Rook should automate this process for you.
+
+
+.. _auth-insecure-service-tickets:
+
+AUTH_INSECURE_SERVICE_TICKETS
+_____________________________
+
+The Ceph Monitors are currently configured to generate tickets for service
+daemons (``ceph-mgr``, ``ceph-osd``, and ``ceph-mds``) using an insecure cipher
+type.
+
+
+.. prompt:: bash $
+
+    ceph health detail
+
+outputs
+
+::
+
+    [ERR] AUTH_INSECURE_SERVICE_TICKETS: Monitors are configured to issue insecure service tickets
+
+.. warning:: This warning should only be addressed when all service daemons have been upgraded to a version supporting a secure cipher type.
+
+The warning can be resolved by setting:
+
+.. prompt:: bash $
+
+    ceph mon set auth_service_cipher aes256k
+
+The Ceph Monitors will begin issuing tickets using the more secure cipher type.
+
+.. note:: cephadm and Rook should automate this process for you.
+
+
+.. _auth-insecure-service-key-type:
+
+AUTH_INSECURE_SERVICE_KEY_TYPE
+______________________________
+
+The Ceph Monitors have detected that one or more service daemons are still
+using insecure cipher types for authentication with the Monitors.
+
+.. prompt:: bash $
+
+    ceph health detail
+
+outputs
+
+::
+
+    [ERR] AUTH_INSECURE_SERVICE_KEY_TYPE: 11 auth service entities with insecure key types
+    entity mds.a using insecure key type: aes
+    entity mds.b using insecure key type: aes
+    entity osd.0 using insecure key type: aes
+    entity osd.1 using insecure key type: aes
+    entity osd.2 using insecure key type: aes
+    entity osd.3 using insecure key type: aes
+    entity osd.4 using insecure key type: aes
+    entity osd.5 using insecure key type: aes
+    entity osd.6 using insecure key type: aes
+    entity osd.7 using insecure key type: aes
+    entity mgr.x using insecure key type: aes
+
+.. warning:: Ensure that the daemon is running a version of Ceph that understands the new cipher type.
+
+Fixing this requires rotating the key for each service daemon. You must save
+the new key in daemon's keyring or it will not be able to authenticate.
+
+.. prompt:: bash $
+
+    ceph auth rotate --key-type=aes256k mds.a > MDS_A_KEYRING
+
+Do this for each daemon.
+
+.. note:: cephadm and Rook should automate this process for you.
+
+
+.. _auth-insecure-rotating-service-key-type:
+
+AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE
+_______________________________________
+
+The Ceph Monitors have detected insecure cipher types for the rotating service
+keys which encrypt tickets for clients to authenticate with service daemons.
+
+.. prompt:: bash $
+
+    ceph health detail
+
+outputs
+
+::
+
+    [WRN] AUTH_INSECURE_ROTATING_SERVICE_KEY_TYPE: 4 rotating auth service keys using insecure key types
+    rotating service keys for mon using insecure key type: aes
+    rotating service keys for mds using insecure key type: aes
+    rotating service keys for osd using insecure key type: aes
+    rotating service keys for mgr using insecure key type: aes
+
+.. warning:: This warning can only be addressed by first resolving AUTH_INSECURE_SERVICE_TICKETS.
+
+The warning will resolve naturally as the extant rotating service keys eventually expire. This is controlled by
+the ``auth_service_ticket_ttl`` Monitor config:
+
+.. prompt:: bash $
+
+    ceph config get mon auth_service_ticket_ttl
+
+::
+
+    3600.000000
+
+There are three rotating keys by default. The keys have laddered expiration;
+one key will expire every ``auth_service_ticket_ttl`` interval. You can wait for the keys to expire
+naturally or force rotation.
+
+.. warning:: Wiping the service keys invalidates tickets for all existing clients.
+             Only upgraded service daemons understand how to acquire new
+             rotating service keys necessary to decrypt client tickets.  Also,
+             only upgraded clients understand how to acquire new tickets when
+             service keys are wiped. You probably do not want to do this
+             manually!
+
+Forcing rotating can be done by:
+
+.. prompt:: bash $
+
+    ceph auth wipe-rotating-service-keys
+
+outputs
+
+::
+
+    wiped rotating service keys!
+
+
+The warning should resolve immediately.
+
+.. note:: cephadm and Rook should automate this process for you.
+
+
+.. _auth-insecure-client-key-type:
+
+AUTH_INSECURE_CLIENT_KEY_TYPE
+_____________________________
+
+
+The Ceph Monitors have detected that client credentials have keys with insecure
+cipher types.
+
+.. prompt:: bash $
+
+    ceph health detail
+
+outputs
+
+::
+
+    [WRN] AUTH_INSECURE_CLIENT_KEY_TYPE: 3 auth client entities with insecure key types
+    entity client.admin using insecure key type: aes
+    entity client.fs using insecure key type: aes
+    entity client.fs_a using insecure key type: aes
+
+
+.. warning:: Resolving this warning may not be immediately possible if there exists legacy clients that do not understand secure cipher types. If this applies to your situation, muting this warning is recommended.
+
+Fixing this requires rotating the key for each affected client. You must save
+the new key on each machine using the client keyring or the client will not be
+able to authenticate.
+
+.. prompt:: bash $
+
+    ceph auth rotate --key-type=aes256k client.X > CLIENT_X_KEYRING
+
+Do this for each client.
+
+
+.. note:: Rook should automate this process for you. cephadm does not generally administer client credentials.
+
+
+.. _auth-insecure-keys-allowed:
+
+AUTH_INSECURE_KEYS_ALLOWED
+__________________________
+
+The Ceph Monitors are currently configured to permit authentication using
+insecure cipher types. This may be necessary to allow authentication
+for legacy clients that cannot use more secure cipher types.
+
+This warning can be addressed by only allowing secure ciphers to be used
+for authentication, like:
+
+.. prompt:: bash $
+
+    ceph mon dump
+
+outputs
+
+::
+
+    epoch 2
+    fsid 75a36aa4-8702-48ca-9138-efff9fabe6a5
+    last_changed 2025-06-17T17:13:13.884177+0000
+    created 2025-06-17T17:13:03.344583+0000
+    min_mon_release 20 (tentacle)
+    election_strategy: 1
+    0: [v2:172.21.10.4:40440/0,v1:172.21.10.4:40441/0] mon.a
+    1: [v2:172.21.10.4:40442/0,v1:172.21.10.4:40443/0] mon.b
+    2: [v2:172.21.10.4:40444/0,v1:172.21.10.4:40445/0] mon.c
+    auth_epoch 0
+    auth_service_cipher aes256k
+    auth_allowed_ciphers aes, aes256k
+    auth_preferred_cipher aes256k
+
+The ``auth_allowed_ciphers`` includes the insecure cipher ``aes`` in ``aes, aes256k``. The ``health detail`` also shows:
+
+.. prompt:: bash $
+
+    ceph health detail
+
+outputs
+
+::
+
+    [WRN] AUTH_INSECURE_SERVICE_KEYS_ALLOWED: Monitors are configured to issue insecure service key types
+    insecure cipher aes allowed for auth
+
+
+.. warning:: Changing the allowed ciphers can result in losing administrative
+             access to the cluster (without emergency measures). If your admin
+             key is using an insecure cipher type, then rotate it to a secure
+             key type and save it to your keyring. Check for
+             AUTH_INSECURE_CLIENT_KEY_TYPE and AUTH_INSECURE_SERVICE_KEY_TYPE
+             warnings to learn what clients or daemons will lose the ability
+             to authenticate. Do not try to resolve AUTH_INSECURE_KEYS_ALLOWED
+             before AUTH_INSECURE_SERVICE_KEY_TYPE.
+
+To remove the insecure cipher type, update to ``aes256k``:
+
+.. prompt:: bash $
+
+    ceph mon set auth_allowed_ciphers aes256k
+
+and verify:
+
+.. prompt:: bash $
+
+    ceph mon dump
+
+outputs
+
+::
+
+    epoch 3
+    fsid 75a36aa4-8702-48ca-9138-efff9fabe6a5
+    last_changed 2025-06-17T17:13:56.336336+0000
+    created 2025-06-17T17:13:03.344583+0000
+    min_mon_release 20 (tentacle)
+    election_strategy: 1
+    0: [v2:172.21.10.4:40440/0,v1:172.21.10.4:40441/0] mon.a
+    1: [v2:172.21.10.4:40442/0,v1:172.21.10.4:40443/0] mon.b
+    2: [v2:172.21.10.4:40444/0,v1:172.21.10.4:40445/0] mon.c
+    auth_epoch 0
+    auth_service_cipher aes256k
+    auth_allowed_ciphers aes256k
+    auth_preferred_cipher aes256k
+
+The warning should now be resolved.
+
+.. note:: Rook should automate this process for you. cephadm will not change this as it may adversely affect existing clients.
+
+
+.. _auth-emergency-ciphers-set:
+
+AUTH_EMERGENCY_CIPHERS_SET
+__________________________
+
+The Ceph Monitors are configured to use an set of ciphers to replace the
+``auth_allowed_ciphers`` Monitor setting. This configuration is done on
+an emergency basis and should be temporary.
+
+This configuration is used when the ``auth_allowed_ciphers`` setting prevents
+access to the cluster (due to administrative error). The Monitors can be
+rescued using the ``mon_auth_emergency_allowed_ciphers`` configuration on the
+``ceph-mon`` command-line argument or via its local ``ceph.conf``. The Monitors
+will prefer the ``mon_auth_emergency_allowed_ciphers`` configuration over the
+``mon`` setting when present.
+
+As the warning and configuration name implies, this configuration should only
+be used in an emergency to restore access to other cipher types. The cluster
+will raise ``AUTH_EMERGENCY_CIPHERS_SET`` until that configuration has been
+removed.
+
+
+
+
 Manager
 -------
 
@@ -309,6 +652,39 @@ think you have encountered a bug.
 However, if you believe the error is transient, you may restart your manager
 daemon(s) or use ``ceph mgr fail`` on the active daemon in order to force
 failover to another daemon.
+
+**Module failed to initialize**
+
+If the ``ceph health detail`` looks something like this, it means that some
+modules took too long to initialize after a Manager failover, and are unable to process
+commands:
+
+.. code-block:: console
+
+   HEALTH_ERR 4 mgr modules have failed
+   [ERR] MGR_MODULE_ERROR: 14 mgr modules have failed
+       Module 'rbd_support' has failed: Module failed to initialize.
+       Module 'status' has failed: Module failed to initialize.
+       Module 'telemetry' has failed: Module failed to initialize.
+       Module 'volumes' has failed: Module failed to initialize.
+
+
+You can also see these modules listed under ``pending_modules``
+in the output of the following command:
+
+.. prompt:: bash $
+
+   ceph tell mgr mgr_status
+
+To troubleshoot, you may run ``ceph mgr fail`` to reboot
+module initialization.
+
+Note that the health error may clear on its own since modules
+will continue to initialize in the background.
+
+If the modules are still failing to initialize, please file a bug
+report under the `"mgr" project <https://tracker.ceph.com/projects/mgr>`_
+for further assistance.
 
 OSDs
 ----
@@ -909,6 +1285,8 @@ potentially replaced.
 ``log_latency_fn slow operation observed for upper_bound, latency = 6.25955s``
 ``log_latency slow operation observed for submit_transaction..``
 
+This may also be reflected by the ``BLUESTORE_SLOW_OP_ALERT`` cluster health flag.
+
 As there can be false positive ``slow ops`` instances, a mechanism has
 been added for more reliability. If in the last ``bluestore_slow_ops_warn_lifetime``
 seconds the number of ``slow ops`` indications are found greater than or equal to
@@ -920,20 +1298,20 @@ The defaults for :confval:`bluestore_slow_ops_warn_lifetime` and
 :confval:`bluestore_slow_ops_warn_threshold` may be overidden globally or for
 specific OSDs.
 
-To change this, run the following command:
+To change this, run a command of the following form:
 
 .. prompt:: bash $
 
-   ceph config set global bluestore_slow_ops_warn_lifetime 10
+   ceph config set global bluestore_slow_ops_warn_lifetime 300
    ceph config set global bluestore_slow_ops_warn_threshold 5
 
 this may be done for specific OSDs or a given mask, for example:
 
 .. prompt:: bash $
 
-   ceph config set osd.123 bluestore_slow_ops_warn_lifetime 10
+   ceph config set osd.123 bluestore_slow_ops_warn_lifetime 300
    ceph config set osd.123 bluestore_slow_ops_warn_threshold 5
-   ceph config set class:ssd bluestore_slow_ops_warn_lifetime 10
+   ceph config set class:ssd bluestore_slow_ops_warn_lifetime 300
    ceph config set class:ssd bluestore_slow_ops_warn_threshold 5
 
 Device health
@@ -957,7 +1335,7 @@ that recovery can proceed from surviving healthly OSDs.  This must be
 done with extreme care and attention to failure domains so that data availability
 is not compromised.
 
-To check device health, run the following command:
+To check device health, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1036,7 +1414,7 @@ command:
 In most cases, the root cause of this issue is that one or more OSDs are
 currently ``down``: see ``OSD_DOWN`` above.
 
-To see the state of a specific problematic PG, run the following command:
+To see the state of a specific problematic PG, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1064,7 +1442,7 @@ command:
 In most cases, the root cause of this issue is that one or more OSDs are
 currently "down": see ``OSD_DOWN`` above.
 
-To see the state of a specific problematic PG, run the following command:
+To see the state of a specific problematic PG, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1123,6 +1501,13 @@ the object data, there might exist failing disks that are not registering any
 scrub errors. This repair count is maintained as a way of identifying any such
 failing disks.
 
+In order to allow clearing of the warning, a new command
+``ceph tell osd.# clear_shards_repaired [count]`` has been added.
+By default it will set the repair count to 0. A `count` value can be passed 
+to the command. Thus, the administrator has the option to re-enable the warning
+by passing the value of ``mon_osd_warn_num_repaired`` (or above) to the command.
+An alternative to using `clear_shards_repaired` is to mute the
+`OSD_TOO_MANY_REPAIRS` alert with `ceph health mute`.
 
 LARGE_OMAP_OBJECTS
 __________________
@@ -1138,7 +1523,7 @@ can be caused by RGW-bucket index objects that do not have automatic resharding
 enabled. For more information on resharding, see :ref:`RGW Dynamic Bucket Index
 Resharding <rgw_dynamic_bucket_index_resharding>`.
 
-To adjust the thresholds mentioned above, run the following commands:
+To adjust the thresholds mentioned above, run a command of following form:
 
 .. prompt:: bash $
 
@@ -1154,7 +1539,7 @@ target threshold, write requests to the pool might block while data is flushed
 and evicted from the cache. This state normally leads to very high latencies
 and poor performance.
 
-To adjust the cache pool's target size, run the following commands:
+To adjust the cache pool's target size, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1183,12 +1568,11 @@ POOL_PG_NUM_NOT_POWER_OF_TWO
 ____________________________
 
 One or more pools have a ``pg_num`` value that is not a power of two.  Although
-this is not strictly incorrect, it does lead to a less balanced distribution of
-data because some Placement Groups will have roughly twice as much data as
-others have.
+this is not fatal, it does lead to a less balanced distribution of
+data because some placement groups will comprise much more data than others.
 
 This is easily corrected by setting the ``pg_num`` value for the affected
-pool(s) to a nearby power of two. To do so, run the following command:
+pool(s) to a nearby power of two. Enable the PG Autoscaler or run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1199,6 +1583,9 @@ To disable this health check, run the following command:
 .. prompt:: bash $
 
    ceph config set global mon_warn_on_pool_pg_num_not_power_of_two false
+
+Note that disabling this health check is not recommended.
+
 
 POOL_TOO_FEW_PGS
 ________________
@@ -1217,14 +1604,14 @@ running the following command:
    ceph osd pool set <pool-name> pg_autoscale_mode off
 
 To allow the cluster to automatically adjust the number of PGs for the pool,
-run the following command:
+run a command of following form:
 
 .. prompt:: bash $
 
    ceph osd pool set <pool-name> pg_autoscale_mode on
 
 Alternatively, to manually set the number of PGs for the pool to the
-recommended amount, run the following command:
+recommended amount, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1249,7 +1636,7 @@ The simplest way to mitigate the problem is to increase the number of OSDs in
 the cluster by adding more hardware. Note that, because the OSD count that is
 used for the purposes of this health check is the number of ``in`` OSDs,
 marking ``out`` OSDs ``in`` (if there are any ``out`` OSDs available) can also
-help. To do so, run the following command:
+help. To do so, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1275,14 +1662,14 @@ running the following command:
    ceph osd pool set <pool-name> pg_autoscale_mode off
 
 To allow the cluster to automatically adjust the number of PGs for the pool,
-run the following command:
+run a command of the following form:
 
 .. prompt:: bash $
 
    ceph osd pool set <pool-name> pg_autoscale_mode on
 
 Alternatively, to manually set the number of PGs for the pool to the
-recommended amount, run the following command:
+recommended amount, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1322,7 +1709,7 @@ in order to estimate the expected size of the pool.  Only one of these
 properties should be non-zero. If both are set to a non-zero value, then
 ``target_size_ratio`` takes precedence and ``target_size_bytes`` is ignored.
 
-To reset ``target_size_bytes`` to zero, run the following command:
+To reset ``target_size_bytes`` to zero, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1349,7 +1736,7 @@ out the `split` step when the PG count is adjusted from the data migration that
 is needed when ``pgp_num`` is changed.
 
 This issue is normally resolved by setting ``pgp_num`` to match ``pg_num``, so
-as to trigger the data migration, by running the following command:
+as to trigger the data migration, by running a command of the following form:
 
 .. prompt:: bash $
 
@@ -1380,7 +1767,7 @@ A pool exists but the pool has not been tagged for use by a particular
 application.
 
 To resolve this issue, tag the pool for use by an application. For
-example, if the pool is used by RBD, run the following command:
+example, if the pool is used by RBD, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1402,15 +1789,15 @@ One or more pools have reached (or are very close to reaching) their quota. The
 threshold to raise this health check is determined by the
 ``mon_pool_quota_crit_threshold`` configuration option.
 
-Pool quotas can be adjusted up or down (or removed) by running the following
-commands:
+Pool quotas can be adjusted up or down (or removed) by running commands of the the following
+forms:
 
 .. prompt:: bash $
 
    ceph osd pool set-quota <pool> max_bytes <bytes>
    ceph osd pool set-quota <pool> max_objects <objects>
 
-To disable a quota, set the quota value to 0.
+To disable a quota, set the quota value to ``0``.
 
 POOL_NEAR_FULL
 ______________
@@ -1420,8 +1807,8 @@ One or more pools are approaching a configured fullness threshold.
 One of the several thresholds that can raise this health check is determined by
 the ``mon_pool_quota_warn_threshold`` configuration option.
 
-Pool quotas can be adjusted up or down (or removed) by running the following
-commands:
+Pool quotas can be adjusted up or down (or removed) by running commands of the following
+forms:
 
 .. prompt:: bash $
 
@@ -1456,8 +1843,8 @@ Read or write requests to unfound objects will block.
 
 Ideally, a "down" OSD that has a more recent copy of the unfound object can be
 brought back online. To identify candidate OSDs, check the peering state of the
-PG(s) responsible for the unfound object. To see the peering state, run the
-following command:
+PG(s) responsible for the unfound object. To see the peering state, run a command
+of the following form:
 
 .. prompt:: bash $
 
@@ -1481,13 +1868,13 @@ following command from the daemon's host:
 
    ceph daemon osd.<id> ops
 
-To see a summary of the slowest recent requests, run the following command:
+To see a summary of the slowest recent requests, run a command of the following form:
 
 .. prompt:: bash $
 
    ceph daemon osd.<id> dump_historic_ops
 
-To see the location of a specific OSD, run the following command:
+To see the location of a specific OSD, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1510,7 +1897,7 @@ they are to be cleaned, and not that they have been examined and found to be
 clean). Misplaced or degraded PGs will not be flagged as ``clean`` (see
 *PG_AVAILABILITY* and *PG_DEGRADED* above).
 
-To manually initiate a scrub of a clean PG, run the following command:
+To manually initiate a scrub of a clean PG, run a command of the following form:
 
 .. prompt: bash $
 
@@ -1539,7 +1926,7 @@ the Manager daemon.
 First Method
 ~~~~~~~~~~~~
 
-To manually initiate a deep scrub of a clean PG, run the following command:
+To manually initiate a deep scrub of a clean PG, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1573,7 +1960,7 @@ See `Redmine tracker issue #44959 <https://tracker.ceph.com/issues/44959>`_.
 Second Method
 ~~~~~~~~~~~~~
 
-To manually initiate a deep scrub of a clean PG, run the following command:
+To manually initiate a deep scrub of a clean PG, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1708,14 +2095,14 @@ To list recent crashes, run the following command:
 
    ceph crash ls-new
 
-To examine information about a specific crash, run the following command:
+To examine information about a specific crash, run a command of the following form:
 
 .. prompt:: bash $
 
    ceph crash info <crash-id>
 
 To silence this alert, you can archive the crash (perhaps after the crash
-has been examined by an administrator) by running the following command:
+has been examined by an administrator) by running a command of the following form:
 
 .. prompt:: bash $
 
@@ -1757,7 +2144,7 @@ running the following command:
    ceph crash info <crash-id>
 
 To silence this alert, you can archive the crash (perhaps after the crash has
-been examined by an administrator) by running the following command:
+been examined by an administrator) by running a command of the following form:
 
 .. prompt:: bash $
 
@@ -1827,7 +2214,7 @@ were set with an older version of Ceph that did not properly validate the
 syntax of those capabilities, or if (2) the syntax of the capabilities has
 changed.
 
-To remove the user(s) in question, run the following command:
+To remove the user(s) in question, run a command of the following form:
 
 .. prompt:: bash $
 
@@ -1836,8 +2223,8 @@ To remove the user(s) in question, run the following command:
 (This resolves the health check, but it prevents clients from being able to
 authenticate as the removed user.)
 
-Alternatively, to update the capabilities for the user(s), run the following
-command:
+Alternatively, to update the capabilities for the user(s), run a command of the following
+form:
 
 .. prompt:: bash $
 

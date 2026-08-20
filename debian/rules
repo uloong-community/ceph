@@ -182,6 +182,11 @@ override_dh_makeshlibs:
 	# calls in maintainer scripts; exclude private erasure-code plugins.
 	dh_makeshlibs -V -X/usr/lib/jni -X/usr/lib/$(DEB_HOST_MULTIARCH)/ceph/erasure-code
 
+# At compat 10 dh_missing runs but does nothing, so anything the build
+# installs that no *.install file claims is dropped without a warning.
+override_dh_missing:
+	dh_missing --list-missing
+
 override_dh_auto_test:
 	# do not run tests
 
