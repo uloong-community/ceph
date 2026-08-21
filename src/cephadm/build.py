@@ -69,8 +69,8 @@ PY36_REQUIREMENTS = [
     },
 ]
 PY_REQUIREMENTS = [
-    {'package_spec': 'MarkupSafe >= 2.1.3, <2.2', 'from_source': True},
-    {'package_spec': 'Jinja2 >= 3.1.2, <3.2', 'from_source': True},
+    {'package_spec': 'MarkupSafe >= 2.1.3'},
+    {'package_spec': 'Jinja2 >= 3.1.2'},
     # We can not install PyYAML using sources. Unlike MarkupSafe it requires
     # Cython to build and Cython must be compiled and there's not clear way past
     # the requirement in pyyaml's pyproject.toml. Instead, rely on fetching
@@ -584,46 +584,20 @@ def _deps_from_deb(tempdir, config, dinfo, pkg):
     else:
         deb_pkg_name = f'python3-{pkg_lower}'
 
-    # First, try to find the package using apt-cache
-    # This helps verify the package exists before trying to list its files
-    try:
-        res = subprocess.run(
-            ['apt-cache', 'show', deb_pkg_name],
-            check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-    except subprocess.CalledProcessError:
-        # Package not found, try alternative naming
-        log.warning(f"Package {deb_pkg_name} not found via apt-cache, trying dpkg -S")
-        # Try to search for files that might belong to this package
-        # Search for the Python module in site-packages
-        search_pattern = f'/usr/lib/python3*/dist-packages/{pkg.lower()}*'
-        try:
-            res = subprocess.run(
-                ['dpkg', '-S', search_pattern],
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            # dpkg -S output format: "package: /path/to/file"
-            deb_pkg_name = res.stdout.decode('utf8').split(':')[0].strip()
-        except subprocess.CalledProcessError as err:
-            log.error(f"Could not find Debian package for {pkg}")
-            log.error(f"Tried: {deb_pkg_name} and pattern search")
-            sys.exit(1)
-
-    # Get version information using dpkg-query
     try:
         res = subprocess.run(
             ['dpkg-query', '-W', '-f=${Version}\\n', deb_pkg_name],
             check=True,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
-        version = res.stdout.decode('utf8').strip()
     except subprocess.CalledProcessError as err:
-        log.error(f"Could not query version for package {deb_pkg_name}: {err}")
+        log.error(
+            f"Required Debian package {deb_pkg_name} is not installed"
+        )
         sys.exit(1)
+
+    version = res.stdout.decode('utf8').strip()
 
     log.info(f"Debian Package: {deb_pkg_name} (version: {version})")
     dinfo.add(
