@@ -141,6 +141,8 @@ if(WITH_RBD)
 endif(WITH_RBD)
 
 add_subdirectory(immutable_object_cache)
+if(NOT DISABLE_DENCODER)
 add_subdirectory(ceph-dencoder)
+endif(DISABLE_DENCODER)
 add_subdirectory(erasure-code)
 add_subdirectory(ceph_dedup)
