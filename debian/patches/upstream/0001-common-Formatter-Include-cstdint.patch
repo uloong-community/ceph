@@ -1,0 +1,37 @@
+From 91231d89b2d8af6a101b0ceb85c8e1e472cc2eb3 Mon Sep 17 00:00:00 2001
+From: "Adam C. Emerson" <aemerson@redhat.com>
+Date: Wed, 21 Jan 2026 15:25:11 -0500
+Subject: [PATCH 0191/3701] common/Formatter: Include `<cstdint>`
+
+Required to support GCC 16. While I'm at it, include `<cstdarg>`
+rather than `<stdarg.h>`.
+
+Signed-off-by: Adam C. Emerson <aemerson@redhat.com>
+Signed-off-by: Daniel Baumann <mail@daniel-baumann.ch>
+---
+ src/common/Formatter.h | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/common/Formatter.h b/src/common/Formatter.h
+index e2c7eb152b1..546a508fb0e 100644
+--- a/src/common/Formatter.h
++++ b/src/common/Formatter.h
+@@ -5,13 +5,14 @@
+ 
+ #include "include/buffer_fwd.h"
+ 
++#include <cstdarg>
++#include <cstdint>
+ #include <deque>
+ #include <fstream>
+ #include <functional>
+ #include <list>
+ #include <memory>
+ #include <vector>
+-#include <stdarg.h>
+ #include <sstream>
+ #include <map>
+ #include <vector>
+-- 
+2.55.0
+

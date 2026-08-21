@@ -1,54 +1,60 @@
-0001-enable-strsignal.patch
-0002-update-java-source-target-flags.patch
-0003-disable-crypto.patch
+debian/0001-enable-strsignal.patch
+debian/0002-update-java-source-target-flags.patch
+debian/0003-disable-crypto.patch
 # Ubuntu: civetweb max connections
-0004-civetweb-755-1.8-somaxconn-configurable_conf.patch
-0005-civetweb-755-1.8-somaxconn-configurable.patch
-0006-civetweb-755-1.8-somaxconn-configurable_test.patch
+debian/0004-civetweb-755-1.8-somaxconn-configurable_conf.patch
+debian/0005-civetweb-755-1.8-somaxconn-configurable.patch
+debian/0006-civetweb-755-1.8-somaxconn-configurable_test.patch
 # Upstream: py3
 # Upstream: 32bit
-0007-debian-armel-armhf-buildflags.patch
-0008-fix-bash-completion-location.patch
-0009-32bit-fixes.patch
-0010-add-option-to-disable-ceph-dencoder.patch
-0011-riscv64-link-pthread.patch
-0012-fix-ceph-osd-systemd-target.patch
-0013-fix-CheckCxxAtomic-riscv64.patch
+debian/0007-debian-armel-armhf-buildflags.patch
+debian/0008-fix-bash-completion-location.patch
+debian/0009-32bit-fixes.patch
+debian/0010-add-option-to-disable-ceph-dencoder.patch
+debian/0011-riscv64-link-pthread.patch
+debian/0012-fix-ceph-osd-systemd-target.patch
+debian/0013-fix-CheckCxxAtomic-riscv64.patch
 # Not sure if needed
 #0014-try-fix-fmt-call.patch
-0015-add-mips-support-to-toku-time.patch
+debian/0015-add-mips-support-to-toku-time.patch
 # Not sure if needed
 #0016-build-Bump-boost-to-1.82.patch
-0018-cmake-populate-liburing-include-and-library-paths-do.patch
-0019-cmake-promote-uring-package-search-to-top-level.patch
-0020-cmake-rocksdb-make-sure-dependencies-build-before-ro.patch
-0027-udev-luks-on-rbd.patch
+debian/0018-cmake-populate-liburing-include-and-library-paths-do.patch
+debian/0019-cmake-promote-uring-package-search-to-top-level.patch
+debian/0020-cmake-rocksdb-make-sure-dependencies-build-before-ro.patch
+debian/0027-udev-luks-on-rbd.patch
 # To check if we still need it
 #0028-cephadm-do-not-write-logrotate.patch
-0029-fix-ftbfs-loongson64.patch
+debian/0029-fix-ftbfs-loongson64.patch
 # To check if we still need it
 #0030-fix-ftbfs-with-fmt10.patch
-0031-cmake4.patch
-0032-build-Include-cstdint-more-places.patch
+debian/0031-cmake4.patch
+debian/0032-build-Include-cstdint-more-places.patch
 # To check if we still need it
 #0033-fix-ftbfs-with-boost-1.90.patch
 
-0033-fix-missing-cmake_minimum_required-in-systemd-folder.patch
+debian/0033-fix-missing-cmake_minimum_required-in-systemd-folder.patch
 
 # This patch will be usefull whenever the upstream code
 # gain compat with Boost 1.90. Currently, if switching
 # -DWITH_SYSTEM_BOOST=ON (and even with this patch), the
 # package FTBFS.
-0034-do-not-search-for-boost-system.patch
+debian/0034-do-not-search-for-boost-system.patch
 
 # These are boost 1.90 compat commits
-0035-test-rgw-tools-Explicitly-use-Boost.Process-v1.patch
-0036-osdc-test-Supply-missing-executors-to-a-couple-calls.patch
-0037-rgw-rgw_ssd_driver-Include-asio-system_executor.hpp.patch
-0038-common-fix-TrackedOp-intrusive_ptr-compatibility-wit.patch
+debian/0035-test-rgw-tools-Explicitly-use-Boost.Process-v1.patch
+debian/0036-osdc-test-Supply-missing-executors-to-a-couple-calls.patch
+debian/0037-rgw-rgw_ssd_driver-Include-asio-system_executor.hpp.patch
+debian/0038-common-fix-TrackedOp-intrusive_ptr-compatibility-wit.patch
 
 # Without this, cephadm FTBFS in Sid.
-0039-fix-MarkupSafe-cephadm-pinning.patch
-0040-fix-mock-import.patch
-0041-accept-any-openssl-version.patch
-0042-python3.14.patch
+debian/0039-fix-MarkupSafe-cephadm-pinning.patch
+debian/0040-fix-mock-import.patch
+debian/0041-accept-any-openssl-version.patch
+debian/0042-python3.14.patch
+
+# upstream: FTBFS gcc-16
+upstream/0001-common-Formatter-Include-cstdint.patch
+upstream/0002-mds-Fully-qualify-some-calls-to-make_message.patch
+# upstream: FTBFS linking rgw
+upstream/0003-rgw-move-SWIFT-error_handler-out-of-line-to-fix-link.patch

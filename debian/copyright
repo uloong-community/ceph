@@ -4,8 +4,7 @@ Maintainer: Sage Weil <sage@newdream.net>
 Source: http://ceph.com/
 Files-Excluded:
  debian
- src/s3select/rapidjson/license.txt
- src/boost/libs/beast/test/extern/zlib-1.2.11/contrib/dotzlib/DotZLib.chm
+ src/boost/libs/beast/test/extern/zlib-1.2.12/contrib/dotzlib/DotZLib.chm
  src/boost/tools/boost_install/test/iostreams/zlib-1.2.11/contrib/dotzlib/DotZLib.chm
 
 Files: *
