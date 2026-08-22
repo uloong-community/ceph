@@ -1,0 +1,52 @@
+  * Merging upstream version 20.2.4+ds (Closes: #1144947):
+    - A flaw was found in the CephX authentication protocol [CVE-2025-30156]:
+      CephX uses AES-128-CBC encryption with a hardcoded initialization vector
+      and no message authentication (HMAC), making it vulnerable to the same
+      class of unauthenticated-encryption attacks that compromised Kerberos 4 as
+      documented in MIT's 2004 PERILS paper. An attacker who has compromised a
+      single low-privilege CephX entity key can use the Ceph monitor as an
+      encryption oracle by requesting tickets for specially-named entity
+      identities over a standard network connection. The monitor encrypts these
+      attacker-controlled names into ciphertext blocks which, due to absent
+      integrity protection, can be spliced into forged credentials for
+      privileged entities such as OSDs, MDSs, and MGRs. This grants cluster-wide
+      access including data reads, data corruption, and full administrative
+      control.
+    - A flaw was found in Ceph RGW's STS (Security Token Service) session token
+      implementation [CVE-2026-39944]:
+      The STS tokens use the same unauthenticated AES-128-CBC encryption as
+      CephX, which lacks message authentication and uses a hardcoded
+      initialization vector. Because there is no integrity protection on the
+      tokens, an attacker who holds any valid unprivileged STS token can perform
+      a CBC bit-flip attack to modify the token contents and escalate to full
+      RGW admin privileges. This requires only that STS is enabled
+      (rgw_s3_auth_use_sts = true) and that the attacker has a single valid STS
+      token. Successful exploitation grants complete control over the RGW
+      service, including reading, writing, and deleting all objects and buckets
+    - A flaw was found in the MON subscription handler of Ceph [CVE-2026-50152]:
+      The handler does not properly authorize access to the config-key store
+      when processing MMonSubscribe messages. Any CephX user holding mon allow
+      r capabilities can read the entire config-key store, which contains
+      sensitive operational secrets including OSD LUKS disk encryption
+      passphrases and, on clusters managed by cephadm, the SSH private key used
+      to administer every host. Exposure of these secrets can lead to full
+      host-level root access and compromise of encrypted data at rest.
+    - A flaw was found in Ceph RGW's SigV4 signature verification handler
+      [CVE-2026-54330]:
+      When processing S3 requests, RGW verifies only the headers explicitly
+      listed in the X-Amz-SignedHeaders field but does not reject requests that
+      carry additional unsigned x-amz-* headers. This diverges from the AWS S3
+      specification, which requires all x-amz-* headers to be signed. As a
+      result, anyone holding a presigned PUT URL can attach arbitrary unsigned
+      x-amz-* headers that RGW will honor, effectively escalating their
+      privileges beyond what the original URL signer authorized. This can lead
+      to unauthorized access to and modification of S3 objects.
+  * Updating files excluded in copyright file.
+  * Updating 20.2.2+ds-13 changelog to match git history.
+  * Updating do-not-search-for-boost-system.patch for new upstream
+    version.
+  * Moving debian specific patches to debian subdirectory within
+    debian/patches.
+  * Cherry-picking patches from upstream to fix FTBFS with gcc-16.
+  * Refreshing common-Formatter-Include-cstdint.patch.
+  * Cherry-picking patch from upstream to fix FTBFS linking rgw.
