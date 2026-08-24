@@ -3,7 +3,10 @@
 import copy
 import enum
 import functools
+import grp
 import os
+import pwd
+import subprocess
 
 from typing import Dict, List, Optional, Any, Union, Tuple, Iterable, cast
 
@@ -579,7 +582,7 @@ def get_running_container_name(
     return None
 
 
-def extract_uid_gid(
+def _extract_uid_gid(
     ctx: CephadmContext,
     img: str = '',
     file_path: Union[str, List[str]] = '/var/lib/ceph',
@@ -607,6 +610,22 @@ def extract_uid_gid(
         raise Error(f'Failed to extract uid/gid for path {ex[0]}: {ex[1]}')
 
     raise RuntimeError('uid/gid not found')
+
+
+def extract_uid_gid(*args, **kwargs):
+    uid, gid = _extract_uid_gid(*args, **kwargs)
+    try:
+        ceph_uid = pwd.getpwnam('ceph').pw_uid
+        ceph_gid = grp.getgrnam('ceph').gr_gid
+
+        if uid != pwd.getpwnam('ceph').pw_uid:
+            subprocess.check_call(['sudo', 'usermod', '-u', str(uid), 'ceph'])
+        if gid != grp.getgrnam('ceph').gr_gid:
+            subprocess.check_call(['sudo', 'groupmod', '-g', str(gid), 'ceph'])
+    except Exception:
+        pass
+
+    return uid, gid
 
 
 @functools.lru_cache()
