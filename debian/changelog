@@ -1,3 +1,9 @@
+ceph (20.2.1-0ubuntu2) stonking; urgency=medium
+
+  * Build with lua 5.5 (LP: #2155757)
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Mon, 24 Aug 2026 19:06:03 -0300
+
 ceph (20.2.1-0ubuntu1) stonking; urgency=medium
 
   * New upstream point release (LP: #2151199)
