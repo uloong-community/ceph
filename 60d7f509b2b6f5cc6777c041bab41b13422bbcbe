@@ -1,0 +1,22 @@
+  * New upstream stable release (LP: #2161000)
+    https://docs.ceph.com/en/latest/releases/squid/#v19-2-6-squid
+    Includes fixes for:
+    - CVE-2025-30156: AES-CBC misuse in CephX facilitating authentication
+      bypass is an authentication bypass in CephX caused by misuse of
+      AES-CBC.
+    - CVE-2026-39944: Ceph RGW STS tokens vulnerable to CBC bit-flip
+      privilege escalation shares the unauthenticated-encryption root
+      cause of CVE-2025-30156, but applies it to RGW's STS session tokens
+      resulting in improper verification of a cryptographic signature.
+    - CVE-2026-50152: Monitor config-key store readable by any CephX key
+      is an improper authorization flaw in the Ceph Monitor subscription
+      handler.
+    - CVE-2026-54330: SigV4 verifier error allows attachment of arbitrary
+      x-amz-* headers resulting in privilege escalation is a flaw in RGW
+      not properly verifying its SigV4 cryptographic signatures in RGW's
+      SigV4 verifier.
+  * d/p/pyo3-fix.patch: Refresh for 19.2.6 and sync cryptotools with upstream main.
+  * d/p/CVE-2024-31884.patch: Removed, fixed upstream.
+  * d/p/CVE-2024-47866.patch: Removed, fixed upstream.
+  * d/rules: Run dh_missing --list-missing.
+  * d/ceph-mgr-modules-core.install: Ship the rgw and mds_autoscaler mgr modules.
