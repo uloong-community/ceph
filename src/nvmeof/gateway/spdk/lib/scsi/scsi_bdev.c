@@ -1145,6 +1145,8 @@ bdev_scsi_task_complete_reset(struct spdk_bdev_io *bdev_io, bool success,
 
 	if (success) {
 		task->response = SPDK_SCSI_TASK_MGMT_RESP_SUCCESS;
+	} else {
+		task->response = SPDK_SCSI_TASK_MGMT_RESP_COMPLETE;
 	}
 
 	scsi_lun_complete_reset_task(task->lun, task);
@@ -1375,7 +1377,7 @@ bdev_scsi_split(struct spdk_bdev_scsi_split_ctx *ctx)
 {
 	struct spdk_scsi_task *task = ctx->task;
 	uint8_t opcode = task->cdb[0];
-	int rc;
+	int rc = 0;
 
 	while (ctx->remaining_count != 0) {
 		rc = ctx->fn(ctx);

@@ -111,14 +111,10 @@ export SPDK_TEST_BLOCKDEV
 export SPDK_TEST_RAID
 : ${SPDK_TEST_IOAT=0}
 export SPDK_TEST_IOAT
-: ${SPDK_TEST_BLOBFS=0}
-export SPDK_TEST_BLOBFS
 : ${SPDK_TEST_VHOST_INIT=0}
 export SPDK_TEST_VHOST_INIT
 : ${SPDK_TEST_LVOL=0}
 export SPDK_TEST_LVOL
-: ${SPDK_TEST_VBDEV_COMPRESS=0}
-export SPDK_TEST_VBDEV_COMPRESS
 : ${SPDK_RUN_ASAN=0}
 export SPDK_RUN_ASAN
 : ${SPDK_RUN_UBSAN=0}
@@ -176,6 +172,10 @@ export SPDK_JSONRPC_GO_CLIENT
 export SPDK_TEST_SETUP
 : ${SPDK_TEST_NVME_INTERRUPT=0}
 export SPDK_TEST_NVME_INTERRUPT
+: ${SPDK_TEST_SKIP_NVMF_KERNEL_TESTS=0}
+export SPDK_TEST_SKIP_NVMF_KERNEL_TESTS
+: ${SPDK_TEST_NO_HUGE=0}
+export SPDK_TEST_NO_HUGE
 
 # always test with SPDK shared objects.
 export SPDK_LIB_DIR="$rootdir/build/lib"
@@ -306,6 +306,10 @@ fi
 export HUGEMEM=$HUGEMEM
 
 NO_HUGE=()
+if [[ $SPDK_TEST_NO_HUGE -eq 1 ]]; then
+	NO_HUGE=(--no-huge -s 1024)
+fi
+
 TEST_MODE=
 for i in "$@"; do
 	case "$i" in
@@ -316,7 +320,8 @@ for i in "$@"; do
 			TEST_TRANSPORT="${i#*=}"
 			;;
 		--no-hugepages)
-			NO_HUGE=(--no-huge -s 1024)
+			echo "Parameter --no-hugepages is deprecated, use the SPDK_TEST_NO_HUGE variable instead"
+			exit 1
 			;;
 		--interrupt-mode)
 			TEST_INTERRUPT_MODE=1
@@ -442,12 +447,6 @@ function get_config_params() {
 		config_params+=' --disable-unit-tests'
 	fi
 
-	if [ -f /usr/include/libpmem.h ] && [ $SPDK_TEST_VBDEV_COMPRESS -eq 1 ]; then
-		if ge "$(nasm --version | awk '{print $3}')" 2.14 && [[ $SPDK_TEST_ISAL -eq 1 ]]; then
-			config_params+=' --with-vbdev-compress --with-dpdk-compressdev'
-		fi
-	fi
-
 	if [ -d /usr/include/rbd ] && [ -d /usr/include/rados ] && [ $SPDK_TEST_RBD -eq 1 ]; then
 		config_params+=' --with-rbd'
 	fi
@@ -470,12 +469,6 @@ function get_config_params() {
 	fi
 
 	config_params+=' --enable-coverage'
-
-	if [ $SPDK_TEST_BLOBFS -eq 1 ]; then
-		if [[ -d /usr/include/fuse3 ]] || [[ -d /usr/local/include/fuse3 ]]; then
-			config_params+=' --with-fuse'
-		fi
-	fi
 
 	if [[ -f /usr/include/liburing/io_uring.h && -f /usr/include/linux/ublk_cmd.h ]]; then
 		config_params+=' --with-ublk'
@@ -777,16 +770,16 @@ function gdb_attach() {
 
 function process_core() {
 	# Note that this always was racy as we can't really sync with the kernel
-	# to see if there's any core queued up for writing. We could check if
-	# collector is running and wait for it explicitly, but it doesn't seem
-	# to be worth the effort. So assume that if we are being called via
-	# trap, as in, when some error has occurred, wait up to 10s for any
-	# potential cores. If we are called just for cleanup at the very end,
-	# don't wait since all the tests ended successfully, hence having any
-	# critical cores lying around is unlikely.
+	# to see if there's any core queued up for writing. Assume that if we are
+	# being called via trap, as in, when some error has occurred, wait up to
+	# 10s for any potential cores. If we are called just for cleanup at the
+	# very end, don't wait since all the tests ended successfully, hence
+	# having any critical cores lying around is unlikely.
 	((autotest_es != 0)) && sleep 10
 
 	local coredumps core
+
+	"$rootdir/scripts/core-collector.sh" "$output_dir/coredumps"
 
 	coredumps=("$output_dir/coredumps/"*.bt.txt)
 
@@ -1361,6 +1354,20 @@ function fio_nvme() {
 	fio_plugin "$rootdir/build/fio/spdk_nvme" "$@"
 }
 
+function run_app() {
+	local app="$1"
+	valid_exec_arg "$app" || return 1
+	shift
+	"$app" "${NO_HUGE[@]}" "$@"
+}
+
+function run_app_bg() {
+	local app="$1"
+	valid_exec_arg "$app" || return 1
+	shift
+	"$app" "${NO_HUGE[@]}" "$@" &
+}
+
 function get_lvs_free_mb() {
 	local lvs_uuid=$1
 	local lvs_info
@@ -1410,7 +1417,7 @@ function autotest_cleanup() {
 	$rootdir/scripts/setup.sh reset
 	$rootdir/scripts/setup.sh cleanup
 	if [ $(uname -s) = "Linux" ]; then
-		modprobe -r uio_pci_generic
+		modprobe -r uio_pci_generic || true
 	fi
 	rm -rf "$asan_suppression_file"
 	if [[ -n ${old_core_pattern:-} ]]; then
@@ -1451,20 +1458,36 @@ function autotest_cleanup() {
 }
 
 function freebsd_update_contigmem_mod() {
-	if [ $(uname) = FreeBSD ]; then
-		kldunload contigmem.ko || true
-		if [ -n "${SPDK_RUN_EXTERNAL_DPDK:-}" ]; then
-			cp -f "$SPDK_RUN_EXTERNAL_DPDK/kmod/contigmem.ko" /boot/modules/
-			cp -f "$SPDK_RUN_EXTERNAL_DPDK/kmod/contigmem.ko" /boot/kernel/
-			cp -f "$SPDK_RUN_EXTERNAL_DPDK/kmod/nic_uio.ko" /boot/modules/
-			cp -f "$SPDK_RUN_EXTERNAL_DPDK/kmod/nic_uio.ko" /boot/kernel/
-		else
-			cp -f "$rootdir/dpdk/build/kmod/contigmem.ko" /boot/modules/
-			cp -f "$rootdir/dpdk/build/kmod/contigmem.ko" /boot/kernel/
-			cp -f "$rootdir/dpdk/build/kmod/nic_uio.ko" /boot/modules/
-			cp -f "$rootdir/dpdk/build/kmod/nic_uio.ko" /boot/kernel/
+	local srcdir=${SPDK_RUN_EXTERNAL_DPDK:-"$rootdir/dpdk/build"}
+
+	# Skip update if requested
+	if [[ -n $USE_INSTALLED_CONTIGMEM ]]; then
+		# If the driver is unloaded (for whatever reason) load it back in -
+		# if it fails it means that driver is likely not around and/or the
+		# sysctl setup is not available. In such a case, this is a hard fail.
+		if ! kldstat -qm contigmem; then
+			kldload contigmem || return 1
 		fi
+		echo "Skipping update of contigmem driver"
+		return 0
 	fi
+
+	kldunload contigmem.ko || true
+	cp -f "$srcdir/kmod/contigmem.ko" /boot/modules/
+	cp -f "$srcdir/kmod/contigmem.ko" /boot/kernel/
+}
+
+function freebsd_update_nic_uio_mod() {
+	local srcdir=${SPDK_RUN_EXTERNAL_DPDK:-"$rootdir/dpdk/build"}
+	cp -f "$srcdir/kmod/nic_uio.ko" /boot/modules/
+	cp -f "$srcdir/kmod/nic_uio.ko" /boot/kernel/
+}
+
+function freebsd_update_mods() {
+	[[ $(uname) == FreeBSD ]] || return 0
+
+	freebsd_update_contigmem_mod
+	freebsd_update_nic_uio_mod
 }
 
 function freebsd_set_maxsock_buf() {
@@ -1689,22 +1712,8 @@ function is_pid_child() {
 	return 1
 }
 
-# Define temp storage for all the tests. Look for 2GB at minimum
-set_test_storage "${TEST_MIN_STORAGE_SIZE:-$((1 << 31))}"
-
-set -o errtrace
-shopt -s extdebug
-trap "trap - ERR; print_backtrace >&2" ERR
-
-PS4=' \t ${test_domain:-} -- ${BASH_SOURCE#${BASH_SOURCE%/*/*}/}@${LINENO} -- \$ '
-if $SPDK_AUTOTEST_X; then
-	# explicitly enable xtraces, overriding any tracking information.
-	xtrace_fd
-else
-	xtrace_disable
-fi
-
-if [[ $CONFIG_COVERAGE == y ]]; then
+function enable_coverage() {
+	[[ $CONFIG_COVERAGE == y ]] || return 0
 	if lt "$(lcov --version | awk '{print $NF}')" 2; then
 		lcov_rc_opt="--rc lcov_branch_coverage=1 --rc lcov_function_coverage=1"
 	else
@@ -1720,4 +1729,70 @@ if [[ $CONFIG_COVERAGE == y ]]; then
 		$lcov_opt
 		"
 	export LCOV="lcov $LCOV_OPTS"
+}
+
+function gather_coverage() {
+	[[ $CONFIG_COVERAGE == y ]] || return 0
+	# generate coverage data and combine with baseline
+	$LCOV -q -c --no-external -d "$rootdir" -t "$(hostname)" -o "$output_dir/cov_test.info"
+	$LCOV -q -a "$output_dir/cov_base.info" -a "$output_dir/cov_test.info" -o "$output_dir/cov_total.info"
+	$LCOV -q -r "$output_dir/cov_total.info" '*/dpdk/*' -o "$output_dir/cov_total.info"
+	# C++ headers in /usr can sometimes generate data even when specifying
+	# --no-external, so remove them. But we need to add an ignore-errors
+	# flag to squash warnings on systems where they don't generate data.
+	$LCOV -q -r "$output_dir/cov_total.info" --ignore-errors unused,unused '/usr/*' -o "$output_dir/cov_total.info"
+	$LCOV -q -r "$output_dir/cov_total.info" '*/examples/vmd/*' -o "$output_dir/cov_total.info"
+	$LCOV -q -r "$output_dir/cov_total.info" '*/app/spdk_lspci/*' -o "$output_dir/cov_total.info"
+	$LCOV -q -r "$output_dir/cov_total.info" '*/app/spdk_top/*' -o "$output_dir/cov_total.info"
+	rm -f "$output_dir/cov_base.info" "$output_dir/cov_test.info"
+}
+
+function bpftrace_setup() {
+	local pid=$1 scripts=("${@:2}") bpf_program
+
+	bpf_program=$("$rootdir/scripts/bpf/gen_program.sh" "$pid" "${scripts[@]}") || return 1
+	USE_CMDLINE_BPF_PROGRAM=yes "$rootdir/scripts/bpftrace.sh" "$pid" "$bpf_program" &
+}
+
+function setup_core_pattern() {
+	old_core_pattern=$(< /proc/sys/kernel/core_pattern)
+	mkdir -p "$output_dir/coredumps"
+	# Set core_pattern to a known value to avoid looking for cores handled by different
+	# entities, like apport, systemd-coredump, etc. We also don't want to pipe core to our
+	# own collector as under SELINUX it won't be able to execute due to limitation
+	# kernel_generic_help_t|kernel_t domains may impose. Stick to a simple pattern
+	# pointing at $output_dir/coredumps - when autotest finishes, process_core() will
+	# pick any core from that location.
+	echo "$output_dir/coredumps/%s-%p-%i-%t-%E.core" > /proc/sys/kernel/core_pattern
+}
+
+function init_linux_env() {
+	[[ $(uname -s) == Linux ]] || return 0
+	setup_core_pattern
+
+	# make sure nbd (network block device) driver is loaded if it is available
+	# this ensures that when tests need to use nbd, it will be fully initialized
+	modprobe nbd || true
+
+	if udevadm=$(type -P udevadm); then
+		"$udevadm" monitor --property &> "$output_dir/udev.log" &
+		udevadm_pid=$!
+	fi
+}
+
+# Define temp storage for all the tests. Look for 2GB at minimum
+set_test_storage "${TEST_MIN_STORAGE_SIZE:-$((1 << 31))}"
+
+set -o errtrace
+shopt -s extdebug
+trap "trap - ERR; print_backtrace >&2" ERR
+
+PS4=' \t ${test_domain:-} -- ${BASH_SOURCE#${BASH_SOURCE%/*/*}/}@${LINENO} -- \$ '
+if $SPDK_AUTOTEST_X; then
+	# explicitly enable xtraces, overriding any tracking information.
+	xtrace_fd
+else
+	xtrace_disable
 fi
+
+enable_coverage

@@ -168,8 +168,8 @@ endif
 ifeq ($(CONFIG_URING),y)
 SYS_LIBS += -luring
 ifneq ($(strip $(CONFIG_URING_PATH)),)
-CFLAGS += -I$(CONFIG_URING_PATH)
-LDFLAGS += -L$(CONFIG_URING_PATH)
+CFLAGS += -I$(CONFIG_URING_PATH)/include
+LDFLAGS += -L$(CONFIG_URING_PATH)/lib
 endif
 endif
 
@@ -321,7 +321,7 @@ LDFLAGS += -fsanitize=fuzzer-no-link
 SYS_LIBS += $(CONFIG_FUZZER_LIB)
 endif
 
-SPDK_GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+SPDK_GIT_COMMIT := da93f4cb13afa0fbf8df26c9c5d0ed1c8ab0aef6
 ifneq (, $(SPDK_GIT_COMMIT))
 COMMON_CFLAGS += -DSPDK_GIT_COMMIT=$(SPDK_GIT_COMMIT)
 endif
@@ -339,7 +339,7 @@ CFLAGS   += $(COMMON_CFLAGS) -Wno-pointer-sign -Wstrict-prototypes -Wold-style-d
 CXXFLAGS += $(COMMON_CFLAGS) -std=c++11
 
 SYS_LIBS += -lrt
-ifneq ($(OS),FreeBSD)
+ifeq ($(CONFIG_HAVE_LIBUUID),y)
 SYS_LIBS += -luuid
 endif
 SYS_LIBS += -lssl
@@ -371,7 +371,7 @@ LDFLAGS += $(shell $(PKGCONF) --libs libwd)
 endif
 endif
 
-ifneq ($(CONFIG_NVME_CUSE)$(CONFIG_FUSE),nn)
+ifeq ($(CONFIG_NVME_CUSE),y)
 SYS_LIBS += -lfuse3
 endif
 
@@ -403,6 +403,25 @@ COMPILE_CXX=\
 	$(Q)echo "  CXX $S/$@"; \
 	$(CXX) -o $@ $(DEPFLAGS) $(CXXFLAGS) -c $< && \
 	mv -f $*.d.tmp $*.d && touch -c $@
+
+ifeq ($(CONFIG_CUDA),y)
+CU_SRCS += $(CU_SRCS-y)
+
+OBJS += $(CU_SRCS:.cu=.o)
+
+CUDA_ARCH ?= 60
+
+CUFLAGS = -O2 -DNODEBUG -Xcompiler -fno-exceptions -restrict --gpu-architecture=sm_$(CUDA_ARCH) \
+	-cudart shared -I$(SPDK_ROOT_DIR)/include $(CU_CFLAGS)
+
+SYS_LIBS += -ldl -lcudart -lcuda -lrt -lstdc++
+
+COMPILE_CU=\
+	$(Q)echo "  NVCC $(CUFLAGS) $S/$@"; \
+	nvcc -c -o $@ $(CUFLAGS) $< && \
+	nvcc -c -MM -MF $*.d.tmp $(CUFLAGS) $< && \
+	mv -f $*.d.tmp $*.d && touch -c $@
+endif
 
 ENV_LDFLAGS = $(if $(SPDK_NO_LINK_ENV),,$(ENV_LINKER_ARGS))
 
@@ -438,7 +457,7 @@ LIB_C=\
 	$(Q)echo "  LIB $(notdir $@)"; \
 	rm -f $@; \
 	mkdir -p $(dir $@); \
-	$(CCAR) crDs $@ $(OBJS)
+	$(AR) crDs $@ $(OBJS)
 
 # Clean up generated files listed as arguments plus a default list
 CLEAN_C=\
@@ -541,6 +560,11 @@ UNINSTALL_HEADER=\
 
 %.o: %.cpp %.d $(MAKEFILE_LIST)
 	$(COMPILE_CXX)
+
+ifeq ($(CONFIG_CUDA),y)
+%.o: %.cu %.d $(MAKEFILE_LIST)
+	$(COMPILE_CU)
+endif
 
 %.d: ;
 

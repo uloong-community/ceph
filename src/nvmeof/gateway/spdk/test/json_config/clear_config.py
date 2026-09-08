@@ -4,12 +4,10 @@
 #  All rights reserved.
 #
 
-import os
-import sys
 import argparse
 import logging
-import spdk.rpc as rpc
-from spdk.rpc.client import print_dict, JSONRPCException
+
+from spdk.rpc.client import JSONRPCClient, JSONRPCException
 
 
 def get_bdev_name_key(bdev):
@@ -44,7 +42,6 @@ def get_bdev_delete_method(bdev):
                          'bdev_crypto_create': "bdev_crypto_delete",
                          'bdev_delay_create': "bdev_delay_delete",
                          'bdev_passthru_create': "bdev_passthru_delete",
-                         'bdev_compress_create': 'bdev_compress_delete',
                          }
     destroy_method = None
     if 'method' in bdev:
@@ -56,7 +53,6 @@ def get_bdev_delete_method(bdev):
 
 
 def clear_bdev_subsystem(args, bdev_config):
-    rpc_bdevs = args.client.call("bdev_get_bdevs")
     for bdev in bdev_config:
         bdev_name_key = get_bdev_name_key(bdev)
         bdev_name = get_bdev_name(bdev)
@@ -69,7 +65,7 @@ def clear_bdev_subsystem(args, bdev_config):
         args.client.call('bdev_nvme_detach_controller', {'name': ctrlr['name']})
 
     ''' Disable and reset hotplug '''
-    rpc.bdev.bdev_nvme_set_hotplug(args.client, False)
+    args.client.bdev_nvme_set_hotplug(enable=False)
 
 
 def get_nvmf_destroy_method(nvmf):
@@ -91,7 +87,7 @@ def get_iscsi_destroy_method(iscsi):
     delete_method_map = {'iscsi_create_portal_group': "iscsi_delete_portal_group",
                          'iscsi_create_initiator_group': "iscsi_delete_initiator_group",
                          'iscsi_create_target_node': "iscsi_delete_target_node",
-                         'iscsi_set_options': None
+                         'iscsi_set_options': None,
                          }
     return delete_method_map[iscsi['method']]
 
@@ -118,7 +114,7 @@ def clear_iscsi_subsystem(args, iscsi_config):
 
 
 def get_nbd_destroy_method(nbd):
-    delete_method_map = {'nbd_start_disk': "nbd_stop_disk"
+    delete_method_map = {'nbd_start_disk': "nbd_stop_disk",
                          }
     return delete_method_map[nbd['method']]
 
@@ -209,7 +205,7 @@ if __name__ == "__main__":
 
     args = parser.parse_args()
 
-    with rpc.client.JSONRPCClient(args.server_addr, args.port, args.timeout, log_level=getattr(logging, args.verbose.upper())) as client:
+    with JSONRPCClient(args.server_addr, args.port, args.timeout, log_level=getattr(logging, args.verbose.upper())) as client:
         try:
             args.client = client
             args.func(args)

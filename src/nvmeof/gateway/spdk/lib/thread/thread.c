@@ -257,6 +257,12 @@ spin_abort g_spin_abort_fn = __posix_abort;
 #define SPIN_ASSERT_RETURN(cond, err, ret)	SPIN_ASSERT_IMPL(cond, err, , return ret)
 #define SPIN_ASSERT(cond, err)			SPIN_ASSERT_IMPL(cond, err, ,)
 
+struct thread_link {
+	struct spdk_thread *thread;
+	uint64_t id;
+	RB_ENTRY(thread_link)	node;
+};
+
 struct io_device {
 	void				*io_device;
 	char				name[SPDK_MAX_DEVICE_NAME_LEN + 1];
@@ -272,7 +278,16 @@ struct io_device {
 
 	bool				pending_unregister;
 	bool				unregistered;
+	RB_HEAD(thread_link_tree, thread_link) threads;
 };
+
+static inline int
+thread_link_compare(struct thread_link *tl1, struct thread_link *tl2)
+{
+	return (tl1->id < tl2->id ? -1 : tl1->id > tl2->id);
+}
+
+RB_GENERATE_STATIC(thread_link_tree, thread_link, node, thread_link_compare);
 
 static RB_HEAD(io_device_tree, io_device) g_io_devices = RB_INITIALIZER(g_io_devices);
 
@@ -1373,7 +1388,7 @@ spdk_thread_get_last_tsc(struct spdk_thread *thread)
 	return thread->tsc_last;
 }
 
-static inline int
+static inline void
 thread_send_msg_notification(const struct spdk_thread *target_thread)
 {
 	uint64_t notify = 1;
@@ -1381,7 +1396,7 @@ thread_send_msg_notification(const struct spdk_thread *target_thread)
 
 	/* Not necessary to do notification if interrupt facility is not enabled */
 	if (spdk_likely(!spdk_interrupt_mode_is_enabled())) {
-		return 0;
+		return;
 	}
 
 	/* When each spdk_thread can switch between poll and interrupt mode dynamically,
@@ -1392,11 +1407,9 @@ thread_send_msg_notification(const struct spdk_thread *target_thread)
 		rc = write(target_thread->msg_fd, &notify, sizeof(notify));
 		if (rc < 0) {
 			SPDK_ERRLOG("failed to notify msg_queue: %s.\n", spdk_strerror(errno));
-			return -EIO;
+			abort();
 		}
 	}
-
-	return 0;
 }
 
 int
@@ -1410,7 +1423,7 @@ spdk_thread_send_msg(const struct spdk_thread *thread, spdk_msg_fn fn, void *ctx
 
 	if (spdk_unlikely(thread->state == SPDK_THREAD_STATE_EXITED)) {
 		SPDK_ERRLOG("Thread %s is marked as exited.\n", thread->name);
-		return -EIO;
+		abort();
 	}
 
 	local_thread = _get_thread();
@@ -1429,7 +1442,7 @@ spdk_thread_send_msg(const struct spdk_thread *thread, spdk_msg_fn fn, void *ctx
 		msg = spdk_mempool_get(g_spdk_msg_mempool);
 		if (!msg) {
 			SPDK_ERRLOG("msg could not be allocated\n");
-			return -ENOMEM;
+			abort();
 		}
 	}
 
@@ -1439,11 +1452,12 @@ spdk_thread_send_msg(const struct spdk_thread *thread, spdk_msg_fn fn, void *ctx
 	rc = spdk_ring_enqueue(thread->messages, (void **)&msg, 1, NULL);
 	if (rc != 1) {
 		SPDK_ERRLOG("msg could not be enqueued\n");
-		spdk_mempool_put(g_spdk_msg_mempool, msg);
-		return -EIO;
+		abort();
 	}
 
-	return thread_send_msg_notification(thread);
+	thread_send_msg_notification(thread);
+
+	return 0;
 }
 
 int
@@ -1453,10 +1467,12 @@ spdk_thread_send_critical_msg(struct spdk_thread *thread, spdk_msg_fn fn)
 
 	if (!__atomic_compare_exchange_n(&thread->critical_msg, &expected, fn, false, __ATOMIC_SEQ_CST,
 					 __ATOMIC_SEQ_CST)) {
-		return -EIO;
+		abort();
 	}
 
-	return thread_send_msg_notification(thread);
+	thread_send_msg_notification(thread);
+
+	return 0;
 }
 
 #ifdef __linux__
@@ -1531,7 +1547,8 @@ period_poller_set_interrupt_mode(struct spdk_poller *poller, void *cb_arg, bool 
 		if (poller->next_run_tick == 0) {
 			poller->next_run_tick = now_tick + poller->period_ticks;
 		} else if (poller->next_run_tick < now_tick) {
-			poller->next_run_tick = now_tick;
+			/* Set next_run_tick to now + 1us to make sure new_tv.it_value is never zeroed */
+			poller->next_run_tick = now_tick + ticks / SPDK_SEC_TO_USEC;
 		}
 
 		new_tv.it_value.tv_sec = (poller->next_run_tick - now_tick) / ticks;
@@ -2046,7 +2063,9 @@ _back_to_orig_thread(void *ctx)
 	assert(ct->orig_thread->for_each_count > 0);
 	ct->orig_thread->for_each_count--;
 
-	ct->cpl(ct->ctx);
+	if (ct->cpl) {
+		ct->cpl(ct->ctx);
+	}
 	free(ctx);
 }
 
@@ -2054,7 +2073,6 @@ static void
 _on_thread(void *ctx)
 {
 	struct call_thread *ct = ctx;
-	int rc __attribute__((unused));
 
 	ct->fn(ct->ctx);
 
@@ -2070,14 +2088,13 @@ _on_thread(void *ctx)
 	if (!ct->cur_thread) {
 		SPDK_DEBUGLOG(thread, "Completed thread iteration\n");
 
-		rc = spdk_thread_send_msg(ct->orig_thread, _back_to_orig_thread, ctx);
+		spdk_thread_send_msg(ct->orig_thread, _back_to_orig_thread, ctx);
 	} else {
 		SPDK_DEBUGLOG(thread, "Continuing thread iteration to %s\n",
 			      ct->cur_thread->name);
 
-		rc = spdk_thread_send_msg(ct->cur_thread, _on_thread, ctx);
+		spdk_thread_send_msg(ct->cur_thread, _on_thread, ctx);
 	}
-	assert(rc == 0);
 }
 
 void
@@ -2085,7 +2102,6 @@ spdk_for_each_thread(spdk_msg_fn fn, void *ctx, spdk_msg_fn cpl)
 {
 	struct call_thread *ct;
 	struct spdk_thread *thread;
-	int rc __attribute__((unused));
 
 	ct = calloc(1, sizeof(*ct));
 	if (!ct) {
@@ -2116,8 +2132,7 @@ spdk_for_each_thread(spdk_msg_fn fn, void *ctx, spdk_msg_fn cpl)
 	SPDK_DEBUGLOG(thread, "Starting thread iteration from %s\n",
 		      ct->orig_thread->name);
 
-	rc = spdk_thread_send_msg(ct->cur_thread, _on_thread, ct);
-	assert(rc == 0);
+	spdk_thread_send_msg(ct->cur_thread, _on_thread, ct);
 }
 
 static inline void
@@ -2212,6 +2227,7 @@ spdk_io_device_register(void *io_device, spdk_io_channel_create_cb create_cb,
 	dev->for_each_count = 0;
 	dev->unregistered = false;
 	dev->refcnt = 0;
+	RB_INIT(&dev->threads);
 
 	SPDK_DEBUGLOG(thread, "Registering io_device %s (%p) on thread %s\n",
 		      dev->name, dev->io_device, thread->name);
@@ -2249,16 +2265,13 @@ _finish_unregister(void *arg)
 static void
 io_device_free(struct io_device *dev)
 {
-	int rc __attribute__((unused));
-
 	if (dev->unregister_cb == NULL) {
 		free(dev);
 	} else {
 		assert(dev->unregister_thread != NULL);
 		SPDK_DEBUGLOG(thread, "io_device %s (%p) needs to unregister from thread %s\n",
 			      dev->name, dev->io_device, dev->unregister_thread->name);
-		rc = spdk_thread_send_msg(dev->unregister_thread, _finish_unregister, dev);
-		assert(rc == 0);
+		spdk_thread_send_msg(dev->unregister_thread, _finish_unregister, dev);
 	}
 }
 
@@ -2346,6 +2359,7 @@ struct spdk_io_channel *
 spdk_get_io_channel(void *io_device)
 {
 	struct spdk_io_channel *ch;
+	struct thread_link *thr_link;
 	struct spdk_thread *thread;
 	struct io_device *dev;
 	int rc;
@@ -2396,6 +2410,14 @@ spdk_get_io_channel(void *io_device)
 		return NULL;
 	}
 
+	thr_link = calloc(1, sizeof(struct thread_link));
+	if (thr_link == NULL) {
+		free(ch);
+		SPDK_ERRLOG("could not calloc thread_link\n");
+		pthread_mutex_unlock(&g_devlist_mutex);
+		return NULL;
+	}
+
 	ch->dev = dev;
 	ch->destroy_cb = dev->destroy_cb;
 	ch->thread = thread;
@@ -2408,6 +2430,12 @@ spdk_get_io_channel(void *io_device)
 
 	dev->refcnt++;
 
+	thr_link->thread = thread;
+	thr_link->id = thread->id;
+	if (RB_INSERT(thread_link_tree, &dev->threads, thr_link)) {
+		assert(false);
+	}
+
 	pthread_mutex_unlock(&g_devlist_mutex);
 
 	rc = dev->create_cb(io_device, (uint8_t *)ch + sizeof(*ch));
@@ -2416,6 +2444,8 @@ spdk_get_io_channel(void *io_device)
 		RB_REMOVE(io_channel_tree, &ch->thread->io_channels, ch);
 		dev->refcnt--;
 		free(ch);
+		RB_REMOVE(thread_link_tree, &dev->threads, thr_link);
+		free(thr_link);
 		SPDK_ERRLOG("could not create io_channel for io_device %s (%p): %s (rc=%d)\n",
 			    dev->name, io_device, spdk_strerror(-rc), rc);
 		if (dev->unregistered && dev->refcnt == 0) {
@@ -2439,6 +2469,7 @@ put_io_channel(void *arg)
 	struct spdk_io_channel *ch = arg;
 	bool do_remove_dev = true;
 	struct spdk_thread *thread;
+	struct thread_link *thr_link, *ptmp;
 
 	thread = spdk_get_thread();
 	if (!thread) {
@@ -2466,6 +2497,13 @@ put_io_channel(void *arg)
 
 	pthread_mutex_lock(&g_devlist_mutex);
 	RB_REMOVE(io_channel_tree, &ch->thread->io_channels, ch);
+	RB_FOREACH_SAFE(thr_link, thread_link_tree, &ch->dev->threads, ptmp) {
+		if (thr_link->thread == thread) {
+			RB_REMOVE(thread_link_tree, &ch->dev->threads, thr_link);
+			free(thr_link);
+			break;
+		}
+	}
 	pthread_mutex_unlock(&g_devlist_mutex);
 
 	/* Don't hold the devlist mutex while the destroy_cb is called. */
@@ -2494,7 +2532,6 @@ void
 spdk_put_io_channel(struct spdk_io_channel *ch)
 {
 	struct spdk_thread *thread;
-	int rc __attribute__((unused));
 
 	spdk_trace_record(TRACE_THREAD_IOCH_PUT, 0, 0,
 			  (uint64_t)spdk_io_channel_get_ctx(ch), ch->ref);
@@ -2519,9 +2556,23 @@ spdk_put_io_channel(struct spdk_io_channel *ch)
 
 	if (ch->ref == 0) {
 		ch->destroy_ref++;
-		rc = spdk_thread_send_msg(thread, put_io_channel, ch);
-		assert(rc == 0);
+		spdk_thread_send_msg(thread, put_io_channel, ch);
 	}
+}
+
+struct spdk_io_channel *
+spdk_io_channel_ref(struct spdk_io_channel *ch)
+{
+	struct spdk_thread *thread;
+
+	thread = spdk_get_thread();
+	if (spdk_unlikely(ch->thread != thread)) {
+		wrong_thread(__func__, "ch", ch->thread, thread);
+		return NULL;
+	}
+
+	ch->ref++;
+	return ch;
 }
 
 struct spdk_io_channel *
@@ -2604,7 +2655,6 @@ static void
 _call_channel(void *ctx)
 {
 	struct spdk_io_channel_iter *i = ctx;
-	struct spdk_io_channel *ch;
 
 	/*
 	 * It is possible that the channel was deleted before this
@@ -2612,10 +2662,10 @@ _call_channel(void *ctx)
 	 *  the fn() on this thread.
 	 */
 	pthread_mutex_lock(&g_devlist_mutex);
-	ch = thread_get_io_channel(i->cur_thread, i->dev);
+	i->ch = thread_get_io_channel(i->cur_thread, i->dev);
 	pthread_mutex_unlock(&g_devlist_mutex);
 
-	if (ch) {
+	if (i->ch) {
 		i->fn(i);
 	} else {
 		spdk_for_each_channel_continue(i, 0);
@@ -2626,10 +2676,8 @@ void
 spdk_for_each_channel(void *io_device, spdk_channel_msg fn, void *ctx,
 		      spdk_channel_for_each_cpl cpl)
 {
-	struct spdk_thread *thread;
-	struct spdk_io_channel *ch;
 	struct spdk_io_channel_iter *i;
-	int rc __attribute__((unused));
+	struct thread_link *thr_link;
 
 	i = calloc(1, sizeof(*i));
 	if (!i) {
@@ -2664,24 +2712,19 @@ spdk_for_each_channel(void *io_device, spdk_channel_msg fn, void *ctx,
 		goto end;
 	}
 
-	TAILQ_FOREACH(thread, &g_threads, tailq) {
-		ch = thread_get_io_channel(thread, i->dev);
-		if (ch != NULL) {
-			ch->dev->for_each_count++;
-			i->cur_thread = thread;
-			i->ch = ch;
-			pthread_mutex_unlock(&g_devlist_mutex);
-			rc = spdk_thread_send_msg(thread, _call_channel, i);
-			assert(rc == 0);
-			return;
-		}
+	thr_link = RB_MIN(thread_link_tree, &i->dev->threads);
+	if (thr_link != NULL) {
+		i->dev->for_each_count++;
+		i->cur_thread = thr_link->thread;
+		spdk_thread_send_msg(i->cur_thread, _call_channel, i);
+		pthread_mutex_unlock(&g_devlist_mutex);
+		return;
 	}
 
 end:
 	pthread_mutex_unlock(&g_devlist_mutex);
 
-	rc = spdk_thread_send_msg(i->orig_thread, _call_completion, i);
-	assert(rc == 0);
+	spdk_thread_send_msg(i->orig_thread, _call_completion, i);
 }
 
 static void
@@ -2694,13 +2737,21 @@ __pending_unregister(void *arg)
 	spdk_io_device_unregister(dev->io_device, dev->unregister_cb);
 }
 
+static struct spdk_thread *
+io_dev_get_next_thread(struct io_device *dev, struct spdk_thread *thread)
+{
+	struct thread_link find = {}, *res;
+
+	find.id = thread->id + 1;
+	res = RB_NFIND(thread_link_tree, &dev->threads, &find);
+	return res ? res->thread : NULL;
+}
+
 void
 spdk_for_each_channel_continue(struct spdk_io_channel_iter *i, int status)
 {
 	struct spdk_thread *thread;
-	struct spdk_io_channel *ch;
 	struct io_device *dev;
-	int rc __attribute__((unused));
 
 	assert(i->cur_thread == spdk_get_thread());
 
@@ -2712,18 +2763,12 @@ spdk_for_each_channel_continue(struct spdk_io_channel_iter *i, int status)
 		goto end;
 	}
 
-	thread = TAILQ_NEXT(i->cur_thread, tailq);
-	while (thread) {
-		ch = thread_get_io_channel(thread, dev);
-		if (ch != NULL) {
-			i->cur_thread = thread;
-			i->ch = ch;
-			pthread_mutex_unlock(&g_devlist_mutex);
-			rc = spdk_thread_send_msg(thread, _call_channel, i);
-			assert(rc == 0);
-			return;
-		}
-		thread = TAILQ_NEXT(thread, tailq);
+	thread = io_dev_get_next_thread(i->dev, i->cur_thread);
+	if (thread != NULL) {
+		i->cur_thread = thread;
+		spdk_thread_send_msg(i->cur_thread, _call_channel, i);
+		pthread_mutex_unlock(&g_devlist_mutex);
+		return;
 	}
 
 end:
@@ -2731,13 +2776,11 @@ end:
 	i->ch = NULL;
 	pthread_mutex_unlock(&g_devlist_mutex);
 
-	rc = spdk_thread_send_msg(i->orig_thread, _call_completion, i);
-	assert(rc == 0);
+	spdk_thread_send_msg(i->orig_thread, _call_completion, i);
 
 	pthread_mutex_lock(&g_devlist_mutex);
 	if (dev->pending_unregister && dev->for_each_count == 0) {
-		rc = spdk_thread_send_msg(dev->unregister_thread, __pending_unregister, dev);
-		assert(rc == 0);
+		spdk_thread_send_msg(dev->unregister_thread, __pending_unregister, dev);
 	}
 	pthread_mutex_unlock(&g_devlist_mutex);
 }

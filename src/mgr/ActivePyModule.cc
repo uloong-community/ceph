@@ -137,6 +137,7 @@ std::optional<std::vector<std::byte>> ActivePyModule::dispatch_remote(
   ceph_assert(err != nullptr);
 
   // deserialize arguments.
+
   Gil gil(py_module->pMyThreadState, true);
 
   auto pmodule = py_module->pPickleModule;
@@ -182,7 +183,6 @@ std::optional<std::vector<std::byte>> ActivePyModule::dispatch_remote(
   auto ret = PyObject_Call(boundMethod,
       args, kwargs);
   Py_DECREF(boundMethod);
-
   Py_DECREF(kwargs);
   Py_DECREF(args);
   if (ret == nullptr) {
@@ -193,8 +193,8 @@ std::optional<std::vector<std::byte>> ActivePyModule::dispatch_remote(
     *err = handle_pyerror(true, get_name(), caller);
     return std::nullopt;
   }
-
   dout(20) << "Success calling '" << method << "'" << dendl;
+
   auto pickled_ret = PyObject_CallMethodObjArgs(
     pmodule,
     PyUnicode_FromString("dumps"),

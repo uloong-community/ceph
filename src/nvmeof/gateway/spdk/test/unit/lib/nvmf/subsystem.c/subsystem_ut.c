@@ -1,6 +1,7 @@
 /*   SPDX-License-Identifier: BSD-3-Clause
  *   Copyright (C) 2016 Intel Corporation. All rights reserved.
  *   Copyright (c) 2019 Mellanox Technologies LTD. All rights reserved.
+ *   Copyright (c) 2025, Oracle and/or its affiliates.
  */
 
 #include "spdk/stdinc.h"
@@ -94,13 +95,6 @@ spdk_nvmf_tgt_get_transport(struct spdk_nvmf_tgt *tgt, const char *transport_nam
 	}
 
 	return NULL;
-}
-
-int
-nvmf_poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
-				 struct spdk_nvmf_subsystem *subsystem)
-{
-	return 0;
 }
 
 int
@@ -751,6 +745,7 @@ test_spdk_nvmf_ns_visible(void)
 static struct spdk_nvmf_subsystem g_subsystem;
 static struct spdk_nvmf_ctrlr g_ctrlr1_A, g_ctrlr2_A, g_ctrlr_B, g_ctrlr_C;
 static struct spdk_nvmf_ns g_ns;
+static struct spdk_nvmf_ns *g_ns_ptr = &g_ns;
 struct spdk_nvmf_subsystem_pg_ns_info g_ns_info;
 
 void
@@ -763,9 +758,14 @@ ut_reservation_init(void)
 {
 
 	TAILQ_INIT(&g_subsystem.ctrlrs);
+	g_subsystem.ns = &g_ns_ptr;
+	g_subsystem.max_nsid = 1;
+	g_subsystem.id = 0;
 
 	memset(&g_ns, 0, sizeof(g_ns));
 	TAILQ_INIT(&g_ns.registrants);
+	STAILQ_INIT(&g_ns.reservations);
+	g_ns.nsid = 1;
 	g_ns.subsystem = &g_subsystem;
 	g_ns.ptpl_file = NULL;
 	g_ns.ptpl_activated = false;
@@ -805,7 +805,11 @@ ut_reservation_deinit(void)
 	struct spdk_nvmf_registrant *reg, *tmp;
 	struct spdk_nvmf_reservation_log *log, *log_tmp;
 	struct spdk_nvmf_ctrlr *ctrlr, *ctrlr_tmp;
+	struct spdk_nvmf_request *req, *req_tmp;
 
+	STAILQ_FOREACH_SAFE(req, &g_ns.reservations, reservation_link, req_tmp) {
+		STAILQ_REMOVE(&g_ns.reservations, req, spdk_nvmf_request, reservation_link);
+	}
 	TAILQ_FOREACH_SAFE(reg, &g_ns.registrants, link, tmp) {
 		TAILQ_REMOVE(&g_ns.registrants, reg, link);
 		free(reg);
@@ -833,6 +837,14 @@ ut_reservation_deinit(void)
 
 	TAILQ_FOREACH_SAFE(ctrlr, &g_subsystem.ctrlrs, link, ctrlr_tmp) {
 		TAILQ_REMOVE(&g_subsystem.ctrlrs, ctrlr, link);
+	}
+
+	if (g_ns.preempt_abort) {
+		if (g_ns.preempt_abort->io_waiting_timer) {
+			spdk_poller_unregister(&g_ns.preempt_abort->io_waiting_timer);
+		}
+		free(g_ns.preempt_abort);
+		g_ns.preempt_abort = NULL;
 	}
 }
 
@@ -881,6 +893,7 @@ ut_reservation_build_register_request(struct spdk_nvmf_request *req,
 	cmd->cdw10_bits.resv_register.rrega = rrega;
 	cmd->cdw10_bits.resv_register.iekey = iekey;
 	cmd->cdw10_bits.resv_register.cptpl = cptpl;
+	cmd->opc = SPDK_NVME_OPC_RESERVATION_REGISTER;
 	memcpy(req->iov[0].iov_base, &key, sizeof(key));
 }
 
@@ -899,7 +912,18 @@ ut_reservation_build_acquire_request(struct spdk_nvmf_request *req,
 	cmd->cdw10_bits.resv_acquire.racqa = racqa;
 	cmd->cdw10_bits.resv_acquire.iekey = iekey;
 	cmd->cdw10_bits.resv_acquire.rtype = rtype;
+	cmd->opc = SPDK_NVME_OPC_RESERVATION_ACQUIRE;
 	memcpy(req->iov[0].iov_base, &key, sizeof(key));
+}
+
+static void
+ut_reservation_build_report_request(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_cmd *cmd = &req->cmd->nvme_cmd;
+
+	cmd->cdw11_bits.resv_report.eds = true;
+	cmd->cdw10 = 100;
+	cmd->opc = SPDK_NVME_OPC_RESERVATION_REPORT;
 }
 
 static void
@@ -913,6 +937,7 @@ ut_reservation_build_release_request(struct spdk_nvmf_request *req,
 	cmd->cdw10_bits.resv_release.rrela = rrela;
 	cmd->cdw10_bits.resv_release.iekey = iekey;
 	cmd->cdw10_bits.resv_release.rtype = rtype;
+	cmd->opc = SPDK_NVME_OPC_RESERVATION_RELEASE;
 	memcpy(req->iov[0].iov_base, &crkey, sizeof(crkey));
 }
 
@@ -1053,11 +1078,25 @@ test_reservation_register(void)
 	SPDK_CU_ASSERT_FATAL(reg != NULL);
 	SPDK_CU_ASSERT_FATAL(reg->rkey == 0xb2);
 
+	/* TEST CASE: g_ctrlr1_A replace key while holding reservation,
+	 * registrant entry and reservation state both should be updated
+	 */
+	ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_REPLACE_KEY,
+					      0, 0, 0xa11, 0xa12);
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	nvmf_ns_reservation_register(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg->rkey == 0xa12);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == 0xa12);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+
 	/* TEST CASE: g_ctrlr1_A unregister with correct key,
 	 * reservation should be removed as well.
 	 */
 	ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_UNREGISTER_KEY,
-					      0, 0, 0xa11, 0);
+					      0, 0, 0xa12, 0);
 	nvmf_ns_reservation_register(&g_ns, &g_ctrlr1_A, req);
 	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
 	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
@@ -1134,12 +1173,15 @@ test_reservation_register_with_ptpl(void)
 }
 
 static void
-test_reservation_acquire_preempt_1(void)
+test_reservation_acquire_preempt_basic(enum spdk_nvme_reservation_acquire_action preempt_type)
 {
 	struct spdk_nvmf_request *req;
 	struct spdk_nvme_cpl *rsp;
 	struct spdk_nvmf_registrant *reg;
 	uint32_t gen;
+	bool is_abort = (preempt_type == SPDK_NVME_RESERVE_PREEMPT_ABORT);
+
+	printf("Executing test: %s with acquire type: %d\n", __func__, preempt_type);
 
 	ut_reservation_init();
 
@@ -1162,12 +1204,13 @@ test_reservation_acquire_preempt_1(void)
 	SPDK_CU_ASSERT_FATAL(g_ns.crkey == 0xa1);
 	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
 	SPDK_CU_ASSERT_FATAL(g_ns.gen == gen);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
 
 	/* TEST CASE: g_ctrlr1_A holds the reservation, g_ctrlr_B preempt g_ctrl1_A,
 	 * g_ctrl1_A registrant is unregistered.
 	 */
 	gen = g_ns.gen;
-	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_PREEMPT, 0,
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
 					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_ALL_REGS, 0xb1, 0xa1);
 	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr_B, req);
 	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
@@ -1180,13 +1223,22 @@ test_reservation_acquire_preempt_1(void)
 	SPDK_CU_ASSERT_FATAL(reg != NULL);
 	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_ALL_REGS);
 	SPDK_CU_ASSERT_FATAL(g_ns.gen > gen);
+	if (is_abort) {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+		SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ctrlr1_A.hostid,
+						       &g_ns.preempt_abort->hostids[0]) == 0);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
 
 	/* TEST CASE: g_ctrlr_B holds the reservation, g_ctrlr_C preempt g_ctrlr_B
 	 * with valid key and PRKEY set to 0, all registrants other the host that issued
 	 * the command are unregistered.
 	 */
 	gen = g_ns.gen;
-	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_PREEMPT, 0,
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
 					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_ALL_REGS, 0xc1, 0x0);
 	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr_C, req);
 	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
@@ -1199,9 +1251,457 @@ test_reservation_acquire_preempt_1(void)
 	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
 	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_ALL_REGS);
 	SPDK_CU_ASSERT_FATAL(g_ns.gen > gen);
+	if (is_abort) {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+		SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ctrlr_B.hostid,
+						       &g_ns.preempt_abort->hostids[0]) == 0);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 2);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
 
 	ut_reservation_free_req(req);
 	ut_reservation_deinit();
+}
+
+static void
+test_reservation_acquire_preempt_no_holder(enum spdk_nvme_reservation_acquire_action preempt_type)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvme_cpl *rsp;
+	struct spdk_nvmf_registrant *reg;
+	uint32_t gen;
+	bool is_abort = (preempt_type == SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	uint64_t rkey = 0xDEADCAFE;
+	int status;
+
+	printf("Executing test: %s with acquire type: %d\n", __func__, preempt_type);
+
+	ut_reservation_init();
+
+	req = ut_reservation_build_req(16);
+	rsp = &req->rsp->nvme_cpl;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	SPDK_CU_ASSERT_FATAL(req != NULL);
+
+	gen = g_ns.gen;
+	/* Add registrants for each controller with the same rkey */
+	status = nvmf_ns_reservation_add_registrant(g_ns_ptr, &g_ctrlr1_A, rkey);
+	SPDK_CU_ASSERT_FATAL(status == 0);
+	status = nvmf_ns_reservation_add_registrant(g_ns_ptr, &g_ctrlr_B, rkey);
+	SPDK_CU_ASSERT_FATAL(status == 0);
+	status = nvmf_ns_reservation_add_registrant(g_ns_ptr, &g_ctrlr_C, rkey);
+	SPDK_CU_ASSERT_FATAL(status == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 3);
+
+	/* Premept while no reservation holder with prkey == rkey */
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, rkey, rkey);
+	gen = g_ns.gen;
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	/* All registrants were released */
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_C.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == NULL); /* no reservation happens */
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen > gen);
+	if (is_abort) {
+		/* ctrlr1_A issued the preempt-and-abort but we don't abort ourselves */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 2);
+		SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(g_ns.preempt_abort->hostids,
+				     g_ns.preempt_abort->hostids_cnt, &g_ctrlr_B.hostid));
+		SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(g_ns.preempt_abort->hostids,
+				     g_ns.preempt_abort->hostids_cnt, &g_ctrlr_C.hostid));
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
+
+	ut_reservation_free_req(req);
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_acquire_preempt_unregister_others(enum spdk_nvme_reservation_acquire_action
+		preempt_type)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvme_cpl *rsp;
+	struct spdk_nvmf_registrant *reg;
+	uint32_t gen;
+	bool is_abort = (preempt_type == SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	uint64_t a_rkey = 0xa1;
+	uint64_t b_rkey = 0xb1;
+	uint64_t c_rkey = 0xc1;
+
+	printf("Executing test: %s with acquire type: %d\n", __func__, preempt_type);
+
+	ut_reservation_init();
+
+	req = ut_reservation_build_req(16);
+	rsp = &req->rsp->nvme_cpl;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	SPDK_CU_ASSERT_FATAL(req != NULL);
+
+	ut_reservation_build_registrants();
+
+	/* ctrlr1_A Acquire */
+	gen = g_ns.gen;
+	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, a_rkey, 0x0);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == a_rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == gen);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+
+	/* ctrlr_B preempts C but doesn't acquire reservation */
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_REG_ONLY, b_rkey, c_rkey);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr_B, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	/* Registration for B is maintained, C is unregistered */
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg != NULL);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_C.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	/* Reservation A is maintained */
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == a_rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+	if (is_abort) {
+		/* C was preempeted */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+		SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(g_ns.preempt_abort->hostids,
+				     g_ns.preempt_abort->hostids_cnt, &g_ctrlr_C.hostid));
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
+
+	ut_reservation_free_req(req);
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_acquire_preempt_unregister_multi_same_key(enum spdk_nvme_reservation_acquire_action
+		preempt_type)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvme_cpl *rsp;
+	struct spdk_nvmf_registrant *reg;
+	uint32_t gen;
+	bool is_abort = (preempt_type == SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	uint64_t a_rkey = 0xDEADBEEF;
+	uint64_t b_rkey = 0xCAFEBEEF;
+
+	printf("Executing test: %s with acquire type: %d\n", __func__, preempt_type);
+
+	ut_reservation_init();
+
+	req = ut_reservation_build_req(16);
+	rsp = &req->rsp->nvme_cpl;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	SPDK_CU_ASSERT_FATAL(req != NULL);
+
+	/* Register 3 hosts, two sharing rkey but with separate hostids */
+	gen = g_ns.gen;
+	ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, a_rkey);
+	/* ctrlr1_A */
+	nvmf_ns_reservation_register(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg->rkey == a_rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+	/* ctrlr_B */
+	gen = g_ns.gen;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	nvmf_ns_reservation_register(&g_ns, &g_ctrlr_B, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg->rkey == a_rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+	/* ctrlr_C */
+	gen = g_ns.gen;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, b_rkey);
+	nvmf_ns_reservation_register(&g_ns, &g_ctrlr_C, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_C.hostid);
+	SPDK_CU_ASSERT_FATAL(reg->rkey == b_rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+
+	/* ctrlr1_A Acquire */
+	gen = g_ns.gen;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, a_rkey, 0x0);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == a_rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == gen);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+
+	/* ctrlr_C preempts A and removes all registrants (A & B) with a_key */
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, b_rkey, a_rkey);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr_C, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	/* Registration for C is maintained, A and B are unregistered */
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_C.hostid);
+	SPDK_CU_ASSERT_FATAL(reg != NULL);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == b_rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 2);
+	if (is_abort) {
+		/* A & B were preempeted */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 2);
+		SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(g_ns.preempt_abort->hostids,
+				     g_ns.preempt_abort->hostids_cnt, &g_ctrlr1_A.hostid));
+		SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(g_ns.preempt_abort->hostids,
+				     g_ns.preempt_abort->hostids_cnt, &g_ctrlr_B.hostid));
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
+
+	ut_reservation_free_req(req);
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_acquire_preempt_other_same_key(enum spdk_nvme_reservation_acquire_action
+		preempt_type)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvme_cpl *rsp;
+	struct spdk_nvmf_registrant *reg;
+	uint32_t gen;
+	bool is_abort = (preempt_type == SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	uint64_t rkey = 0xDEADBEEF;
+
+	printf("Executing test: %s with acquire type: %d\n", __func__, preempt_type);
+
+	ut_reservation_init();
+
+	req = ut_reservation_build_req(16);
+	rsp = &req->rsp->nvme_cpl;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	SPDK_CU_ASSERT_FATAL(req != NULL);
+
+	/* Register 2 hosts sharing rkey but with separate hostids */
+	gen = g_ns.gen;
+	ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, rkey);
+	/* ctrlr1_A */
+	nvmf_ns_reservation_register(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg->rkey == rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+	/* ctrlr_B */
+	gen = g_ns.gen;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	nvmf_ns_reservation_register(&g_ns, &g_ctrlr_B, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg->rkey == rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+
+	/* ctrlr1_A Acquire */
+	gen = g_ns.gen;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, rkey, 0x0);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == gen);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+
+	/* ctrlr_B preempts A (crkey == prkey) and removes A */
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, rkey, rkey);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr_B, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	/* Registration for B is maintained, A is unregistered */
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg != NULL);
+	/* B is now reservation holder */
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == rkey);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+	if (is_abort) {
+		/* A was preempeted */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+		SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(g_ns.preempt_abort->hostids,
+				     g_ns.preempt_abort->hostids_cnt, &g_ctrlr1_A.hostid));
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
+
+	ut_reservation_free_req(req);
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_acquire_preempt_self(enum spdk_nvme_reservation_acquire_action preempt_type)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvme_cpl *rsp;
+	struct spdk_nvmf_registrant *reg;
+	uint32_t gen;
+	bool is_abort = (preempt_type == SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	uint64_t akey = 0xa1;
+	uint64_t bkey = 0xb1;
+
+	printf("Executing test: %s with acquire type: %d\n", __func__, preempt_type);
+
+	ut_reservation_init();
+
+	req = ut_reservation_build_req(16);
+	rsp = &req->rsp->nvme_cpl;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	SPDK_CU_ASSERT_FATAL(req != NULL);
+
+	ut_reservation_build_registrants();
+
+	/* A acquire */
+	gen = g_ns.gen;
+	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, akey, 0x0);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == akey);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == gen);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+
+	/* A premepts self */
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_REG_ONLY, akey, akey);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	/* Registration is maintained and reservation updated */
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg != NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_REG_ONLY);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == gen);
+	if (is_abort) {
+		/* We won't self-abort, so no hostid */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 0);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
+
+	/* B preempts A with WRITE_EXCLUSIVE */
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	gen = g_ns.gen;
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, bkey, akey);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr_B, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	/* B maintains registration and preempts */
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg != NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	/* A will lose reservation and registration */
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr1_A.hostid);
+	SPDK_CU_ASSERT_FATAL(reg == NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen - gen == 1);
+	if (is_abort) {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 2);
+		SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(g_ns.preempt_abort->hostids,
+				     g_ns.preempt_abort->hostids_cnt, &g_ctrlr1_A.hostid));
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
+
+	/* B premepts self */
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	gen = g_ns.gen;
+	ut_reservation_build_acquire_request(req, preempt_type, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_REG_ONLY, bkey, bkey);
+	nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr_B, req);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	/* Registration is maintained and reservation updated */
+	reg = nvmf_ns_reservation_get_registrant(&g_ns, &g_ctrlr_B.hostid);
+	SPDK_CU_ASSERT_FATAL(reg != NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == reg);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_REG_ONLY);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == gen);
+	if (is_abort) {
+		/* We won't self-abort, so no hostid */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 0);
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 3);
+	} else {
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort == NULL);
+	}
+
+	ut_reservation_free_req(req);
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_acquire_preempt(void)
+{
+	/* Preempt versus preempt-and-abort only have minor functionality differences, so
+	 * the same test can be executed with both preemption types.
+	 */
+	test_reservation_acquire_preempt_basic(SPDK_NVME_RESERVE_PREEMPT);
+	test_reservation_acquire_preempt_basic(SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	test_reservation_acquire_preempt_no_holder(SPDK_NVME_RESERVE_PREEMPT);
+	test_reservation_acquire_preempt_no_holder(SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	test_reservation_acquire_preempt_self(SPDK_NVME_RESERVE_PREEMPT);
+	test_reservation_acquire_preempt_self(SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	test_reservation_acquire_preempt_unregister_others(SPDK_NVME_RESERVE_PREEMPT);
+	test_reservation_acquire_preempt_unregister_others(SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	test_reservation_acquire_preempt_unregister_multi_same_key(SPDK_NVME_RESERVE_PREEMPT);
+	test_reservation_acquire_preempt_unregister_multi_same_key(SPDK_NVME_RESERVE_PREEMPT_ABORT);
+	test_reservation_acquire_preempt_other_same_key(SPDK_NVME_RESERVE_PREEMPT);
+	test_reservation_acquire_preempt_other_same_key(SPDK_NVME_RESERVE_PREEMPT_ABORT);
 }
 
 static void
@@ -1575,6 +2075,45 @@ test_reservation_preempt_notification(void)
 	ut_reservation_deinit();
 }
 
+static void
+test_reservation_invalid_request(void)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvme_cpl *rsp;
+	bool update_sgroup;
+
+	ut_reservation_init();
+
+	req = ut_reservation_build_req(16);
+	SPDK_CU_ASSERT_FATAL(req != NULL);
+	req->length = 1; /* make invalid */
+	rsp = &req->rsp->nvme_cpl;
+
+	/* TEST CASE: register with invalid req */
+	ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, 0xa1);
+	update_sgroup = nvmf_ns_reservation_register(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(update_sgroup == false);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_INVALID_FIELD);
+
+	/* TEST CASE: acquire with invalid req */
+	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE_REG_ONLY, 0xa1, 0x0);
+	update_sgroup = nvmf_ns_reservation_acquire(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(update_sgroup == false);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_INVALID_FIELD);
+
+	/* TEST CASE: create invalid req */
+	ut_reservation_build_release_request(req, SPDK_NVME_RESERVE_CLEAR, 0,
+					     0, 0xa1);
+	update_sgroup = nvmf_ns_reservation_release(&g_ns, &g_ctrlr1_A, req);
+	SPDK_CU_ASSERT_FATAL(update_sgroup == false);
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_INVALID_FIELD);
+
+	ut_reservation_free_req(req);
+	ut_reservation_deinit();
+}
+
 static int
 nvmf_tgt_create_poll_group(void *io_device, void *ctx_buf)
 {
@@ -1584,6 +2123,822 @@ nvmf_tgt_create_poll_group(void *io_device, void *ctx_buf)
 static void
 nvmf_tgt_destroy_poll_group(void *io_device, void *ctx_buf)
 {
+}
+
+static int
+nvmf_tgt_reservation_create_poll_group(void *io_device, void *ctx_buf)
+{
+	struct spdk_nvmf_poll_group *pg = ctx_buf;
+	struct spdk_nvmf_subsystem_poll_group *sgroup;
+	pg->thread = spdk_get_thread();
+	pg->num_sgroups = 1;
+	TAILQ_INIT(&pg->qpairs);
+	pg->sgroups = calloc(pg->num_sgroups, sizeof(struct spdk_nvmf_subsystem_poll_group));
+	SPDK_CU_ASSERT_FATAL(pg->sgroups);
+	SPDK_CU_ASSERT_FATAL(g_subsystem.id < pg->num_sgroups);
+	sgroup = &pg->sgroups[g_subsystem.id];
+	sgroup->ns_info = calloc(g_subsystem.max_nsid, sizeof(struct spdk_nvmf_subsystem_pg_ns_info));
+	SPDK_CU_ASSERT_FATAL(sgroup->ns_info);
+	sgroup->num_ns = g_subsystem.max_nsid;
+	return 0;
+}
+
+static void
+nvmf_tgt_reservation_destroy_poll_group(void *io_device, void *ctx_buf)
+{
+	struct spdk_nvmf_poll_group *pg = ctx_buf;
+	struct spdk_nvmf_subsystem_poll_group *sgroup;
+	sgroup = &pg->sgroups[g_subsystem.id];
+	free(sgroup->ns_info);
+	free(pg->sgroups);
+}
+
+static size_t
+reservations_get_count(const struct spdk_nvmf_ns *ns)
+{
+	size_t count = 0;
+	struct spdk_nvmf_request *req;
+
+	STAILQ_FOREACH(req, &ns->reservations, reservation_link) {
+		count++;
+	}
+	return count;
+}
+
+static void
+test_reservation_request(void)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvmf_request *report_req;
+	struct spdk_nvme_cpl *rsp;
+	struct spdk_nvme_cpl *report_rsp;
+	struct spdk_nvme_registered_ctrlr_extended_data *ctrlr_data;
+	struct spdk_nvme_reservation_status_extended_data *status_data;
+	struct spdk_nvmf_qpair qpair = {};
+	struct spdk_nvmf_tgt tgt = {};
+	struct spdk_nvmf_poll_group *pg;
+	struct spdk_nvmf_subsystem_poll_group *sgroup;
+	struct spdk_nvmf_subsystem_pg_ns_info *pg_ns;
+	struct spdk_io_channel *ch;
+	struct spdk_thread *thread;
+	const uint64_t rkey = 0xa1;
+
+	/* This test requires a thread */
+	thread = spdk_get_thread();
+	SPDK_CU_ASSERT_FATAL(thread != NULL);
+	g_subsystem.thread = thread;
+
+	ut_reservation_init();
+	g_subsystem.tgt = &tgt;
+
+	spdk_io_device_register(&tgt,
+				nvmf_tgt_reservation_create_poll_group,
+				nvmf_tgt_reservation_destroy_poll_group,
+				sizeof(struct spdk_nvmf_poll_group),
+				NULL);
+
+	/* Get the poll group */
+	ch = spdk_get_io_channel(&tgt);
+	SPDK_CU_ASSERT_FATAL(ch);
+	pg = spdk_io_channel_get_ctx(ch);
+	qpair.group = pg;
+	sgroup = &pg->sgroups[g_subsystem.id];
+	pg_ns = &sgroup->ns_info[g_ns.nsid - 1];
+
+	req = ut_reservation_build_req(16);
+	SPDK_CU_ASSERT_FATAL(req != NULL);
+	req->qpair = &qpair;
+	req->qpair->ctrlr = &g_ctrlr1_A;
+	req->cmd->nvme_cmd.nsid = g_ns.nsid;
+	rsp = &req->rsp->nvme_cpl;
+
+	/* Register */
+	ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, rkey);
+	nvmf_ns_reservation_request(req);
+
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == 1);
+	/* reservation command is outstanding until pg updates */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	/* Validate poll group ns state */
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == 0);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_is_null(&pg_ns->holder_id));
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->reg_hostid[0],
+					       &g_ctrlr1_A.hostid) == 0);
+
+	/* Acquire */
+	ut_reservation_build_acquire_request(req, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, rkey, 0x0);
+	nvmf_ns_reservation_request(req);
+
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ns.holder->hostid,
+					       &g_ctrlr1_A.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == rkey);
+	/* reservation command is outstanding until pg updates */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	/* Validate poll group ns state */
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == rkey);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->holder_id,
+					       &g_ctrlr1_A.hostid) == 0);
+
+	/* Report */
+	report_req = ut_reservation_build_req(
+			     sizeof(struct spdk_nvme_reservation_status_extended_data) +
+			     sizeof(struct spdk_nvme_registered_ctrlr_extended_data));
+	SPDK_CU_ASSERT_FATAL(report_req != NULL);
+	report_req->qpair = &qpair;
+	report_req->qpair->ctrlr = &g_ctrlr1_A;
+	report_req->cmd->nvme_cmd.nsid = g_ns.nsid;
+	report_rsp = &report_req->rsp->nvme_cpl;
+	ut_reservation_build_report_request(report_req);
+	nvmf_ns_reservation_request(report_req);
+
+	SPDK_CU_ASSERT_FATAL(report_rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	ctrlr_data = (void *)((char *)report_req->iov[0].iov_base + sizeof(*status_data));
+	status_data = report_req->iov[0].iov_base;
+	SPDK_CU_ASSERT_FATAL(status_data != NULL && ctrlr_data != NULL);
+	SPDK_CU_ASSERT_FATAL(status_data->data.gen == 1);
+	SPDK_CU_ASSERT_FATAL(status_data->data.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(status_data->data.ptpls == false);
+	SPDK_CU_ASSERT_FATAL(status_data->data.regctl == 1);
+	SPDK_CU_ASSERT_FATAL(ctrlr_data->cntlid == 0xffff);
+	SPDK_CU_ASSERT_FATAL(ctrlr_data->rcsts.status == 1);
+	SPDK_CU_ASSERT_FATAL(ctrlr_data->rkey ==  rkey);
+	SPDK_CU_ASSERT_FATAL(!spdk_uuid_compare(
+				     (struct spdk_uuid *)ctrlr_data->hostid, &g_ctrlr1_A.hostid));
+	/* Report is read-only, reservation should be complete */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	poll_threads();
+
+	/* Release */
+	ut_reservation_build_release_request(req, SPDK_NVME_RESERVE_RELEASE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, 0xa1);
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	nvmf_ns_reservation_request(req);
+
+	SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(g_ns.holder == NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == 1); /* registration is not removed */
+	/* reservation command is outstanding until pg updates */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	/* Validate poll group ns state */
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == 0);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_is_null(&pg_ns->holder_id));
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->reg_hostid[0],
+					       &g_ctrlr1_A.hostid) == 0);
+
+	spdk_put_io_channel(ch);
+	spdk_io_device_unregister(&tgt, NULL);
+	g_subsystem.tgt = NULL;
+	g_subsystem.thread = NULL;
+
+	ut_reservation_free_req(req);
+	ut_reservation_free_req(report_req);
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_request_multi_pending(void)
+{
+	enum {
+		MAX_REQS = 3,
+	};
+	struct spdk_nvmf_request *reqs[MAX_REQS];
+	struct spdk_nvmf_qpair qpairs[MAX_REQS];
+	struct spdk_nvmf_ctrlr *const ctrlrs[MAX_REQS] = { &g_ctrlr1_A, &g_ctrlr_B, &g_ctrlr_C };
+	struct spdk_nvme_cpl *rsp;
+	struct spdk_nvmf_tgt tgt = {};
+	struct spdk_nvmf_poll_group *pg;
+	struct spdk_nvmf_subsystem_poll_group *sgroup;
+	struct spdk_nvmf_subsystem_pg_ns_info *pg_ns;
+	struct spdk_io_channel *ch;
+	struct spdk_thread *thread;
+	const uint64_t key_base = 0xDEADBEEF;
+
+	/* This test requires a thread */
+	thread = spdk_get_thread();
+	SPDK_CU_ASSERT_FATAL(thread != NULL);
+	g_subsystem.thread = thread;
+
+	ut_reservation_init();
+	g_subsystem.tgt = &tgt;
+
+	spdk_io_device_register(&tgt,
+				nvmf_tgt_reservation_create_poll_group,
+				nvmf_tgt_reservation_destroy_poll_group,
+				sizeof(struct spdk_nvmf_poll_group),
+				NULL);
+
+	/* Get the poll group */
+	ch = spdk_get_io_channel(&tgt);
+	SPDK_CU_ASSERT_FATAL(ch);
+	pg = spdk_io_channel_get_ctx(ch);
+	sgroup = &pg->sgroups[g_subsystem.id];
+	pg_ns = &sgroup->ns_info[g_ns.nsid - 1];
+
+	memset(&qpairs[0], 0, sizeof(qpairs));
+	/* Build registrations for each controller on the same nsid */
+	for (size_t i = 0; i < MAX_REQS; i++) {
+		struct spdk_nvmf_request *req;
+		struct spdk_nvmf_qpair *qpair = &qpairs[i];
+		qpair->group = pg;
+		qpair->ctrlr = ctrlrs[i];
+		req = ut_reservation_build_req(16);
+		SPDK_CU_ASSERT_FATAL(req != NULL);
+		req->qpair = qpair;
+		req->cmd->nvme_cmd.nsid = g_ns.nsid;
+		req->rsp->nvme_cpl.status.sc = SPDK_NVME_SC_INVALID_FIELD;
+		ut_reservation_build_register_request(req, SPDK_NVME_RESERVE_REGISTER_KEY,
+						      0, 0, 0, key_base + i);
+		reqs[i] = req;
+	}
+
+	/* Multiple registrations from separate hosts all on the same ns
+	   are received all at the same time */
+	for (size_t i = 0; i < MAX_REQS; i++) {
+		nvmf_ns_reservation_request(reqs[i]);
+	}
+
+	/* Each registration should be inprogress one-at-a-time since PGs
+	 * have not updated yet
+	 */
+	for (size_t i = 0; i < MAX_REQS; i++) {
+		SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == i + 1);
+		SPDK_CU_ASSERT_FATAL(g_ns.gen == (uint32_t)(i + 1));
+		SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == MAX_REQS -  i);
+		for (size_t j = 0; j < MAX_REQS; j++) {
+			struct spdk_nvmf_registrant *reg =
+				nvmf_ns_reservation_get_registrant(&g_ns, &ctrlrs[j]->hostid);
+			if (j <= i) {
+				SPDK_CU_ASSERT_FATAL(reg != NULL);
+			} else {
+				SPDK_CU_ASSERT_FATAL(reg == NULL);
+			}
+		}
+		poll_thread_times(0, 4); /* enough polls to complete a req and process the next */
+		SPDK_CU_ASSERT_FATAL(pg_ns->crkey == 0);
+		SPDK_CU_ASSERT_FATAL(pg_ns->rtype == 0);
+		SPDK_CU_ASSERT_FATAL(spdk_uuid_is_null(&pg_ns->holder_id));
+		SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->reg_hostid[i],
+						       &ctrlrs[i]->hostid) == 0);
+	}
+
+	/* All requests should be complete */
+	for (size_t i = 0; i < MAX_REQS; i++) {
+		rsp = &reqs[i]->rsp->nvme_cpl;
+		SPDK_CU_ASSERT_FATAL(rsp->status.sc == SPDK_NVME_SC_SUCCESS);
+		ut_reservation_free_req(reqs[i]);
+	}
+
+	spdk_put_io_channel(ch);
+	spdk_io_device_unregister(&tgt, NULL);
+	g_subsystem.tgt = NULL;
+	g_subsystem.thread = NULL;
+
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_request_preempt_abort_basic(void)
+{
+	struct spdk_nvmf_request *req_a, *req_b, *q_req;
+	struct spdk_nvme_cpl *rsp_a, *rsp_b;
+	struct spdk_nvmf_qpair qpair_a = {};
+	struct spdk_nvmf_qpair qpair_b = {};
+	struct spdk_nvmf_tgt tgt = {};
+	struct spdk_nvmf_poll_group *pg;
+	struct spdk_nvmf_subsystem_poll_group *sgroup;
+	struct spdk_nvmf_subsystem_pg_ns_info *pg_ns;
+	struct spdk_io_channel *ch;
+	struct spdk_thread *thread;
+	const uint64_t a_key = 0xa1;
+	const uint64_t b_key = 0xb1;
+	enum {
+		NUM_IOS_B = 5,
+		NUM_IOS_B_OTHER_NS = 2,
+		NUM_IOS_A = 2,
+		TOTAL_IOS = NUM_IOS_A + NUM_IOS_B_OTHER_NS + NUM_IOS_B
+	};
+	struct spdk_nvmf_request io_reqs[TOTAL_IOS] = {};
+	union nvmf_h2c_msg cmd[TOTAL_IOS] = {};
+	union nvmf_c2h_msg rsp[TOTAL_IOS] = {};
+	uint16_t i;
+	size_t io_count;
+
+	/* This test requires a thread */
+	thread = spdk_get_thread();
+	SPDK_CU_ASSERT_FATAL(thread != NULL);
+	g_subsystem.thread = thread;
+
+	ut_reservation_init();
+	g_subsystem.tgt = &tgt;
+
+	spdk_io_device_register(&tgt,
+				nvmf_tgt_reservation_create_poll_group,
+				nvmf_tgt_reservation_destroy_poll_group,
+				sizeof(struct spdk_nvmf_poll_group),
+				NULL);
+
+	/* Get poll group */
+	ch = spdk_get_io_channel(&tgt);
+	SPDK_CU_ASSERT_FATAL(ch);
+	pg = spdk_io_channel_get_ctx(ch);
+	/* Create qpairs and add them to poll group */
+	qpair_a.group = pg;
+	TAILQ_INIT(&qpair_a.outstanding);
+	qpair_b.group = pg;
+	TAILQ_INIT(&qpair_b.outstanding);
+	TAILQ_INSERT_TAIL(&pg->qpairs, &qpair_a, link);
+	TAILQ_INSERT_TAIL(&pg->qpairs, &qpair_b, link);
+	sgroup = &pg->sgroups[g_subsystem.id];
+	pg_ns = &sgroup->ns_info[g_ns.nsid - 1];
+
+	req_a = ut_reservation_build_req(16);
+	SPDK_CU_ASSERT_FATAL(req_a != NULL);
+	req_a->qpair = &qpair_a;
+	req_a->qpair->ctrlr = &g_ctrlr1_A;
+	req_a->cmd->nvme_cmd.nsid = g_ns.nsid;
+	rsp_a = &req_a->rsp->nvme_cpl;
+	rsp_a->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+
+	req_b = ut_reservation_build_req(16);
+	SPDK_CU_ASSERT_FATAL(req_b != NULL);
+	req_b->qpair = &qpair_b;
+	req_b->qpair->ctrlr = &g_ctrlr_B;
+	req_b->cmd->nvme_cmd.nsid = g_ns.nsid;
+	rsp_b = &req_b->rsp->nvme_cpl;
+	rsp_b->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+
+	/* Register A and B */
+	ut_reservation_build_register_request(req_a, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, a_key);
+	nvmf_ns_reservation_request(req_a);
+
+	ut_reservation_build_register_request(req_b, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, b_key);
+	nvmf_ns_reservation_request(req_b);
+
+	/* First registration is in-progress */
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == 1);
+	/* reservation command is outstanding until pg updates */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 2);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 2);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == 2);
+	SPDK_CU_ASSERT_FATAL(rsp_a->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(rsp_b->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == 0);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_is_null(&pg_ns->holder_id));
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->reg_hostid[0],
+					       &g_ctrlr1_A.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->reg_hostid[1],
+					       &g_ctrlr_B.hostid) == 0);
+
+	/* Acquire */
+	rsp_a->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req_a, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, a_key, 0x0);
+	nvmf_ns_reservation_request(req_a);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ns.holder->hostid,
+					       &g_ctrlr1_A.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == a_key);
+	/* reservation command is outstanding until pg updates */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(rsp_a->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == a_key);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->holder_id,
+					       &g_ctrlr1_A.hostid) == 0);
+	/* preempt state should be zero'd */
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.hostids_gen == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.io_waiting == 0);
+
+	/* B preempt-and-abort A with no IOs */
+	rsp_b->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req_b, SPDK_NVME_RESERVE_PREEMPT_ABORT, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, b_key, a_key);
+	nvmf_ns_reservation_request(req_b);
+
+	/* Preempt is in-progress */
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ns.holder->hostid,
+					       &g_ctrlr_B.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == b_key);
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	/* hostid for A should be on preempt list */
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+	SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(&g_ns.preempt_abort->hostids[0],
+			     g_ns.preempt_abort->hostids_cnt, &g_ctrlr1_A.hostid));
+	poll_thread_times(0, 2); /* drive poll group update which will process preempted hostids list */
+	SPDK_CU_ASSERT_FATAL(rsp_b->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == b_key);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->holder_id,
+					       &g_ctrlr_B.hostid) == 0);
+	/* io_waiting should be empty, but we processed the list and will do a pg check */
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.hostids_gen == 1);
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.io_waiting == 0);
+	poll_thread_times(0, 2); /* one step for pg check, one step for done clbk */
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == true);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	SPDK_CU_ASSERT_FATAL(rsp_b->status.sc == SPDK_NVME_SC_SUCCESS);
+
+	/* Send some IOs on B and then have A preempt the reservation back */
+	for (i = 0; i < NUM_IOS_B; i++) {
+		cmd[i].nvme_cmd.opc = SPDK_NVME_OPC_READ;
+		cmd[i].nvme_cmd.nsid = g_ns.nsid;
+		cmd[i].nvme_cmd.cid = i;
+
+		io_reqs[i].qpair = &qpair_b;
+		io_reqs[i].cmd = &cmd[i];
+		io_reqs[i].rsp = &rsp[i];
+		TAILQ_INSERT_TAIL(&qpair_b.outstanding, &io_reqs[i], link);
+	}
+	/* Send some IOs on B but for another namespace, make sure they
+	 * are not included
+	 */
+	for (; i < NUM_IOS_B + NUM_IOS_B_OTHER_NS; i++) {
+		cmd[i].nvme_cmd.opc = SPDK_NVME_OPC_READ;
+		cmd[i].nvme_cmd.nsid = g_ns.nsid + 1;
+		cmd[i].nvme_cmd.cid = i;
+
+		io_reqs[i].qpair = &qpair_b;
+		io_reqs[i].cmd = &cmd[i];
+		io_reqs[i].rsp = &rsp[i];
+		TAILQ_INSERT_TAIL(&qpair_b.outstanding, &io_reqs[i], link);
+	}
+	io_count = 0;
+	TAILQ_FOREACH(q_req, &qpair_b.outstanding, link) {
+		io_count++;
+	}
+	SPDK_CU_ASSERT_FATAL(io_count == NUM_IOS_B + NUM_IOS_B_OTHER_NS);
+
+	/* Send some IOs on A which is in the same PG to make sure they
+	 * are not included since A's controller is not preempted
+	 */
+	for (; i < TOTAL_IOS; i++) {
+		cmd[i].nvme_cmd.opc = SPDK_NVME_OPC_READ;
+		cmd[i].nvme_cmd.nsid = g_ns.nsid;
+		cmd[i].nvme_cmd.cid = i;
+
+		io_reqs[i].qpair = &qpair_a;
+		io_reqs[i].cmd = &cmd[i];
+		io_reqs[i].rsp = &rsp[i];
+		TAILQ_INSERT_TAIL(&qpair_a.outstanding, &io_reqs[i], link);
+	}
+	io_count = 0;
+	TAILQ_FOREACH(q_req, &qpair_a.outstanding, link) {
+		io_count++;
+	}
+	SPDK_CU_ASSERT_FATAL(io_count == NUM_IOS_A);
+
+	/* A has to re-register since it was preempted */
+	ut_reservation_build_register_request(req_a, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, a_key);
+	rsp_a->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	nvmf_ns_reservation_request(req_a);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 2);
+	SPDK_CU_ASSERT_FATAL(rsp_a->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	/* A preempt B */
+	rsp_a->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req_a, SPDK_NVME_RESERVE_PREEMPT_ABORT, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, a_key, b_key);
+	nvmf_ns_reservation_request(req_a);
+	/* Preempt is in-progress */
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ns.holder->hostid,
+					       &g_ctrlr1_A.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == a_key);
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	/* hostid for B should be on preempt list */
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 2);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+	SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(&g_ns.preempt_abort->hostids[0],
+			     g_ns.preempt_abort->hostids_cnt, &g_ctrlr_B.hostid));
+	poll_thread_times(0, 2); /* drive poll group update which will process preempted hostids list */
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == a_key);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->holder_id,
+					       &g_ctrlr1_A.hostid) == 0);
+	/* io_waiting should be NUM_IOS_B */
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.hostids_gen == 2);
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.io_waiting == NUM_IOS_B);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == false);
+	/* Check the IOs are marked as reservation waiting */
+	for (i = 0; i < NUM_IOS_B; i++) {
+		SPDK_CU_ASSERT_FATAL(io_reqs[i].reservation_waiting);
+	}
+	/* Check other IOs are not waiting */
+	for (; i < NUM_IOS_B_OTHER_NS + NUM_IOS_A; i++) {
+		SPDK_CU_ASSERT_FATAL(!io_reqs[i].reservation_waiting);
+	}
+	/* preempt-and-abort request will be outstanding until IOs have completed */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+
+	/* Perform the first io waiting check, poller will be started */
+	poll_thread_times(0, 2);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer != NULL);
+	for (i = 0; i < NUM_IOS_B; i++) {
+		/* Advance ticks so the poller is ready to run */
+		spdk_delay_us(NS_RESERVATION_IO_WAIT_CHECK_INTERVAL);
+		poll_thread_times(0, 1); /* one step to only run poller */
+		/* Poller should have unregistered itself */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+		poll_thread_times(0, 2); /* one step for pg check, one step for done clbk */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == false);
+		/* poller should re-register since waiting is not complete */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer != NULL);
+		/* simulate completing an IO */
+		pg_ns->preempt_abort.io_waiting--;
+	}
+	/* Now all IOs should be complete */
+	spdk_delay_us(NS_RESERVATION_IO_WAIT_CHECK_INTERVAL);
+	/* Run poller and checker */
+	poll_thread_times(0, 3);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == true);
+	/* Request should be complete */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	SPDK_CU_ASSERT_FATAL(rsp_a->status.sc == SPDK_NVME_SC_SUCCESS);
+
+	spdk_put_io_channel(ch);
+	spdk_io_device_unregister(&tgt, NULL);
+	g_subsystem.tgt = NULL;
+	g_subsystem.thread = NULL;
+
+	ut_reservation_free_req(req_a);
+	ut_reservation_free_req(req_b);
+	ut_reservation_deinit();
+}
+
+static void
+test_reservation_request_preempt_abort_timeout(void)
+{
+	struct spdk_nvmf_request *req_a, *req_b, *q_req;
+	struct spdk_nvme_cpl *rsp_a, *rsp_b;
+	struct spdk_nvmf_qpair qpair_a = {};
+	struct spdk_nvmf_qpair qpair_b = {};
+	struct spdk_nvmf_tgt tgt = {};
+	struct spdk_nvmf_poll_group *pg;
+	struct spdk_nvmf_subsystem_poll_group *sgroup;
+	struct spdk_nvmf_subsystem_pg_ns_info *pg_ns;
+	struct spdk_io_channel *ch;
+	struct spdk_thread *thread;
+	const uint64_t a_key = 0xa1;
+	const uint64_t b_key = 0xb1;
+	enum {
+		NUM_IOS_A = 5
+	};
+	struct spdk_nvmf_request io_reqs[NUM_IOS_A] = {};
+	union nvmf_h2c_msg cmd[NUM_IOS_A] = {};
+	union nvmf_c2h_msg rsp[NUM_IOS_A] = {};
+	uint16_t i;
+	size_t io_count;
+	unsigned int delay;
+
+	/* This test requires a thread */
+	thread = spdk_get_thread();
+	SPDK_CU_ASSERT_FATAL(thread != NULL);
+	g_subsystem.thread = thread;
+
+	ut_reservation_init();
+	g_subsystem.tgt = &tgt;
+
+	spdk_io_device_register(&tgt,
+				nvmf_tgt_reservation_create_poll_group,
+				nvmf_tgt_reservation_destroy_poll_group,
+				sizeof(struct spdk_nvmf_poll_group),
+				NULL);
+
+	/* Get poll group */
+	ch = spdk_get_io_channel(&tgt);
+	SPDK_CU_ASSERT_FATAL(ch);
+	pg = spdk_io_channel_get_ctx(ch);
+	/* Create qpairs and add them to poll group */
+	qpair_a.group = pg;
+	TAILQ_INIT(&qpair_a.outstanding);
+	qpair_b.group = pg;
+	TAILQ_INIT(&qpair_b.outstanding);
+	TAILQ_INSERT_TAIL(&pg->qpairs, &qpair_a, link);
+	TAILQ_INSERT_TAIL(&pg->qpairs, &qpair_b, link);
+	sgroup = &pg->sgroups[g_subsystem.id];
+	pg_ns = &sgroup->ns_info[g_ns.nsid - 1];
+
+	req_a = ut_reservation_build_req(16);
+	SPDK_CU_ASSERT_FATAL(req_a != NULL);
+	req_a->qpair = &qpair_a;
+	req_a->qpair->ctrlr = &g_ctrlr1_A;
+	req_a->cmd->nvme_cmd.nsid = g_ns.nsid;
+	rsp_a = &req_a->rsp->nvme_cpl;
+	rsp_a->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+
+	req_b = ut_reservation_build_req(16);
+	SPDK_CU_ASSERT_FATAL(req_b != NULL);
+	req_b->qpair = &qpair_b;
+	req_b->qpair->ctrlr = &g_ctrlr_B;
+	req_b->cmd->nvme_cmd.nsid = g_ns.nsid;
+	rsp_b = &req_b->rsp->nvme_cpl;
+	rsp_b->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+
+	/* Register A and B */
+	ut_reservation_build_register_request(req_a, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, a_key);
+	nvmf_ns_reservation_request(req_a);
+
+	ut_reservation_build_register_request(req_b, SPDK_NVME_RESERVE_REGISTER_KEY,
+					      0, 0, 0, b_key);
+	nvmf_ns_reservation_request(req_b);
+
+	/* First registration is in-progress */
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == 1);
+	/* reservation command is outstanding until pg updates */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 2);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 2);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == 2);
+	SPDK_CU_ASSERT_FATAL(rsp_a->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(rsp_b->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == 0);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_is_null(&pg_ns->holder_id));
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->reg_hostid[0],
+					       &g_ctrlr1_A.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->reg_hostid[1],
+					       &g_ctrlr_B.hostid) == 0);
+
+	/* Acquire on A */
+	rsp_a->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req_a, SPDK_NVME_RESERVE_ACQUIRE, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, a_key, 0x0);
+	nvmf_ns_reservation_request(req_a);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ns.holder->hostid,
+					       &g_ctrlr1_A.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == a_key);
+	/* reservation command is outstanding until pg updates */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	poll_threads(); /* drive poll group update */
+	SPDK_CU_ASSERT_FATAL(rsp_a->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == a_key);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->holder_id,
+					       &g_ctrlr1_A.hostid) == 0);
+	/* preempt state should be zero'd */
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.hostids_gen == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.io_waiting == 0);
+
+	/* Send some IOs on A and then have B preempt */
+	for (i = 0; i < NUM_IOS_A; i++) {
+		cmd[i].nvme_cmd.opc = SPDK_NVME_OPC_READ;
+		cmd[i].nvme_cmd.nsid = g_ns.nsid;
+		cmd[i].nvme_cmd.cid = i;
+
+		io_reqs[i].qpair = &qpair_b;
+		io_reqs[i].cmd = &cmd[i];
+		io_reqs[i].rsp = &rsp[i];
+		TAILQ_INSERT_TAIL(&qpair_a.outstanding, &io_reqs[i], link);
+	}
+	io_count = 0;
+	TAILQ_FOREACH(q_req, &qpair_a.outstanding, link) {
+		io_count++;
+	}
+	SPDK_CU_ASSERT_FATAL(io_count == NUM_IOS_A);
+
+	/* B preempt A */
+	rsp_b->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req_b, SPDK_NVME_RESERVE_PREEMPT_ABORT, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, b_key, a_key);
+	nvmf_ns_reservation_request(req_b);
+	/* Preempt is in-progress */
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&g_ns.holder->hostid,
+					       &g_ctrlr_B.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(g_ns.crkey == b_key);
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+	/* hostid for A should be on preempt list */
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_gen == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+	SPDK_CU_ASSERT_FATAL(ns_reservation_hostid_list_contains_id(&g_ns.preempt_abort->hostids[0],
+			     g_ns.preempt_abort->hostids_cnt, &g_ctrlr1_A.hostid));
+	poll_threads(); /* drive poll group update which will process preempted hostids list */
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == b_key);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->holder_id,
+					       &g_ctrlr_B.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.hostids_gen == 1);
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.io_waiting == NUM_IOS_A);
+	/* io should have been found and poller started */
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timeout_ticks ==
+			     spdk_get_ticks() + NS_RESERVATION_IO_WAIT_TIMEOUT_S * spdk_get_ticks_hz());
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer != NULL);
+	/* Check the IOs are marked as reservation waiting */
+	for (i = 0; i < NUM_IOS_A; i++) {
+		SPDK_CU_ASSERT_FATAL(io_reqs[i].reservation_waiting);
+	}
+	/* preempt-and-abort request will be outstanding until timeout */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 1);
+
+	/* poller should not have run yet */
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == false);
+
+	delay = NS_RESERVATION_IO_WAIT_CHECK_INTERVAL + spdk_get_ticks_hz();
+	/* We don't ever finish any IOs, exercise the timeout */
+	for (i = 0; i < NS_RESERVATION_IO_WAIT_TIMEOUT_S - 1; i++) {
+		spdk_delay_us(delay);
+		poll_thread_times(0, 1); /* one step to only run poller */
+		/* poller should unregister itself */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+		poll_thread_times(0, 2); /* one step for pg check, one step for done clbk */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == false);
+		/* no IOs completed, poller should re-register itself */
+		SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer != NULL);
+		/* simulate no IOs completing */
+	}
+	/* Delay final 1s */
+	spdk_delay_us(delay);
+	/* 1 to run poller, 2 to clear state and complete req */
+	poll_thread_times(0, 3);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == false);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_timer == NULL);
+	/* Request should be complete as failed */
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+	SPDK_CU_ASSERT_FATAL(rsp_b->status.sc == SPDK_NVME_SC_COMMAND_INTERRUPTED);
+
+	/* After timeout they should not be marked resv_waiting anymore */
+	for (i = 0; i < NUM_IOS_A; i++) {
+		SPDK_CU_ASSERT_FATAL(!io_reqs[i].reservation_waiting);
+	}
+
+	/* Run another preempt,  make sure it succeeds */
+	rsp_b->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	ut_reservation_build_acquire_request(req_b, SPDK_NVME_RESERVE_PREEMPT_ABORT, 0,
+					     SPDK_NVME_RESERVE_WRITE_EXCLUSIVE, b_key, a_key);
+	nvmf_ns_reservation_request(req_b);
+
+	poll_threads(); /* drive poll group update which will process preempted hostids list */
+	/* Run poller and checker */
+	spdk_delay_us(NS_RESERVATION_IO_WAIT_CHECK_INTERVAL);
+	poll_thread_times(0, 3);
+
+	SPDK_CU_ASSERT_FATAL(nvmf_ns_registrants_get_count(&g_ns) == 1);
+	SPDK_CU_ASSERT_FATAL(g_ns.gen == 3);
+	SPDK_CU_ASSERT_FATAL(spdk_uuid_compare(&pg_ns->holder_id,
+					       &g_ctrlr_B.hostid) == 0);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->hostids_cnt == 0);
+	SPDK_CU_ASSERT_FATAL(pg_ns->preempt_abort.hostids_gen == 2);
+	SPDK_CU_ASSERT_FATAL(rsp_b->status.sc == SPDK_NVME_SC_SUCCESS);
+	SPDK_CU_ASSERT_FATAL(g_ns.preempt_abort->io_waiting_done == true);
+	SPDK_CU_ASSERT_FATAL(pg_ns->crkey == b_key);
+	SPDK_CU_ASSERT_FATAL(pg_ns->rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
+	SPDK_CU_ASSERT_FATAL(reservations_get_count(&g_ns) == 0);
+
+	spdk_put_io_channel(ch);
+	spdk_io_device_unregister(&tgt, NULL);
+	g_subsystem.tgt = NULL;
+	g_subsystem.thread = NULL;
+
+	ut_reservation_free_req(req_a);
+	ut_reservation_free_req(req_b);
+	ut_reservation_deinit();
 }
 
 static void
@@ -1830,7 +3185,6 @@ static void
 test_nvmf_ns_reservation_report(void)
 {
 	struct spdk_nvmf_ns ns = {};
-	struct spdk_nvmf_ctrlr ctrlr = {};
 	struct spdk_nvmf_request req = {};
 	union nvmf_h2c_msg cmd = {};
 	union nvmf_c2h_msg rsp = {};
@@ -1854,14 +3208,16 @@ test_nvmf_ns_reservation_report(void)
 	cmd.nvme_cmd.cdw11_bits.resv_report.eds = true;
 	cmd.nvme_cmd.cdw10 = 100;
 	reg[0].rkey = 0xa;
+	reg[0].cntlid = 11;
 	reg[1].rkey = 0xb;
+	reg[1].cntlid = 12;
 	spdk_uuid_generate(&reg[0].hostid);
 	spdk_uuid_generate(&reg[1].hostid);
 	TAILQ_INIT(&ns.registrants);
 	TAILQ_INSERT_TAIL(&ns.registrants, &reg[0], link);
 	TAILQ_INSERT_TAIL(&ns.registrants, &reg[1], link);
 
-	nvmf_ns_reservation_report(&ns, &ctrlr, &req);
+	nvmf_ns_reservation_report(&ns, &req);
 	CU_ASSERT(req.rsp->nvme_cpl.status.sct == SPDK_NVME_SCT_GENERIC);
 	CU_ASSERT(req.rsp->nvme_cpl.status.sc == SPDK_NVME_SC_SUCCESS);
 	/* Get ctrlr data and status data pointers */
@@ -1872,13 +3228,13 @@ test_nvmf_ns_reservation_report(void)
 	CU_ASSERT(status_data->data.rtype == SPDK_NVME_RESERVE_WRITE_EXCLUSIVE);
 	CU_ASSERT(status_data->data.ptpls == true);
 	CU_ASSERT(status_data->data.regctl == 2);
-	CU_ASSERT(ctrlr_data->cntlid == 0xffff);
+	CU_ASSERT(ctrlr_data->cntlid == 11);
 	CU_ASSERT(ctrlr_data->rcsts.status == false);
 	CU_ASSERT(ctrlr_data->rkey ==  0xa);
 	CU_ASSERT(!spdk_uuid_compare((struct spdk_uuid *)ctrlr_data->hostid, &reg[0].hostid));
 	/* Check second ctrlr data */
 	ctrlr_data++;
-	CU_ASSERT(ctrlr_data->cntlid == 0xffff);
+	CU_ASSERT(ctrlr_data->cntlid == 12);
 	CU_ASSERT(ctrlr_data->rcsts.status == false);
 	CU_ASSERT(ctrlr_data->rkey ==  0xb);
 	CU_ASSERT(!spdk_uuid_compare((struct spdk_uuid *)ctrlr_data->hostid, &reg[1].hostid));
@@ -1888,7 +3244,7 @@ test_nvmf_ns_reservation_report(void)
 	memset(req.rsp, 0, sizeof(*req.rsp));
 	cmd.nvme_cmd.cdw11_bits.resv_report.eds = false;
 
-	nvmf_ns_reservation_report(&ns, &ctrlr, &req);
+	nvmf_ns_reservation_report(&ns, &req);
 	CU_ASSERT(req.rsp->nvme_cpl.status.sc == SPDK_NVME_SC_HOSTID_INCONSISTENT_FORMAT);
 	CU_ASSERT(req.rsp->nvme_cpl.status.sct == SPDK_NVME_SCT_GENERIC);
 
@@ -1898,7 +3254,7 @@ test_nvmf_ns_reservation_report(void)
 	cmd.nvme_cmd.cdw11_bits.resv_report.eds = true;
 	cmd.nvme_cmd.cdw10 = 0;
 
-	nvmf_ns_reservation_report(&ns, &ctrlr, &req);
+	nvmf_ns_reservation_report(&ns, &req);
 	CU_ASSERT(req.rsp->nvme_cpl.status.sc == SPDK_NVME_SC_INTERNAL_DEVICE_ERROR);
 	CU_ASSERT(req.rsp->nvme_cpl.status.sct == SPDK_NVME_SCT_GENERIC);
 
@@ -2218,6 +3574,43 @@ test_nvmf_reservation_custom_ops(void)
 	ut_reservation_deinit();
 }
 
+static void
+test_nvmf_ns_reservation_add_max_registrants(void)
+{
+	struct spdk_nvmf_ns_reservation_ops ops = {
+		.is_ptpl_capable = ut_is_ptpl_capable,
+		.update = ut_update_reservation,
+		.load = ut_load_reservation,
+	};
+	spdk_nvmf_set_custom_ns_reservation_ops(&ops);
+	ut_reservation_init();
+
+	struct spdk_nvmf_reservation_info info = {};
+	int rc;
+
+	/* Register 1 past the max */
+	uint32_t i = 0;
+	for (i = 0; i < SPDK_NVMF_MAX_NUM_REGISTRANTS + 1; i++) {
+		spdk_uuid_generate(&g_ctrlr1_A.hostid);
+		rc = nvmf_ns_reservation_add_registrant(&g_ns, &g_ctrlr1_A, 0xa11 + i);
+		if (i < SPDK_NVMF_MAX_NUM_REGISTRANTS) {
+			CU_ASSERT(rc == 0);
+		} else {
+			CU_ASSERT(rc == -ENOMEM);
+		}
+	}
+	/* Update the reservation info */
+	rc = nvmf_ns_update_reservation_info(&g_ns);
+	CU_ASSERT(rc == 0);
+	/* Validate that info is capped at max */
+	rc = nvmf_ns_reservation_load(&g_ns, &info);
+	CU_ASSERT(rc == 0);
+	CU_ASSERT_EQUAL(info.num_regs, SPDK_NVMF_MAX_NUM_REGISTRANTS);
+	/* Clear should return max */
+	uint32_t cleared = nvmf_ns_reservation_clear_all_registrants(&g_ns);
+	CU_ASSERT_EQUAL(cleared, SPDK_NVMF_MAX_NUM_REGISTRANTS);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -2235,7 +3628,7 @@ main(int argc, char **argv)
 	CU_ADD_TEST(suite, test_spdk_nvmf_ns_visible);
 	CU_ADD_TEST(suite, test_reservation_register);
 	CU_ADD_TEST(suite, test_reservation_register_with_ptpl);
-	CU_ADD_TEST(suite, test_reservation_acquire_preempt_1);
+	CU_ADD_TEST(suite, test_reservation_acquire_preempt);
 	CU_ADD_TEST(suite, test_reservation_acquire_release_with_ptpl);
 	CU_ADD_TEST(suite, test_reservation_release);
 	CU_ADD_TEST(suite, test_reservation_unregister_notification);
@@ -2243,6 +3636,11 @@ main(int argc, char **argv)
 	CU_ADD_TEST(suite, test_reservation_release_notification_write_exclusive);
 	CU_ADD_TEST(suite, test_reservation_clear_notification);
 	CU_ADD_TEST(suite, test_reservation_preempt_notification);
+	CU_ADD_TEST(suite, test_reservation_invalid_request);
+	CU_ADD_TEST(suite, test_reservation_request);
+	CU_ADD_TEST(suite, test_reservation_request_multi_pending);
+	CU_ADD_TEST(suite, test_reservation_request_preempt_abort_basic);
+	CU_ADD_TEST(suite, test_reservation_request_preempt_abort_timeout);
 	CU_ADD_TEST(suite, test_spdk_nvmf_ns_event);
 	CU_ADD_TEST(suite, test_nvmf_ns_reservation_add_remove_registrant);
 	CU_ADD_TEST(suite, test_nvmf_subsystem_add_ctrlr);
@@ -2252,6 +3650,7 @@ main(int argc, char **argv)
 	CU_ADD_TEST(suite, test_nvmf_ns_reservation_restore);
 	CU_ADD_TEST(suite, test_nvmf_subsystem_state_change);
 	CU_ADD_TEST(suite, test_nvmf_reservation_custom_ops);
+	CU_ADD_TEST(suite, test_nvmf_ns_reservation_add_max_registrants);
 
 	allocate_threads(1);
 	set_thread(0);

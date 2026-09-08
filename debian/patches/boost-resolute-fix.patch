@@ -572,19 +572,6 @@ index 8c271407e9..5035e4c124 100644
  set_target_properties(ceph_test_mon_memory_target PROPERTIES
    SKIP_RPATH TRUE
    INSTALL_RPATH "")
-diff --git a/src/test/neorados/CMakeLists.txt b/src/test/neorados/CMakeLists.txt
-index 968ef609cd..f40efd8085 100644
---- a/src/test/neorados/CMakeLists.txt
-+++ b/src/test/neorados/CMakeLists.txt
-@@ -11,7 +11,7 @@ target_link_libraries(ceph_test_neorados_start_stop global libneorados
-   ${unittest_libs})
- 
- add_executable(ceph_test_neorados_completions completions.cc)
--target_link_libraries(ceph_test_neorados_completions Boost::system pthread
-+target_link_libraries(ceph_test_neorados_completions pthread
-   ${unittest_libs})
- 
- add_executable(ceph_test_neorados_op_speed op_speed.cc)
 diff --git a/src/tools/immutable_object_cache/CacheServer.cc b/src/tools/immutable_object_cache/CacheServer.cc
 index a4c4e3bc36..43765fa972 100644
 --- a/src/tools/immutable_object_cache/CacheServer.cc

@@ -19,7 +19,7 @@ boost-resolute-fix.patch
 patch-out-libnbd.patch
 remove-uadk.patch
 systemd-resolute-fix.patch
-CVE-2024-47866.patch
-cephadm-pyo3-fix.patch
-fix-ceph-volume-argparse.patch
 cephadm-id-fix.patch
+lua-fixes.patch
+python-3.14.patch
+s390x-noexec.patch

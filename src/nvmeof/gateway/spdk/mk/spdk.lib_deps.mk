@@ -20,6 +20,7 @@ DEPDIRS-rte_vhost :=
 DEPDIRS-env_dpdk := log util
 
 DEPDIRS-ioat := log
+DEPDIRS-ae4dma := log util
 DEPDIRS-idxd := log util
 DEPDIRS-sock := log $(JSON_LIBS) trace util
 DEPDIRS-util := log
@@ -40,7 +41,6 @@ DEPDIRS-rdma_provider := log util rdma_utils
 ifeq ($(CONFIG_RDMA_PROV),mlx5_dv)
 DEPDIRS-rdma_provider += dma mlx5
 endif
-DEPDIRS-reduce := log util
 DEPDIRS-thread := log util trace
 DEPDIRS-keyring := log util $(JSON_LIBS)
 
@@ -65,7 +65,6 @@ DEPDIRS-notify := log util $(JSON_LIBS)
 DEPDIRS-trace := log util $(JSON_LIBS)
 
 DEPDIRS-bdev := accel log util thread $(JSON_LIBS) notify trace dma
-DEPDIRS-blobfs := log thread blob trace util
 DEPDIRS-event := log util thread $(JSON_LIBS) trace init
 DEPDIRS-init := jsonrpc json log rpc thread util
 DEPDIRS-ftl := log util thread bdev json jsonrpc
@@ -106,11 +105,9 @@ FSDEV_DEPS_THREAD = $(FSDEV_DEPS) thread
 # module/blob
 DEPDIRS-blob_bdev := log thread bdev
 
-# module/blobfs
-DEPDIRS-blobfs_bdev := $(BDEV_DEPS_THREAD) blob_bdev blobfs
-
 # module/accel
 DEPDIRS-accel_ioat := log ioat thread $(JSON_LIBS) accel
+DEPDIRS-accel_ae4dma := log ae4dma thread $(JSON_LIBS) accel
 DEPDIRS-accel_dsa := log util idxd thread $(JSON_LIBS) accel trace
 DEPDIRS-accel_iaa := log util idxd thread $(JSON_LIBS) accel trace
 DEPDIRS-accel_dpdk_cryptodev := log thread $(JSON_LIBS) accel util
@@ -121,12 +118,16 @@ ifeq ($(CONFIG_RDMA_PROV),mlx5_dv)
 DEPDIRS-accel_mlx5 := accel thread log mlx5 rdma_utils util
 endif
 
+ifeq ($(CONFIG_CUDA),y)
+DEPDIRS-accel_cuda := accel thread log jsonrpc rpc
+endif
+
 # module/env_dpdk
 DEPDIRS-env_dpdk_rpc := $(JSON_LIBS)
 
 # module/sock
-DEPDIRS-sock_posix := log sock util thread trace
-DEPDIRS-sock_uring := log sock util thread trace
+DEPDIRS-sock_posix := log sock util trace
+DEPDIRS-sock_uring := log sock util trace
 
 # module/scheduler
 DEPDIRS-scheduler_dynamic := event log thread util json
@@ -146,7 +147,6 @@ DEPDIRS-bdev_rpc := $(BDEV_DEPS)
 DEPDIRS-bdev_split := $(BDEV_DEPS)
 
 DEPDIRS-bdev_aio := $(BDEV_DEPS_THREAD)
-DEPDIRS-bdev_compress := $(BDEV_DEPS_THREAD) reduce accel
 DEPDIRS-bdev_crypto := $(BDEV_DEPS_THREAD) accel
 DEPDIRS-bdev_delay := $(BDEV_DEPS_THREAD)
 DEPDIRS-bdev_error := $(BDEV_DEPS_THREAD)
@@ -193,7 +193,7 @@ DEPDIRS-event_scsi := init scsi event_bdev
 DEPDIRS-event_iscsi := init iscsi event_scheduler event_scsi event_sock
 DEPDIRS-event_vhost_blk := init vhost
 DEPDIRS-event_vhost_scsi := init vhost event_scheduler event_scsi
-DEPDIRS-event_sock := init sock log
+DEPDIRS-event_sock := init sock log util thread
 DEPDIRS-event_vfu_tgt := init vfu_tgt
 DEPDIRS-event_iobuf := init log thread util $(JSON_LIBS)
 DEPDIRS-event_keyring := init json keyring

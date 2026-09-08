@@ -38,6 +38,7 @@ PyObject *py_bytes_from_span(std::span<std::byte const>);
 std::vector<std::byte> py_bytes_as_vec(PyObject*);
 PyObject *py_bytes_from_vec(const std::vector<std::byte> &);
 
+
 /**
  * A Ceph CLI command description provided from a Python module
  */

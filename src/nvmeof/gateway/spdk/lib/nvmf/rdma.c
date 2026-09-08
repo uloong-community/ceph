@@ -55,6 +55,9 @@ enum spdk_nvmf_rdma_request_state {
 	/* The request is queued until a data buffer is available. */
 	RDMA_REQUEST_STATE_NEED_BUFFER,
 
+	/* The request has a data buffer available. */
+	RDMA_REQUEST_STATE_HAVE_BUFFER,
+
 	/* The request is waiting on RDMA queue depth availability
 	 * to transfer data from the host to the controller.
 	 */
@@ -126,6 +129,9 @@ nvmf_trace(void)
 
 	spdk_trace_register_description_ext(opts, SPDK_COUNTOF(opts));
 	spdk_trace_register_description("RDMA_REQ_NEED_BUFFER", TRACE_RDMA_REQUEST_STATE_NEED_BUFFER,
+					OWNER_TYPE_NONE, OBJECT_NVMF_RDMA_IO, 0,
+					SPDK_TRACE_ARG_TYPE_PTR, "qpair");
+	spdk_trace_register_description("RDMA_REQ_HAVE_BUFFER", TRACE_RDMA_REQUEST_STATE_HAVE_BUFFER,
 					OWNER_TYPE_NONE, OBJECT_NVMF_RDMA_IO, 0,
 					SPDK_TRACE_ARG_TYPE_PTR, "qpair");
 	spdk_trace_register_description("RDMA_REQ_TX_PENDING_C2H",
@@ -350,6 +356,8 @@ struct spdk_nvmf_rdma_qpair {
 	/* The maximum number of SGEs per WR on the recv queue */
 	uint32_t				max_recv_sge;
 
+	bool					ibv_in_error_state;
+
 	struct spdk_nvmf_rdma_resources		*resources;
 
 	STAILQ_HEAD(, spdk_nvmf_rdma_request)	pending_rdma_read_queue;
@@ -358,12 +366,9 @@ struct spdk_nvmf_rdma_qpair {
 
 	STAILQ_HEAD(, spdk_nvmf_rdma_request)	pending_rdma_send_queue;
 
-	/* Number of requests not in the free state */
-	uint32_t				qd;
-
-	bool					ibv_in_error_state;
-
 	RB_ENTRY(spdk_nvmf_rdma_qpair)		node;
+
+	TAILQ_ENTRY(spdk_nvmf_rdma_qpair)	active_link;
 
 	STAILQ_ENTRY(spdk_nvmf_rdma_qpair)	recv_link;
 
@@ -388,6 +393,10 @@ struct spdk_nvmf_rdma_qpair {
 
 	/* Indicate that nvmf_rdma_close_qpair is called */
 	bool					to_close;
+
+	/* Save the listen_trid by rqpair itself instead of get it from listen_id
+	 * everytime, because the listen_id may be freed before the qpair is destroyed */
+	struct spdk_nvme_transport_id		listen_trid;
 };
 
 struct spdk_nvmf_rdma_poller_stat {
@@ -410,6 +419,8 @@ struct spdk_nvmf_rdma_poller {
 	int					num_cqe;
 	int					required_num_wr;
 	struct ibv_cq				*cq;
+	struct spdk_interrupt			*cq_intr;
+	struct ibv_comp_channel			*comp_channel;
 
 	/* The maximum number of I/O outstanding on the shared receive queue at one time */
 	uint16_t				max_srq_depth;
@@ -425,6 +436,8 @@ struct spdk_nvmf_rdma_poller {
 	void					*destroy_cb_ctx;
 
 	RB_HEAD(qpairs_tree, spdk_nvmf_rdma_qpair) qpairs;
+
+	TAILQ_HEAD(, spdk_nvmf_rdma_qpair)	active_qpairs;
 
 	STAILQ_HEAD(, spdk_nvmf_rdma_qpair)	qpairs_pending_recv;
 
@@ -456,6 +469,7 @@ struct spdk_nvmf_rdma_device {
 
 	struct spdk_rdma_utils_mem_map		*map;
 	struct ibv_pd				*pd;
+	struct spdk_interrupt			*async_intr;
 
 	int					num_srq;
 	bool					need_destroy;
@@ -495,6 +509,7 @@ struct spdk_nvmf_rdma_transport {
 	/* fields used to poll RDMA/IB events */
 	nfds_t			npoll_fds;
 	struct pollfd		*poll_fds;
+	struct spdk_interrupt   *cm_event_intr;
 
 	TAILQ_HEAD(, spdk_nvmf_rdma_device)	devices;
 	TAILQ_HEAD(, spdk_nvmf_rdma_port)	ports;
@@ -555,6 +570,11 @@ static void _poller_submit_recvs(struct spdk_nvmf_rdma_transport *rtransport,
 				 struct spdk_nvmf_rdma_poller *rpoller);
 
 static void _nvmf_rdma_remove_destroyed_device(void *c);
+
+static void nvmf_rdma_request_free(struct spdk_nvmf_request *req);
+
+static int nvmf_rdma_poller_poll(struct spdk_nvmf_rdma_transport *rtransport,
+				 struct spdk_nvmf_rdma_poller *rpoller);
 
 static inline enum spdk_nvme_media_error_status_code
 nvmf_rdma_dif_error_to_compl_status(uint8_t err_type) {
@@ -855,14 +875,14 @@ nvmf_rdma_qpair_destroy(struct spdk_nvmf_rdma_qpair *rqpair)
 
 	spdk_trace_record(TRACE_RDMA_QP_DESTROY, 0, 0, (uintptr_t)rqpair);
 
-	if (rqpair->qd != 0) {
+	if (rqpair->qpair.queue_depth != 0) {
 		struct spdk_nvmf_qpair *qpair = &rqpair->qpair;
 		struct spdk_nvmf_rdma_transport	*rtransport = SPDK_CONTAINEROF(qpair->transport,
 				struct spdk_nvmf_rdma_transport, transport);
 		struct spdk_nvmf_rdma_request *req;
 		uint32_t i, max_req_count = 0;
 
-		SPDK_WARNLOG("Destroying qpair when queue depth is %d\n", rqpair->qd);
+		SPDK_WARNLOG("Destroying qpair when queue depth is %d\n", rqpair->qpair.queue_depth);
 
 		if (rqpair->srq == NULL) {
 			nvmf_rdma_dump_qpair_contents(rqpair);
@@ -880,11 +900,12 @@ nvmf_rdma_qpair_destroy(struct spdk_nvmf_rdma_qpair *rqpair)
 				nvmf_rdma_request_process(rtransport, req);
 			}
 		}
-		assert(rqpair->qd == 0);
+		assert(rqpair->qpair.queue_depth == 0);
 	}
 
 	if (rqpair->poller) {
 		RB_REMOVE(qpairs_tree, &rqpair->poller->qpairs, rqpair);
+		assert(TAILQ_ENTRY_NOT_ENQUEUED(rqpair, active_link));
 
 		if (rqpair->srq != NULL && rqpair->resources != NULL) {
 			/* Drop all received but unprocessed commands for this queue and return them to SRQ */
@@ -1194,7 +1215,7 @@ request_transfer_out(struct spdk_nvmf_request *req, int *data_posted)
 	 */
 	first = &rdma_req->rsp.wr;
 
-	if (spdk_unlikely(rsp->status.sc != SPDK_NVME_SC_SUCCESS)) {
+	if (spdk_unlikely(spdk_nvme_cpl_is_error(rsp))) {
 		/* On failure, data was not read from the controller. So clear the
 		 * number of outstanding data WRs to zero.
 		 */
@@ -1207,7 +1228,7 @@ request_transfer_out(struct spdk_nvmf_request *req, int *data_posted)
 	if (spdk_rdma_provider_qp_queue_send_wrs(rqpair->rdma_qp, first)) {
 		STAILQ_INSERT_TAIL(&rqpair->poller->qpairs_pending_send, rqpair, send_link);
 	}
-	if (rtransport->rdma_opts.no_wr_batching) {
+	if (rtransport->rdma_opts.no_wr_batching || spdk_interrupt_mode_is_enabled()) {
 		_poller_submit_sends(rtransport, rqpair->poller);
 	}
 
@@ -1269,6 +1290,10 @@ nvmf_rdma_event_reject(struct rdma_cm_id *id, enum spdk_nvmf_rdma_transport_erro
 
 	rdma_reject(id, &rej_data, sizeof(rej_data));
 }
+
+static void nvmf_rdma_trid_from_cm_id(struct rdma_cm_id *id,
+				      struct spdk_nvme_transport_id *trid,
+				      bool peer);
 
 static int
 nvmf_rdma_connect(struct spdk_nvmf_transport *transport, struct rdma_cm_event *event)
@@ -1387,6 +1412,8 @@ nvmf_rdma_connect(struct spdk_nvmf_transport *transport, struct rdma_cm_event *e
 	event->id->context = &rqpair->qpair;
 
 	spdk_nvmf_tgt_new_qpair(transport->tgt, &rqpair->qpair);
+
+	nvmf_rdma_trid_from_cm_id(rqpair->listen_id, &rqpair->listen_trid, false);
 
 	return 0;
 }
@@ -1639,34 +1666,18 @@ nvmf_rdma_calc_num_wrs(uint32_t length, uint32_t io_unit_size, uint32_t block_si
 static int
 nvmf_rdma_request_fill_iovs(struct spdk_nvmf_rdma_transport *rtransport,
 			    struct spdk_nvmf_rdma_device *device,
-			    struct spdk_nvmf_rdma_request *rdma_req)
+			    struct spdk_nvmf_rdma_request *rdma_req,
+			    uint32_t length)
 {
 	struct spdk_nvmf_rdma_qpair		*rqpair;
 	struct spdk_nvmf_rdma_poll_group	*rgroup;
 	struct spdk_nvmf_request		*req = &rdma_req->req;
 	struct ibv_send_wr			*wr = &rdma_req->data.wr;
-	int					rc;
+	int					rc = 0;
 	uint32_t				num_wrs = 1;
-	uint32_t				length;
 
 	rqpair = SPDK_CONTAINEROF(req->qpair, struct spdk_nvmf_rdma_qpair, qpair);
 	rgroup = rqpair->poller->group;
-
-	/* rdma wr specifics */
-	nvmf_rdma_setup_request(rdma_req);
-
-	length = req->length;
-	if (spdk_unlikely(req->dif_enabled)) {
-		req->dif.orig_length = length;
-		length = spdk_dif_get_length_with_md(length, &req->dif.dif_ctx);
-		req->dif.elba_length = length;
-	}
-
-	rc = spdk_nvmf_request_get_buffers(req, &rgroup->group, &rtransport->transport,
-					   length);
-	if (spdk_unlikely(rc != 0)) {
-		return rc;
-	}
 
 	assert(req->iovcnt <= rqpair->max_send_sge);
 
@@ -1841,17 +1852,63 @@ err_exit:
 	return rc;
 }
 
+static inline int
+nvmf_rdma_request_parse_icd(struct spdk_nvmf_rdma_transport *rtransport,
+			    struct spdk_nvmf_rdma_request *rdma_req)
+{
+	struct spdk_nvmf_request *req = &rdma_req->req;
+	struct spdk_nvme_sgl_descriptor *sgl = &req->cmd->nvme_cmd.dptr.sgl1;
+	struct spdk_nvme_cpl *rsp = &req->rsp->nvme_cpl;
+	uint64_t offset = sgl->address;
+	uint32_t max_len = rtransport->transport.opts.in_capsule_data_size;
+
+	assert(sgl->generic.type == SPDK_NVME_SGL_TYPE_DATA_BLOCK &&
+	       sgl->unkeyed.subtype == SPDK_NVME_SGL_SUBTYPE_OFFSET);
+	SPDK_DEBUGLOG(nvmf, "In-capsule data: offset 0x%" PRIx64 ", length 0x%x\n",
+		      offset, sgl->unkeyed.length);
+
+	if (spdk_unlikely(offset > max_len)) {
+		SPDK_ERRLOG("In-capsule offset 0x%" PRIx64 " exceeds capsule length 0x%x\n",
+			    offset, max_len);
+		rsp->status.sc = SPDK_NVME_SC_INVALID_SGL_OFFSET;
+		return -1;
+	}
+	max_len -= (uint32_t)offset;
+
+	if (spdk_unlikely(sgl->unkeyed.length > max_len)) {
+		SPDK_ERRLOG("In-capsule data length 0x%x exceeds capsule length 0x%x\n",
+			    sgl->unkeyed.length, max_len);
+		rsp->status.sc = SPDK_NVME_SC_DATA_SGL_LENGTH_INVALID;
+		return -1;
+	}
+
+	rdma_req->num_outstanding_data_wr = 0;
+	req->data_from_pool = false;
+	req->length = sgl->unkeyed.length;
+
+	assert(rdma_req->recv != NULL);
+	assert(rdma_req->recv->buf != NULL);
+
+	req->iov[0].iov_base = rdma_req->recv->buf + offset;
+	req->iov[0].iov_len = req->length;
+	req->iovcnt = 1;
+
+	return 0;
+}
+
 static int
 nvmf_rdma_request_parse_sgl(struct spdk_nvmf_rdma_transport *rtransport,
 			    struct spdk_nvmf_rdma_device *device,
 			    struct spdk_nvmf_rdma_request *rdma_req)
 {
 	struct spdk_nvmf_request		*req = &rdma_req->req;
+	struct spdk_nvmf_rdma_qpair		*rqpair;
 	struct spdk_nvme_cpl			*rsp;
 	struct spdk_nvme_sgl_descriptor		*sgl;
 	int					rc;
 	uint32_t				length;
 
+	rqpair = SPDK_CONTAINEROF(rdma_req->req.qpair, struct spdk_nvmf_rdma_qpair, qpair);
 	rsp = &req->rsp->nvme_cpl;
 	sgl = &req->cmd->nvme_cmd.dptr.sgl1;
 
@@ -1877,53 +1934,31 @@ nvmf_rdma_request_parse_sgl(struct spdk_nvmf_rdma_transport *rtransport,
 
 		/* fill request length and populate iovs */
 		req->length = length;
+		/* rdma wr specifics */
+		nvmf_rdma_setup_request(rdma_req);
+		if (spdk_unlikely(req->dif_enabled)) {
+			req->dif.orig_length = length;
+			length = spdk_dif_get_length_with_md(length, &req->dif.dif_ctx);
+			req->dif.elba_length = length;
+		}
 
-		rc = nvmf_rdma_request_fill_iovs(rtransport, device, rdma_req);
-		if (spdk_unlikely(rc < 0)) {
-			if (rc == -EINVAL) {
-				SPDK_ERRLOG("SGL length exceeds the max I/O size\n");
-				rsp->status.sc = SPDK_NVME_SC_DATA_SGL_LENGTH_INVALID;
-				return -1;
-			}
+		rc = spdk_nvmf_request_get_buffers(req, &rqpair->poller->group->group, &rtransport->transport,
+						   length);
+		if (spdk_unlikely(rc != 0)) {
 			/* No available buffers. Queue this request up. */
 			SPDK_DEBUGLOG(rdma, "No available large data buffers. Queueing request %p\n", rdma_req);
 			return 0;
 		}
 
-		SPDK_DEBUGLOG(rdma, "Request %p took %d buffer/s from central pool\n", rdma_req,
-			      req->iovcnt);
-
-		return 0;
-	} else if (sgl->generic.type == SPDK_NVME_SGL_TYPE_DATA_BLOCK &&
-		   sgl->unkeyed.subtype == SPDK_NVME_SGL_SUBTYPE_OFFSET) {
-		uint64_t offset = sgl->address;
-		uint32_t max_len = rtransport->transport.opts.in_capsule_data_size;
-
-		SPDK_DEBUGLOG(nvmf, "In-capsule data: offset 0x%" PRIx64 ", length 0x%x\n",
-			      offset, sgl->unkeyed.length);
-
-		if (spdk_unlikely(offset > max_len)) {
-			SPDK_ERRLOG("In-capsule offset 0x%" PRIx64 " exceeds capsule length 0x%x\n",
-				    offset, max_len);
-			rsp->status.sc = SPDK_NVME_SC_INVALID_SGL_OFFSET;
-			return -1;
-		}
-		max_len -= (uint32_t)offset;
-
-		if (spdk_unlikely(sgl->unkeyed.length > max_len)) {
-			SPDK_ERRLOG("In-capsule data length 0x%x exceeds capsule length 0x%x\n",
-				    sgl->unkeyed.length, max_len);
+		rc = nvmf_rdma_request_fill_iovs(rtransport, device, rdma_req, length);
+		if (spdk_unlikely(rc < 0)) {
+			SPDK_ERRLOG("SGL length exceeds the max I/O size\n");
 			rsp->status.sc = SPDK_NVME_SC_DATA_SGL_LENGTH_INVALID;
 			return -1;
 		}
 
-		rdma_req->num_outstanding_data_wr = 0;
-		req->data_from_pool = false;
-		req->length = sgl->unkeyed.length;
-
-		req->iov[0].iov_base = rdma_req->recv->buf + offset;
-		req->iov[0].iov_len = req->length;
-		req->iovcnt = 1;
+		SPDK_DEBUGLOG(rdma, "Request %p took %d buffer/s from central pool\n", rdma_req,
+			      req->iovcnt);
 
 		return 0;
 	} else if (sgl->generic.type == SPDK_NVME_SGL_TYPE_LAST_SEGMENT &&
@@ -1943,6 +1978,11 @@ nvmf_rdma_request_parse_sgl(struct spdk_nvmf_rdma_transport *rtransport,
 			      req->iovcnt);
 
 		return 0;
+	} else if (sgl->generic.type == SPDK_NVME_SGL_TYPE_DATA_BLOCK &&
+		   sgl->unkeyed.subtype == SPDK_NVME_SGL_SUBTYPE_OFFSET) {
+		SPDK_ERRLOG("Request %p with ICD called in wrong place\n", rdma_req);
+		assert(0);
+		return -EINVAL;
 	}
 
 	SPDK_ERRLOG("Invalid NVMf I/O Command SGL:  Type 0x%x, Subtype 0x%x\n",
@@ -1972,8 +2012,9 @@ _nvmf_rdma_request_free(struct spdk_nvmf_rdma_request *rdma_req,
 	nvmf_rdma_request_free_data(rdma_req, rtransport);
 	rdma_req->req.length = 0;
 	rdma_req->req.iovcnt = 0;
+	rdma_req->req.raw = 0; /* clear all flags */
+	rdma_req->req.cmd_cb_fn = NULL;
 	rdma_req->offset = 0;
-	rdma_req->req.dif_enabled = false;
 	rdma_req->fused_failed = false;
 	rdma_req->transfer_wr = NULL;
 	if (rdma_req->fused_pair) {
@@ -1989,11 +2030,14 @@ _nvmf_rdma_request_free(struct spdk_nvmf_rdma_request *rdma_req,
 		rdma_req->fused_pair = NULL;
 	}
 	memset(&rdma_req->req.dif, 0, sizeof(rdma_req->req.dif));
-	rqpair->qd--;
 
 	STAILQ_INSERT_HEAD(&rqpair->resources->free_queue, rdma_req, state_link);
 	rqpair->qpair.queue_depth--;
 	rdma_req->state = RDMA_REQUEST_STATE_FREE;
+	if (rqpair->qpair.queue_depth == 0) {
+		assert(TAILQ_ENTRY_ENQUEUED(rqpair, active_link));
+		TAILQ_REMOVE_CLEAR(&rqpair->poller->active_qpairs, rqpair, active_link);
+	}
 }
 
 static void
@@ -2095,6 +2139,7 @@ nvmf_rdma_request_process(struct spdk_nvmf_rdma_transport *rtransport,
 	struct spdk_nvme_cpl		*rsp = &rdma_req->req.rsp->nvme_cpl;
 	int				rc;
 	struct spdk_nvmf_rdma_recv	*rdma_recv;
+	struct spdk_nvme_sgl_descriptor *sgl;
 	enum spdk_nvmf_rdma_request_state prev_state;
 	bool				progress = false;
 	int				data_posted;
@@ -2191,6 +2236,19 @@ nvmf_rdma_request_process(struct spdk_nvmf_rdma_transport *rtransport,
 				break;
 			}
 
+			sgl = &rdma_req->req.cmd->nvme_cmd.dptr.sgl1;
+			if (sgl->generic.type == SPDK_NVME_SGL_TYPE_DATA_BLOCK &&
+			    sgl->unkeyed.subtype == SPDK_NVME_SGL_SUBTYPE_OFFSET) {
+				/* In-capsule data, no need to get a buffer */
+				rc = nvmf_rdma_request_parse_icd(rtransport, rdma_req);
+				if (spdk_unlikely(rc < 0)) {
+					STAILQ_INSERT_TAIL(&rqpair->pending_rdma_send_queue, rdma_req, state_link);
+					rdma_req->state = RDMA_REQUEST_STATE_READY_TO_COMPLETE_PENDING;
+					break;
+				}
+				rdma_req->state = RDMA_REQUEST_STATE_READY_TO_EXECUTE;
+				break;
+			}
 			rdma_req->state = RDMA_REQUEST_STATE_NEED_BUFFER;
 			nvmf_rdma_poll_group_insert_need_buffer_req(rgroup, rdma_req);
 			break;
@@ -2221,6 +2279,11 @@ nvmf_rdma_request_process(struct spdk_nvmf_rdma_transport *rtransport,
 			}
 
 			STAILQ_REMOVE_HEAD(&rgroup->group.pending_buf_queue, buf_link);
+			rdma_req->state = RDMA_REQUEST_STATE_HAVE_BUFFER;
+			break;
+		case RDMA_REQUEST_STATE_HAVE_BUFFER:
+			spdk_trace_record(TRACE_RDMA_REQUEST_STATE_HAVE_BUFFER, 0, 0,
+					  (uintptr_t)rdma_req, (uintptr_t)rqpair);
 
 			/* If data is transferring from host to controller and the data didn't
 			 * arrive using in capsule data, we need to do a transfer from the host.
@@ -2357,7 +2420,7 @@ nvmf_rdma_request_process(struct spdk_nvmf_rdma_transport *rtransport,
 		case RDMA_REQUEST_STATE_EXECUTED:
 			spdk_trace_record(TRACE_RDMA_REQUEST_STATE_EXECUTED, 0, 0,
 					  (uintptr_t)rdma_req, (uintptr_t)rqpair);
-			if (rsp->status.sc == SPDK_NVME_SC_SUCCESS &&
+			if (spdk_nvme_cpl_is_success(rsp) &&
 			    rdma_req->req.xfer == SPDK_NVME_DATA_CONTROLLER_TO_HOST) {
 				STAILQ_INSERT_TAIL(&rqpair->pending_rdma_write_queue, rdma_req, state_link);
 				rdma_req->state = RDMA_REQUEST_STATE_DATA_TRANSFER_TO_HOST_PENDING;
@@ -2474,7 +2537,7 @@ nvmf_rdma_request_process(struct spdk_nvmf_rdma_transport *rtransport,
 					  (uintptr_t)rdma_req, (uintptr_t)rqpair, rqpair->qpair.queue_depth);
 
 			rqpair->poller->stat.request_latency += spdk_get_ticks() - rdma_req->receive_tsc;
-			_nvmf_rdma_request_free(rdma_req, rtransport);
+			nvmf_rdma_request_free(&rdma_req->req);
 			break;
 		case RDMA_REQUEST_NUM_STATES:
 		default:
@@ -2525,8 +2588,8 @@ nvmf_rdma_opts_init(struct spdk_nvmf_transport_opts *opts)
 	opts->data_wr_pool_size	=	SPDK_NVMF_RDMA_DEFAULT_DATA_WR_POOL_SIZE;
 }
 
-static int nvmf_rdma_destroy(struct spdk_nvmf_transport *transport,
-			     spdk_nvmf_transport_destroy_done_cb cb_fn, void *cb_arg);
+static void nvmf_rdma_destroy(struct spdk_nvmf_transport *transport,
+			      spdk_nvmf_transport_destroy_done_cb cb_fn, void *cb_arg);
 
 static inline bool
 nvmf_rdma_is_rxe_device(struct spdk_nvmf_rdma_device *device)
@@ -2539,6 +2602,8 @@ static int nvmf_rdma_accept(void *ctx);
 static bool nvmf_rdma_retry_listen_port(struct spdk_nvmf_rdma_transport *rtransport);
 static void destroy_ib_device(struct spdk_nvmf_rdma_transport *rtransport,
 			      struct spdk_nvmf_rdma_device *device);
+static int nvmf_rdma_poll_group_intr(void *ctx);
+static int nvmf_rdma_poll_group_poll(struct spdk_nvmf_transport_poll_group *group);
 
 static int
 create_ib_device(struct spdk_nvmf_rdma_transport *rtransport, struct ibv_context *context,
@@ -2610,6 +2675,16 @@ create_ib_device(struct spdk_nvmf_rdma_transport *rtransport, struct ibv_context
 		return -ENOMEM;
 	}
 
+	if (spdk_interrupt_mode_is_enabled()) {
+		device->async_intr = SPDK_INTERRUPT_REGISTER(device->context->async_fd, nvmf_rdma_accept,
+				     &rtransport->transport);
+		if (device->async_intr == NULL) {
+			SPDK_ERRLOG("Failed to register interrupt on async fd %d\n", device->context->async_fd);
+			destroy_ib_device(rtransport, device);
+			return -ENOMEM;
+		}
+	}
+
 	assert(device->map != NULL);
 	assert(device->pd != NULL);
 
@@ -2678,6 +2753,7 @@ nvmf_rdma_create(struct spdk_nvmf_transport_opts *opts)
 	uint32_t			min_shared_buffers;
 	uint32_t			min_in_capsule_data_size;
 	int				max_device_sge = SPDK_NVMF_MAX_SGL_ENTRIES;
+	uint64_t			period;
 
 	rtransport = calloc(1, sizeof(*rtransport));
 	if (!rtransport) {
@@ -2846,11 +2922,23 @@ nvmf_rdma_create(struct spdk_nvmf_transport_opts *opts)
 		return NULL;
 	}
 
-	rtransport->accept_poller = SPDK_POLLER_REGISTER(nvmf_rdma_accept, &rtransport->transport,
-				    opts->acceptor_poll_rate);
+	period = spdk_interrupt_mode_is_enabled() ? 0 : opts->acceptor_poll_rate;
+	rtransport->accept_poller = SPDK_POLLER_REGISTER(nvmf_rdma_accept, &rtransport->transport, period);
 	if (!rtransport->accept_poller) {
 		nvmf_rdma_destroy(&rtransport->transport, NULL, NULL);
 		return NULL;
+	}
+
+	if (spdk_interrupt_mode_is_enabled()) {
+		spdk_poller_register_interrupt(rtransport->accept_poller, NULL, NULL);
+		rtransport->cm_event_intr = SPDK_INTERRUPT_REGISTER(rtransport->event_channel->fd, nvmf_rdma_accept,
+					    &rtransport->transport);
+
+		if (rtransport->cm_event_intr == NULL) {
+			SPDK_ERRLOG("Failed to register interrupt for CM event channel\n");
+			nvmf_rdma_destroy(&rtransport->transport, NULL, NULL);
+			return NULL;
+		}
 	}
 
 	return &rtransport->transport;
@@ -2862,6 +2950,7 @@ destroy_ib_device(struct spdk_nvmf_rdma_transport *rtransport,
 {
 	TAILQ_REMOVE(&rtransport->devices, device, link);
 	spdk_rdma_utils_free_mem_map(&device->map);
+	spdk_interrupt_unregister(&device->async_intr);
 	if (device->pd) {
 		if (!g_nvmf_hooks.get_ibv_pd) {
 			ibv_dealloc_pd(device->pd);
@@ -2887,7 +2976,7 @@ nvmf_rdma_dump_opts(struct spdk_nvmf_transport *transport, struct spdk_json_writ
 	spdk_json_write_named_bool(w, "no_wr_batching", rtransport->rdma_opts.no_wr_batching);
 }
 
-static int
+static void
 nvmf_rdma_destroy(struct spdk_nvmf_transport *transport,
 		  spdk_nvmf_transport_destroy_done_cb cb_fn, void *cb_arg)
 {
@@ -2907,12 +2996,9 @@ nvmf_rdma_destroy(struct spdk_nvmf_transport *transport,
 		rdma_destroy_id(port->id);
 		free(port);
 	}
-
+	spdk_interrupt_unregister(&rtransport->cm_event_intr);
+	spdk_poller_unregister(&rtransport->accept_poller);
 	free_poll_fds(rtransport);
-
-	if (rtransport->event_channel != NULL) {
-		rdma_destroy_event_channel(rtransport->event_channel);
-	}
 
 	TAILQ_FOREACH_SAFE(device, &rtransport->devices, link, device_tmp) {
 		destroy_ib_device(rtransport, device);
@@ -2927,19 +3013,20 @@ nvmf_rdma_destroy(struct spdk_nvmf_transport *transport,
 	}
 
 	spdk_mempool_free(rtransport->data_wr_pool);
+	if (rtransport->event_channel != NULL) {
+		rdma_destroy_event_channel(rtransport->event_channel);
+	}
 
-	spdk_poller_unregister(&rtransport->accept_poller);
 	free(rtransport);
 
 	if (cb_fn) {
 		cb_fn(cb_arg);
 	}
-	return 0;
 }
 
-static int nvmf_rdma_trid_from_cm_id(struct rdma_cm_id *id,
-				     struct spdk_nvme_transport_id *trid,
-				     bool peer);
+static void nvmf_rdma_trid_from_cm_id(struct rdma_cm_id *id,
+				      struct spdk_nvme_transport_id *trid,
+				      bool peer);
 
 static bool nvmf_rdma_rescan_devices(struct spdk_nvmf_rdma_transport *rtransport);
 
@@ -3420,9 +3507,6 @@ nvmf_rdma_qpair_process_pending(struct spdk_nvmf_rdma_transport *rtransport,
 
 		if (rqpair->srq != NULL) {
 			rdma_req->req.qpair = &rdma_req->recv->qpair->qpair;
-			rdma_req->recv->qpair->qd++;
-		} else {
-			rqpair->qd++;
 		}
 
 		rdma_req->receive_tsc = rdma_req->recv->receive_tsc;
@@ -3436,18 +3520,14 @@ nvmf_rdma_qpair_process_pending(struct spdk_nvmf_rdma_transport *rtransport,
 	}
 }
 
-static void
-nvmf_rdma_poller_process_pending_buf_queue(struct spdk_nvmf_rdma_transport *rtransport,
-		struct spdk_nvmf_rdma_poller *rpoller)
+static inline void
+nvmf_rdma_poller_process_pending_qpairs(struct spdk_nvmf_rdma_transport *rtransport,
+					struct spdk_nvmf_rdma_poller *rpoller)
 {
-	struct spdk_nvmf_request *req, *tmp;
-	struct spdk_nvmf_rdma_request *rdma_req;
+	struct spdk_nvmf_rdma_qpair *rqpair, *tmp;
 
-	STAILQ_FOREACH_SAFE(req, &rpoller->group->group.pending_buf_queue, buf_link, tmp) {
-		rdma_req = SPDK_CONTAINEROF(req, struct spdk_nvmf_rdma_request, req);
-		if (nvmf_rdma_request_process(rtransport, rdma_req) == false) {
-			break;
-		}
+	TAILQ_FOREACH_SAFE(rqpair, &rpoller->active_qpairs, active_link, tmp) {
+		nvmf_rdma_qpair_process_pending(rtransport, rqpair, false);
 	}
 }
 
@@ -3794,7 +3874,6 @@ nvmf_rdma_send_qpair_last_wqe_event(struct spdk_nvmf_rdma_qpair *rqpair)
 {
 	struct spdk_nvmf_rdma_ibv_event_ctx *ctx;
 	struct spdk_thread *thr = NULL;
-	int rc;
 
 	if (rqpair->qpair.group) {
 		thr = rqpair->qpair.group->thread;
@@ -3820,13 +3899,9 @@ nvmf_rdma_send_qpair_last_wqe_event(struct spdk_nvmf_rdma_qpair *rqpair)
 	ctx->rqpair = rqpair;
 	rqpair->last_wqe_reached_ctx = ctx;
 
-	rc = spdk_thread_send_msg(thr, nvmf_rdma_qpair_process_last_wqe_event, ctx);
-	if (rc) {
-		rqpair->last_wqe_reached_ctx = NULL;
-		free(ctx);
-	}
+	spdk_thread_send_msg(thr, nvmf_rdma_qpair_process_last_wqe_event, ctx);
 
-	return rc;
+	return 0;
 }
 
 static int
@@ -4032,7 +4107,8 @@ nvmf_rdma_poller_create(struct spdk_nvmf_rdma_transport *rtransport,
 	struct spdk_nvmf_rdma_poller		*poller;
 	struct spdk_rdma_provider_srq_init_attr	srq_init_attr;
 	struct spdk_nvmf_rdma_resource_opts	opts;
-	int					num_cqe;
+	int					num_cqe, rc;
+	uint32_t				events	= SPDK_INTERRUPT_EVENT_IN | SPDK_INTERRUPT_EVENT_OUT;
 
 	poller = calloc(1, sizeof(*poller));
 	if (!poller) {
@@ -4047,6 +4123,7 @@ nvmf_rdma_poller_create(struct spdk_nvmf_rdma_transport *rtransport,
 	RB_INIT(&poller->qpairs);
 	STAILQ_INIT(&poller->qpairs_pending_send);
 	STAILQ_INIT(&poller->qpairs_pending_recv);
+	TAILQ_INIT(&poller->active_qpairs);
 
 	TAILQ_INSERT_TAIL(&rgroup->pollers, poller, link);
 	SPDK_DEBUGLOG(rdma, "Create poller %p on device %p in poll group %p.\n", poller, device, rgroup);
@@ -4094,11 +4171,39 @@ nvmf_rdma_poller_create(struct spdk_nvmf_rdma_transport *rtransport,
 	} else {
 		num_cqe = rtransport->rdma_opts.num_cqe;
 	}
+	if (spdk_interrupt_mode_is_enabled()) {
+		poller->comp_channel = ibv_create_comp_channel(device->context);
+		if (poller->comp_channel == NULL) {
+			SPDK_ERRLOG("Unable to create completion channel\n");
+			return -1;
+		}
 
-	poller->cq = ibv_create_cq(device->context, num_cqe, poller, NULL, 0);
+		rc = spdk_fd_set_nonblock(poller->comp_channel->fd);
+		if (rc < 0) {
+			SPDK_ERRLOG("Failed to set completion channel fd %d to non-blocking\n", poller->comp_channel->fd);
+			return -1;
+		}
+	}
+	poller->cq = ibv_create_cq(device->context, num_cqe, poller, poller->comp_channel, 0);
 	if (!poller->cq) {
 		SPDK_ERRLOG("Unable to create completion queue\n");
 		return -1;
+	}
+
+	if (spdk_interrupt_mode_is_enabled()) {
+		poller->cq_intr = SPDK_INTERRUPT_REGISTER_FOR_EVENTS(poller->comp_channel->fd,
+				  events, nvmf_rdma_poll_group_intr, poller);
+		if (!poller->cq_intr) {
+			SPDK_ERRLOG("Unable to register CQ\n");
+			return -1;
+		}
+
+		/* Request notification for next event before polling */
+		rc = ibv_req_notify_cq(poller->cq, 0);
+		if (rc != 0) {
+			SPDK_ERRLOG("ibv_req_notify_cq failed: %s\n", spdk_strerror(errno));
+			return -1;
+		}
 	}
 	poller->num_cqe = num_cqe;
 	return 0;
@@ -4107,7 +4212,7 @@ nvmf_rdma_poller_create(struct spdk_nvmf_rdma_transport *rtransport,
 static void
 _nvmf_rdma_register_poller_in_group(void *c)
 {
-	struct spdk_nvmf_rdma_poller	*poller;
+	struct spdk_nvmf_rdma_poller	*poller = NULL;
 	struct poller_manage_ctx	*ctx = c;
 	struct spdk_nvmf_rdma_device	*device;
 	int				rc;
@@ -4123,6 +4228,49 @@ _nvmf_rdma_register_poller_in_group(void *c)
 	}
 }
 
+/*
+ * Interrupt callback for poll group - called when CQ has events ready
+ */
+static int
+nvmf_rdma_poll_group_intr(void *ctx)
+{
+	struct spdk_nvmf_rdma_poller *poller = ctx;
+	struct spdk_nvmf_rdma_transport *rtransport;
+	struct ibv_cq *ev_cq;
+	void *ev_ctx;
+	int rc = 0;
+	int count = 0;
+
+	rtransport = SPDK_CONTAINEROF(poller->group->group.transport, struct spdk_nvmf_rdma_transport,
+				      transport);
+	rc = ibv_get_cq_event(poller->comp_channel, &ev_cq, &ev_ctx);
+	if (rc != 0) {
+		if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			/* No event available - spurious wakeup */
+			return 0;
+		} else {
+			SPDK_ERRLOG("ibv_get_cq_event failed: %s\n", spdk_strerror(errno));
+			return -1;
+		}
+	}
+	/* CQ events has to be acknowledged to avoid spurious interrupt */
+	ibv_ack_cq_events(ev_cq, 1);
+	rc = ibv_req_notify_cq(ev_cq, 0);
+	if (rc != 0) {
+		SPDK_ERRLOG("ibv_req_notify_cq failed: %s\n",
+			    spdk_strerror(errno));
+		return -1;
+	}
+	do {
+		rc = nvmf_rdma_poller_poll(rtransport, poller);
+		if (rc > 0) {
+			count += rc;
+		}
+	} while (rc > 0);
+
+	return rc ? rc : count;
+}
+
 static void nvmf_rdma_poll_group_destroy(struct spdk_nvmf_transport_poll_group *group);
 
 static struct spdk_nvmf_transport_poll_group *
@@ -4134,11 +4282,6 @@ nvmf_rdma_poll_group_create(struct spdk_nvmf_transport *transport,
 	struct spdk_nvmf_rdma_poller		*poller;
 	struct spdk_nvmf_rdma_device		*device;
 	int					rc;
-
-	if (spdk_interrupt_mode_is_enabled()) {
-		SPDK_ERRLOG("RDMA transport does not support interrupt mode\n");
-		return NULL;
-	}
 
 	rtransport = SPDK_CONTAINEROF(transport, struct spdk_nvmf_rdma_transport, transport);
 
@@ -4259,6 +4402,10 @@ nvmf_rdma_poller_destroy(struct spdk_nvmf_rdma_poller *poller)
 		SPDK_DEBUGLOG(rdma, "Destroyed RDMA shared queue %p\n", poller->srq);
 	}
 
+	spdk_interrupt_unregister(&poller->cq_intr);
+	if (poller->comp_channel) {
+		ibv_destroy_comp_channel(poller->comp_channel);
+	}
 	if (poller->cq) {
 		rc = ibv_destroy_cq(poller->cq);
 		if (rc != 0) {
@@ -4400,7 +4547,7 @@ nvmf_rdma_poll_group_remove(struct spdk_nvmf_transport_poll_group *group,
 	return 0;
 }
 
-static int
+static void
 nvmf_rdma_request_free(struct spdk_nvmf_request *req)
 {
 	struct spdk_nvmf_rdma_request	*rdma_req = SPDK_CONTAINEROF(req, struct spdk_nvmf_rdma_request, req);
@@ -4426,10 +4573,9 @@ nvmf_rdma_request_free(struct spdk_nvmf_request *req)
 	}
 
 	_nvmf_rdma_request_free(rdma_req, rtransport);
-	return 0;
 }
 
-static int
+static void
 nvmf_rdma_request_complete(struct spdk_nvmf_request *req)
 {
 	struct spdk_nvmf_rdma_transport	*rtransport = SPDK_CONTAINEROF(req->qpair->transport,
@@ -4448,8 +4594,6 @@ nvmf_rdma_request_complete(struct spdk_nvmf_request *req)
 	}
 
 	nvmf_rdma_request_process(rtransport, rdma_req);
-
-	return 0;
 }
 
 static void
@@ -4763,7 +4907,11 @@ nvmf_rdma_poller_poll(struct spdk_nvmf_rdma_transport *rtransport,
 			rqpair->current_recv_depth++;
 			rdma_recv->receive_tsc = poll_tsc;
 			rpoller->stat.requests++;
-			STAILQ_INSERT_HEAD(&rqpair->resources->incoming_queue, rdma_recv, link);
+			STAILQ_INSERT_TAIL(&rqpair->resources->incoming_queue, rdma_recv, link);
+			if (rqpair->qpair.queue_depth == 0) {
+				assert(TAILQ_ENTRY_NOT_ENQUEUED(rqpair, active_link));
+				TAILQ_INSERT_TAIL(&rpoller->active_qpairs, rqpair, active_link);
+			}
 			rqpair->qpair.queue_depth++;
 			break;
 		case RDMA_WR_TYPE_DATA:
@@ -4830,22 +4978,15 @@ nvmf_rdma_poller_poll(struct spdk_nvmf_rdma_transport *rtransport,
 			continue;
 		}
 
-		nvmf_rdma_qpair_process_pending(rtransport, rqpair, false);
-
 		if (spdk_unlikely(!spdk_nvmf_qpair_is_active(&rqpair->qpair))) {
 			nvmf_rdma_destroy_drained_qpair(rqpair);
 		}
 	}
 
+	nvmf_rdma_poller_process_pending_qpairs(rtransport, rpoller);
+
 	if (spdk_unlikely(error == true)) {
 		return -1;
-	}
-
-	if (reaped == 0) {
-		/* In some cases we may not receive any CQE but we still may have pending IO requests waiting for
-		 * a resource (e.g. a WR from the data_wr_pool).
-		 * We need to start processing of such requests if no CQE reaped */
-		nvmf_rdma_poller_process_pending_buf_queue(rtransport, rpoller);
 	}
 
 	/* submit outstanding work requests. */
@@ -4945,7 +5086,7 @@ nvmf_rdma_poll_group_poll(struct spdk_nvmf_transport_poll_group *group)
 	return rc2 ? rc2 : count;
 }
 
-static int
+static void
 nvmf_rdma_trid_from_cm_id(struct rdma_cm_id *id,
 			  struct spdk_nvme_transport_id *trid,
 			  bool peer)
@@ -4989,11 +5130,9 @@ nvmf_rdma_trid_from_cm_id(struct rdma_cm_id *id,
 		break;
 	}
 	default:
-		return -1;
-
+		SPDK_ERRLOG("Unsupported address family %d\n", saddr->sa_family);
+		assert(false);
 	}
-
-	return 0;
 }
 
 static int
@@ -5004,7 +5143,14 @@ nvmf_rdma_qpair_get_peer_trid(struct spdk_nvmf_qpair *qpair,
 
 	rqpair = SPDK_CONTAINEROF(qpair, struct spdk_nvmf_rdma_qpair, qpair);
 
-	return nvmf_rdma_trid_from_cm_id(rqpair->cm_id, trid, true);
+	if (rqpair->cm_id == NULL) {
+		SPDK_WARNLOG("cm_id is NULL for qpair %p\n", qpair);
+		return -1;
+	}
+
+	nvmf_rdma_trid_from_cm_id(rqpair->cm_id, trid, true);
+
+	return 0;
 }
 
 static int
@@ -5015,7 +5161,14 @@ nvmf_rdma_qpair_get_local_trid(struct spdk_nvmf_qpair *qpair,
 
 	rqpair = SPDK_CONTAINEROF(qpair, struct spdk_nvmf_rdma_qpair, qpair);
 
-	return nvmf_rdma_trid_from_cm_id(rqpair->cm_id, trid, false);
+	if (rqpair->cm_id == NULL) {
+		SPDK_WARNLOG("cm_id is NULL for qpair %p\n", qpair);
+		return -1;
+	}
+
+	nvmf_rdma_trid_from_cm_id(rqpair->cm_id, trid, false);
+
+	return 0;
 }
 
 static int
@@ -5026,7 +5179,9 @@ nvmf_rdma_qpair_get_listen_trid(struct spdk_nvmf_qpair *qpair,
 
 	rqpair = SPDK_CONTAINEROF(qpair, struct spdk_nvmf_rdma_qpair, qpair);
 
-	return nvmf_rdma_trid_from_cm_id(rqpair->listen_id, trid, false);
+	memcpy(trid, &rqpair->listen_trid, sizeof(struct spdk_nvme_transport_id));
+
+	return 0;
 }
 
 void

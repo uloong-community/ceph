@@ -1368,7 +1368,7 @@ enomem(void)
 	struct ut_bdev_channel *ut_ch;
 	const uint32_t IO_ARRAY_SIZE = 64;
 	const uint32_t AVAIL = 20;
-	enum spdk_bdev_io_status status[IO_ARRAY_SIZE], status_reset;
+	enum spdk_bdev_io_status status[IO_ARRAY_SIZE], status_abort, status_reset;
 	uint32_t nomem_cnt, i;
 	struct spdk_bdev_io *first_io;
 	int rc;
@@ -1393,6 +1393,27 @@ enomem(void)
 	/*
 	 * Next, submit one additional I/O.  This one should fail with ENOMEM and then go onto
 	 *  the enomem_io list.
+	 */
+	status[AVAIL] = SPDK_BDEV_IO_STATUS_PENDING;
+	rc = spdk_bdev_read_blocks(g_desc, io_ch, NULL, 0, 1, enomem_done, &status[AVAIL]);
+	CU_ASSERT(rc == 0);
+	SPDK_CU_ASSERT_FATAL(!TAILQ_EMPTY(&shared_resource->nomem_io));
+	first_io = TAILQ_FIRST(&shared_resource->nomem_io);
+
+	/*
+	 * Send an abort request to the queued I/O and confirmed that it is aborted.
+	 */
+	status_abort = SPDK_BDEV_IO_STATUS_PENDING;
+	rc = spdk_bdev_abort(g_desc, io_ch, &status[AVAIL], enomem_done, &status_abort);
+	CU_ASSERT(rc == 0);
+	poll_threads();
+	SPDK_CU_ASSERT_FATAL(bdev_io_tailq_cnt(&shared_resource->nomem_io) == 0);
+	CU_ASSERT(status[AVAIL] == SPDK_BDEV_IO_STATUS_FAILED);
+	CU_ASSERT(status_abort == SPDK_BDEV_IO_STATUS_SUCCESS);
+
+	/*
+	 * The queued I/O was aborted. Hence, submit one additional I/O again. This one should
+	 *  fail with ENOMEM and then go onto the enomem_io list.
 	 */
 	status[AVAIL] = SPDK_BDEV_IO_STATUS_PENDING;
 	rc = spdk_bdev_read_blocks(g_desc, io_ch, NULL, 0, 1, enomem_done, &status[AVAIL]);
@@ -2526,6 +2547,10 @@ _bdev_unregistered_wt(void *ctx, int rc)
 {
 	struct spdk_thread **threadp = ctx;
 
+	if (rc) {
+		return;
+	}
+
 	*threadp = spdk_get_thread();
 }
 
@@ -2614,6 +2639,7 @@ spdk_bdev_examine_wt(void)
 	register_bdev(&g_bdev, "ut_bdev_wt", &g_io_device);
 	CU_ASSERT(spdk_bdev_get_by_name("ut_bdev_wt") != NULL);
 	thread = NULL;
+	set_thread(1);
 	rc = spdk_bdev_wait_for_examine(wait_for_examine_cb, &thread);
 	CU_ASSERT(rc == 0);
 	poll_threads();
@@ -2621,7 +2647,6 @@ spdk_bdev_examine_wt(void)
 	unregister_bdev(&g_bdev);
 	CU_ASSERT(spdk_bdev_get_by_name("ut_bdev_wt") == NULL);
 
-	unregister_bdev(&g_bdev);
 	g_bdev_opts.bdev_auto_examine = save_auto_examine;
 }
 
@@ -2863,6 +2888,124 @@ reset_start_complete_race(void)
 	teardown_test();
 }
 
+static void
+qos_bdev_open_close_data_race(void)
+{
+	bool done;
+	struct spdk_bdev_desc *desc = NULL, *desc2 = NULL;
+	struct spdk_io_channel *io_ch;
+
+	int rc;
+	uint64_t limits[4] = { 1000, 10000, 1000, 1000 };
+
+	setup_test();
+	set_thread(0);
+
+	/* setup_test() automatically opens the bdev, * but this test needs to do that in a different way. */
+	spdk_bdev_close(g_desc);
+	poll_threads();
+
+	set_thread(0);
+	spdk_bdev_open_ext("ut_bdev", true, _bdev_event_cb, NULL, &desc);
+	SPDK_CU_ASSERT_FATAL(desc != NULL);
+	done = false;
+
+	spdk_bdev_set_qos_rate_limits(&g_bdev.bdev, limits, qos_dynamic_enable_done, &rc);
+	poll_threads();
+
+	set_thread(1);
+	/* bdev_create_channel - start qos on channel 1, channel ref = 2 */
+	io_ch = spdk_bdev_get_io_channel(desc);
+	poll_threads();
+
+	set_thread(0);
+	/* close bdev - kill qos - send put channel 1, channel ref = 1 */
+	spdk_bdev_close(desc);
+	set_thread(1);
+	/* send put channel 1, channel ref = 0, destroy ref = 1, send destroy channel */
+	spdk_put_io_channel(io_ch);
+	set_thread(1);
+	/* start qos - get channel 1, channel ref = 1, destruction is cancelled */
+	spdk_bdev_open_ext("ut_bdev", true, _bdev_event_cb, NULL, &desc2);
+	/* no qos poller present, no put_channel call */
+	spdk_bdev_close(desc2);
+	poll_threads();
+	set_thread(0);
+	/* remove bdev rpc, qos poller is created and prevents bdev destruction */
+	spdk_bdev_unregister(&g_bdev.bdev, _bdev_unregistered, &done);
+
+	SPDK_CU_ASSERT_FATAL(g_bdev.bdev.internal.qos->poller == NULL);
+
+	/* Poll the threads to allow all events to be processed */
+	poll_threads();
+
+	/* Restore the original g_bdev so that we can use teardown_test(). */
+	set_thread(0);
+	register_bdev(&g_bdev, "ut_bdev", &g_io_device);
+	spdk_bdev_open_ext("ut_bdev", true, _bdev_event_cb, NULL, &g_desc);
+	teardown_test();
+}
+
+static void
+bdev_unregister_open_qos_data_race(void)
+{
+	bool done;
+	struct spdk_bdev_desc *desc = NULL;
+	struct spdk_io_channel *io_ch;
+	int rc;
+	uint64_t limits[4] = { 1000, 10000, 1000, 1000 };
+
+	setup_test();
+	set_thread(0);
+
+	/* setup_test() automatically opens the bdev,
+	 * but this test needs to do that in a different
+	 * way. */
+
+	spdk_bdev_close(g_desc);
+	poll_threads();
+
+	set_thread(1);
+	spdk_bdev_open_ext("ut_bdev", true, _bdev_event_cb, NULL, &desc);
+	SPDK_CU_ASSERT_FATAL(desc != NULL);
+	done = false;
+
+	set_thread(2);
+	io_ch = spdk_bdev_get_io_channel(desc);
+
+	set_thread(0);
+	/* Enable qos, so bdev_open() will call it later. */
+	spdk_bdev_set_qos_rate_limits(&g_bdev.bdev, limits, qos_dynamic_enable_done, &rc);
+	poll_threads();
+	set_thread(2);
+	spdk_put_io_channel(io_ch);
+	set_thread(1);
+	/* All channels are closed, close the last descriptor. */
+	spdk_bdev_close(desc);
+	/* bdev_open() will call start_qos(). */
+	spdk_bdev_open_ext("ut_bdev", true, _bdev_event_cb, NULL, &desc);
+	set_thread(2);
+	/* unregister() will proceed to spdk_io_device_unregister(),
+	 * bdev_unregister_unsafe() returns 0, * as there are no channels open.  */
+	spdk_bdev_unregister(&g_bdev.bdev, _bdev_unregistered, &done);
+	set_thread(1);
+	/* Close the last descriptor, unregister() will destroy the bdev. */
+	spdk_bdev_close(desc);
+	/* bdev_enable_qos_done() is called, trying to lock the destroyed spinlock. */
+	poll_thread(1);
+	poll_thread(2);
+
+	/* Poll the threads to allow all events to be processed. */
+	poll_threads();
+
+	/* Restore the original g_bdev so that we can use teardown_test(). */
+	set_thread(0);
+	register_bdev(&g_bdev, "ut_bdev", &g_io_device);
+	spdk_bdev_open_ext("ut_bdev", true, _bdev_event_cb, NULL, &g_desc);
+	teardown_test();
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -2901,6 +3044,8 @@ main(int argc, char **argv)
 	CU_ADD_TEST(suite, event_notify_and_close);
 	CU_ADD_TEST(suite, unregister_and_qos_poller);
 	CU_ADD_TEST(suite, reset_start_complete_race);
+	CU_ADD_TEST(suite, qos_bdev_open_close_data_race);
+	CU_ADD_TEST(suite, bdev_unregister_open_qos_data_race);
 
 	num_failures = spdk_ut_run_tests(argc, argv, NULL);
 	CU_cleanup_registry();

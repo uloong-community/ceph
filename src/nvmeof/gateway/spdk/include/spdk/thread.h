@@ -501,13 +501,14 @@ uint64_t spdk_thread_get_last_tsc(struct spdk_thread *thread);
  * The message will be sent asynchronously - i.e. spdk_thread_send_msg will always return
  * prior to `fn` being called.
  *
+ * Errors are handled internally and are fatal. Calling code can skip checking the return
+ * value as it has been left only for compatibility.
+ *
  * \param thread The target thread.
  * \param fn This function will be called on the given thread.
  * \param ctx This context will be passed to fn when called.
  *
- * \return 0 on success
- * \return -ENOMEM if the message could not be allocated
- * \return -EIO if the message could not be sent to the destination thread
+ * \return 0 left for API compatibility
  */
 int spdk_thread_send_msg(const struct spdk_thread *thread, spdk_msg_fn fn, void *ctx);
 
@@ -519,12 +520,13 @@ int spdk_thread_send_msg(const struct spdk_thread *thread, spdk_msg_fn fn, void 
  * The message will be sent asynchronously - i.e. spdk_thread_send_critical_msg will always return
  * prior to `fn` being called.
  *
+ *  Errors are handled internally and are fatal. Calling code can skip checking the return
+ * value as it has been left only for compatibility.
+ *
  * \param thread The target thread.
  * \param fn This function will be called on the given thread.
  *
- * \return 0 on success
- * \return -EIO if the message could not be sent to the destination thread, due to an already
- * outstanding critical message
+ * \return 0 left for API compatibility
  */
 int spdk_thread_send_critical_msg(struct spdk_thread *thread, spdk_msg_fn fn);
 
@@ -533,13 +535,14 @@ int spdk_thread_send_critical_msg(struct spdk_thread *thread, spdk_msg_fn fn);
  * thread, the callback is executed immediately; otherwise a message is sent to
  * the thread, and it's run asynchronously.
  *
+ * Errors are handled internally and are fatal. Calling code can skip checking the return
+ * value as it has been left only for compatibility.
+ *
  * \param thread The target thread.
  * \param fn This function will be called on the given thread.
  * \param ctx This context will be passed to fn when called.
  *
- * \return 0 on success
- * \return -ENOMEM if the message could not be allocated
- * \return -EIO if the message could not be sent to the destination thread
+ * \return 0 left for API compatibility
  */
 static inline int
 spdk_thread_exec_msg(const struct spdk_thread *thread, spdk_msg_fn fn, void *ctx)
@@ -563,7 +566,7 @@ spdk_thread_exec_msg(const struct spdk_thread *thread, spdk_msg_fn fn, void *ctx
  * \param fn This is the function that will be called on each thread.
  * \param ctx This context will be passed to fn when called.
  * \param cpl This will be called on the originating thread after `fn` has been
- * called on each thread.
+ * called on each thread. Optional - may be NULL.
  */
 void spdk_for_each_thread(spdk_msg_fn fn, void *ctx, spdk_msg_fn cpl);
 
@@ -727,6 +730,20 @@ struct spdk_io_channel *spdk_get_io_channel(void *io_device);
 void spdk_put_io_channel(struct spdk_io_channel *ch);
 
 /**
+ * Take a reference to an existing I/O channel.
+ *
+ * This can be called on an existing io_channel that was previously returned from
+ * spdk_get_io_channel(). This must be called on the same thread that called
+ * spdk_get_io_channel() for the specified I/O channel. spdk_put_io_channel() must
+ * be called to release the reference when it is no longer needed.
+ *
+ * \param ch The existing I/O channel to reference.
+ *
+ * \return The same I/O channel pointer that was passed in.
+ */
+struct spdk_io_channel *spdk_io_channel_ref(struct spdk_io_channel *ch);
+
+/**
  * Get the context buffer associated with an I/O channel.
  *
  * \param ch I/O channel.
@@ -776,7 +793,7 @@ struct spdk_thread *spdk_io_channel_get_thread(struct spdk_io_channel *ch);
  * \param ctx Context buffer registered to spdk_io_channel_iter that can be obtained
  * form the function spdk_io_channel_iter_get_ctx().
  * \param cpl Called on the thread that spdk_for_each_channel was initially called
- * from when 'fn' has been called on each channel.
+ * from when 'fn' has been called on each channel. Optional - may be NULL.
  */
 void spdk_for_each_channel(void *io_device, spdk_channel_msg fn, void *ctx,
 			   spdk_channel_for_each_cpl cpl);

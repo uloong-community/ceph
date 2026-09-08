@@ -3,6 +3,7 @@
  *   Copyright (c) 2019, 2020 Mellanox Technologies LTD. All rights reserved.
  *   Copyright (c) 2021, 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  *   Copyright (c) 2024 Samsung Electronics Co., Ltd. All rights reserved.
+ *   Copyright (c) 2025, Oracle and/or its affiliates.
  */
 
 #include "spdk/stdinc.h"
@@ -385,15 +386,22 @@ nvmf_ctrlr_cdata_init(struct spdk_nvmf_transport *transport, struct spdk_nvmf_su
 	cdata->ieee[0] = 0xe4;
 	cdata->ieee[1] = 0xd2;
 	cdata->ieee[2] = 0x5c;
-	cdata->oncs.compare = 1;
-	cdata->oncs.dsm = 1;
-	cdata->oncs.write_zeroes = 1;
-	cdata->oncs.reservations = 1;
-	cdata->oncs.copy = 1;
-	cdata->fuses.compare_and_write = 1;
+
+	/* When adding support for a new ONCS feature, ensure it follows the pattern below. */
+	cdata->oncs.nvmcmps = transport->opts.oncs.nvmcmps;
+	cdata->oncs.nvmdsmsv = transport->opts.oncs.nvmdsmsv;
+	cdata->oncs.nvmwzsv = transport->opts.oncs.nvmwzsv;
+	cdata->oncs.reservs = transport->opts.oncs.reservs;
+	cdata->oncs.nvmcpys = transport->opts.oncs.nvmcpys;
+
+	/* When adding support for a new FUSES feature, ensure it follows the pattern below. */
+	cdata->fuses.fcws = transport->opts.fuses.fcws;
+
 	cdata->sgls.supported = 1;
 	cdata->sgls.keyed_sgl = 1;
 	cdata->sgls.sgl_offset = 1;
+	cdata->cntrltype = spdk_nvmf_subsystem_is_discovery(subsystem) ?
+			   SPDK_NVME_CTRLR_DISCOVERY : SPDK_NVME_CTRLR_IO;
 	cdata->nvmf_specific.ioccsz = sizeof(struct spdk_nvme_cmd) / 16;
 	cdata->nvmf_specific.ioccsz += transport->opts.in_capsule_data_size / 16;
 	cdata->nvmf_specific.iorcsz = sizeof(struct spdk_nvme_cpl) / 16;
@@ -466,6 +474,7 @@ nvmf_ctrlr_create(struct spdk_nvmf_subsystem *subsystem,
 	ctrlr->subsys = subsystem;
 	ctrlr->thread = req->qpair->group->thread;
 	ctrlr->disconnect_in_progress = false;
+	ctrlr->executing_nssr = false;
 
 	ctrlr->qpair_mask = spdk_bit_array_create(transport->opts.max_qpairs_per_ctrlr);
 	if (!ctrlr->qpair_mask) {
@@ -565,9 +574,16 @@ nvmf_ctrlr_create(struct spdk_nvmf_subsystem *subsystem,
 	ctrlr->vcprop.cap.bits.mpsmin = 0; /* 2 ^ (12 + mpsmin) == 4k */
 	ctrlr->vcprop.cap.bits.mpsmax = 0; /* 2 ^ (12 + mpsmax) == 4k */
 
-	/* Version Supported: 1.3 */
-	ctrlr->vcprop.vs.bits.mjr = 1;
-	ctrlr->vcprop.vs.bits.mnr = 3;
+	if (subsystem->nssr_enabled == 1) {
+		ctrlr->vcprop.cap.bits.nssrs = 1;
+	}
+
+	/* NVMe 2.0 specification required */
+	ctrlr->vcprop.cap.bits.crwms = 1;
+
+	/* Version Supported: 2.0 */
+	ctrlr->vcprop.vs.bits.mjr = 2;
+	ctrlr->vcprop.vs.bits.mnr = 0;
 	ctrlr->vcprop.vs.bits.ter = 0;
 
 	ctrlr->vcprop.cc.raw = 0;
@@ -579,6 +595,9 @@ nvmf_ctrlr_create(struct spdk_nvmf_subsystem *subsystem,
 
 	ctrlr->vcprop.csts.raw = 0;
 	ctrlr->vcprop.csts.bits.rdy = 0; /* Init controller as not ready */
+
+	/* set controller ready with media timeout to CAP.TO value */
+	ctrlr->vcprop.crto.bits.crwmt = ctrlr->vcprop.cap.bits.to;
 
 	SPDK_DEBUGLOG(nvmf, "cap 0x%" PRIx64 "\n", ctrlr->vcprop.cap.raw);
 	SPDK_DEBUGLOG(nvmf, "vs 0x%x\n", ctrlr->vcprop.vs.raw);
@@ -672,9 +691,7 @@ nvmf_ctrlr_add_io_qpair(void *ctx)
 	SPDK_DTRACE_PROBE4_TICKS(nvmf_ctrlr_add_io_qpair, ctrlr, req->qpair, req->qpair->qid,
 				 spdk_thread_get_id(ctrlr->thread));
 
-	/* Unit test will check qpair->ctrlr after calling spdk_nvmf_ctrlr_connect.
-	  * For error case, the value should be NULL. So set it to NULL at first.
-	  */
+	/* For error case, the value should be NULL. So set it to NULL at first. */
 	qpair->ctrlr = NULL;
 
 	/* Make sure the controller is not being destroyed. */
@@ -765,7 +782,7 @@ _nvmf_ctrlr_add_io_qpair(void *ctx)
 	SPDK_DEBUGLOG(nvmf, "Connect I/O Queue for controller id 0x%x\n", data->cntlid);
 
 	subsystem = spdk_nvmf_tgt_find_subsystem(tgt, data->subnqn);
-	/* We already checked this in spdk_nvmf_ctrlr_connect */
+	/* We already checked this in _nvmf_ctrlr_connect */
 	assert(subsystem != NULL);
 
 	ctrlr = nvmf_subsystem_get_ctrlr(subsystem, data->cntlid);
@@ -978,6 +995,9 @@ nvmf_subsystem_pg_from_connect_cmd(struct spdk_nvmf_request *req)
 	return &req->qpair->group->sgroups[subsystem->id];
 }
 
+SPDK_LOG_DEPRECATION_REGISTER(spdk_nvmf_ctrlr_connect, "", "v26.05",
+			      SPDK_LOG_DEPRECATION_EVERY_24H);
+
 int
 spdk_nvmf_ctrlr_connect(struct spdk_nvmf_request *req)
 {
@@ -985,6 +1005,8 @@ spdk_nvmf_ctrlr_connect(struct spdk_nvmf_request *req)
 	struct spdk_nvmf_subsystem_poll_group *sgroup;
 	struct spdk_nvmf_qpair *qpair = req->qpair;
 	enum spdk_nvmf_request_exec_status status;
+
+	SPDK_LOG_DEPRECATED(spdk_nvmf_ctrlr_connect);
 
 	if (req->iovcnt > 1) {
 		SPDK_ERRLOG("Connect command invalid iovcnt: %d\n", req->iovcnt);
@@ -1137,6 +1159,11 @@ _nvmf_ctrlr_cc_reset_shn_done(void *ctx)
 		ctrlr->vcprop.csts.raw = 0;
 	}
 
+	if (ctrlr->executing_nssr) {
+		ctrlr->executing_nssr = false;
+		ctrlr->vcprop.csts.bits.nssro = 1;
+	}
+
 	/* After CC.EN transitions to 0 (due to shutdown or reset), the association
 	 * between the host and controller shall be preserved for at least 2 minutes */
 	if (ctrlr->association_timer) {
@@ -1233,6 +1260,12 @@ static uint64_t
 nvmf_prop_get_cc(struct spdk_nvmf_ctrlr *ctrlr)
 {
 	return ctrlr->vcprop.cc.raw;
+}
+
+static uint64_t
+nvmf_prop_get_nssr(struct spdk_nvmf_ctrlr *ctrlr)
+{
+	return 0;
 }
 
 static bool
@@ -1352,11 +1385,85 @@ nvmf_prop_set_cc(struct spdk_nvmf_ctrlr *ctrlr, uint32_t value)
 		diff.bits.css = 0;
 	}
 
+	if (diff.bits.crime) {
+		SPDK_WARNLOG("Property Set for read only property CC.CRIME\n");
+		diff.bits.crime = 0;
+	}
+
 	if (diff.raw != 0) {
 		/* Print an error message, but don't fail the command in this case.
 		 * If we did want to fail in this case, we'd need to ensure we acted
 		 * on no other bits or the initiator gets confused. */
 		SPDK_ERRLOG("Prop Set CC toggled reserved bits 0x%x!\n", diff.raw);
+	}
+
+	return true;
+}
+
+static bool
+nvmf_prop_set_nssr(struct spdk_nvmf_ctrlr *ctrlr, uint32_t value)
+{
+	struct spdk_nvmf_poll_group *group;
+	struct spdk_nvmf_ns *ns;
+	struct spdk_nvmf_subsystem_pg_ns_info *ns_info;
+	struct spdk_nvmf_ctrlr *ctrlr_iter;
+	union spdk_nvme_cc_register cc_new;
+	int rc = 0;
+
+	if (ctrlr->vcprop.cap.bits.nssrs != 1) {
+		return false;
+	}
+
+	/* A write of the value 4E564D65h ("NVMe")
+	 * to this field initiates an NVM Subsystem Reset.
+	 * A write of any other value has no
+	 * functional effect on the operation of the NVM subsystem. */
+	if (value != SPDK_NVME_NSSR_VALUE) {
+		return true;
+	}
+
+	group = ctrlr->admin_qpair->group;
+	assert(group != NULL && group->sgroups != NULL);
+
+	for (ns = spdk_nvmf_subsystem_get_first_ns(ctrlr->subsys); ns != NULL;
+	     ns = spdk_nvmf_subsystem_get_next_ns(ctrlr->subsys, ns)) {
+		if (ns->bdev == NULL) {
+			continue;
+		}
+
+		ns_info = &group->sgroups[ctrlr->subsys->id].ns_info[ns->opts.nsid - 1];
+
+		SPDK_DEBUGLOG(nvmf, "Ctrlr %p setting NSSR to NSID %u\n", ctrlr, ns->opts.nsid);
+		rc = spdk_bdev_nvme_nssr(ns->desc, ns_info->channel, nvmf_bdev_complete_reset, NULL);
+		if (rc == -ENOTSUP) {
+			SPDK_DEBUGLOG(nvmf, "Ctrlr %p NSSR not supported, performing reset\n", ctrlr);
+			spdk_bdev_reset(ns->desc, ns_info->channel, nvmf_bdev_complete_reset, NULL);
+		}
+	}
+
+	TAILQ_FOREACH(ctrlr_iter, &ctrlr->subsys->ctrlrs, link) {
+		cc_new = ctrlr_iter->vcprop.cc;
+		cc_new.bits.en = 0;
+		ctrlr_iter->executing_nssr = true;
+		nvmf_prop_set_cc(ctrlr_iter, cc_new.raw);
+	}
+
+	return true;
+}
+
+static bool
+nvmf_prop_set_csts(struct spdk_nvmf_ctrlr *ctrlr, uint32_t value)
+{
+	union spdk_nvme_csts_register csts;
+	csts.raw = value;
+
+	SPDK_DEBUGLOG(nvmf, "cur CSTS: 0x%08x\n", ctrlr->vcprop.csts.raw);
+	SPDK_DEBUGLOG(nvmf, "new CSTS: 0x%08x\n", csts.raw);
+
+	/* only NSSRO bit is RWC (Read/Write ‘1’ to clear),
+	 * rest of CSTS is RO, so ignore it */
+	if (csts.bits.nssro == 1) {
+		ctrlr->vcprop.csts.bits.nssro = 0;
 	}
 
 	return true;
@@ -1440,6 +1547,12 @@ nvmf_prop_set_acq_upper(struct spdk_nvmf_ctrlr *ctrlr, uint32_t value)
 	return true;
 }
 
+static uint64_t
+nvmf_prop_get_crto(struct spdk_nvmf_ctrlr *ctrlr)
+{
+	return ctrlr->vcprop.crto.raw;
+}
+
 struct nvmf_prop {
 	uint32_t ofst;
 	uint8_t size;
@@ -1461,10 +1574,12 @@ static const struct nvmf_prop nvmf_props[] = {
 	PROP(cap,  8, nvmf_prop_get_cap,  NULL,                    NULL),
 	PROP(vs,   4, nvmf_prop_get_vs,   NULL,                    NULL),
 	PROP(cc,   4, nvmf_prop_get_cc,   nvmf_prop_set_cc,        NULL),
-	PROP(csts, 4, nvmf_prop_get_csts, NULL,                    NULL),
+	PROP(csts, 4, nvmf_prop_get_csts, nvmf_prop_set_csts,      NULL),
+	PROP(nssr, 4, nvmf_prop_get_nssr, nvmf_prop_set_nssr,      NULL),
 	PROP(aqa,  4, nvmf_prop_get_aqa,  nvmf_prop_set_aqa,       NULL),
 	PROP(asq,  8, nvmf_prop_get_asq,  nvmf_prop_set_asq_lower, nvmf_prop_set_asq_upper),
 	PROP(acq,  8, nvmf_prop_get_acq,  nvmf_prop_set_acq_lower, nvmf_prop_set_acq_upper),
+	PROP(crto, 4, nvmf_prop_get_crto, NULL,                    NULL)
 };
 
 static const struct nvmf_prop *
@@ -2100,7 +2215,7 @@ nvmf_ctrlr_set_features_number_of_queues(struct spdk_nvmf_request *req)
 	return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 }
 
-SPDK_STATIC_ASSERT(sizeof(struct spdk_nvmf_ctrlr) == 4928,
+SPDK_STATIC_ASSERT(sizeof(struct spdk_nvmf_ctrlr) == 4936,
 		   "Please check migration fields that need to be added or not");
 
 static void
@@ -2258,7 +2373,7 @@ nvmf_ctrlr_async_event_request(struct spdk_nvmf_request *req)
 	return SPDK_NVMF_REQUEST_EXEC_STATUS_ASYNCHRONOUS;
 }
 
-static void
+static int
 nvmf_get_firmware_slot_log_page(struct iovec *iovs, int iovcnt, uint64_t offset, uint32_t length)
 {
 	struct spdk_nvme_firmware_page fw_page;
@@ -2277,27 +2392,16 @@ nvmf_get_firmware_slot_log_page(struct iovec *iovs, int iovcnt, uint64_t offset,
 		if (copy_len > 0) {
 			spdk_iov_xfer_from_buf(&ix, (const char *)&fw_page + offset, copy_len);
 		}
+	} else {
+		SPDK_ERRLOG("Invalid Get log page firmware slot offset: (%" PRIu64 "), log page size (%zu)\n",
+			    offset, sizeof(fw_page));
+		return -EINVAL;
 	}
+
+	return 0;
 }
 
-/*
- * Asynchronous Event Mask Bit
- */
-enum spdk_nvme_async_event_mask_bit {
-	/* Mask Namespace Change Notification */
-	SPDK_NVME_ASYNC_EVENT_NS_ATTR_CHANGE_MASK_BIT		= 0,
-	/* Mask Asymmetric Namespace Access Change Notification */
-	SPDK_NVME_ASYNC_EVENT_ANA_CHANGE_MASK_BIT		= 1,
-	/* Mask Discovery Log Change Notification */
-	SPDK_NVME_ASYNC_EVENT_DISCOVERY_LOG_CHANGE_MASK_BIT	= 2,
-	/* Mask Reservation Log Page Available Notification */
-	SPDK_NVME_ASYNC_EVENT_RESERVATION_LOG_AVAIL_MASK_BIT	= 3,
-	/* Mask Error Event */
-	SPDK_NVME_ASYNC_EVENT_ERROR_MASK_BIT			= 4,
-	/* 4 - 63 Reserved */
-};
-
-static inline void
+void
 nvmf_ctrlr_unmask_aen(struct spdk_nvmf_ctrlr *ctrlr,
 		      enum spdk_nvme_async_event_mask_bit mask)
 {
@@ -2326,7 +2430,7 @@ nvmf_ctrlr_get_ana_state(struct spdk_nvmf_ctrlr *ctrlr, uint32_t anagrpid)
 		return SPDK_NVME_ANA_OPTIMIZED_STATE;
 	}
 
-	if (spdk_unlikely(ctrlr->listener == NULL)) {
+	if (spdk_unlikely(!nvmf_subsystem_listener_is_active(ctrlr->listener))) {
 		return SPDK_NVME_ANA_INACCESSIBLE_STATE;
 	}
 
@@ -2362,7 +2466,7 @@ nvmf_get_error_log_page(struct spdk_nvmf_ctrlr *ctrlr, struct iovec *iovs, int i
 	/* TODO: actually fill out log page data */
 }
 
-static void
+static int
 nvmf_get_ana_log_page(struct spdk_nvmf_ctrlr *ctrlr, struct iovec *iovs, int iovcnt,
 		      uint64_t offset, uint32_t length, uint32_t rae, uint32_t rgo)
 {
@@ -2370,6 +2474,7 @@ nvmf_get_ana_log_page(struct spdk_nvmf_ctrlr *ctrlr, struct iovec *iovs, int iov
 	struct spdk_nvme_ana_group_descriptor ana_desc;
 	size_t copy_len, copied_len;
 	uint32_t num_anagrp = 0, anagrpid;
+	size_t total_page_size = sizeof(ana_hdr);
 	struct spdk_nvmf_ns *ns;
 	struct spdk_iov_xfer ix;
 
@@ -2377,6 +2482,31 @@ nvmf_get_ana_log_page(struct spdk_nvmf_ctrlr *ctrlr, struct iovec *iovs, int iov
 
 	if (length == 0) {
 		goto done;
+	}
+
+	for (anagrpid = 1; anagrpid <= ctrlr->subsys->max_nsid; anagrpid++) {
+		if (ctrlr->subsys->ana_group[anagrpid - 1] == 0) {
+			continue;
+		}
+
+		total_page_size += sizeof(ana_desc);
+
+		if (rgo) {
+			continue;
+		}
+
+		for (ns = spdk_nvmf_subsystem_get_first_ns(ctrlr->subsys); ns != NULL;
+		     ns = spdk_nvmf_subsystem_get_next_ns(ctrlr->subsys, ns)) {
+			if (ns->anagrpid == anagrpid) {
+				total_page_size += sizeof(uint32_t);
+			}
+		}
+	}
+
+	if (offset >= total_page_size) {
+		SPDK_ERRLOG("Invalid Get log page ana offset: (%" PRIu64 "), log page size (%zu)\n",
+			    offset, total_page_size);
+		return -EINVAL;
 	}
 
 	if (offset >= sizeof(ana_hdr)) {
@@ -2470,6 +2600,8 @@ done:
 	if (!rae) {
 		nvmf_ctrlr_unmask_aen(ctrlr, SPDK_NVME_ASYNC_EVENT_ANA_CHANGE_MASK_BIT);
 	}
+
+	return 0;
 }
 
 void
@@ -2500,114 +2632,161 @@ nvmf_ctrlr_ns_changed(struct spdk_nvmf_ctrlr *ctrlr, uint32_t nsid)
 	}
 }
 
-static void
+static int
 nvmf_get_changed_ns_list_log_page(struct spdk_nvmf_ctrlr *ctrlr,
 				  struct iovec *iovs, int iovcnt, uint64_t offset, uint32_t length, uint32_t rae)
 {
 	size_t copy_length;
 	struct spdk_iov_xfer ix;
+	size_t page_size = sizeof(ctrlr->changed_ns_list);
+
 
 	spdk_iov_xfer_init(&ix, iovs, iovcnt);
 
-	if (offset < sizeof(ctrlr->changed_ns_list)) {
-		copy_length = spdk_min(length, sizeof(ctrlr->changed_ns_list) - offset);
+	if (offset < page_size) {
+		copy_length = spdk_min(length, page_size - offset);
 		if (copy_length) {
 			spdk_iov_xfer_from_buf(&ix, (char *)&ctrlr->changed_ns_list + offset, copy_length);
 		}
+	} else {
+		SPDK_ERRLOG("Invalid Get log page changed ns list offset: (%" PRIu64 "), log page size (%zu)\n",
+			    offset, page_size);
+		return -EINVAL;
 	}
 
 	/* Clear log page each time it is read */
 	ctrlr->changed_ns_list_count = 0;
-	memset(&ctrlr->changed_ns_list, 0, sizeof(ctrlr->changed_ns_list));
+	memset(&ctrlr->changed_ns_list, 0, page_size);
 
 	if (!rae) {
 		nvmf_ctrlr_unmask_aen(ctrlr, SPDK_NVME_ASYNC_EVENT_NS_ATTR_CHANGE_MASK_BIT);
 	}
+
+	return 0;
 }
 
 /* The structure can be modified if we provide support for other commands in future */
 static const struct spdk_nvme_cmds_and_effect_log_page g_cmds_and_effect_log_page = {
 	.admin_cmds_supported = {
-		/* CSUPP, LBCC, NCC, NIC, CCC, CSE */
 		/* Get Log Page */
-		[SPDK_NVME_OPC_GET_LOG_PAGE]		= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_GET_LOG_PAGE]		= { .csupp = 1, .nscpe = 1, .cscpe = 1 },
 		/* Identify */
-		[SPDK_NVME_OPC_IDENTIFY]		= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_IDENTIFY]		= { .csupp = 1, .nscpe = 1, .cscpe = 1 },
 		/* Abort */
-		[SPDK_NVME_OPC_ABORT]			= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_ABORT]			= { .csupp = 1, .cscpe = 1 },
 		/* Set Features */
-		[SPDK_NVME_OPC_SET_FEATURES]		= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_SET_FEATURES]		= { .csupp = 1, .nscpe = 1, .cscpe = 1 },
 		/* Get Features */
-		[SPDK_NVME_OPC_GET_FEATURES]		= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_GET_FEATURES]		= { .csupp = 1, .nscpe = 1, .cscpe = 1 },
 		/* Async Event Request */
-		[SPDK_NVME_OPC_ASYNC_EVENT_REQUEST]	= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_ASYNC_EVENT_REQUEST]	= { .csupp = 1, .cscpe = 1 },
 		/* Keep Alive */
-		[SPDK_NVME_OPC_KEEP_ALIVE]		= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_KEEP_ALIVE]		= { .csupp = 1, .cscpe = 1 },
 	},
 	.io_cmds_supported = {
 		/* FLUSH */
-		[SPDK_NVME_OPC_FLUSH]			= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_FLUSH]			= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 		/* WRITE */
-		[SPDK_NVME_OPC_WRITE]			= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_WRITE]			= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 		/* READ */
-		[SPDK_NVME_OPC_READ]			= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_READ]			= { .csupp = 1, .nscpe = 1 },
 		/* WRITE ZEROES */
-		[SPDK_NVME_OPC_WRITE_ZEROES]		= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_WRITE_ZEROES]		= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 		/* DATASET MANAGEMENT */
-		[SPDK_NVME_OPC_DATASET_MANAGEMENT]	= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_DATASET_MANAGEMENT]	= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 		/* COMPARE */
-		[SPDK_NVME_OPC_COMPARE]			= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_COMPARE]			= { .csupp = 1, .nscpe = 1 },
+		/* RESERVATION REGISTER */
+		[SPDK_NVME_OPC_RESERVATION_REGISTER]	= { .csupp = 1, .nscpe = 1 },
+		/* RESERVATION REPORT */
+		[SPDK_NVME_OPC_RESERVATION_REPORT]	= { .csupp = 1, .nscpe = 1 },
+		/* RESERVATION ACQUIRE */
+		[SPDK_NVME_OPC_RESERVATION_ACQUIRE]	= { .csupp = 1, .nscpe = 1 },
+		/* RESERVATION RELEASE */
+		[SPDK_NVME_OPC_RESERVATION_RELEASE]	= { .csupp = 1, .nscpe = 1 },
 		/* ZONE MANAGEMENT SEND */
-		[SPDK_NVME_OPC_ZONE_MGMT_SEND]		= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_ZONE_MGMT_SEND]		= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 		/* ZONE MANAGEMENT RECEIVE */
-		[SPDK_NVME_OPC_ZONE_MGMT_RECV]		= {1, 0, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_ZONE_MGMT_RECV]		= { .csupp = 1, .nscpe = 1 },
 		/* ZONE APPEND */
-		[SPDK_NVME_OPC_ZONE_APPEND]		= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_ZONE_APPEND]		= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 		/* COPY */
-		[SPDK_NVME_OPC_COPY]			= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_COPY]			= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 		/* IO Cancel */
-		[SPDK_NVME_OPC_IO_CANCEL]		= {1, 1, 0, 0, 0, 0, 0, 0},
+		[SPDK_NVME_OPC_IO_CANCEL]		= { .csupp = 1, .lbcc = 1, .nscpe = 1 },
 	},
 };
 
-static void
+void
+spdk_nvmf_get_cmds_and_effects_log_page(struct spdk_nvmf_ctrlr *ctrlr,
+					struct spdk_nvme_cmds_and_effect_log_page *log_page)
+{
+	struct spdk_nvme_cmds_and_effect_entry *entry;
+
+	*log_page = g_cmds_and_effect_log_page;
+	if (!ctrlr->cdata.oncs.nvmwzsv || !nvmf_ctrlr_write_zeroes_supported(ctrlr)) {
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_WRITE_ZEROES];
+		memset(entry, 0, sizeof(*entry));
+	}
+	if (!ctrlr->cdata.oncs.nvmdsmsv || !nvmf_ctrlr_dsm_supported(ctrlr)) {
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_DATASET_MANAGEMENT];
+		memset(entry, 0, sizeof(*entry));
+	}
+	if (!ctrlr->cdata.oncs.nvmcmps) {
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_COMPARE];
+		memset(entry, 0, sizeof(*entry));
+	}
+	if (!nvmf_subsystem_has_zns_iocs(ctrlr->subsys)) {
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_ZONE_MGMT_SEND];
+		memset(entry, 0, sizeof(*entry));
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_ZONE_MGMT_RECV];
+		memset(entry, 0, sizeof(*entry));
+	}
+	if (!nvmf_subsystem_zone_append_supported(ctrlr->subsys)) {
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_ZONE_APPEND];
+		memset(entry, 0, sizeof(*entry));
+	}
+	if (!ctrlr->cdata.oncs.nvmcpys) {
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_COPY];
+		memset(entry, 0, sizeof(*entry));
+	}
+	if (!ctrlr->cdata.oncs.reservs) {
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_RESERVATION_REGISTER];
+		memset(entry, 0, sizeof(*entry));
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_RESERVATION_REPORT];
+		memset(entry, 0, sizeof(*entry));
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_RESERVATION_ACQUIRE];
+		memset(entry, 0, sizeof(*entry));
+		entry = &log_page->io_cmds_supported[SPDK_NVME_OPC_RESERVATION_RELEASE];
+		memset(entry, 0, sizeof(*entry));
+	}
+}
+
+static int
 nvmf_get_cmds_and_effects_log_page(struct spdk_nvmf_ctrlr *ctrlr, struct iovec *iovs, int iovcnt,
 				   uint64_t offset, uint32_t length)
 {
 	uint32_t page_size = sizeof(struct spdk_nvme_cmds_and_effect_log_page);
 	size_t copy_len = 0;
-	struct spdk_nvme_cmds_and_effect_log_page cmds_and_effect_log_page = g_cmds_and_effect_log_page;
-	struct spdk_nvme_cmds_and_effect_entry zero = {};
 	struct spdk_iov_xfer ix;
+	struct spdk_nvme_cmds_and_effect_log_page cmds_and_effects_log_page = {};
 
-	if (!ctrlr->cdata.oncs.write_zeroes || !nvmf_ctrlr_write_zeroes_supported(ctrlr)) {
-		cmds_and_effect_log_page.io_cmds_supported[SPDK_NVME_OPC_WRITE_ZEROES] = zero;
-	}
-	if (!ctrlr->cdata.oncs.dsm || !nvmf_ctrlr_dsm_supported(ctrlr)) {
-		cmds_and_effect_log_page.io_cmds_supported[SPDK_NVME_OPC_DATASET_MANAGEMENT] = zero;
-	}
-	if (!ctrlr->cdata.oncs.compare) {
-		cmds_and_effect_log_page.io_cmds_supported[SPDK_NVME_OPC_COMPARE] = zero;
-	}
-	if (!nvmf_subsystem_has_zns_iocs(ctrlr->subsys)) {
-		cmds_and_effect_log_page.io_cmds_supported[SPDK_NVME_OPC_ZONE_MGMT_SEND] = zero;
-		cmds_and_effect_log_page.io_cmds_supported[SPDK_NVME_OPC_ZONE_MGMT_RECV] = zero;
-	}
-	if (!nvmf_subsystem_zone_append_supported(ctrlr->subsys)) {
-		cmds_and_effect_log_page.io_cmds_supported[SPDK_NVME_OPC_ZONE_APPEND] = zero;
-	}
-	if (!ctrlr->cdata.oncs.copy) {
-		cmds_and_effect_log_page.io_cmds_supported[SPDK_NVME_OPC_COPY] = zero;
-	}
+	spdk_nvmf_get_cmds_and_effects_log_page(ctrlr, &cmds_and_effects_log_page);
 
 	spdk_iov_xfer_init(&ix, iovs, iovcnt);
 	if (offset < page_size) {
 		copy_len = spdk_min(page_size - offset, length);
-		spdk_iov_xfer_from_buf(&ix, (char *)(&cmds_and_effect_log_page) + offset, copy_len);
+		spdk_iov_xfer_from_buf(&ix, (char *)(&cmds_and_effects_log_page) + offset, copy_len);
+	} else {
+		SPDK_ERRLOG("Invalid Get log page cmds effects offset: (%" PRIu64 "), log page size (%" PRIu32")\n",
+			    offset, page_size);
+		return -EINVAL;
 	}
+
+	return 0;
 }
 
-static void
+static int
 nvmf_get_reservation_notification_log_page(struct spdk_nvmf_ctrlr *ctrlr,
 		struct iovec *iovs, int iovcnt, uint64_t offset, uint32_t length, uint32_t rae)
 {
@@ -2620,12 +2799,14 @@ nvmf_get_reservation_notification_log_page(struct spdk_nvmf_ctrlr *ctrlr,
 	unit_log_len = sizeof(struct spdk_nvme_reservation_notification_log);
 	/* No available log, return zeroed log pages */
 	if (!ctrlr->num_avail_log_pages) {
-		return;
+		return 0;
 	}
 
 	avail_log_len = ctrlr->num_avail_log_pages * unit_log_len;
 	if (offset >= avail_log_len) {
-		return;
+		SPDK_ERRLOG("Invalid Get log page reservation notification offset: (%" PRIu64"), log page size (%"
+			    PRIu32")\n", offset, avail_log_len);
+		return -EINVAL;
 	}
 
 	next_pos = 0;
@@ -2650,7 +2831,155 @@ nvmf_get_reservation_notification_log_page(struct spdk_nvmf_ctrlr *ctrlr,
 	if (!rae) {
 		nvmf_ctrlr_unmask_aen(ctrlr, SPDK_NVME_ASYNC_EVENT_RESERVATION_LOG_AVAIL_MASK_BIT);
 	}
-	return;
+	return 0;
+}
+
+static bool
+is_log_page_ctrlr_nvm_scope(uint8_t lid)
+{
+	switch (lid) {
+	case SPDK_NVME_LOG_SUPPORTED_LOG_PAGES:
+	case SPDK_NVME_LOG_ERROR:
+	case SPDK_NVME_LOG_FIRMWARE_SLOT:
+	case SPDK_NVME_LOG_CHANGED_NS_LIST:
+	case SPDK_NVME_LOG_COMMAND_EFFECTS_LOG:
+	case SPDK_NVME_LOG_DEVICE_SELF_TEST:
+	case SPDK_NVME_LOG_TELEMETRY_HOST_INITIATED:
+	case SPDK_NVME_LOG_TELEMETRY_CTRLR_INITIATED:
+	case SPDK_NVME_LOG_ENDURANCE_GROUP_INFORMATION:
+	case SPDK_NVME_LOG_PREDICATBLE_LATENCY:
+	case SPDK_NVME_LOG_PREDICTABLE_LATENCY_EVENT:
+	case SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS:
+	case SPDK_NVME_LOG_PERSISTENT_EVENT_LOG:
+	case SPDK_NVME_LOG_ENDURANCE_GROUP_EVENT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static const struct spdk_nvme_feature_ids_effects_log_page
+	g_supported_feat_id_effects_log_pages_discovery = {
+	.fis = {
+		[SPDK_NVME_FEAT_KEEP_ALIVE_TIMER] =	     { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION] = { .fsupp = 1, .cscpe = 1},
+	}
+};
+
+static const struct spdk_nvme_feature_ids_effects_log_page g_supported_feat_id_effects_log_pages = {
+	.fis = {
+		[SPDK_NVME_FEAT_KEEP_ALIVE_TIMER] =		  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION] =	  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_ARBITRATION] =			  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_POWER_MANAGEMENT] =		  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_TEMPERATURE_THRESHOLD] =	  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_ERROR_RECOVERY] =		  { .fsupp = 1, .nscpe = 1},
+		[SPDK_NVME_FEAT_VOLATILE_WRITE_CACHE] =		  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_NUMBER_OF_QUEUES] =		  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_INTERRUPT_COALESCING] =		  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_INTERRUPT_VECTOR_CONFIGURATION] = { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_WRITE_ATOMICITY] =		  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_HOST_IDENTIFIER] =		  { .fsupp = 1, .cscpe = 1},
+		[SPDK_NVME_FEAT_HOST_RESERVE_MASK] =		  { .fsupp = 1, .nscpe = 1},
+		[SPDK_NVME_FEAT_HOST_RESERVE_PERSIST] =		  { .fsupp = 1, .nscpe = 1},
+		[SPDK_NVME_FEAT_HOST_BEHAVIOR_SUPPORT] =	  { .fsupp = 1, .cscpe = 1},
+	}
+};
+
+void
+spdk_nvmf_get_feature_ids_effects_log_page(struct spdk_nvmf_ctrlr *ctrlr,
+		struct spdk_nvme_feature_ids_effects_log_page *log_page)
+{
+	if (spdk_nvmf_subsystem_is_discovery(ctrlr->subsys)) {
+		*log_page = g_supported_feat_id_effects_log_pages_discovery;
+	} else {
+		*log_page = g_supported_feat_id_effects_log_pages;
+	}
+}
+
+static int
+nvmf_get_feature_ids_effects_log_page(struct spdk_nvmf_ctrlr *ctrlr, struct iovec *iovs, int iovcnt,
+				      uint64_t offset, uint32_t length)
+{
+	uint32_t page_size = sizeof(struct spdk_nvme_feature_ids_effects_log_page);
+	size_t copy_len = 0;
+	struct spdk_iov_xfer ix;
+	struct spdk_nvme_feature_ids_effects_log_page supported_feature_ids_effects_log_page = {};
+
+	spdk_nvmf_get_feature_ids_effects_log_page(ctrlr, &supported_feature_ids_effects_log_page);
+
+	spdk_iov_xfer_init(&ix, iovs, iovcnt);
+	if (offset < page_size) {
+		copy_len = spdk_min(page_size - offset, length);
+		spdk_iov_xfer_from_buf(&ix, (char *)(&supported_feature_ids_effects_log_page) + offset, copy_len);
+	} else {
+		SPDK_ERRLOG("Invalid Get feat id effects log page offset: (%" PRIu64 "),"
+			    " log page size (%" PRIu32")\n", offset, page_size);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static const struct spdk_nvme_supported_log_pages g_supported_log_pages_discover = {
+	.lids = {
+		[SPDK_NVME_LOG_SUPPORTED_LOG_PAGES] = { .lsupp = 1 },
+		[SPDK_NVME_LOG_DISCOVERY] =	      { .lsupp = 1 },
+		[SPDK_NVME_LOG_FEATURE_IDS_EFFECTS] = { .lsupp = 1 },
+	}
+};
+
+static const struct spdk_nvme_supported_log_pages g_supported_log_pages = {
+	.lids = {
+		[SPDK_NVME_LOG_SUPPORTED_LOG_PAGES] =	      { .lsupp = 1 },
+		[SPDK_NVME_LOG_ERROR] =			      { .lsupp = 1 },
+		[SPDK_NVME_LOG_HEALTH_INFORMATION] =	      { .lsupp = 1 },
+		[SPDK_NVME_LOG_FIRMWARE_SLOT] =		      { .lsupp = 1 },
+		[SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS] = { .lsupp = 1 },
+		[SPDK_NVME_LOG_COMMAND_EFFECTS_LOG] =	      { .lsupp = 1 },
+		[SPDK_NVME_LOG_CHANGED_NS_LIST] =	      { .lsupp = 1 },
+		[SPDK_NVME_LOG_RESERVATION_NOTIFICATION] =    { .lsupp = 1 },
+		[SPDK_NVME_LOG_FEATURE_IDS_EFFECTS] =	      { .lsupp = 1 },
+		[SPDK_NVME_LOG_NVME_MI_COMMANDS_EFFECTS] =    { .lsupp = 1 },
+	}
+};
+
+void
+spdk_nvmf_get_supported_log_pages(struct spdk_nvmf_ctrlr *ctrlr,
+				  struct spdk_nvme_supported_log_pages *log_page)
+{
+	if (spdk_nvmf_subsystem_is_discovery(ctrlr->subsys)) {
+		*log_page = g_supported_log_pages_discover;
+	} else {
+		*log_page = g_supported_log_pages;
+		if (ctrlr->subsys->flags.ana_reporting != 1) {
+			log_page->lids[SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS].lsupp = 0;
+		}
+	}
+}
+
+static int
+nvmf_get_supported_log_pages(struct spdk_nvmf_ctrlr *ctrlr, struct iovec *iovs, int iovcnt,
+			     uint64_t offset, uint32_t length)
+{
+	uint32_t page_size = sizeof(struct spdk_nvme_supported_log_pages);
+	size_t copy_len = 0;
+	struct spdk_iov_xfer ix;
+	struct spdk_nvme_supported_log_pages supported_log_pages = {};
+
+	spdk_nvmf_get_supported_log_pages(ctrlr, &supported_log_pages);
+
+	spdk_iov_xfer_init(&ix, iovs, iovcnt);
+	if (offset < page_size) {
+		copy_len = spdk_min(page_size - offset, length);
+		spdk_iov_xfer_from_buf(&ix, (char *)(&supported_log_pages) + offset, copy_len);
+	} else {
+		SPDK_ERRLOG("Invalid Get supported log pages offset: (%" PRIu64 "), log page size (%" PRIu32")\n",
+			    offset, page_size);
+		return -EINVAL;
+	}
+
+	return 0;
 }
 
 static int
@@ -2663,21 +2992,26 @@ nvmf_ctrlr_get_log_page(struct spdk_nvmf_request *req)
 	struct spdk_nvme_transport_id cmd_source_trid;
 	uint64_t offset, len;
 	uint32_t rae, numdl, numdu;
-	uint8_t lid;
+	uint8_t lid = cmd->cdw10_bits.get_log_page.lid;
+	int rc = 0;
 
 	if (req->iovcnt < 1) {
 		SPDK_DEBUGLOG(nvmf, "get log command with no buffer\n");
-		response->status.sct = SPDK_NVME_SCT_GENERIC;
-		response->status.sc = SPDK_NVME_SC_INVALID_FIELD;
-		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+		goto invalid_field_log_page;
 	}
+
+	if (is_log_page_ctrlr_nvm_scope(lid) &&
+	    ((cmd->nsid != 0) && (cmd->nsid != SPDK_NVME_GLOBAL_NS_TAG))) {
+		SPDK_ERRLOG("Invalid NSID: %u for log pages with a scope of NVM subsystem or controller: LID=0x%02X\n",
+			    cmd->nsid, lid);
+		goto invalid_field_log_page;
+	}
+
 
 	offset = (uint64_t)cmd->cdw12 | ((uint64_t)cmd->cdw13 << 32);
 	if (offset & 3) {
-		SPDK_ERRLOG("Invalid log page offset 0x%" PRIx64 "\n", offset);
-		response->status.sct = SPDK_NVME_SCT_GENERIC;
-		response->status.sc = SPDK_NVME_SC_INVALID_FIELD;
-		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+		SPDK_ERRLOG("Invalid log page offset 0x%" PRIx64 ", Offset must be 4-byte aligned\n", offset);
+		goto invalid_field_log_page;
 	}
 
 	rae = cmd->cdw10_bits.get_log_page.rae;
@@ -2687,9 +3021,7 @@ nvmf_ctrlr_get_log_page(struct spdk_nvmf_request *req)
 	if (len > req->length) {
 		SPDK_ERRLOG("Get log page: len (%" PRIu64 ") > buf size (%u)\n",
 			    len, req->length);
-		response->status.sct = SPDK_NVME_SCT_GENERIC;
-		response->status.sc = SPDK_NVME_SC_INVALID_FIELD;
-		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+		goto invalid_field_log_page;
 	}
 
 	lid = cmd->cdw10_bits.get_log_page.lid;
@@ -2698,6 +3030,10 @@ nvmf_ctrlr_get_log_page(struct spdk_nvmf_request *req)
 
 	if (spdk_nvmf_subsystem_is_discovery(subsystem)) {
 		switch (lid) {
+		/* If you are adding support for new log pages, please update g_supported_log_pages_discover[] to reflect it. */
+		case SPDK_NVME_LOG_SUPPORTED_LOG_PAGES:
+			rc = nvmf_get_supported_log_pages(ctrlr, req->iov, req->iovcnt, offset, len);
+			break;
 		case SPDK_NVME_LOG_DISCOVERY:
 			if (spdk_nvmf_qpair_get_listen_trid(req->qpair, &cmd_source_trid)) {
 				SPDK_ERRLOG("Failed to get LOG_DISCOVERY source trid\n");
@@ -2705,58 +3041,71 @@ nvmf_ctrlr_get_log_page(struct spdk_nvmf_request *req)
 				response->status.sc = SPDK_NVME_SC_INTERNAL_DEVICE_ERROR;
 				return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 			}
-			nvmf_get_discovery_log_page(subsystem->tgt, ctrlr->hostnqn, req->iov, req->iovcnt,
-						    offset, len, &cmd_source_trid);
-			if (!rae) {
-				nvmf_ctrlr_unmask_aen(ctrlr, SPDK_NVME_ASYNC_EVENT_DISCOVERY_LOG_CHANGE_MASK_BIT);
-			}
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+
+			nvmf_get_discovery_log_page_async(req, offset, len, &cmd_source_trid, rae);
+			return SPDK_NVMF_REQUEST_EXEC_STATUS_ASYNCHRONOUS;
+		case SPDK_NVME_LOG_FEATURE_IDS_EFFECTS:
+			rc = nvmf_get_feature_ids_effects_log_page(ctrlr, req->iov, req->iovcnt, offset, len);
+			break;
 		default:
-			goto invalid_log_page;
-		}
-	} else {
-		if (offset > len) {
-			SPDK_ERRLOG("Get log page: offset (%" PRIu64 ") > len (%" PRIu64 ")\n",
-				    offset, len);
-			response->status.sct = SPDK_NVME_SCT_GENERIC;
-			response->status.sc = SPDK_NVME_SC_INVALID_FIELD;
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+			SPDK_INFOLOG(nvmf, "Unsupported Get Log Page Identifier for discovery subsystem 0x%02X\n", lid);
+			goto invalid_field_log_page;
 		}
 
-		switch (lid) {
-		case SPDK_NVME_LOG_ERROR:
-			nvmf_get_error_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae);
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
-		case SPDK_NVME_LOG_HEALTH_INFORMATION:
-			/* TODO: actually fill out log page data */
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
-		case SPDK_NVME_LOG_FIRMWARE_SLOT:
-			nvmf_get_firmware_slot_log_page(req->iov, req->iovcnt, offset, len);
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
-		case SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS:
-			if (subsystem->flags.ana_reporting) {
-				uint32_t rgo = cmd->cdw10_bits.get_log_page.lsp & 1;
-				nvmf_get_ana_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae, rgo);
-				return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
-			} else {
-				goto invalid_log_page;
-			}
-		case SPDK_NVME_LOG_COMMAND_EFFECTS_LOG:
-			nvmf_get_cmds_and_effects_log_page(ctrlr, req->iov, req->iovcnt, offset, len);
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
-		case SPDK_NVME_LOG_CHANGED_NS_LIST:
-			nvmf_get_changed_ns_list_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae);
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
-		case SPDK_NVME_LOG_RESERVATION_NOTIFICATION:
-			nvmf_get_reservation_notification_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae);
-			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
-		default:
-			goto invalid_log_page;
+		if (rc) {
+			goto invalid_field_log_page;
 		}
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 	}
 
-invalid_log_page:
-	SPDK_INFOLOG(nvmf, "Unsupported Get Log Page 0x%02X\n", lid);
+	switch (lid) {
+	/* If you are adding support for new log pages, please update g_supported_log_pages[] to reflect it. */
+	case SPDK_NVME_LOG_SUPPORTED_LOG_PAGES:
+		rc = nvmf_get_supported_log_pages(ctrlr, req->iov, req->iovcnt, offset, len);
+		break;
+	case SPDK_NVME_LOG_ERROR:
+		nvmf_get_error_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae);
+		break;
+	case SPDK_NVME_LOG_HEALTH_INFORMATION:
+		/* TODO: actually fill out log page data */
+		break;
+	case SPDK_NVME_LOG_FIRMWARE_SLOT:
+		rc = nvmf_get_firmware_slot_log_page(req->iov, req->iovcnt, offset, len);
+		break;
+	case SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS:
+		if (subsystem->flags.ana_reporting) {
+			uint32_t rgo = cmd->cdw10_bits.get_log_page.lsp & 1;
+			rc = nvmf_get_ana_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae, rgo);
+			break;
+		} else {
+			SPDK_INFOLOG(nvmf, "Get Log Page for Asymmetric Namespace Access is not supported\n");
+			goto invalid_field_log_page;
+		}
+	case SPDK_NVME_LOG_COMMAND_EFFECTS_LOG:
+		rc = nvmf_get_cmds_and_effects_log_page(ctrlr, req->iov, req->iovcnt, offset, len);
+		break;
+	case SPDK_NVME_LOG_CHANGED_NS_LIST:
+		rc = nvmf_get_changed_ns_list_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae);
+		break;
+	case SPDK_NVME_LOG_RESERVATION_NOTIFICATION:
+		rc = nvmf_get_reservation_notification_log_page(ctrlr, req->iov, req->iovcnt, offset, len, rae);
+		break;
+	case SPDK_NVME_LOG_FEATURE_IDS_EFFECTS:
+		rc = nvmf_get_feature_ids_effects_log_page(ctrlr, req->iov, req->iovcnt, offset, len);
+		break;
+	case SPDK_NVME_LOG_NVME_MI_COMMANDS_EFFECTS:
+		/* To comply with id-ctrl LPA bit 5, don't fail this log but return zeroed buffer instead. */
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	default:
+		SPDK_INFOLOG(nvmf, "Unsupported Get Log Page Identifier 0x%02X\n", lid);
+		goto invalid_field_log_page;
+	}
+
+	if (!rc) {
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
+
+invalid_field_log_page:
 	response->status.sct = SPDK_NVME_SCT_GENERIC;
 	response->status.sc = SPDK_NVME_SC_INVALID_FIELD;
 	return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
@@ -2799,7 +3148,6 @@ nvmf_ctrlr_identify_ns(struct spdk_nvmf_ctrlr *ctrlr,
 {
 	struct spdk_nvmf_subsystem *subsystem = ctrlr->subsys;
 	struct spdk_nvmf_ns *ns;
-	uint32_t max_num_blocks, format_index;
 	enum spdk_nvme_ana_state ana_state;
 
 	ns = _nvmf_ctrlr_get_ns_safe(ctrlr, nsid, rsp);
@@ -2807,23 +3155,10 @@ nvmf_ctrlr_identify_ns(struct spdk_nvmf_ctrlr *ctrlr,
 		return;
 	}
 
-	nvmf_bdev_ctrlr_identify_ns(ns, nsdata, ctrlr->dif_insert_or_strip);
+	nvmf_bdev_ctrlr_identify_ns(ns, nsdata, ctrlr->dif_insert_or_strip,
+				    ctrlr->admin_qpair->transport->opts.max_io_size);
 
 	assert(ctrlr->admin_qpair);
-
-	format_index = spdk_nvme_ns_get_format_index(nsdata);
-
-	/* Due to bug in the Linux kernel NVMe driver we have to set noiob no larger than mdts */
-	max_num_blocks = ctrlr->admin_qpair->transport->opts.max_io_size /
-			 (1U << nsdata->lbaf[format_index].lbads);
-	if (nsdata->noiob > max_num_blocks) {
-		nsdata->noiob = max_num_blocks;
-	}
-
-	/* Set NOWS equal to Controller MDTS */
-	if (nsdata->nsfeat.optperf) {
-		nsdata->nows = max_num_blocks - 1;
-	}
 
 	if (subsystem->flags.ana_reporting) {
 		assert(ns->anagrpid - 1 < subsystem->max_nsid);
@@ -2928,25 +3263,25 @@ nvmf_ctrlr_populate_oacs(struct spdk_nvmf_ctrlr *ctrlr,
 {
 	cdata->oacs = ctrlr->cdata.oacs;
 
-	cdata->oacs.virtualization_management =
+	cdata->oacs.vms =
 		g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_VIRTUALIZATION_MANAGEMENT].hdlr != NULL;
-	cdata->oacs.nvme_mi = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NVME_MI_SEND].hdlr != NULL
-			      && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NVME_MI_RECEIVE].hdlr != NULL;
-	cdata->oacs.directives = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_DIRECTIVE_SEND].hdlr != NULL
-				 && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_DIRECTIVE_RECEIVE].hdlr != NULL;
-	cdata->oacs.device_self_test =
+	cdata->oacs.nsrs = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NVME_MI_SEND].hdlr != NULL
+			   && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NVME_MI_RECEIVE].hdlr != NULL;
+	cdata->oacs.dirs = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_DIRECTIVE_SEND].hdlr != NULL
+			   && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_DIRECTIVE_RECEIVE].hdlr != NULL;
+	cdata->oacs.dsts =
 		g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_DEVICE_SELF_TEST].hdlr != NULL;
-	cdata->oacs.ns_manage = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NS_MANAGEMENT].hdlr != NULL
-				&& g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NS_ATTACHMENT].hdlr != NULL;
-	cdata->oacs.firmware = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_FIRMWARE_IMAGE_DOWNLOAD].hdlr !=
-			       NULL
-			       && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_FIRMWARE_COMMIT].hdlr != NULL;
-	cdata->oacs.format =
+	cdata->oacs.nms = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NS_MANAGEMENT].hdlr != NULL
+			  && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_NS_ATTACHMENT].hdlr != NULL;
+	cdata->oacs.fwds = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_FIRMWARE_IMAGE_DOWNLOAD].hdlr !=
+			   NULL
+			   && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_FIRMWARE_COMMIT].hdlr != NULL;
+	cdata->oacs.fnvms =
 		g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_FORMAT_NVM].hdlr != NULL;
-	cdata->oacs.security = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_SECURITY_SEND].hdlr != NULL
-			       && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_SECURITY_RECEIVE].hdlr != NULL;
-	cdata->oacs.get_lba_status = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_GET_LBA_STATUS].hdlr !=
-				     NULL;
+	cdata->oacs.ssrs = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_SECURITY_SEND].hdlr != NULL
+			   && g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_SECURITY_RECEIVE].hdlr != NULL;
+	cdata->oacs.glss = g_nvmf_custom_admin_cmd_hdlrs[SPDK_NVME_OPC_GET_LBA_STATUS].hdlr !=
+			   NULL;
 }
 
 int
@@ -2966,12 +3301,14 @@ spdk_nvmf_ctrlr_identify_ctrlr(struct spdk_nvmf_ctrlr *ctrlr, struct spdk_nvme_c
 	cdata->cntlid = ctrlr->cntlid;
 	cdata->ver = ctrlr->vcprop.vs;
 	cdata->aerl = ctrlr->cdata.aerl;
-	cdata->lpa.edlp = 1;
+	cdata->lpa.lpeds = 1;
 	cdata->elpe = 127;
 	cdata->maxcmd = transport->opts.max_queue_depth;
 	cdata->sgls = ctrlr->cdata.sgls;
 	cdata->fuses = ctrlr->cdata.fuses;
 	cdata->acwu = 0; /* ACWU is 0-based. */
+	cdata->wctemp = 0x0157; /* Recommended value from NVMe 1.3d spec. */
+	cdata->cctemp = 0x0175;
 	if (subsystem->flags.ana_reporting) {
 		cdata->mnan = subsystem->max_nsid;
 	}
@@ -3002,8 +3339,8 @@ spdk_nvmf_ctrlr_identify_ctrlr(struct spdk_nvmf_ctrlr *ctrlr, struct spdk_nvme_c
 		cdata->kas = ctrlr->cdata.kas;
 
 		cdata->rab = 6;
-		cdata->cmic.multi_port = 1;
-		cdata->cmic.multi_ctrlr = 1;
+		cdata->cmic.mports = 1;
+		cdata->cmic.mctrs = 1;
 		cdata->oaes.ns_attribute_notices = 1;
 		cdata->ctratt.bits.host_id_exhid_supported = 1;
 		cdata->ctratt.bits.fdps = ctrlr->subsys->fdp_supported;
@@ -3015,7 +3352,8 @@ spdk_nvmf_ctrlr_identify_ctrlr(struct spdk_nvmf_ctrlr *ctrlr, struct spdk_nvme_c
 		cdata->frmw.slot1_ro = 1;
 		cdata->frmw.num_slots = 1;
 
-		cdata->lpa.celp = 1; /* Command Effects log page supported */
+		cdata->lpa.cses = 1; /* Command Effects log page supported */
+		cdata->lpa.mlps = 1;
 
 		cdata->sqes.min = 6;
 		cdata->sqes.max = 6;
@@ -3027,16 +3365,16 @@ spdk_nvmf_ctrlr_identify_ctrlr(struct spdk_nvmf_ctrlr *ctrlr, struct spdk_nvme_c
 
 		cdata->nvmf_specific = ctrlr->cdata.nvmf_specific;
 
-		cdata->oncs.compare = ctrlr->cdata.oncs.compare;
-		cdata->oncs.dsm = ctrlr->cdata.oncs.dsm && nvmf_ctrlr_dsm_supported(ctrlr);
-		cdata->oncs.write_zeroes = ctrlr->cdata.oncs.write_zeroes &&
-					   nvmf_ctrlr_write_zeroes_supported(ctrlr);
-		cdata->oncs.reservations = ctrlr->cdata.oncs.reservations;
-		cdata->oncs.copy = ctrlr->cdata.oncs.copy;
-		cdata->ocfs.copy_format0 = cdata->oncs.copy;
+		cdata->oncs.nvmcmps = ctrlr->cdata.oncs.nvmcmps;
+		cdata->oncs.nvmdsmsv = ctrlr->cdata.oncs.nvmdsmsv && nvmf_ctrlr_dsm_supported(ctrlr);
+		cdata->oncs.nvmwzsv = ctrlr->cdata.oncs.nvmwzsv &&
+				      nvmf_ctrlr_write_zeroes_supported(ctrlr);
+		cdata->oncs.reservs = ctrlr->cdata.oncs.reservs;
+		cdata->oncs.nvmcpys = ctrlr->cdata.oncs.nvmcpys;
+		cdata->ocfs.copy_format0 = cdata->oncs.nvmcpys;
 		if (subsystem->flags.ana_reporting) {
 			/* Asymmetric Namespace Access Reporting is supported. */
-			cdata->cmic.ana_reporting = 1;
+			cdata->cmic.anars = 1;
 			cdata->oaes.ana_change_notices = 1;
 
 			cdata->anatt = ANA_TRANSITION_TIME_IN_SEC;
@@ -3219,19 +3557,71 @@ spdk_nvmf_ctrlr_identify_iocs_specific(struct spdk_nvmf_ctrlr *ctrlr,
 	return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 }
 
+int
+spdk_nvmf_identify_ns_iocs_independent(struct spdk_nvmf_ctrlr *ctrlr,
+				       struct spdk_nvme_cmd *cmd,
+				       struct spdk_nvme_cpl *rsp,
+				       struct spdk_nvme_ns_iocs_independent_data *nsdata)
+{
+	struct spdk_nvmf_ns *ns;
+
+	memset(nsdata, 0, sizeof(*nsdata));
+
+	/** From NVMe 2.0d
+	 * If the controller supports the Namespace Management capability
+	 * (refer to section 8.11) and the NSID field is set to FFFFFFFFh,
+	 * then the controller returns an I/O Command Set Independent
+	 * Identify Namespace data structure that specifies capabilities
+	 * that are common for the controller.
+	 */
+	if (ctrlr->cdata.oacs.nms && cmd->nsid == SPDK_NVME_GLOBAL_NS_TAG) {
+		nsdata->nmic.shrns = 1;
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
+
+	ns = _nvmf_ctrlr_get_ns_safe(ctrlr, cmd->nsid, rsp);
+
+	if (ns == NULL) {
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
+
+	nsdata->nmic.shrns = 1;
+	nsdata->rescap = nvmf_ns_get_rescap(ns);
+
+	nsdata->anagrpid = ns->anagrpid;
+	nsdata->nstat.nrdy = 1;
+
+	return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+}
+
+static bool
+nvmf_ctrlr_is_csi_supported(struct spdk_nvmf_ctrlr *ctrlr, uint8_t csi)
+{
+	return (csi == SPDK_NVME_CSI_NVM) ||
+	       (csi == SPDK_NVME_CSI_ZNS && nvmf_subsystem_has_zns_iocs(ctrlr->subsys));
+}
+
 static int
 nvmf_ctrlr_identify_active_ns_list(struct spdk_nvmf_ctrlr *ctrlr,
 				   struct spdk_nvme_cmd *cmd,
 				   struct spdk_nvme_cpl *rsp,
-				   struct spdk_nvme_ns_list *ns_list)
+				   struct spdk_nvme_ns_list *ns_list,
+				   bool iocs)
 {
 	struct spdk_nvmf_subsystem *subsystem = ctrlr->subsys;
 	struct spdk_nvmf_ns *ns;
 	uint32_t count = 0;
+	uint8_t csi = cmd->cdw11_bits.identify.csi;
 
 	if (cmd->nsid >= 0xfffffffeUL) {
 		SPDK_ERRLOG("Identify Active Namespace List with invalid NSID %u\n", cmd->nsid);
 		rsp->status.sc = SPDK_NVME_SC_INVALID_NAMESPACE_OR_FORMAT;
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
+
+	if (iocs && !nvmf_ctrlr_is_csi_supported(ctrlr, csi)) {
+		SPDK_ERRLOG("Identify Active Namespace List with invalid CSI %u\n", csi);
+		rsp->status.sc  = SPDK_NVME_SC_INVALID_FIELD;
 		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 	}
 
@@ -3240,6 +3630,10 @@ nvmf_ctrlr_identify_active_ns_list(struct spdk_nvmf_ctrlr *ctrlr,
 	for (ns = spdk_nvmf_subsystem_get_first_ns(subsystem); ns != NULL;
 	     ns = spdk_nvmf_subsystem_get_next_ns(subsystem, ns)) {
 		if (ns->opts.nsid <= cmd->nsid || !nvmf_ctrlr_ns_is_visible(ctrlr, ns->opts.nsid)) {
+			continue;
+		}
+
+		if (iocs && csi != ns->csi) {
 			continue;
 		}
 
@@ -3290,11 +3684,20 @@ nvmf_ctrlr_identify_ns_id_descriptor_list(
 	struct spdk_nvmf_ns *ns;
 	size_t buf_remain = id_desc_list_size;
 	void *buf_ptr = id_desc_list;
+	uint32_t nsid = cmd->nsid;
 
-	ns = nvmf_ctrlr_get_ns(ctrlr, cmd->nsid);
-	if (ns == NULL || ns->bdev == NULL) {
+	if (nsid == 0 || nsid > ctrlr->subsys->max_nsid) {
+		SPDK_ERRLOG("Identify Namespace Identification Descriptor list with invalid NSID %u\n", nsid);
 		rsp->status.sct = SPDK_NVME_SCT_GENERIC;
 		rsp->status.sc = SPDK_NVME_SC_INVALID_NAMESPACE_OR_FORMAT;
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
+
+	ns = nvmf_ctrlr_get_ns(ctrlr, nsid);
+	if (ns == NULL || ns->bdev == NULL) {
+		SPDK_ERRLOG("Identify Namespace Identification Descriptor list with inactive NSID %u\n", nsid);
+		rsp->status.sct = SPDK_NVME_SCT_GENERIC;
+		rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
 		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 	}
 
@@ -3409,20 +3812,26 @@ nvmf_ctrlr_identify(struct spdk_nvmf_request *req)
 		ret = spdk_nvmf_ctrlr_identify_ctrlr(ctrlr, (void *)&tmpbuf);
 		break;
 	case SPDK_NVME_IDENTIFY_ACTIVE_NS_LIST:
-		ret = nvmf_ctrlr_identify_active_ns_list(ctrlr, cmd, rsp, (void *)&tmpbuf);
+		ret = nvmf_ctrlr_identify_active_ns_list(ctrlr, cmd, rsp, (void *)&tmpbuf, false);
 		break;
 	case SPDK_NVME_IDENTIFY_NS_ID_DESCRIPTOR_LIST:
 		ret = nvmf_ctrlr_identify_ns_id_descriptor_list(ctrlr, cmd, rsp,
-				tmpbuf, req->length);
+				tmpbuf, sizeof(tmpbuf));
 		break;
 	case SPDK_NVME_IDENTIFY_NS_IOCS:
-		ret = spdk_nvmf_ns_identify_iocs_specific(ctrlr, cmd, rsp, (void *)&tmpbuf, req->length);
+		ret = spdk_nvmf_ns_identify_iocs_specific(ctrlr, cmd, rsp, (void *)&tmpbuf, sizeof(tmpbuf));
 		break;
 	case SPDK_NVME_IDENTIFY_CTRLR_IOCS:
-		ret = spdk_nvmf_ctrlr_identify_iocs_specific(ctrlr, cmd, rsp, (void *)&tmpbuf, req->length);
+		ret = spdk_nvmf_ctrlr_identify_iocs_specific(ctrlr, cmd, rsp, (void *)&tmpbuf, sizeof(tmpbuf));
+		break;
+	case SPDK_NVME_IDENTIFY_NS_IOCS_INDEPENDENT:
+		ret = spdk_nvmf_identify_ns_iocs_independent(ctrlr, cmd, rsp, (void *)&tmpbuf);
+		break;
+	case SPDK_NVME_IDENTIFY_ACTIVE_NS_LIST_IOCS:
+		ret = nvmf_ctrlr_identify_active_ns_list(ctrlr, cmd, rsp, (void *)&tmpbuf, true);
 		break;
 	case SPDK_NVME_IDENTIFY_IOCS:
-		ret = nvmf_ctrlr_identify_iocs(ctrlr, cmd, rsp, (void *)&tmpbuf, req->length);
+		ret = nvmf_ctrlr_identify_iocs(ctrlr, cmd, rsp, (void *)&tmpbuf, sizeof(tmpbuf));
 		break;
 	default:
 		goto invalid_cns;
@@ -3499,6 +3908,31 @@ nvmf_qpair_abort_pending_zcopy_reqs(struct spdk_nvmf_qpair *qpair)
 	}
 }
 
+static bool
+nvmf_qpair_cid_is_reservation(const struct spdk_nvmf_qpair *qpair, uint16_t cid)
+{
+	struct spdk_nvmf_request *req;
+	struct spdk_nvme_cmd *cmd;
+
+	TAILQ_FOREACH(req, &qpair->outstanding, link) {
+		cmd = &req->cmd->nvme_cmd;
+
+		if (cmd->cid != cid) {
+			continue;
+		}
+		switch (cmd->opc) {
+		case SPDK_NVME_OPC_RESERVATION_REGISTER:
+		case SPDK_NVME_OPC_RESERVATION_ACQUIRE:
+		case SPDK_NVME_OPC_RESERVATION_RELEASE:
+		case SPDK_NVME_OPC_RESERVATION_REPORT:
+			return true;
+		default:
+			return false;
+		}
+	}
+	return false;
+}
+
 static void
 nvmf_qpair_abort_request(struct spdk_nvmf_qpair *qpair, struct spdk_nvmf_request *req)
 {
@@ -3509,6 +3943,13 @@ nvmf_qpair_abort_request(struct spdk_nvmf_qpair *qpair, struct spdk_nvmf_request
 			      qpair->ctrlr, qpair->qid, cid);
 		req->rsp->nvme_cpl.cdw0 &= ~1U; /* Command successfully aborted */
 
+		spdk_nvmf_request_complete(req);
+		return;
+	}
+	if (nvmf_qpair_cid_is_reservation(qpair, cid)) {
+		/* We don't support aborting reservation requests, leave completion as not-aborted */
+		SPDK_DEBUGLOG(nvmf, "abort ctrlr=%p sqid=%u cid=%u for reservation not supported\n",
+			      qpair->ctrlr, qpair->qid, cid);
 		spdk_nvmf_request_complete(req);
 		return;
 	}
@@ -3690,6 +4131,12 @@ nvmf_ctrlr_get_features(struct spdk_nvmf_request *req)
 
 	feature = cmd->cdw10_bits.get_features.fid;
 
+	if ((cmd->nsid > ctrlr->subsys->max_nsid) && (cmd->nsid != SPDK_NVME_GLOBAL_NS_TAG)) {
+		SPDK_ERRLOG("Get Features command with invalid NSID %u, feature ID 0x%02x\n", cmd->nsid, feature);
+		response->status.sc = SPDK_NVME_SC_INVALID_NAMESPACE_OR_FORMAT;
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
+
 	if (spdk_nvmf_subsystem_is_discovery(ctrlr->subsys)) {
 		/*
 		 * Features supported by Discovery controller
@@ -3767,6 +4214,36 @@ nvmf_ctrlr_get_features(struct spdk_nvmf_request *req)
 	}
 }
 
+static bool
+is_feature_ctrlr_scope(uint8_t feature)
+{
+	switch (feature) {
+	case SPDK_NVME_FEAT_ARBITRATION:
+	case SPDK_NVME_FEAT_POWER_MANAGEMENT:
+	case SPDK_NVME_FEAT_TEMPERATURE_THRESHOLD:
+	case SPDK_NVME_FEAT_VOLATILE_WRITE_CACHE:
+	case SPDK_NVME_FEAT_NUMBER_OF_QUEUES:
+	case SPDK_NVME_FEAT_INTERRUPT_COALESCING:
+	case SPDK_NVME_FEAT_INTERRUPT_VECTOR_CONFIGURATION:
+	case SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION:
+	case SPDK_NVME_FEAT_AUTONOMOUS_POWER_STATE_TRANSITION:
+	case SPDK_NVME_FEAT_HOST_MEM_BUFFER:
+	case SPDK_NVME_FEAT_TIMESTAMP:
+	case SPDK_NVME_FEAT_KEEP_ALIVE_TIMER:
+	case SPDK_NVME_FEAT_HOST_CONTROLLED_THERMAL_MANAGEMENT:
+	case SPDK_NVME_FEAT_NON_OPERATIONAL_POWER_STATE_CONFIG:
+	case SPDK_NVME_FEAT_HOST_BEHAVIOR_SUPPORT:
+	case SPDK_NVME_FEAT_IO_COMMAND_SET_PROFILE:
+	case SPDK_NVME_FEAT_ENHANCED_CONTROLLER_METADATA:
+	case SPDK_NVME_FEAT_CONTROLLER_METADATA:
+	case SPDK_NVME_FEAT_SOFTWARE_PROGRESS_MARKER:
+	case SPDK_NVME_FEAT_HOST_IDENTIFIER:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int
 nvmf_ctrlr_set_features(struct spdk_nvmf_request *req)
 {
@@ -3787,6 +4264,12 @@ nvmf_ctrlr_set_features(struct spdk_nvmf_request *req)
 	}
 
 	feature = cmd->cdw10_bits.set_features.fid;
+
+	if ((cmd->nsid > ctrlr->subsys->max_nsid) && (cmd->nsid != SPDK_NVME_GLOBAL_NS_TAG)) {
+		SPDK_ERRLOG("Set Features command with invalid NSID %u, feature ID 0x%02x\n", cmd->nsid, feature);
+		response->status.sc = SPDK_NVME_SC_INVALID_NAMESPACE_OR_FORMAT;
+		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+	}
 
 	if (spdk_nvmf_subsystem_is_discovery(ctrlr->subsys)) {
 		/*
@@ -3834,6 +4317,15 @@ nvmf_ctrlr_set_features(struct spdk_nvmf_request *req)
 		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 	default:
 		break;
+	}
+
+	if ((cmd->nsid < ctrlr->subsys->max_nsid) && (cmd->nsid != 0)) {
+		if (is_feature_ctrlr_scope(feature)) {
+			SPDK_ERRLOG("Set Feature Controller scope with valid NSID. feature ID 0x%02x, NSID %u\n",
+				    feature, cmd->nsid);
+			response->status.sc = SPDK_NVME_SC_FEATURE_NOT_NAMESPACE_SPECIFIC;
+			return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+		}
 	}
 
 	switch (feature) {
@@ -4278,6 +4770,10 @@ _nvmf_ctrlr_add_reservation_log(void *ctx)
 	struct spdk_nvmf_reservation_log *log = (struct spdk_nvmf_reservation_log *)ctx;
 	struct spdk_nvmf_ctrlr *ctrlr = log->ctrlr;
 
+	if (spdk_unlikely(ctrlr->log_page_count == UINT64_MAX)) {
+		ctrlr->log_page_count = 0;
+	}
+
 	ctrlr->log_page_count++;
 
 	/* Maximum number of queued log pages is 255 */
@@ -4446,6 +4942,11 @@ nvmf_ctrlr_process_io_fused_cmd(struct spdk_nvmf_request *req, struct spdk_bdev 
 	struct spdk_nvmf_request *first_fused_req = req->qpair->first_fused_req;
 	int rc;
 
+	if (spdk_unlikely(!req->qpair->ctrlr->cdata.fuses.fcws)) {
+		SPDK_DEBUGLOG(nvmf, "Controller does not support fused operation.\n");
+		goto invalid_field;
+	}
+
 	if (cmd->fuse == SPDK_NVME_CMD_FUSE_FIRST) {
 		/* first fused operation (should be compare) */
 		if (first_fused_req != NULL) {
@@ -4495,9 +4996,7 @@ nvmf_ctrlr_process_io_fused_cmd(struct spdk_nvmf_request *req, struct spdk_bdev 
 		req->qpair->first_fused_req = NULL;
 	} else {
 		SPDK_ERRLOG("Invalid fused command fuse field.\n");
-		rsp->status.sct = SPDK_NVME_SCT_GENERIC;
-		rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
-		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
+		goto invalid_field;
 	}
 
 	rc = nvmf_bdev_ctrlr_compare_and_write_cmd(bdev, desc, ch, req->first_fused_req, req);
@@ -4517,6 +5016,12 @@ nvmf_ctrlr_process_io_fused_cmd(struct spdk_nvmf_request *req, struct spdk_bdev 
 	}
 
 	return rc;
+
+invalid_field:
+	rsp->status.sct = SPDK_NVME_SCT_GENERIC;
+	rsp->status.sc = SPDK_NVME_SC_INVALID_FIELD;
+	rsp->status.dnr = 1;
+	return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 }
 
 bool
@@ -4576,6 +5081,13 @@ spdk_nvmf_request_zcopy_end(struct spdk_nvmf_request *req, bool commit)
 	nvmf_bdev_ctrlr_zcopy_end(req, commit);
 }
 
+void
+spdk_nvmf_request_set_crc32c(struct spdk_nvmf_request *req, uint32_t crc32c)
+{
+	req->precomputed_crc32c = crc32c;
+	req->has_crc32c = true;
+}
+
 int
 nvmf_ctrlr_process_io_cmd(struct spdk_nvmf_request *req)
 {
@@ -4625,7 +5137,7 @@ nvmf_ctrlr_process_io_cmd(struct spdk_nvmf_request *req)
 		return SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE;
 	}
 
-	if (spdk_likely(ctrlr->listener != NULL)) {
+	if (spdk_likely(nvmf_subsystem_listener_is_active(ctrlr->listener))) {
 		SPDK_DTRACE_PROBE3_TICKS(nvmf_request_io_exec_path, req,
 					 ctrlr->listener->trid->traddr,
 					 ctrlr->listener->trid->trsvcid);
@@ -4680,17 +5192,17 @@ nvmf_ctrlr_process_io_cmd(struct spdk_nvmf_request *req)
 		case SPDK_NVME_OPC_FLUSH:
 			return nvmf_bdev_ctrlr_flush_cmd(bdev, desc, ch, req);
 		case SPDK_NVME_OPC_COMPARE:
-			if (spdk_unlikely(!ctrlr->cdata.oncs.compare)) {
+			if (spdk_unlikely(!ctrlr->cdata.oncs.nvmcmps)) {
 				goto invalid_opcode;
 			}
 			return nvmf_bdev_ctrlr_compare_cmd(bdev, desc, ch, req);
 		case SPDK_NVME_OPC_WRITE_ZEROES:
-			if (spdk_unlikely(!ctrlr->cdata.oncs.write_zeroes)) {
+			if (spdk_unlikely(!ctrlr->cdata.oncs.nvmwzsv)) {
 				goto invalid_opcode;
 			}
 			return nvmf_bdev_ctrlr_write_zeroes_cmd(bdev, desc, ch, req);
 		case SPDK_NVME_OPC_DATASET_MANAGEMENT:
-			if (spdk_unlikely(!ctrlr->cdata.oncs.dsm)) {
+			if (spdk_unlikely(!ctrlr->cdata.oncs.nvmdsmsv)) {
 				goto invalid_opcode;
 			}
 			return nvmf_bdev_ctrlr_dsm_cmd(bdev, desc, ch, req);
@@ -4698,13 +5210,13 @@ nvmf_ctrlr_process_io_cmd(struct spdk_nvmf_request *req)
 		case SPDK_NVME_OPC_RESERVATION_ACQUIRE:
 		case SPDK_NVME_OPC_RESERVATION_RELEASE:
 		case SPDK_NVME_OPC_RESERVATION_REPORT:
-			if (spdk_unlikely(!ctrlr->cdata.oncs.reservations)) {
+			if (spdk_unlikely(!ctrlr->cdata.oncs.reservs)) {
 				goto invalid_opcode;
 			}
 			spdk_thread_send_msg(ctrlr->subsys->thread, nvmf_ns_reservation_request, req);
 			return SPDK_NVMF_REQUEST_EXEC_STATUS_ASYNCHRONOUS;
 		case SPDK_NVME_OPC_COPY:
-			if (spdk_unlikely(!ctrlr->cdata.oncs.copy)) {
+			if (spdk_unlikely(!ctrlr->cdata.oncs.nvmcpys)) {
 				goto invalid_opcode;
 			}
 			return nvmf_bdev_ctrlr_copy_cmd(bdev, desc, ch, req);
@@ -4748,9 +5260,7 @@ spdk_nvmf_request_free(struct spdk_nvmf_request *req)
 	struct spdk_nvmf_qpair *qpair = req->qpair;
 
 	TAILQ_REMOVE(&qpair->outstanding, req, link);
-	if (spdk_unlikely(nvmf_transport_req_free(req))) {
-		SPDK_ERRLOG("Unable to free transport level request resources.\n");
-	}
+	nvmf_transport_req_free(req);
 
 	nvmf_qpair_request_cleanup(qpair);
 
@@ -4776,12 +5286,16 @@ _nvmf_request_complete(void *ctx)
 	opcode = req->cmd->nvmf_cmd.opcode;
 	qpair = req->qpair;
 
+	/* request should not be on a ns reservations list */
+	assert(req->reservation_queued == false);
+
 	if (spdk_likely(qpair->ctrlr)) {
 		sgroup = &qpair->group->sgroups[qpair->ctrlr->subsys->id];
 		assert(sgroup != NULL);
-		is_aer = req->cmd->nvme_cmd.opc == SPDK_NVME_OPC_ASYNC_EVENT_REQUEST;
 		if (spdk_likely(qpair->qid != 0)) {
 			qpair->group->stat.completed_nvme_io++;
+		} else if (req->cmd->nvme_cmd.opc == SPDK_NVME_OPC_ASYNC_EVENT_REQUEST) {
+			is_aer = true;
 		}
 
 		/* If we changed nvme_cmd.nsid to match the passthrough nsid, we need to
@@ -4806,6 +5320,26 @@ _nvmf_request_complete(void *ctx)
 	}
 
 	nsid = req->cmd->nvme_cmd.nsid;
+
+	/* Check if this IO is being waited on by a reservation commnd */
+	if (spdk_unlikely(req->reservation_waiting)) {
+		if (sgroup && (nsid - 1 < sgroup->num_ns)) {
+			ns_info = &sgroup->ns_info[nsid - 1];
+			if (ns_info->preempt_abort.io_waiting > 0) {
+				ns_info->preempt_abort.io_waiting--;
+			} else {
+				SPDK_ERRLOG(
+					"Request on reservation IO waiting but pg ns_info (%p) is not waiting\n",
+					ns_info);
+			}
+		} else if (!sgroup) {
+			SPDK_ERRLOG(
+				"Request on reservation IO waiting but qpair (%p) detached from controller\n",
+				qpair);
+		} else {
+			SPDK_ERRLOG("Request on reservation IO waiting but invalid nsid: %u\n", nsid);
+		}
+	}
 
 	if (SPDK_DEBUGLOG_FLAG_ENABLED("nvmf")) {
 		spdk_nvme_print_completion(qpair->qid, rsp);
@@ -4834,9 +5368,7 @@ _nvmf_request_complete(void *ctx)
 		break;
 	}
 
-	if (spdk_unlikely(nvmf_transport_req_complete(req))) {
-		SPDK_ERRLOG("Transport request completion error!\n");
-	}
+	nvmf_transport_req_complete(req);
 
 	/* AER cmd is an exception */
 	if (spdk_likely(sgroup && !is_aer)) {

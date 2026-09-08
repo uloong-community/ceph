@@ -20,8 +20,8 @@ if [ -z "${bdf}" ]; then
 fi
 
 # Expected values
-nvme_serial_number=$($SPDK_BIN_DIR/spdk_nvme_identify -r "trtype:PCIe traddr:${bdf}" -i 0 | grep "Serial Number:" | awk '{print $3}')
-nvme_model_number=$($SPDK_BIN_DIR/spdk_nvme_identify -r "trtype:PCIe traddr:${bdf}" -i 0 | grep "Model Number:" | awk '{print $3}')
+nvme_serial_number=$(run_app "$SPDK_BIN_DIR/spdk_nvme_identify" -r "trtype:PCIe traddr:${bdf}" -i 0 | grep "Serial Number:" | awk '{print $3}')
+nvme_model_number=$(run_app "$SPDK_BIN_DIR/spdk_nvme_identify" -r "trtype:PCIe traddr:${bdf}" -i 0 | grep "Model Number:" | awk '{print $3}')
 
 timing_exit nvme_identify
 
@@ -33,7 +33,7 @@ nvmfpid=$!
 trap 'process_shm --id $NVMF_APP_SHM_ID; nvmftestfini; exit 1' SIGINT SIGTERM EXIT
 
 waitforlisten $nvmfpid
-$rpc_py -v nvmf_set_config --passthru-identify-ctrlr
+$rpc_py -v nvmf_set_config -p identify_ctrlr
 $rpc_py -v framework_start_init
 $rpc_py nvmf_create_transport $NVMF_TRANSPORT_OPTS -u 8192
 timing_exit start_nvmf_tgt
@@ -46,19 +46,21 @@ $rpc_py nvmf_subsystem_add_listener nqn.2016-06.io.spdk:cnode1 -t $TEST_TRANSPOR
 $rpc_py nvmf_get_subsystems
 
 # Discovered values
-nvmf_serial_number=$($SPDK_BIN_DIR/spdk_nvme_identify -r "\
+nvmf_serial_number=$(run_app "$SPDK_BIN_DIR/spdk_nvme_identify" -r "\
         trtype:$TEST_TRANSPORT \
         adrfam:IPv4 \
         traddr:$NVMF_FIRST_TARGET_IP \
         trsvcid:$NVMF_PORT \
-        subnqn:nqn.2016-06.io.spdk:cnode1" | grep "Serial Number:" | awk '{print $3}')
+        subnqn:nqn.2016-06.io.spdk:cnode1" \
+	| grep "Serial Number:" | awk '{print $3}')
 
-nvmf_model_number=$($SPDK_BIN_DIR/spdk_nvme_identify -r "\
+nvmf_model_number=$(run_app "$SPDK_BIN_DIR/spdk_nvme_identify" -r "\
         trtype:$TEST_TRANSPORT \
         adrfam:IPv4 \
         traddr:$NVMF_FIRST_TARGET_IP \
         trsvcid:$NVMF_PORT \
-        subnqn:nqn.2016-06.io.spdk:cnode1" | grep "Model Number:" | awk '{print $3}')
+        subnqn:nqn.2016-06.io.spdk:cnode1" \
+	| grep "Model Number:" | awk '{print $3}')
 
 if [ ${nvme_serial_number} != ${nvmf_serial_number} ]; then
 	echo "Serial number doesn't match"

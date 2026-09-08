@@ -25,6 +25,7 @@
 #define MASK_256TB	((1ULL << SHIFT_256TB) - 1)
 
 #define SHIFT_1GB	30 /* (1 << 30) == 1 GB */
+#define VALUE_1GB	(1ULL << SHIFT_1GB)
 #define MASK_1GB	((1ULL << SHIFT_1GB) - 1)
 
 int pci_env_init(void);
@@ -58,6 +59,11 @@ void vtophys_pci_device_removed(struct rte_pci_device *pci_device);
  * Disable huge page usage based on SPDK command line option --no-huge.
  */
 void mem_disable_huge_pages(void);
+
+/**
+ * Disable vtophys map based on no_pci environment option
+ */
+void mem_disable_vtophys(void);
 
 /**
  * Enforce socket ID allocations.

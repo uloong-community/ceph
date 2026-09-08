@@ -178,6 +178,7 @@ PyObject *py_bytes_from_vec(const std::vector<std::byte> &s)
   return ret;
 }
 
+
 namespace {
   PyObject* log_write(PyObject*, PyObject* args) {
     char* m = nullptr;
@@ -331,7 +332,6 @@ int PyModule::load(PyThreadState *pMainThreadState)
   } else {
     // Configure sub-interpreter
     derr << "Loading module " << module_name << " in sub-interpreter" << dendl;
-
     SafeThreadState sts(pMainThreadState);
     Gil gil(sts);
 
@@ -349,7 +349,8 @@ int PyModule::load(PyThreadState *pMainThreadState)
     Gil gil(pMyThreadState);
 
     int r;
-    pPickleModule = PyImport_ImportModuleNoBlock("pickle");
+
+    pPickleModule = PyImport_ImportModule("pickle");
     if (!pPickleModule) {
       derr << "Unable to load pickle" << dendl;
       return -EINVAL;
@@ -757,7 +758,6 @@ PyModule::~PyModule()
     if (use_main_interpreter) {
       Py_EndInterpreter(pMyThreadState.ts);
     }
-    pMyThreadState.ts = nullptr;
   }
 }
 

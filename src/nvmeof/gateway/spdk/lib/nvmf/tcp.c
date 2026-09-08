@@ -3,6 +3,7 @@
  *   Copyright (c) 2019, 2020 Mellanox Technologies LTD. All rights reserved.
  *   Copyright (c) 2022-2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
+#define __SPDK_NVMF_TCP_C__
 
 #include "spdk/accel.h"
 #include "spdk/stdinc.h"
@@ -25,6 +26,7 @@
 #include "transport.h"
 
 #include "spdk_internal/trace_defs.h"
+#include "nvmf_tcp_stats.h"
 
 #define MIN_SOCK_PIPE_SIZE 1024
 #define NVMF_TCP_MAX_ACCEPT_SOCK_ONE_TIME 16
@@ -51,6 +53,12 @@
 
 const struct spdk_nvmf_transport_ops spdk_nvmf_transport_tcp;
 static bool g_tls_log = false;
+
+static struct spdk_mempool *g_tcp_req_stats_pool;
+static bool g_tcp_stats_pool_initialized = false;
+static bool g_tcp_stats_enabled = false;
+#define TCP_REQ_STATS_POOL_SIZE 65536 /* max qpairs 128 * max qdep 256 * 2 */
+
 
 /* spdk nvmf related structure */
 enum spdk_nvmf_tcp_req_state {
@@ -228,7 +236,7 @@ struct spdk_nvmf_tcp_req  {
 	struct spdk_nvmf_request		req;
 	struct spdk_nvme_cpl			rsp;
 	struct spdk_nvme_cmd			cmd;
-
+	struct tcp_req_stats			*stats;
 	/* A PDU that can be used for sending responses. This is
 	 * not the incoming PDU! */
 	struct nvme_tcp_pdu			*pdu;
@@ -329,6 +337,7 @@ struct spdk_nvmf_tcp_qpair {
 
 	TAILQ_ENTRY(spdk_nvmf_tcp_qpair)	link;
 	bool					pending_flush;
+	struct qp_io_stats		*io_stats;
 };
 
 struct spdk_nvmf_tcp_control_msg {
@@ -344,6 +353,7 @@ struct spdk_nvmf_tcp_control_msg_list {
 struct spdk_nvmf_tcp_poll_group {
 	struct spdk_nvmf_transport_poll_group	group;
 	struct spdk_sock_group			*sock_group;
+	struct spdk_interrupt			*intr;
 
 	TAILQ_HEAD(, spdk_nvmf_tcp_qpair)	qpairs;
 
@@ -386,6 +396,7 @@ struct spdk_nvmf_tcp_transport {
 
 	struct spdk_poller			*accept_poller;
 	struct spdk_sock_group			*listen_sock_group;
+	struct spdk_interrupt			*intr;
 
 	TAILQ_HEAD(, spdk_nvmf_tcp_port)	ports;
 	TAILQ_HEAD(, spdk_nvmf_tcp_poll_group)	poll_groups;
@@ -408,6 +419,8 @@ static const struct spdk_json_object_decoder tcp_transport_opts_decoder[] = {
 	},
 };
 
+static inline bool nvmf_tcp_req_is_cpl_success(struct spdk_nvmf_tcp_req *treq);
+
 static bool nvmf_tcp_req_process(struct spdk_nvmf_tcp_transport *ttransport,
 				 struct spdk_nvmf_tcp_req *tcp_req);
 static void nvmf_tcp_poll_group_destroy(struct spdk_nvmf_transport_poll_group *group);
@@ -415,6 +428,8 @@ static void nvmf_tcp_poll_group_destroy(struct spdk_nvmf_transport_poll_group *g
 static void _nvmf_tcp_send_c2h_data(struct spdk_nvmf_tcp_qpair *tqpair,
 				    struct spdk_nvmf_tcp_req *tcp_req);
 static void nvmf_tcp_qpair_process(struct spdk_nvmf_tcp_qpair *tqpair);
+
+static int nvmf_tcp_enable_stats (bool enable);
 
 static inline void
 nvmf_tcp_req_set_state(struct spdk_nvmf_tcp_req *tcp_req,
@@ -444,6 +459,49 @@ nvmf_tcp_req_pdu_init(struct spdk_nvmf_tcp_req *tcp_req)
 	return tcp_req->pdu;
 }
 
+static inline int
+nvmf_tcp_req_stats_alloc(struct tcp_req_stats **stats) {
+
+	if (spdk_likely(g_tcp_stats_enabled)) {
+		*stats = spdk_mempool_get(g_tcp_req_stats_pool);
+		if (spdk_unlikely(*stats == NULL)) {
+			return -ENOMEM;
+		}
+		memset(*stats, 0, sizeof(struct tcp_req_stats));
+	} else {
+		*stats = NULL;
+	}
+	return 0;
+}
+
+static inline int
+nvmf_tcp_req_stats_free(struct tcp_req_stats **stats) {
+	if (*stats) {
+		spdk_mempool_put (g_tcp_req_stats_pool, (void *)*stats);
+		*stats = NULL;
+	}
+	return 0;
+}
+
+static inline int
+nvmf_stats_qp_alloc(struct qp_io_stats **io_stats) {
+	if (spdk_likely(g_tcp_stats_enabled)) {
+		*io_stats = spdk_zmalloc(sizeof(struct qp_io_stats),
+				64, /* alignment for cache line */
+				NULL,
+				SPDK_ENV_LCORE_ID_ANY,
+				SPDK_MALLOC_SHARE);
+		if (!*io_stats) {
+			return -ENOMEM;
+		}
+		spdk_nvmf_stats_reset_qp(*io_stats);
+	}
+	else {
+		*io_stats = NULL;
+	}
+	return 0;
+}
+
 static struct spdk_nvmf_tcp_req *
 nvmf_tcp_req_get(struct spdk_nvmf_tcp_qpair *tqpair)
 {
@@ -457,9 +515,10 @@ nvmf_tcp_req_get(struct spdk_nvmf_tcp_qpair *tqpair)
 	memset(&tcp_req->rsp, 0, sizeof(tcp_req->rsp));
 	tcp_req->h2c_offset = 0;
 	tcp_req->has_in_capsule_data = false;
-	tcp_req->req.dif_enabled = false;
+	tcp_req->req.raw = 0; /* clear all flags */
 	tcp_req->req.zcopy_phase = NVMF_ZCOPY_PHASE_NONE;
-
+	tcp_req->req.cmd_cb_fn = NULL;
+	nvmf_tcp_req_stats_alloc(&tcp_req->stats);
 	TAILQ_REMOVE(&tqpair->tcp_req_free_queue, tcp_req, state_link);
 	TAILQ_INSERT_TAIL(&tqpair->tcp_req_working_queue, tcp_req, state_link);
 	tqpair->qpair.queue_depth++;
@@ -482,7 +541,9 @@ static inline void
 nvmf_tcp_req_put(struct spdk_nvmf_tcp_qpair *tqpair, struct spdk_nvmf_tcp_req *tcp_req)
 {
 	assert(!tcp_req->pdu_in_use);
-
+	bool status = nvmf_tcp_req_is_cpl_success(tcp_req);
+	nvmf_tcp_req_stats_finalize(tqpair->io_stats, tcp_req->stats, status);
+	nvmf_tcp_req_stats_free(&tcp_req->stats);
 	TAILQ_REMOVE(&tqpair->tcp_req_working_queue, tcp_req, state_link);
 	TAILQ_INSERT_TAIL(&tqpair->tcp_req_free_queue, tcp_req, state_link);
 	tqpair->qpair.queue_depth--;
@@ -524,14 +585,12 @@ nvmf_tcp_request_free(void *cb_arg)
 	nvmf_tcp_req_process(ttransport, tcp_req);
 }
 
-static int
+static void
 nvmf_tcp_req_free(struct spdk_nvmf_request *req)
 {
 	struct spdk_nvmf_tcp_req *tcp_req = SPDK_CONTAINEROF(req, struct spdk_nvmf_tcp_req, req);
 
 	nvmf_tcp_request_free(tcp_req);
-
-	return 0;
 }
 
 static void
@@ -559,12 +618,14 @@ nvmf_tcp_request_get_buffers_abort(struct spdk_nvmf_tcp_req *tcp_req)
 
 	assert(tcp_req->state == TCP_REQUEST_STATE_NEED_BUFFER);
 
-	STAILQ_FOREACH_SAFE(abort_req, &tcp_group->control_msg_list->waiting_for_msg_reqs, control_msg_link,
-			    tmp_req) {
-		if (abort_req == tcp_req) {
-			STAILQ_REMOVE(&tcp_group->control_msg_list->waiting_for_msg_reqs, abort_req, spdk_nvmf_tcp_req,
-				      control_msg_link);
-			return;
+	if (tcp_group->control_msg_list != NULL) {
+		STAILQ_FOREACH_SAFE(abort_req, &tcp_group->control_msg_list->waiting_for_msg_reqs,
+				    control_msg_link, tmp_req) {
+			if (abort_req == tcp_req) {
+				STAILQ_REMOVE(&tcp_group->control_msg_list->waiting_for_msg_reqs,
+					      abort_req, spdk_nvmf_tcp_req, control_msg_link);
+				return;
+			}
 		}
 	}
 
@@ -623,13 +684,19 @@ _nvmf_tcp_qpair_destroy(void *_tqpair)
 	struct spdk_nvmf_tcp_qpair *tqpair = _tqpair;
 	spdk_nvmf_transport_qpair_fini_cb cb_fn = tqpair->fini_cb_fn;
 	void *cb_arg = tqpair->fini_cb_arg;
-	int err = 0;
+	int rc, err = 0;
 
 	spdk_trace_record(TRACE_TCP_QP_DESTROY, tqpair->qpair.trace_id, 0, 0);
 
 	SPDK_DEBUGLOG(nvmf_tcp, "enter\n");
 
-	err = spdk_sock_close(&tqpair->sock);
+	rc = spdk_sock_close(&tqpair->sock);
+	if (rc < 0 || tqpair->sock) {
+		SPDK_ERRLOG("spdk_sock_close() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
+		/* Set it to NULL manually */
+		tqpair->sock = NULL;
+	}
+
 	assert(err == 0);
 	nvmf_tcp_cleanup_all_states(tqpair);
 
@@ -652,12 +719,14 @@ _nvmf_tcp_qpair_destroy(void *_tqpair)
 	free(tqpair->reqs);
 	spdk_free(tqpair->bufs);
 	spdk_trace_unregister_owner(tqpair->qpair.trace_id);
+	if (tqpair->io_stats) {
+		spdk_free(tqpair->io_stats);
+	}
 	free(tqpair);
 
 	if (cb_fn != NULL) {
 		cb_fn(cb_arg);
 	}
-
 	SPDK_DEBUGLOG(nvmf_tcp, "Leave\n");
 }
 
@@ -694,12 +763,13 @@ nvmf_tcp_free_psk_entry(struct tcp_psk_entry *entry)
 	free(entry);
 }
 
-static int
+static void
 nvmf_tcp_destroy(struct spdk_nvmf_transport *transport,
 		 spdk_nvmf_transport_destroy_done_cb cb_fn, void *cb_arg)
 {
 	struct spdk_nvmf_tcp_transport	*ttransport;
 	struct tcp_psk_entry *entry, *tmp;
+	int rc;
 
 	assert(transport != NULL);
 	ttransport = SPDK_CONTAINEROF(transport, struct spdk_nvmf_tcp_transport, transport);
@@ -710,14 +780,18 @@ nvmf_tcp_destroy(struct spdk_nvmf_transport *transport,
 	}
 
 	spdk_poller_unregister(&ttransport->accept_poller);
-	spdk_sock_group_unregister_interrupt(ttransport->listen_sock_group);
-	spdk_sock_group_close(&ttransport->listen_sock_group);
+	spdk_interrupt_unregister(&ttransport->intr);
+	rc = spdk_sock_group_close(&ttransport->listen_sock_group);
+	if (rc < 0) {
+		SPDK_ERRLOG("spdk_sock_group_close() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
+		assert(false);
+	}
+
 	free(ttransport);
 
 	if (cb_fn) {
 		cb_fn(cb_arg);
 	}
-	return 0;
 }
 
 static int nvmf_tcp_accept(void *ctx);
@@ -730,7 +804,6 @@ nvmf_tcp_create(struct spdk_nvmf_transport_opts *opts)
 	struct spdk_nvmf_tcp_transport *ttransport;
 	uint32_t sge_count;
 	uint32_t min_shared_buffers;
-	int rc;
 	uint64_t period;
 
 	ttransport = calloc(1, sizeof(*ttransport));
@@ -865,9 +938,11 @@ nvmf_tcp_create(struct spdk_nvmf_transport_opts *opts)
 	}
 
 	if (spdk_interrupt_mode_is_enabled()) {
-		rc = SPDK_SOCK_GROUP_REGISTER_INTERRUPT(ttransport->listen_sock_group,
-							SPDK_INTERRUPT_EVENT_IN | SPDK_INTERRUPT_EVENT_OUT, nvmf_tcp_accept, &ttransport->transport);
-		if (rc != 0) {
+		ttransport->intr = SPDK_INTERRUPT_REGISTER_FOR_EVENTS(spdk_sock_group_get_interruptfd(
+					   ttransport->listen_sock_group),
+				   SPDK_INTERRUPT_EVENT_IN | SPDK_INTERRUPT_EVENT_OUT, nvmf_tcp_accept,
+				   &ttransport->transport);
+		if (ttransport->intr == NULL) {
 			SPDK_ERRLOG("Failed to register interrupt for listen socker sock group\n");
 			spdk_sock_group_close(&ttransport->listen_sock_group);
 			spdk_poller_unregister(&ttransport->accept_poller);
@@ -1091,10 +1166,10 @@ nvmf_tcp_listen(struct spdk_nvmf_transport *transport, const struct spdk_nvme_tr
 	rc = spdk_sock_group_add_sock(ttransport->listen_sock_group, port->listen_sock, nvmf_tcp_accept_cb,
 				      port);
 	if (rc < 0) {
-		SPDK_ERRLOG("Failed to add socket to the listen socket group\n");
+		SPDK_ERRLOG("spdk_sock_group_add_sock() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
 		spdk_sock_close(&port->listen_sock);
 		free(port);
-		return -errno;
+		return rc;
 	}
 
 	port->transport = transport;
@@ -1112,6 +1187,7 @@ nvmf_tcp_stop_listen(struct spdk_nvmf_transport *transport,
 {
 	struct spdk_nvmf_tcp_transport *ttransport;
 	struct spdk_nvmf_tcp_port *port;
+	int rc;
 
 	ttransport = SPDK_CONTAINEROF(transport, struct spdk_nvmf_tcp_transport, transport);
 
@@ -1120,7 +1196,11 @@ nvmf_tcp_stop_listen(struct spdk_nvmf_transport *transport,
 
 	port = nvmf_tcp_find_port(ttransport, trid);
 	if (port) {
-		spdk_sock_group_remove_sock(ttransport->listen_sock_group, port->listen_sock);
+		rc = spdk_sock_group_remove_sock(ttransport->listen_sock_group, port->listen_sock);
+		if (rc < 0) {
+			SPDK_ERRLOG("spdk_sock_group_remove_sock() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
+		}
+
 		TAILQ_REMOVE(&ttransport->ports, port, link);
 		spdk_sock_close(&port->listen_sock);
 		free(port);
@@ -1205,16 +1285,23 @@ static void
 tcp_sock_flush_cb(void *arg)
 {
 	struct spdk_nvmf_tcp_qpair *tqpair = arg;
-	int rc = spdk_sock_flush(tqpair->sock);
-
-	if (rc < 0 && errno == EAGAIN) {
-		spdk_thread_send_msg(spdk_get_thread(), tcp_sock_flush_cb, tqpair);
-		return;
-	}
+	int rc;
 
 	tqpair->pending_flush = false;
+	rc = spdk_sock_flush(tqpair->sock);
+	if (rc < 0 && rc == -EAGAIN) {
+		if (spdk_interrupt_mode_is_enabled()) {
+			/* In interrupt mode we need to force a retry. In polling mode it will naturally
+			 * try again. */
+			spdk_thread_send_msg(spdk_get_thread(), tcp_sock_flush_cb, tqpair);
+			return;
+		}
+
+		rc = 0;
+	}
+
 	if (rc < 0) {
-		SPDK_ERRLOG("Could not write to socket: rc=%d, errno=%d\n", rc, errno);
+		SPDK_ERRLOG("spdk_sock_flush() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
 	}
 }
 
@@ -1449,25 +1536,27 @@ nvmf_tcp_qpair_init(struct spdk_nvmf_qpair *qpair)
 static int
 nvmf_tcp_qpair_sock_init(struct spdk_nvmf_tcp_qpair *tqpair)
 {
-	char saddr[32], caddr[32];
+	char saddr[SPDK_NVMF_TRADDR_MAX_LEN], caddr[SPDK_NVMF_TRADDR_MAX_LEN];
 	uint16_t sport, cport;
-	char owner[256];
+	/* 1 for colon, up to 5 for port number, 1 for null terminator */
+	char owner[sizeof(caddr) + 1 + 5 + 1];
 	int rc;
 
 	rc = spdk_sock_getaddr(tqpair->sock, saddr, sizeof(saddr), &sport,
 			       caddr, sizeof(caddr), &cport);
-	if (rc != 0) {
-		SPDK_ERRLOG("spdk_sock_getaddr() failed\n");
+	if (rc < 0) {
+		SPDK_ERRLOG("spdk_sock_getaddr() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
 		return rc;
 	}
+	/* update buffer size for owner when changing format or arguments here */
 	snprintf(owner, sizeof(owner), "%s:%d", caddr, cport);
 	tqpair->qpair.trace_id = spdk_trace_register_owner(OWNER_TYPE_NVMF_TCP, owner);
 	spdk_trace_record(TRACE_TCP_QP_SOCK_INIT, tqpair->qpair.trace_id, 0, 0);
 
 	/* set low water mark */
 	rc = spdk_sock_set_recvlowat(tqpair->sock, 1);
-	if (rc != 0) {
-		SPDK_ERRLOG("spdk_sock_set_recvlowat() failed\n");
+	if (rc < 0) {
+		SPDK_ERRLOG("spdk_sock_set_recvlowat() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
 		return rc;
 	}
 
@@ -1496,17 +1585,22 @@ nvmf_tcp_handle_connect(struct spdk_nvmf_tcp_port *port, struct spdk_sock *sock)
 	tqpair->qpair.transport = port->transport;
 	tqpair->qpair.numa.id_valid = 1;
 	tqpair->qpair.numa.id = spdk_sock_get_numa_id(sock);
-
+	tqpair->io_stats = NULL;
 	rc = spdk_sock_getaddr(tqpair->sock, tqpair->target_addr,
 			       sizeof(tqpair->target_addr), &tqpair->target_port,
 			       tqpair->initiator_addr, sizeof(tqpair->initiator_addr),
 			       &tqpair->initiator_port);
 	if (rc < 0) {
-		SPDK_ERRLOG("spdk_sock_getaddr() failed of tqpair=%p\n", tqpair);
+		SPDK_ERRLOG("spdk_sock_getaddr() failed, tqpair=%p, rc %d: %s\n", tqpair, rc, spdk_strerror(-rc));
 		nvmf_tcp_qpair_destroy(tqpair);
 		return;
 	}
-
+	rc = nvmf_stats_qp_alloc(&tqpair->io_stats);
+	if (rc < 0) {
+		SPDK_ERRLOG("nvmf_stats_qp_alloc failed for tqpair=%p\n", tqpair);
+		nvmf_tcp_qpair_destroy(tqpair);
+		return;
+	}
 	spdk_nvmf_tgt_new_qpair(port->transport->tgt, &tqpair->qpair);
 }
 
@@ -1534,16 +1628,17 @@ nvmf_tcp_accept(void *ctx)
 {
 	struct spdk_nvmf_transport *transport = ctx;
 	struct spdk_nvmf_tcp_transport *ttransport;
-	int count;
+	int rc;
 
 	ttransport = SPDK_CONTAINEROF(transport, struct spdk_nvmf_tcp_transport, transport);
 
-	count = spdk_sock_group_poll(ttransport->listen_sock_group);
-	if (count < 0) {
-		SPDK_ERRLOG("Fail in TCP listen socket group poll\n");
+	rc = spdk_sock_group_poll(ttransport->listen_sock_group);
+	if (rc < 0) {
+		SPDK_ERRLOG("Failed to poll sock_group=%p (%d): %s\n", ttransport->listen_sock_group, rc,
+			    spdk_strerror(-rc));
 	}
 
-	return count != 0 ? SPDK_POLLER_BUSY : SPDK_POLLER_IDLE;
+	return rc != 0 ? SPDK_POLLER_BUSY : SPDK_POLLER_IDLE;
 }
 
 static void
@@ -1645,7 +1740,6 @@ nvmf_tcp_poll_group_create(struct spdk_nvmf_transport *transport,
 {
 	struct spdk_nvmf_tcp_transport	*ttransport;
 	struct spdk_nvmf_tcp_poll_group *tgroup;
-	int rc;
 
 	tgroup = calloc(1, sizeof(*tgroup));
 	if (!tgroup) {
@@ -1683,9 +1777,11 @@ nvmf_tcp_poll_group_create(struct spdk_nvmf_transport *transport,
 	}
 
 	if (spdk_interrupt_mode_is_enabled()) {
-		rc = SPDK_SOCK_GROUP_REGISTER_INTERRUPT(tgroup->sock_group,
-							SPDK_INTERRUPT_EVENT_IN | SPDK_INTERRUPT_EVENT_OUT, nvmf_tcp_poll_group_intr, &tgroup->group);
-		if (rc != 0) {
+		tgroup->intr = SPDK_INTERRUPT_REGISTER_FOR_EVENTS(spdk_sock_group_get_interruptfd(
+					tgroup->sock_group),
+				SPDK_INTERRUPT_EVENT_IN | SPDK_INTERRUPT_EVENT_OUT,
+				nvmf_tcp_poll_group_intr, &tgroup->group);
+		if (tgroup->intr == NULL) {
 			SPDK_ERRLOG("Failed to register interrupt for sock group\n");
 			goto cleanup;
 		}
@@ -1740,10 +1836,16 @@ nvmf_tcp_poll_group_destroy(struct spdk_nvmf_transport_poll_group *group)
 {
 	struct spdk_nvmf_tcp_poll_group *tgroup, *next_tgroup;
 	struct spdk_nvmf_tcp_transport *ttransport;
+	int rc;
 
 	tgroup = SPDK_CONTAINEROF(group, struct spdk_nvmf_tcp_poll_group, group);
-	spdk_sock_group_unregister_interrupt(tgroup->sock_group);
-	spdk_sock_group_close(&tgroup->sock_group);
+	spdk_interrupt_unregister(&tgroup->intr);
+	rc = spdk_sock_group_close(&tgroup->sock_group);
+	if (rc < 0) {
+		SPDK_ERRLOG("spdk_sock_group_close() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
+		assert(false);
+	}
+
 	if (tgroup->control_msg_list) {
 		nvmf_tcp_control_msg_list_free(tgroup->control_msg_list);
 	}
@@ -2089,7 +2191,7 @@ nvmf_tcp_send_r2t_pdu(struct spdk_nvmf_tcp_qpair *tqpair,
 		r2t->common.flags |= SPDK_NVME_TCP_CH_FLAGS_HDGSTF;
 		r2t->common.plen += SPDK_NVME_TCP_DIGEST_LEN;
 	}
-
+	nvmf_tcp_stats_r2t_sent(tcp_req->stats);
 	r2t->cccid = tcp_req->req.cmd->nvme_cmd.cid;
 	r2t->ttag = tcp_req->ttag;
 	r2t->r2to = tcp_req->h2c_offset;
@@ -2117,7 +2219,7 @@ nvmf_tcp_h2c_data_payload_handle(struct spdk_nvmf_tcp_transport *ttransport,
 	SPDK_DEBUGLOG(nvmf_tcp, "enter\n");
 
 	tcp_req->h2c_offset += pdu->data_len;
-
+	nvmf_tcp_stats_host_write_data_rcvd(tcp_req->stats);
 	/* Wait for all of the data to arrive AND for the initial R2T PDU send to be
 	 * acknowledged before moving on. */
 	if (tcp_req->h2c_offset == tcp_req->req.length &&
@@ -2129,6 +2231,7 @@ nvmf_tcp_h2c_data_payload_handle(struct spdk_nvmf_tcp_transport *ttransport,
 			nvmf_tcp_req_set_state(tcp_req, TCP_REQUEST_STATE_READY_TO_COMPLETE);
 		} else {
 			nvmf_tcp_req_set_state(tcp_req, TCP_REQUEST_STATE_READY_TO_EXECUTE);
+			nvmf_tcp_stats_write_io_qos_start(tcp_req->stats);
 		}
 		nvmf_tcp_req_process(ttransport, tcp_req);
 	}
@@ -2215,6 +2318,13 @@ nvmf_tcp_req_set_cpl(struct spdk_nvmf_tcp_req *treq, int sct, int sc)
 	treq->req.rsp->nvme_cpl.cid = treq->req.cmd->nvme_cmd.cid;
 }
 
+static inline bool
+nvmf_tcp_req_is_cpl_success(struct spdk_nvmf_tcp_req *treq)
+{
+	return ((treq->req.rsp->nvme_cpl.status.sct == SPDK_NVME_SCT_GENERIC) &&
+		(treq->req.rsp->nvme_cpl.status.sc  == SPDK_NVME_SC_SUCCESS));
+}
+
 static void
 data_crc32_calc_done(void *cb_arg, int status)
 {
@@ -2228,11 +2338,16 @@ data_crc32_calc_done(void *cb_arg, int status)
 		pdu->data_digest_crc32 = nvme_tcp_pdu_calc_data_digest(pdu);
 	}
 	pdu->data_digest_crc32 ^= SPDK_CRC32C_XOR;
+	assert(pdu->req != NULL);
 	if (!MATCH_DIGEST_WORD(pdu->data_digest, pdu->data_digest_crc32)) {
 		SPDK_ERRLOG("Data digest error on tqpair=(%p) with pdu=%p\n", tqpair, pdu);
-		assert(pdu->req != NULL);
 		nvmf_tcp_req_set_cpl(pdu->req, SPDK_NVME_SCT_GENERIC,
 				     SPDK_NVME_SC_COMMAND_TRANSIENT_TRANSPORT_ERROR);
+	} else {
+		/* CRC32C validation passed, propagate to request for optimization */
+		struct spdk_nvmf_tcp_req *tcp_req = pdu->req;
+		/* undo the XOR with SPDK_CRC32C_XOR applied before MATCH_DIGEST_WORD to pass the original CRC32C value */
+		spdk_nvmf_request_set_crc32c(&tcp_req->req, pdu->data_digest_crc32 ^ SPDK_CRC32C_XOR);
 	}
 	_nvmf_tcp_pdu_payload_handle(tqpair, pdu);
 }
@@ -2281,6 +2396,7 @@ nvmf_tcp_icreq_handle(struct spdk_nvmf_tcp_transport *ttransport,
 	struct spdk_nvme_tcp_ic_resp *ic_resp;
 	uint32_t error_offset = 0;
 	enum spdk_nvme_tcp_term_req_fes fes;
+	int rc;
 
 	/* Only PFV 0 is defined currently */
 	if (ic_req->pfv != 0) {
@@ -2313,10 +2429,10 @@ nvmf_tcp_icreq_handle(struct spdk_nvmf_tcp_transport *ttransport,
 
 	tqpair->recv_buf_size = spdk_max(tqpair->recv_buf_size, MIN_SOCK_PIPE_SIZE);
 	/* Now that we know whether digests are enabled, properly size the receive buffer */
-	if (spdk_sock_set_recvbuf(tqpair->sock, tqpair->recv_buf_size) < 0) {
-		SPDK_WARNLOG("Unable to allocate enough memory for receive buffer on tqpair=%p with size=%d\n",
-			     tqpair,
-			     tqpair->recv_buf_size);
+	rc = spdk_sock_set_recvbuf(tqpair->sock, tqpair->recv_buf_size);
+	if (rc < 0) {
+		SPDK_WARNLOG("spdk_sock_set_recvbuf() failed, rc %d: %s. Unable to allocate enough memory for receive buffer on tqpair=%p with size=%d\n",
+			     rc, spdk_strerror(-rc), tqpair, tqpair->recv_buf_size);
 		/* Not fatal. */
 	}
 
@@ -2989,7 +3105,8 @@ request_transfer_out(struct spdk_nvmf_request *req)
 
 	tqpair = SPDK_CONTAINEROF(tcp_req->req.qpair, struct spdk_nvmf_tcp_qpair, qpair);
 	nvmf_tcp_req_set_state(tcp_req, TCP_REQUEST_STATE_TRANSFERRING_CONTROLLER_TO_HOST);
-	if (rsp->status.sc == SPDK_NVME_SC_SUCCESS && req->xfer == SPDK_NVME_DATA_CONTROLLER_TO_HOST) {
+	if (spdk_nvme_cpl_is_success(rsp) && req->xfer == SPDK_NVME_DATA_CONTROLLER_TO_HOST) {
+		nvmf_tcp_stats_start_read_io_netw_latency(tcp_req->stats);
 		nvmf_tcp_send_c2h_data(tqpair, tcp_req);
 	} else {
 		nvmf_tcp_send_capsule_resp_pdu(tcp_req, tqpair);
@@ -3103,7 +3220,7 @@ nvmf_tcp_req_process(struct spdk_nvmf_tcp_transport *ttransport,
 
 			/* The next state transition depends on the data transfer needs of this request. */
 			tcp_req->req.xfer = spdk_nvmf_req_get_xfer(&tcp_req->req);
-
+			nvmf_tcp_req_stats_cmd_start(tcp_req->stats, tcp_req->req.xfer);
 			if (spdk_unlikely(tcp_req->req.xfer == SPDK_NVME_DATA_BIDIRECTIONAL)) {
 				nvmf_tcp_req_set_cpl(tcp_req, SPDK_NVME_SCT_GENERIC, SPDK_NVME_SC_INVALID_OPCODE);
 				nvmf_tcp_qpair_set_recv_state(tqpair, NVME_TCP_PDU_RECV_STATE_AWAIT_PDU_READY);
@@ -3265,6 +3382,8 @@ nvmf_tcp_req_process(struct spdk_nvmf_tcp_transport *ttransport,
 					tcp_req->fused_pair->fused_pair = NULL;
 					tcp_req->fused_pair = NULL;
 				}
+				nvmf_tcp_stats_complete_qos_latency(tcp_req->stats,
+								tcp_req->req.length);
 				spdk_nvmf_request_exec(&tcp_req->req);
 				if (tcp_req->cmd.fuse == SPDK_NVME_CMD_FUSE_FIRST) {
 					assert(tcp_req->fused_pair != NULL);
@@ -3444,8 +3563,7 @@ nvmf_tcp_poll_group_add(struct spdk_nvmf_transport_poll_group *group,
 	rc = spdk_sock_group_add_sock(tgroup->sock_group, tqpair->sock,
 				      nvmf_tcp_sock_cb, tqpair);
 	if (rc != 0) {
-		SPDK_ERRLOG("Could not add sock to sock_group: %s (%d)\n",
-			    spdk_strerror(errno), errno);
+		SPDK_ERRLOG("spdk_sock_group_add_sock() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
 		return -1;
 	}
 
@@ -3481,17 +3599,15 @@ nvmf_tcp_poll_group_remove(struct spdk_nvmf_transport_poll_group *group,
 	spdk_sock_flush(tqpair->sock);
 
 	rc = spdk_sock_group_remove_sock(tgroup->sock_group, tqpair->sock);
-	if (rc != 0) {
-		SPDK_ERRLOG("Could not remove sock from sock_group: %s (%d)\n",
-			    spdk_strerror(errno), errno);
+	if (rc < 0) {
+		SPDK_ERRLOG("spdk_sock_group_remove_sock() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
 	}
 
 	nvmf_tcp_abort_await_buffer_reqs(tqpair);
-
 	return rc;
 }
 
-static int
+static void
 nvmf_tcp_req_complete(struct spdk_nvmf_request *req)
 {
 	struct spdk_nvmf_tcp_transport *ttransport;
@@ -3517,10 +3633,8 @@ nvmf_tcp_req_complete(struct spdk_nvmf_request *req)
 		assert(0 && "Unexpected request state");
 		break;
 	}
-
+	nvmf_tcp_stats_read_io_bdev_complete(tcp_req->stats);
 	nvmf_tcp_req_process(ttransport, tcp_req);
-
-	return 0;
 }
 
 static void
@@ -3545,7 +3659,7 @@ static int
 nvmf_tcp_poll_group_poll(struct spdk_nvmf_transport_poll_group *group)
 {
 	struct spdk_nvmf_tcp_poll_group *tgroup;
-	int num_events;
+	int rc;
 
 	tgroup = SPDK_CONTAINEROF(group, struct spdk_nvmf_tcp_poll_group, group);
 
@@ -3553,15 +3667,16 @@ nvmf_tcp_poll_group_poll(struct spdk_nvmf_transport_poll_group *group)
 		return 0;
 	}
 
-	num_events = spdk_sock_group_poll(tgroup->sock_group);
-	if (spdk_unlikely(num_events < 0)) {
-		SPDK_ERRLOG("Failed to poll sock_group=%p\n", tgroup->sock_group);
+	rc = spdk_sock_group_poll(tgroup->sock_group);
+	if (spdk_unlikely(rc < 0)) {
+		SPDK_ERRLOG("spdk_sock_group_poll() failed, sock_group=%p, rc %d: %s\n", tgroup->sock_group, rc,
+			    spdk_strerror(-rc));
 	}
 
-	return num_events;
+	return rc;
 }
 
-static int
+static void
 nvmf_tcp_qpair_get_trid(struct spdk_nvmf_qpair *qpair,
 			struct spdk_nvme_transport_id *trid, bool peer)
 {
@@ -3584,32 +3699,79 @@ nvmf_tcp_qpair_get_trid(struct spdk_nvmf_qpair *qpair,
 	} else if (spdk_sock_is_ipv6(tqpair->sock)) {
 		trid->adrfam = SPDK_NVMF_ADRFAM_IPV6;
 	} else {
-		return -1;
+		SPDK_ERRLOG("Unsupported socket type for qpair: %p\n", qpair);
+		assert(false);
 	}
 
 	snprintf(trid->trsvcid, sizeof(trid->trsvcid), "%d", port);
-	return 0;
 }
 
 static int
 nvmf_tcp_qpair_get_local_trid(struct spdk_nvmf_qpair *qpair,
 			      struct spdk_nvme_transport_id *trid)
 {
-	return nvmf_tcp_qpair_get_trid(qpair, trid, 0);
+	nvmf_tcp_qpair_get_trid(qpair, trid, 0);
+
+	return 0;
 }
 
 static int
 nvmf_tcp_qpair_get_peer_trid(struct spdk_nvmf_qpair *qpair,
 			     struct spdk_nvme_transport_id *trid)
 {
-	return nvmf_tcp_qpair_get_trid(qpair, trid, 1);
+	nvmf_tcp_qpair_get_trid(qpair, trid, 1);
+
+	return 0;
+}
+
+static int
+nvmf_tcp_enable_stats (bool enable) {
+	if (enable) {
+		if (!g_tcp_stats_pool_initialized) {
+			g_tcp_req_stats_pool = spdk_mempool_create("spdk_nvmf_tcp_io_stats",
+					TCP_REQ_STATS_POOL_SIZE,
+					sizeof(struct tcp_req_stats), SPDK_MEMPOOL_DEFAULT_CACHE_SIZE,
+					SPDK_ENV_NUMA_ID_ANY);
+			if (!g_tcp_req_stats_pool) {
+				SPDK_ERRLOG("Failed to allocate pool for IO statistics pool size %d \n",
+						TCP_REQ_STATS_POOL_SIZE);
+				g_tcp_stats_enabled = false;
+				return -ENOMEM;
+			}
+			SPDK_NOTICELOG("Allocated pool for IO statistics pool size %d \n",
+									TCP_REQ_STATS_POOL_SIZE);
+			g_tcp_stats_pool_initialized = true;
+		}
+		g_tcp_stats_enabled = true;
+	}
+	else {
+		g_tcp_stats_enabled = false;
+	}
+	SPDK_NOTICELOG("IO Statistics enable =  %d \n", g_tcp_stats_enabled);
+	return 0;
+}
+
+static void
+nvmf_tcp_get_qp_stats(struct spdk_nvmf_qpair *qpair, void **stats, bool for_cleanup)
+{
+
+	if (!g_tcp_stats_enabled && !for_cleanup) {
+		*stats = NULL;
+	}
+	else {
+		struct spdk_nvmf_tcp_qpair   *tqpair;
+		tqpair = SPDK_CONTAINEROF(qpair, struct spdk_nvmf_tcp_qpair, qpair);
+		*stats = (void *)tqpair->io_stats;
+	}
 }
 
 static int
 nvmf_tcp_qpair_get_listen_trid(struct spdk_nvmf_qpair *qpair,
 			       struct spdk_nvme_transport_id *trid)
 {
-	return nvmf_tcp_qpair_get_trid(qpair, trid, 0);
+	nvmf_tcp_qpair_get_trid(qpair, trid, 0);
+
+	return 0;
 }
 
 static void
@@ -4035,6 +4197,8 @@ const struct spdk_nvmf_transport_ops spdk_nvmf_transport_tcp = {
 	.subsystem_add_host = nvmf_tcp_subsystem_add_host,
 	.subsystem_remove_host = nvmf_tcp_subsystem_remove_host,
 	.subsystem_dump_host = nvmf_tcp_subsystem_dump_host,
+	.get_qp_statistics  = nvmf_tcp_get_qp_stats,
+	.enable_qp_statistics = nvmf_tcp_enable_stats,
 };
 
 SPDK_NVMF_TRANSPORT_REGISTER(tcp, &spdk_nvmf_transport_tcp);
