@@ -37,7 +37,8 @@ void Graylog::set_destination(const std::string& host, int port)
 {
   try {
     boost::asio::ip::udp::resolver resolver(m_io_service);
-    m_endpoint = *resolver.resolve(host, std::to_string(port)).cbegin();
+    auto tmp = resolver.resolve(host, std::to_string(port));
+    m_endpoint = (*tmp.begin()).endpoint();
     m_log_dst_valid = true;
   } catch (boost::system::system_error const& e) {
     cerr << "Error resolving graylog destination: " << e.what() << std::endl;
