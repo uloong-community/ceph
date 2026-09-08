@@ -2,33 +2,27 @@
 #  Copyright (C) 2017 Intel Corporation.
 #  All rights reserved.
 
-import json
-import socket
-import time
-import os
-import logging
 import copy
 import ctypes
+import json
+import logging
+import os
+import socket
+import time
 
-
-def print_dict(d):
-    print(json.dumps(d, indent=2))
-
-
-def print_json(s):
-    print(json.dumps(s, indent=2).strip('"'))
+from .cmd_parser import remove_null
 
 
 def get_addr_type(addr):
     try:
         socket.inet_pton(socket.AF_INET, addr)
         return socket.AF_INET
-    except Exception as e:
+    except Exception:
         pass
     try:
         socket.inet_pton(socket.AF_INET6, addr)
         return socket.AF_INET6
-    except Exception as e:
+    except Exception:
         pass
     if os.path.exists(addr):
         return socket.AF_UNIX
@@ -40,6 +34,14 @@ class JSONRPCException(Exception):
         self.message = message
 
 
+class JSONRPCDryRunClient:
+    def __getattr__(self, name):
+        return lambda **kwargs: self.call(name, remove_null(kwargs))
+
+    def call(self, method, params=None):
+        print("Request:\n" + json.dumps({"method": method, "params": params}, indent=2))
+
+
 class JSONRPCClient(object):
     def __init__(self, addr, port=None, timeout=None, **kwargs):
         self.sock = None
@@ -48,7 +50,7 @@ class JSONRPCClient(object):
         ch.setLevel(logging.DEBUG)
         self._logger = logging.getLogger("JSONRPCClient(%s)" % addr)
         self._logger.addHandler(ch)
-        self.log_set_level(kwargs.get('log_level', logging.ERROR))
+        self.set_log_level(kwargs.get('log_level', logging.ERROR))
         connect_retries = kwargs.get('conn_retries', 0)
 
         self.timeout = timeout if timeout is not None else 60.0
@@ -60,7 +62,7 @@ class JSONRPCClient(object):
             try:
                 self._connect(addr, port)
                 return
-            except Exception as e:
+            except Exception:
                 # ignore and retry in 200ms
                 time.sleep(0.2)
 
@@ -106,7 +108,7 @@ class JSONRPCClient(object):
     Args:
         lvl: Log level to set as accepted by logger.setLevel
     """
-    def log_set_level(self, lvl):
+    def set_log_level(self, lvl):
         self._logger.info("Setting log level to %s", lvl)
         self._logger.setLevel(lvl)
         self._logger.info("Log level set to %s", lvl)
@@ -122,7 +124,7 @@ class JSONRPCClient(object):
         req = {
             'jsonrpc': '2.0',
             'method': method,
-            'id': self._request_id
+            'id': self._request_id,
         }
 
         if params:
@@ -180,6 +182,12 @@ class JSONRPCClient(object):
 
         self._logger.info("response:\n%s\n", json.dumps(response, indent=2))
         return response
+
+    def __getattr__(self, name):
+        """Dynamically handle unknown attributes as JSON-RPC methods"""
+        def rpc_method(**kwargs):
+            return self.call(name, remove_null(kwargs))
+        return rpc_method
 
     def call(self, method, params=None):
         self._logger.debug("call('%s')" % method)
@@ -244,7 +252,7 @@ class JSONRPCGoClient(object):
 
         command_info = {
             "method": method,
-            "params": params
+            "params": params,
         }
         resp = lib.spdk_gorpc_call(json.dumps(command_info).encode('utf-8'),
                                    self.addr.encode('utf-8'))

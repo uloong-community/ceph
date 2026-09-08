@@ -2,12 +2,15 @@
 	global:
 
 	# public functions in spdk/sock.h
+	spdk_sock_get_default_initialize_opts;
+	spdk_sock_initialize;
 	spdk_sock_get_default_opts;
 	spdk_sock_getaddr;
 	spdk_sock_get_interface_name;
 	spdk_sock_get_numa_id;
 	spdk_sock_connect;
 	spdk_sock_connect_ext;
+	spdk_sock_connect_async;
 	spdk_sock_listen;
 	spdk_sock_listen_ext;
 	spdk_sock_accept;
@@ -39,13 +42,14 @@
 	spdk_sock_get_default_impl;
 	spdk_sock_write_config_json;
 	spdk_sock_get_impl_name;
-	spdk_sock_group_register_interrupt;
-	spdk_sock_group_unregister_interrupt;
+	spdk_sock_group_get_interruptfd;
 
 	# internal function in spdk_internal/sock_module.h
 	spdk_net_impl_register;
 	spdk_sock_posix_fd_create;
 	spdk_sock_posix_fd_connect;
+	spdk_sock_posix_fd_connect_async;
+	spdk_sock_posix_fd_connect_poll_async;
 	spdk_sock_posix_getaddrinfo;
 	spdk_sock_group_get_buf;
 	spdk_sock_map_insert;

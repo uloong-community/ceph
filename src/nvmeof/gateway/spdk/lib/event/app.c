@@ -151,11 +151,49 @@ static const struct option g_cmdline_options[] = {
 	{"enforce-numa",		no_argument,		NULL, ENFORCE_NUMA_OPT_IDX},
 };
 
+#if defined(__FreeBSD__)
+static int
+parse_proc_stat(unsigned int core, uint64_t *user, uint64_t *sys, uint64_t *irq)
+{
+	size_t len, ncpu = 0;
+	long *cp_times;
+
+	len = sizeof(ncpu);
+	if (sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0) < 0) {
+		return -1;
+	}
+	if (core >= ncpu) {
+		return -1;
+	}
+	/*
+	 * kern.cp_times returns 5 (CPUSTATES) values per cpu in a single line. E.g. for 4 cpus
+	 *   kern.cp_times: 37924 0 2593 961 9270910 19400 0 1341 4 9291643 868 0 1338 2 9310180 938 0 1382 9 9309979
+	 * Values in order are:
+	 *   user nice system interrupt idle
+	 */
+	len = ncpu * CPUSTATES * sizeof(long);
+	cp_times = malloc(len);
+	if (cp_times == NULL) {
+		return -1;
+	}
+	if (sysctlbyname("kern.cp_times", cp_times, &len, NULL, 0) < 0) {
+		free(cp_times);
+		return -1;
+	}
+
+	*user = (uint64_t)cp_times[core * CPUSTATES + 0];
+	*sys = (uint64_t)cp_times[core * CPUSTATES + 2];
+	*irq = (uint64_t)cp_times[core * CPUSTATES + 3];
+
+	free(cp_times);
+	return 0;
+}
+#elif defined(__linux__)
 static int
 parse_proc_stat(unsigned int core, uint64_t *user, uint64_t *sys, uint64_t *irq)
 {
 	FILE *f;
-	uint64_t i, soft_irq, cpu = 0;
+	uint64_t i, soft_irq = 0, cpu = 0;
 	int rc, found = 0;
 
 	f = fopen("/proc/stat", "r");
@@ -168,6 +206,10 @@ parse_proc_stat(unsigned int core, uint64_t *user, uint64_t *sys, uint64_t *irq)
 		 * cpu;user;nice;system;idle;iowait;irq;softirq;steal;guest;guest_nice */
 		rc = fscanf(f, "cpu%li %li %*i %li %*i %*i %li %li %*i %*i %*i\n",
 			    &cpu, user, sys, irq, &soft_irq);
+		if (rc == EOF) {
+			fclose(f);
+			return -1;
+		}
 		if (rc != 5) {
 			continue;
 		}
@@ -184,6 +226,13 @@ parse_proc_stat(unsigned int core, uint64_t *user, uint64_t *sys, uint64_t *irq)
 	fclose(f);
 	return found ? 0 : -1;
 }
+#else
+static int
+parse_proc_stat(unsigned int core, uint64_t *user, uint64_t *sys, uint64_t *irq)
+{
+	return -1;
+}
+#endif
 
 static int
 init_proc_stat(unsigned int core)
@@ -318,6 +367,7 @@ spdk_app_opts_init(struct spdk_app_opts *opts, size_t opts_size)
 	SET_FIELD(print_level, SPDK_APP_DEFAULT_LOG_PRINT_LEVEL);
 	SET_FIELD(rpc_addr, SPDK_DEFAULT_RPC_ADDR);
 	SET_FIELD(num_entries, SPDK_APP_DEFAULT_NUM_TRACE_ENTRIES);
+	SET_FIELD(num_trace_threads, 0);
 	SET_FIELD(delay_subsystem_init, false);
 	SET_FIELD(disable_signal_handlers, false);
 	SET_FIELD(interrupt_mode, false);
@@ -518,8 +568,8 @@ app_setup_env(struct spdk_app_opts *opts)
 	return rc;
 }
 
-static int
-app_setup_trace(struct spdk_app_opts *opts)
+int
+spdk_app_setup_trace(struct spdk_app_opts *opts)
 {
 	char		shm_name[64];
 	uint64_t	tpoint_group_mask, tpoint_mask = -1ULL;
@@ -536,7 +586,7 @@ app_setup_trace(struct spdk_app_opts *opts)
 			 SPDK_TRACE_SHM_NAME_BASE, (int)getpid());
 	}
 
-	if (spdk_trace_init(shm_name, opts->num_entries, 0) != 0) {
+	if (spdk_trace_init(shm_name, opts->num_entries, opts->num_trace_threads) != 0) {
 		return -1;
 	}
 
@@ -677,6 +727,7 @@ app_copy_opts(struct spdk_app_opts *opts, struct spdk_app_opts *opts_user, size_
 	SET_FIELD(iova_mode);
 	SET_FIELD(delay_subsystem_init);
 	SET_FIELD(num_entries);
+	SET_FIELD(num_trace_threads);
 	SET_FIELD(env_context);
 	SET_FIELD(log);
 	SET_FIELD(base_virtaddr);
@@ -929,13 +980,13 @@ spdk_app_start(struct spdk_app_opts *opts_user, spdk_msg_fn start_fn,
 	 * Disable and ignore trace setup if setting num_entries
 	 * to be 0.
 	 *
-	 * Note the call to app_setup_trace() is located here
+	 * Note the call to spdk_app_setup_trace() is located here
 	 * ahead of app_setup_signal_handlers().
 	 * That's because there is not an easy/direct clean
 	 * way of unwinding alloc'd resources that can occur
 	 * in app_setup_signal_handlers().
 	 */
-	if (opts->num_entries != 0 && app_setup_trace(opts) != 0) {
+	if (opts->num_entries != 0 && spdk_app_setup_trace(opts) != 0) {
 		return 1;
 	}
 
@@ -949,7 +1000,7 @@ spdk_app_start(struct spdk_app_opts *opts_user, spdk_msg_fn start_fn,
 	SPDK_ENV_FOREACH_CORE(core) {
 		rc = init_proc_stat(core);
 		if (rc) {
-			SPDK_NOTICELOG("Unable to parse /proc/stat [core: %d].\n", core);
+			SPDK_NOTICELOG("Unable to parse CPU statistics [core: %d].\n", core);
 		}
 	}
 
@@ -1503,8 +1554,13 @@ rpc_framework_start_init_cpl(int rc, void *arg1)
 	assert(spdk_thread_is_app_thread(NULL));
 
 	if (rc) {
+		if (g_spdk_app.rpc_addr) {
+			spdk_rpc_server_resume(g_spdk_app.rpc_addr);
+		}
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
 						 "framework_initialization failed");
+
+		app_subsystem_init_done(rc, NULL);
 		return;
 	}
 

@@ -2022,6 +2022,21 @@ blob_persist_clear_clusters_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserr
 	blob_persist_clear_extents(seq, ctx);
 }
 
+static int
+lba_cmp(const void *a, const void *b)
+{
+	uint64_t ua = *(const uint64_t *)a;
+	uint64_t ub = *(const uint64_t *)b;
+
+	if (ua < ub) {
+		return -1;
+	}
+	if (ua > ub) {
+		return 1;
+	}
+	return 0;
+}
+
 static void
 blob_persist_clear_clusters(spdk_bs_sequence_t *seq, struct spdk_blob_persist_ctx *ctx)
 {
@@ -2041,6 +2056,11 @@ blob_persist_clear_clusters(spdk_bs_sequence_t *seq, struct spdk_blob_persist_ct
 	/* Clear all clusters that were truncated */
 	lba = 0;
 	lba_count = 0;
+
+	if (blob->active.cluster_array_size > blob->active.num_clusters) {
+		qsort(&blob->active.clusters[blob->active.num_clusters],
+		      blob->active.cluster_array_size - blob->active.num_clusters, sizeof(uint64_t), lba_cmp);
+	}
 	for (i = blob->active.num_clusters; i < blob->active.cluster_array_size; i++) {
 		uint64_t next_lba = blob->active.clusters[i];
 		uint64_t next_lba_count = bs_cluster_to_lba(bs, 1);
@@ -2851,7 +2871,6 @@ bs_allocate_and_copy_cluster(struct spdk_blob *blob,
 	ctx->blob = blob;
 	ctx->io_unit = cluster_start_io_unit;
 	ctx->new_cluster_page = ch->new_cluster_page;
-	memset(ctx->new_cluster_page, 0, blob->bs->md_page_size);
 
 	/* Check if the cluster that we intend to do CoW for is valid for
 	 * the backing dev. For zeroes backing dev, it'll be always valid.
@@ -3247,7 +3266,7 @@ blob_request_submit_op_single(struct spdk_io_channel *_ch, struct spdk_blob *blo
 			ctx->blob = blob;
 			ctx->page = cluster_start_page;
 			ctx->cluster_num = cluster_number;
-			ctx->md_page = bs_channel->new_cluster_page;
+			ctx->md_page = bs_channel->release_cluster_page;
 			ctx->seq = bs_sequence_start_bs(_ch, &cpl);
 			if (!ctx->seq) {
 				free(ctx);
@@ -3265,8 +3284,14 @@ blob_request_submit_op_single(struct spdk_io_channel *_ch, struct spdk_blob *blo
 
 		batch = bs_batch_open(_ch, &cpl, blob);
 		if (!batch) {
+			if (ctx != NULL) {
+				assert(ctx->seq != NULL);
+				/* Finish the sequence allocated for metadata update */
+				bs_sequence_finish(ctx->seq, -ENOMEM);
+			} else {
+				cb_fn(cb_arg, -ENOMEM);
+			}
 			free(ctx);
-			cb_fn(cb_arg, -ENOMEM);
 			return;
 		}
 
@@ -3629,6 +3654,16 @@ bs_channel_create(void *io_device, void *ctx_buf)
 		return -1;
 	}
 
+	channel->release_cluster_page = spdk_zmalloc(bs->md_page_size, 0, NULL, SPDK_ENV_NUMA_ID_ANY,
+					SPDK_MALLOC_DMA);
+	if (!channel->release_cluster_page) {
+		SPDK_ERRLOG("Failed to allocate release cluster page\n");
+		spdk_free(channel->new_cluster_page);
+		free(channel->req_mem);
+		channel->dev->destroy_channel(channel->dev, channel->dev_channel);
+		return -1;
+	}
+
 	TAILQ_INIT(&channel->need_cluster_alloc);
 	TAILQ_INIT(&channel->queued_io);
 	RB_INIT(&channel->esnap_channels);
@@ -3658,6 +3693,7 @@ bs_channel_destroy(void *io_device, void *ctx_buf)
 
 	free(channel->req_mem);
 	spdk_free(channel->new_cluster_page);
+	spdk_free(channel->release_cluster_page);
 	channel->dev->destroy_channel(channel->dev, channel->dev_channel);
 }
 
@@ -4540,10 +4576,6 @@ bs_load_replay_md_parse_page(struct spdk_bs_load_ctx *ctx, struct spdk_blob_md_p
 				 * in the used cluster map.
 				 */
 				if (cluster_idx != 0) {
-					if (cluster_idx < desc_extent->start_cluster_idx &&
-					    cluster_idx >= desc_extent->start_cluster_idx + cluster_count) {
-						return -EINVAL;
-					}
 					spdk_bit_array_set(ctx->used_clusters, cluster_idx);
 					if (bs->num_free_clusters == 0) {
 						return -ENOSPC;
@@ -5318,7 +5350,9 @@ bs_dump_print_md_page(struct spdk_bs_load_ctx *ctx)
 
 			desc_extent = (struct spdk_blob_md_descriptor_extent_page *)desc;
 
-			for (i = 0; i < desc_extent->length / sizeof(desc_extent->cluster_idx[0]); i++) {
+			for (i = 0;
+			     i < (desc_extent->length - sizeof(desc_extent->start_cluster_idx)) / sizeof(
+				     desc_extent->cluster_idx[0]); i++) {
 				if (desc_extent->cluster_idx[i] != 0) {
 					fprintf(ctx->fp, "Allocated Extent - Start: %" PRIu32,
 						desc_extent->cluster_idx[i]);
@@ -5803,7 +5837,11 @@ bs_unload_finish(struct spdk_bs_load_ctx *ctx, int bserrno)
 	spdk_free(ctx->super);
 	free(ctx);
 
-	if (bserrno != 0) {
+	/*
+	 * Exception for EIO is made for hot-remove cases where the underlying
+	 * block device is no longer available.
+	 */
+	if (bserrno != 0 && bserrno != -EIO) {
 		bs_sequence_finish(seq, bserrno);
 		return;
 	}
@@ -6090,6 +6128,24 @@ uint64_t
 spdk_bs_get_page_size(struct spdk_blob_store *bs)
 {
 	return bs->md_page_size;
+}
+
+uint64_t
+spdk_bs_get_max_growable_size(struct spdk_blob_store *bs)
+{
+	uint64_t max_used_cluster_mask, max_number_of_clusters;
+
+	/* Calculate maximum number of pages reserved for used_cluster_mask,
+	 * This is immutable.
+	 */
+	max_used_cluster_mask = spdk_divide_round_up(sizeof(struct spdk_bs_md_mask) +
+				spdk_divide_round_up(bs->md_len, 8),
+				spdk_bs_get_page_size(bs));
+	/* In used_cluster_mask, It takes 1 bit to track a cluster. */
+	max_number_of_clusters = ((max_used_cluster_mask * spdk_bs_get_page_size(bs))
+				  - sizeof(struct spdk_bs_md_mask)) * 8;
+
+	return max_number_of_clusters * bs->cluster_sz;
 }
 
 uint64_t
@@ -8253,7 +8309,6 @@ delete_snapshot_update_extent_pages(void *cb_arg, int bserrno)
 		/* Clone and snapshot both contain partially filled matching extent pages.
 		 * Update the clone extent page in place with cluster map containing the mix of both. */
 		ctx->next_extent_page = i + 1;
-		memset(ctx->page, 0, SPDK_BS_PAGE_SIZE);
 
 		blob_write_extent_page(ctx->clone, *extent_page, i * SPDK_EXTENTS_PER_EP, ctx->page,
 				       delete_snapshot_update_extent_pages, ctx);
@@ -8840,19 +8895,6 @@ blob_free_cluster_update_ep_cb(void *arg, int bserrno)
 }
 
 static void
-blob_free_cluster_free_ep_cb(void *arg, int bserrno)
-{
-	struct spdk_blob_cluster_op_ctx *ctx = arg;
-
-	spdk_spin_lock(&ctx->blob->bs->used_lock);
-	assert(spdk_bit_array_get(ctx->blob->bs->used_md_pages, ctx->extent_page) == true);
-	bs_release_md_page(ctx->blob->bs, ctx->extent_page);
-	spdk_spin_unlock(&ctx->blob->bs->used_lock);
-	ctx->blob->state = SPDK_BLOB_STATE_DIRTY;
-	blob_sync_md(ctx->blob, blob_free_cluster_msg_cb, ctx);
-}
-
-static void
 blob_persist_extent_page_cpl(spdk_bs_sequence_t *seq, void *cb_arg, int bserrno)
 {
 	struct spdk_blob_write_extent_page_ctx *ctx = cb_arg;
@@ -8891,6 +8933,7 @@ blob_write_extent_page(struct spdk_blob *blob, uint32_t extent, uint64_t cluster
 	ctx->bs = blob->bs;
 	ctx->extent = extent;
 	ctx->page = page;
+	memset(ctx->page, 0, blob->bs->md_page_size);
 
 	cpl.type = SPDK_BS_CPL_TYPE_BLOB_BASIC;
 	cpl.u.blob_basic.cb_fn = cb_fn;
@@ -8992,9 +9035,6 @@ blob_free_cluster_msg(void *arg)
 {
 	struct spdk_blob_cluster_op_ctx *ctx = arg;
 	uint32_t *extent_page;
-	uint32_t start_cluster_idx;
-	bool free_extent_page = true;
-	size_t i;
 
 	ctx->cluster = bs_lba_to_cluster(ctx->blob->bs, ctx->blob->active.clusters[ctx->cluster_num]);
 
@@ -9024,27 +9064,8 @@ blob_free_cluster_msg(void *arg)
 	/* There shouldn't be parallel release operations on same cluster */
 	assert(*extent_page == ctx->extent_page);
 
-	start_cluster_idx = (ctx->cluster_num / SPDK_EXTENTS_PER_EP) * SPDK_EXTENTS_PER_EP;
-	for (i = 0; i < SPDK_EXTENTS_PER_EP; ++i) {
-		if (spdk_unlikely(start_cluster_idx + i >= ctx->blob->active.num_clusters)) {
-			break;
-		}
-		if (ctx->blob->active.clusters[start_cluster_idx + i] != 0) {
-			free_extent_page = false;
-			break;
-		}
-	}
-
-	if (free_extent_page) {
-		assert(ctx->extent_page != 0);
-		assert(spdk_bit_array_get(ctx->blob->bs->used_md_pages, ctx->extent_page) == true);
-		ctx->blob->active.extent_pages[bs_cluster_to_extent_table_id(ctx->cluster_num)] = 0;
-		blob_write_extent_page(ctx->blob, ctx->extent_page, ctx->cluster_num, ctx->page,
-				       blob_free_cluster_free_ep_cb, ctx);
-	} else {
-		blob_write_extent_page(ctx->blob, *extent_page, ctx->cluster_num, ctx->page,
-				       blob_free_cluster_update_ep_cb, ctx);
-	}
+	blob_write_extent_page(ctx->blob, *extent_page, ctx->cluster_num, ctx->page,
+			       blob_free_cluster_update_ep_cb, ctx);
 }
 
 

@@ -38,9 +38,11 @@ mk/config.mk
 mk/cc.flags.mk
 PYTHON_COMMAND
 python/spdk/version.py
+doc/jsonrpc.md
 test_completions.txt
 timing.txt
 test/common/build_config.sh
+scripts/pkgdep/requirements.txt
 .coredump_path
 .run_test_name
 .spdk-isal.log

@@ -2,6 +2,7 @@
  *   Copyright (C) 2016 Intel Corporation. All rights reserved.
  *   Copyright (c) 2019 Mellanox Technologies LTD. All rights reserved.
  *   Copyright (c) 2021 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *   Copyright (c) 2025, Oracle and/or its affiliates.
  */
 
 #ifndef __NVMF_INTERNAL_H__
@@ -32,6 +33,12 @@
 #define NVMF_DEFAULT_KAS 100
 #define NVMF_DEFAULT_MIN_KATO 10000
 
+#if __has_attribute(nonstring)
+#define __spdk_nonstring __attribute__((nonstring))
+#else
+#define __spdk_nonstring
+#endif
+
 enum spdk_nvmf_tgt_state {
 	NVMF_TGT_IDLE = 0,
 	NVMF_TGT_RUNNING,
@@ -49,6 +56,28 @@ enum spdk_nvmf_subsystem_state {
 	SPDK_NVMF_SUBSYSTEM_RESUMING,
 	SPDK_NVMF_SUBSYSTEM_DEACTIVATING,
 	SPDK_NVMF_SUBSYSTEM_NUM_STATES,
+};
+
+enum nvmf_auth_key_type {
+	NVMF_AUTH_KEY_HOST,
+	NVMF_AUTH_KEY_CTRLR,
+};
+
+/*
+ * Asynchronous Event Mask Bit
+ */
+enum spdk_nvme_async_event_mask_bit {
+	/* Mask Namespace Change Notification */
+	SPDK_NVME_ASYNC_EVENT_NS_ATTR_CHANGE_MASK_BIT		= 0,
+	/* Mask Asymmetric Namespace Access Change Notification */
+	SPDK_NVME_ASYNC_EVENT_ANA_CHANGE_MASK_BIT		= 1,
+	/* Mask Discovery Log Change Notification */
+	SPDK_NVME_ASYNC_EVENT_DISCOVERY_LOG_CHANGE_MASK_BIT	= 2,
+	/* Mask Reservation Log Page Available Notification */
+	SPDK_NVME_ASYNC_EVENT_RESERVATION_LOG_AVAIL_MASK_BIT	= 3,
+	/* Mask Error Event */
+	SPDK_NVME_ASYNC_EVENT_ERROR_MASK_BIT			= 4,
+	/* 4 - 63 Reserved */
 };
 
 RB_HEAD(subsystem_tree, spdk_nvmf_subsystem);
@@ -111,10 +140,16 @@ struct spdk_nvmf_subsystem_listener {
 };
 
 struct spdk_nvmf_referral {
+	/* Target to which the referral belongs */
+	struct spdk_nvmf_tgt *tgt;
 	/* Discovery Log Page Entry for this referral */
 	struct spdk_nvmf_discovery_log_page_entry entry;
 	/* Transport ID */
 	struct spdk_nvme_transport_id trid;
+	/* Visible to these hosts */
+	TAILQ_HEAD(, spdk_nvmf_host) hosts;
+	/* Visible to all hosts or not */
+	bool allow_any_host;
 	TAILQ_ENTRY(spdk_nvmf_referral) link;
 };
 
@@ -131,6 +166,12 @@ struct spdk_nvmf_subsystem_pg_ns_info {
 	struct spdk_uuid		reg_hostid[SPDK_NVMF_MAX_NUM_REGISTRANTS];
 	uint64_t			num_blocks;
 	uint32_t			anagrpid;
+	struct {
+		/* Generational counter for preempted hostids list */
+		uint32_t			hostids_gen;
+		/* Count of IOs preempt-and-abort is waiting on */
+		uint64_t			io_waiting;
+	} preempt_abort;
 
 	/* I/O outstanding to this namespace */
 	uint64_t			io_outstanding;
@@ -158,7 +199,23 @@ struct spdk_nvmf_registrant {
 	struct spdk_uuid hostid;
 	/* Registration key */
 	uint64_t rkey;
+	uint16_t cntlid;
 };
+
+struct spdk_nvmf_reservation_preempt_abort_info {
+	/* preempted controllers */
+	struct spdk_uuid hostids[SPDK_NVMF_MAX_NUM_REGISTRANTS];
+	struct {
+		uint8_t io_waiting_done:	1; /* IO waiting is complete */
+		uint8_t rsvd_1:			7;
+	};
+	uint8_t rsvd_2[2];
+	uint8_t hostids_cnt;
+	uint32_t hostids_gen; /* Generational counter every time the list changes */
+	struct spdk_poller *io_waiting_timer;
+	uint64_t io_waiting_timeout_ticks;
+};
+SPDK_STATIC_ASSERT(SPDK_NVMF_MAX_NUM_REGISTRANTS <= UINT8_MAX, "hostids_cnt storage type");
 
 struct spdk_nvmf_ns {
 	uint32_t nsid;
@@ -173,12 +230,15 @@ struct spdk_nvmf_ns {
 	uint32_t gen;
 	/* registrants head */
 	TAILQ_HEAD(, spdk_nvmf_registrant) registrants;
+	/* Queued reservation requests: head is in-progress, rest are pending */
+	STAILQ_HEAD(, spdk_nvmf_request) reservations;
 	/* current reservation key */
 	uint64_t crkey;
 	/* reservation type */
 	enum spdk_nvme_reservation_type rtype;
 	/* current reservation holder, only valid if reservation type can only have one holder */
 	struct spdk_nvmf_registrant *holder;
+	struct spdk_nvmf_reservation_preempt_abort_info *preempt_abort;
 	/* Persist Through Power Loss file which contains the persistent reservation */
 	char *ptpl_file;
 	/* Persist Through Power Loss feature is enabled */
@@ -262,6 +322,7 @@ struct spdk_nvmf_ctrlr {
 	bool				disconnect_in_progress;
 	/* valid only when disconnect_in_progress is true */
 	bool				disconnect_is_shn;
+	bool				executing_nssr;
 	bool				acre_enabled;
 	bool				dynamic_ctrlr;
 	/* LBA Format Extension Enabled (LBAFEE) */
@@ -357,7 +418,10 @@ struct spdk_nvmf_subsystem {
 	/* In-band authentication sequence number, protected by ->mutex */
 	uint32_t					auth_seqnum;
 	bool						passthrough;
+	bool						nssr_enabled;
 };
+
+extern spdk_nvmf_custom_discovery_filter g_custom_discovery_filter;
 
 static int
 subsystem_cmp(struct spdk_nvmf_subsystem *subsystem1, struct spdk_nvmf_subsystem *subsystem2)
@@ -381,10 +445,13 @@ void nvmf_poll_group_pause_subsystem(struct spdk_nvmf_poll_group *group,
 void nvmf_poll_group_resume_subsystem(struct spdk_nvmf_poll_group *group,
 				      struct spdk_nvmf_subsystem *subsystem, spdk_nvmf_poll_group_mod_done cb_fn, void *cb_arg);
 
-void nvmf_get_discovery_log_page(struct spdk_nvmf_tgt *tgt, const char *hostnqn, struct iovec *iov,
-				 uint32_t iovcnt, uint64_t offset, uint32_t length,
-				 struct spdk_nvme_transport_id *cmd_source_trid);
+void nvmf_get_discovery_log_page_async(struct spdk_nvmf_request *req,
+				       uint64_t offset, uint32_t length,
+				       struct spdk_nvme_transport_id *cmd_source_trid,
+				       bool rae);
 
+void nvmf_ctrlr_unmask_aen(struct spdk_nvmf_ctrlr *ctrlr,
+			   enum spdk_nvme_async_event_mask_bit mask);
 void nvmf_ctrlr_destruct(struct spdk_nvmf_ctrlr *ctrlr);
 int nvmf_ctrlr_process_admin_cmd(struct spdk_nvmf_request *req);
 int nvmf_ctrlr_process_io_cmd(struct spdk_nvmf_request *req);
@@ -395,7 +462,7 @@ void nvmf_ctrlr_ns_changed(struct spdk_nvmf_ctrlr *ctrlr, uint32_t nsid);
 bool nvmf_ctrlr_use_zcopy(struct spdk_nvmf_request *req);
 
 void nvmf_bdev_ctrlr_identify_ns(struct spdk_nvmf_ns *ns, struct spdk_nvme_ns_data *nsdata,
-				 bool dif_insert_or_strip);
+				 bool dif_insert_or_strip, uint32_t transport_max_io_size);
 void nvmf_bdev_ctrlr_identify_iocs_nvm(struct spdk_nvmf_ns *ns,
 				       struct spdk_nvme_nvm_ns_data *nsdata_nvm);
 int nvmf_bdev_ctrlr_read_cmd(struct spdk_bdev *bdev, struct spdk_bdev_desc *desc,
@@ -430,16 +497,15 @@ void nvmf_subsystem_remove_all_listeners(struct spdk_nvmf_subsystem *subsystem,
 struct spdk_nvmf_ctrlr *nvmf_subsystem_get_ctrlr(struct spdk_nvmf_subsystem *subsystem,
 		uint16_t cntlid);
 bool nvmf_subsystem_host_auth_required(struct spdk_nvmf_subsystem *subsystem, const char *hostnqn);
-enum nvmf_auth_key_type {
-	NVMF_AUTH_KEY_HOST,
-	NVMF_AUTH_KEY_CTRLR,
-};
 struct spdk_key *nvmf_subsystem_get_dhchap_key(struct spdk_nvmf_subsystem *subsys, const char *nqn,
 		enum nvmf_auth_key_type type);
 struct spdk_nvmf_subsystem_listener *nvmf_subsystem_find_listener(
 	struct spdk_nvmf_subsystem *subsystem,
 	const struct spdk_nvme_transport_id *trid);
+bool nvmf_subsystem_listener_is_active(const struct spdk_nvmf_subsystem_listener *listener);
 bool nvmf_subsystem_zone_append_supported(struct spdk_nvmf_subsystem *subsystem);
+void nvmf_subsystem_poll_group_update_ns_reservation(const struct spdk_nvmf_ns *ns,
+		struct spdk_nvmf_subsystem_pg_ns_info *pg_ns);
 struct spdk_nvmf_listener *nvmf_transport_find_listener(
 	struct spdk_nvmf_transport *transport,
 	const struct spdk_nvme_transport_id *trid);
@@ -459,6 +525,8 @@ void nvmf_ctrlr_reservation_notice_log(struct spdk_nvmf_ctrlr *ctrlr,
 				       enum spdk_nvme_reservation_notification_log_page_type type);
 
 bool nvmf_ns_is_ptpl_capable(const struct spdk_nvmf_ns *ns);
+struct spdk_nvme_rescap nvmf_ns_get_rescap(struct spdk_nvmf_ns *ns);
+size_t nvmf_ns_registrants_get_count(const struct spdk_nvmf_ns *ns);
 
 static inline struct spdk_nvmf_host *
 nvmf_ns_find_host(struct spdk_nvmf_ns *ns, const char *hostnqn)

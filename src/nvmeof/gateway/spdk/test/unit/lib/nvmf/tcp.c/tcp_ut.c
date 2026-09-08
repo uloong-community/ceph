@@ -65,6 +65,9 @@ DEFINE_STUB(nvmf_subsystem_find_listener,
 	     const struct spdk_nvme_transport_id *trid),
 	    (void *)0x1);
 
+DEFINE_STUB(nvmf_subsystem_listener_is_active, bool,
+	    (const struct spdk_nvmf_subsystem_listener *listener), true);
+
 DEFINE_STUB(spdk_sock_get_numa_id, int32_t, (struct spdk_sock *sock), 0);
 
 DEFINE_STUB(spdk_nvmf_ns_find_host,
@@ -72,9 +75,9 @@ DEFINE_STUB(spdk_nvmf_ns_find_host,
 	    (struct spdk_nvmf_ns *ns, const char *hostnqn),
 	    NULL);
 
-DEFINE_STUB_V(nvmf_get_discovery_log_page,
-	      (struct spdk_nvmf_tgt *tgt, const char *hostnqn, struct iovec *iov,
-	       uint32_t iovcnt, uint64_t offset, uint32_t length, struct spdk_nvme_transport_id *cmd_src_trid));
+DEFINE_STUB_V(nvmf_get_discovery_log_page_async,
+	      (struct spdk_nvmf_request *req, uint64_t offset, uint32_t length,
+	       struct spdk_nvme_transport_id *cmd_src_trid, bool rae));
 
 DEFINE_STUB_V(nvmf_subsystem_remove_ctrlr,
 	      (struct spdk_nvmf_subsystem *subsystem, struct spdk_nvmf_ctrlr *ctrlr));
@@ -178,10 +181,7 @@ DEFINE_STUB(nvmf_bdev_ctrlr_get_dif_ctx,
 DEFINE_STUB_V(nvmf_bdev_ctrlr_identify_iocs_nvm,
 	      (struct spdk_nvmf_ns *ns, struct spdk_nvme_nvm_ns_data *nsdata_nvm));
 
-DEFINE_STUB(nvmf_transport_req_complete,
-	    int,
-	    (struct spdk_nvmf_request *req),
-	    0);
+DEFINE_STUB_V(nvmf_transport_req_complete, (struct spdk_nvmf_request *req));
 
 DEFINE_STUB(nvmf_bdev_zcopy_enabled,
 	    bool,
@@ -226,15 +226,15 @@ DEFINE_STUB_V(nvmf_qpair_set_state, (struct spdk_nvmf_qpair *q, enum spdk_nvmf_q
 DEFINE_STUB_V(spdk_nvme_print_command, (uint16_t qid, struct spdk_nvme_cmd *cmd));
 DEFINE_STUB_V(spdk_nvme_print_completion, (uint16_t qid, struct spdk_nvme_cpl *cpl));
 
-DEFINE_STUB(nvmf_transport_req_free,
-	    int,
-	    (struct spdk_nvmf_request *req),
-	    0);
+DEFINE_STUB_V(nvmf_transport_req_free,
+	      (struct spdk_nvmf_request *req));
 
 DEFINE_STUB(accel_channel_create, int, (void *io_device, void *ctx_buf), 0);
 DEFINE_STUB_V(accel_channel_destroy, (void *io_device, void *ctx_buf));
 DEFINE_STUB(spdk_bdev_reset, int, (struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 				   spdk_bdev_io_completion_cb cb, void *cb_arg), 0);
+DEFINE_STUB(spdk_bdev_nvme_nssr, int, (struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
+				       spdk_bdev_io_completion_cb cb, void *cb_arg), 0);
 DEFINE_STUB_V(spdk_bdev_free_io, (struct spdk_bdev_io *bdev_io));
 
 DEFINE_STUB(spdk_bdev_get_max_active_zones, uint32_t,
@@ -249,9 +249,7 @@ DEFINE_STUB(spdk_nvme_ns_get_format_index, uint32_t,
 
 DEFINE_STUB(spdk_sock_get_impl_name, const char *, (struct spdk_sock *sock), "");
 
-DEFINE_STUB(spdk_sock_group_register_interrupt, int, (struct spdk_sock_group *group,
-		uint32_t events, spdk_interrupt_fn fn, void *arg, const char *name), 0);
-DEFINE_STUB_V(spdk_sock_group_unregister_interrupt, (struct spdk_sock_group *group));
+DEFINE_STUB(spdk_sock_group_get_interruptfd, int, (struct spdk_sock_group *group), 0);
 
 DEFINE_STUB(spdk_nvmf_subsystem_is_discovery, bool, (struct spdk_nvmf_subsystem *subsystem), false);
 DEFINE_STUB(spdk_nvmf_subsystem_get_nqn, const char *,
@@ -267,6 +265,8 @@ DEFINE_STUB(nvmf_auth_request_exec, int, (struct spdk_nvmf_request *r),
 DEFINE_STUB(nvmf_request_get_buffers_abort, bool, (struct spdk_nvmf_request *r), false);
 DEFINE_STUB(spdk_bdev_io_type_supported, bool,
 	    (struct spdk_bdev *bdev, enum spdk_bdev_io_type io_type), false);
+DEFINE_STUB(nvmf_ns_get_rescap, struct spdk_nvme_rescap,
+	    (struct spdk_nvmf_ns *ns), {});
 struct spdk_io_channel *
 spdk_accel_get_io_channel(void)
 {
@@ -388,7 +388,7 @@ spdk_nvmf_request_get_buffers(struct spdk_nvmf_request *req,
 
 void
 nvmf_bdev_ctrlr_identify_ns(struct spdk_nvmf_ns *ns, struct spdk_nvme_ns_data *nsdata,
-			    bool dif_insert_or_strip)
+			    bool dif_insert_or_strip, uint32_t transport_max_io_size)
 {
 	uint64_t num_blocks;
 
@@ -422,13 +422,10 @@ test_nvmf_tcp_create(void)
 	struct spdk_nvmf_transport *transport;
 	struct spdk_nvmf_tcp_transport *ttransport;
 	struct spdk_nvmf_transport_opts opts;
-	struct spdk_sock_group grp = {};
 
 	thread = spdk_thread_create(NULL, NULL);
 	SPDK_CU_ASSERT_FATAL(thread != NULL);
 	spdk_set_thread(thread);
-
-	MOCK_SET(spdk_sock_group_create, &grp);
 
 	/* case 1 */
 	memset(&opts, 0, sizeof(opts));
@@ -450,7 +447,7 @@ test_nvmf_tcp_create(void)
 	CU_ASSERT(transport->opts.in_capsule_data_size == UT_IN_CAPSULE_DATA_SIZE);
 	CU_ASSERT(transport->opts.io_unit_size == UT_IO_UNIT_SIZE);
 	/* destroy transport */
-	CU_ASSERT(nvmf_tcp_destroy(transport, NULL, NULL) == 0);
+	nvmf_tcp_destroy(transport, NULL, NULL);
 
 	/* case 2 */
 	memset(&opts, 0, sizeof(opts));
@@ -472,7 +469,7 @@ test_nvmf_tcp_create(void)
 	CU_ASSERT(transport->opts.in_capsule_data_size == UT_IN_CAPSULE_DATA_SIZE);
 	CU_ASSERT(transport->opts.io_unit_size == UT_MAX_IO_SIZE);
 	/* destroy transport */
-	CU_ASSERT(nvmf_tcp_destroy(transport, NULL, NULL) == 0);
+	nvmf_tcp_destroy(transport, NULL, NULL);
 
 	/* case 3 */
 	memset(&opts, 0, sizeof(opts));
@@ -485,8 +482,6 @@ test_nvmf_tcp_create(void)
 	/* expect fails */
 	transport = nvmf_tcp_create(&opts);
 	CU_ASSERT_PTR_NULL(transport);
-
-	MOCK_CLEAR_P(spdk_sock_group_create);
 
 	spdk_thread_exit(thread);
 	while (!spdk_thread_is_exited(thread)) {
@@ -501,7 +496,6 @@ test_nvmf_tcp_destroy(void)
 	struct spdk_thread *thread;
 	struct spdk_nvmf_transport *transport;
 	struct spdk_nvmf_transport_opts opts;
-	struct spdk_sock_group grp = {};
 
 	thread = spdk_thread_create(NULL, NULL);
 	SPDK_CU_ASSERT_FATAL(thread != NULL);
@@ -516,13 +510,11 @@ test_nvmf_tcp_destroy(void)
 	opts.io_unit_size = UT_IO_UNIT_SIZE;
 	opts.max_aq_depth = UT_MAX_AQ_DEPTH;
 	opts.num_shared_buffers = UT_NUM_SHARED_BUFFERS;
-	MOCK_SET(spdk_sock_group_create, &grp);
 	transport = nvmf_tcp_create(&opts);
-	MOCK_CLEAR_P(spdk_sock_group_create);
 	CU_ASSERT_PTR_NOT_NULL(transport);
 	transport->opts = opts;
 	/* destroy transport */
-	CU_ASSERT(nvmf_tcp_destroy(transport, NULL, NULL) == 0);
+	nvmf_tcp_destroy(transport, NULL, NULL);
 
 	spdk_thread_exit(thread);
 	while (!spdk_thread_is_exited(thread)) {
@@ -552,7 +544,6 @@ test_nvmf_tcp_poll_group_create(void)
 	struct spdk_nvmf_tcp_poll_group *tgroup;
 	struct spdk_thread *thread;
 	struct spdk_nvmf_transport_opts opts;
-	struct spdk_sock_group grp = {};
 
 	thread = spdk_thread_create(NULL, NULL);
 	SPDK_CU_ASSERT_FATAL(thread != NULL);
@@ -568,14 +559,10 @@ test_nvmf_tcp_poll_group_create(void)
 	opts.io_unit_size = UT_IO_UNIT_SIZE;
 	opts.max_aq_depth = UT_MAX_AQ_DEPTH;
 	opts.num_shared_buffers = UT_NUM_SHARED_BUFFERS;
-	MOCK_SET(spdk_sock_group_create, &grp);
 	transport = nvmf_tcp_create(&opts);
-	MOCK_CLEAR_P(spdk_sock_group_create);
 	CU_ASSERT_PTR_NOT_NULL(transport);
 	transport->opts = opts;
-	MOCK_SET(spdk_sock_group_create, &grp);
 	group = nvmf_tcp_poll_group_create(transport, NULL);
-	MOCK_CLEAR_P(spdk_sock_group_create);
 	SPDK_CU_ASSERT_FATAL(group);
 	if (opts.in_capsule_data_size < SPDK_NVME_TCP_IN_CAPSULE_DATA_MAX_SIZE) {
 		tgroup = SPDK_CONTAINEROF(group, struct spdk_nvmf_tcp_poll_group, group);
@@ -1402,7 +1389,6 @@ test_nvmf_tcp_tls_add_remove_credentials(void)
 	struct spdk_nvmf_transport_opts opts;
 	struct spdk_nvmf_subsystem subsystem;
 	struct tcp_psk_entry *entry;
-	struct spdk_sock_group grp = {};
 	const char subnqn[] = {"nqn.2016-06.io.spdk:cnode1"};
 	const char hostnqn[] = {"nqn.2016-06.io.spdk:host1"};
 	const char *psk = "NVMeTLSkey-1:01:VRLbtnN9AQb2WXW3c9+wEf/DRLz0QuLdbYvEhwtdWwNf9LrZ:";
@@ -1420,9 +1406,7 @@ test_nvmf_tcp_tls_add_remove_credentials(void)
 	opts.io_unit_size = UT_IO_UNIT_SIZE;
 	opts.max_aq_depth = UT_MAX_AQ_DEPTH;
 	opts.num_shared_buffers = UT_NUM_SHARED_BUFFERS;
-	MOCK_SET(spdk_sock_group_create, &grp);
 	transport = nvmf_tcp_create(&opts);
-	MOCK_CLEAR_P(spdk_sock_group_create);
 
 	memset(&subsystem, 0, sizeof(subsystem));
 	snprintf(subsystem.subnqn, sizeof(subsystem.subnqn), "%s", subnqn);
@@ -1461,7 +1445,7 @@ test_nvmf_tcp_tls_add_remove_credentials(void)
 
 	CU_ASSERT(found == false);
 
-	CU_ASSERT(nvmf_tcp_destroy(transport, NULL, NULL) == 0);
+	nvmf_tcp_destroy(transport, NULL, NULL);
 
 	spdk_thread_exit(thread);
 	while (!spdk_thread_is_exited(thread)) {
@@ -1588,6 +1572,51 @@ test_nvmf_tcp_tls_generate_tls_psk(void)
 					  NVME_TCP_CIPHER_AES_128_GCM_SHA256) < 0);
 }
 
+static void
+test_nvmf_tcp_get_request_resuse_flags(void)
+{
+	struct spdk_nvmf_tcp_qpair tqpair = {};
+	struct spdk_nvmf_tcp_req tcp_req1 = {};
+	union nvmf_c2h_msg rsp = {};
+	struct spdk_nvmf_tcp_req *tcp_req;
+
+	TAILQ_INIT(&tqpair.tcp_req_free_queue);
+	TAILQ_INIT(&tqpair.tcp_req_working_queue);
+
+	tcp_req1.req.qpair = &tqpair.qpair;
+	tcp_req1.req.cmd = (union nvmf_h2c_msg *)&tcp_req1.cmd;
+	tcp_req1.req.rsp = &rsp;
+
+	/* Insert back into free queue with req flags */
+	tcp_req1.req.raw = 0xFF;
+	SPDK_CU_ASSERT_FATAL(tcp_req1.req.data_from_pool);
+	SPDK_CU_ASSERT_FATAL(tcp_req1.req.dif_enabled);
+	SPDK_CU_ASSERT_FATAL(tcp_req1.req.first_fused);
+	SPDK_CU_ASSERT_FATAL(tcp_req1.req.reservation_queued);
+
+	/* Enable admin passthrough */
+	tcp_req1.req.cmd_cb_fn = (spdk_nvmf_nvme_passthru_cmd_cb)(0xDEADBEEF);
+	SPDK_CU_ASSERT_FATAL(tcp_req1.req.cmd_cb_fn != NULL);
+
+	TAILQ_INSERT_TAIL(&tqpair.tcp_req_free_queue, &tcp_req1, state_link);
+	tqpair.state_cntr[TCP_REQUEST_STATE_FREE]++;
+	tqpair.state = NVMF_TCP_QPAIR_STATE_RUNNING;
+
+	tcp_req = nvmf_tcp_req_get(&tqpair);
+	SPDK_CU_ASSERT_FATAL(tcp_req != NULL);
+	/* Validate flags are not set */
+	SPDK_CU_ASSERT_FATAL(tcp_req->req.raw == 0);
+	SPDK_CU_ASSERT_FATAL(!tcp_req->req.data_from_pool);
+	SPDK_CU_ASSERT_FATAL(!tcp_req->req.dif_enabled);
+	SPDK_CU_ASSERT_FATAL(!tcp_req->req.first_fused);
+	SPDK_CU_ASSERT_FATAL(!tcp_req->req.reservation_queued);
+	/* Validate additional fields */
+	SPDK_CU_ASSERT_FATAL(tcp_req->req.zcopy_phase == NVMF_ZCOPY_PHASE_NONE);
+	SPDK_CU_ASSERT_FATAL(tcp_req->state == TCP_REQUEST_STATE_NEW);
+	/* Valiate admin passthrough is not enabled */
+	SPDK_CU_ASSERT_FATAL(tcp_req->req.cmd_cb_fn == NULL);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1615,6 +1644,7 @@ main(int argc, char **argv)
 	CU_ADD_TEST(suite, test_nvmf_tcp_tls_generate_psk_id);
 	CU_ADD_TEST(suite, test_nvmf_tcp_tls_generate_retained_psk);
 	CU_ADD_TEST(suite, test_nvmf_tcp_tls_generate_tls_psk);
+	CU_ADD_TEST(suite, test_nvmf_tcp_get_request_resuse_flags);
 
 	num_failures = spdk_ut_run_tests(argc, argv, NULL);
 	CU_cleanup_registry();

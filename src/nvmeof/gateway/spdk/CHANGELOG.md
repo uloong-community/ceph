@@ -1,6 +1,249 @@
 # Changelog
 
-## v25.05: NVMe PCIe interrupt mode, DIF insert/strip, mlx5 accel platform driver
+## v26.01
+
+### accel_ae4dma
+
+Added a user-space driver with support for the AE4DMA (AMD EPYC 4th Generation
+Direct Memory Access) offload engine. The AE4DMA user-space driver offloads memory copies to
+the DMA engine in AMD Embedded EPYC processors. Added a new AE4DMA module to the Accel
+Framework. To use the AE4DMA module, use the new RPC `ae4dma_scan_accel_module`.
+
+### accel_cuda
+
+Added new acceleration framework module for Nvidia GPU devices allowing to offload XOR,
+FILL and COPY operations. To enable the module configure --with-cuda and use the new
+RPC `cuda_scan_accel_module`.
+
+### bdev
+
+All aliases are now removed from the block device names list upon unregistration.
+
+Added `spdk_bdev_write_uncorrectable_blocks()` API to write uncorrectable blocks to a bdev.
+
+Added `spdk_for_each_bdev_by_name()` API to iterate over bdevs by their names.
+
+Added `names` field to `bdev_get_iostat` RPC to allow obtaining statistics from multiple
+bdevs at once.
+
+Added `SPDK_BDEV_RESET_STAT_ERROR` mode to `spdk_bdev_reset_stat_mode` enum. In this mode,
+only the I/O error stats are reset, leaving the rest of the stats unchanged.
+
+Removed the deprecated `spdk_bdev_io_get_aux_buf()` and `spdk_bdev_io_put_aux_buf()` APIs.
+
+### bdev_aio
+
+Disabled `RWF_NOWAIT` default flag usage - user needs to explicitly request to enable it using
+`--no-wait` (nowait) option.
+
+### blobstore
+
+Added `spdk_bs_get_max_growable_size()` API to get the maximum growable size of a blobstore.
+
+`spdk_bs_unload()` now handles hot-removed devices by returning -EIO and invalidating
+the blobstore pointer.
+
+### env_dpdk
+
+Added `spdk_env_dpdk_get_mem_stats()` API to retrieve memory allocation statistics.
+
+DPDK submodule was updated to DPDK 25.11.
+
+### event
+
+Added new public API `spdk_app_setup_trace()` to set up SPDK tracing for applications.
+
+### nvme
+
+Removed the `spdk_nvme_qpair_get_optimal_poll_group()` API. It was unused.
+Removed the `spdk_nvme_poll_group_get_fd()` API. It was unused. An fd can still be obtained
+by calling `spdk_nvme_poll_group_get_fd_group()` and then asking the fd_group for its fd.
+
+### nvmf
+
+SPDK NVMe-oF target now supports all required NVMe 2.0 features.
+
+Added `oncs` and `fuses` fields to `spdk_nvmf_transport_opts` structure, together with
+`masked_oncs` and `maksed_fuses` in `nvmf_create_transport` RPC to selectively
+disable Optional NVM Command Support and Fused Operation Support capabilities.
+
+Added support for NVMe 2.0 mandatory Identify CNS 07h – Active Namespace ID list associated
+with the specified I/O Command Set.
+
+Added interrupt-driven mode support for NVMe-oF RDMA transport to reduce CPU polling overhead
+and improve efficiency under low-load conditions, while preserving the existing polling model
+for high-throughput workloads.
+
+Introduced the API `spdk_nvmf_set_custom_discovery_filter()` to set up custom discovery filter.
+
+Added support for preempt-and-abort mode of persistent reservations acquire command.
+
+Added support for adding and deleting hosts from a discovery referral. New APIs include
+`spdk_nvmf_referral_add_host()`, `spdk_nvmf_referral_remove_host()`,
+`spdk_nvmf_referral_set_allow_any_host()`, `spdk_nvmf_referral_get_allow_any_host()`,
+`spdk_nvmf_referral_host_allowed()`, `spdk_nvmf_referral_get_first_host()`,
+`spdk_nvmf_referral_get_next_host()`, `spdk_nvmf_tgt_get_first_referral()`, and
+`spdk_nvmf_tgt_referral_get_next()`, and `spdk_nvmf_referral_get_trid()`.
+
+### python
+
+Deprecate some boolean python cli arguments to use new modern argparse format instead.
+
+### sock
+
+Introduced `spdk_sock_initialize()`, which may optionally be called before any use of the
+sock APIs. It is automatically called by the SPDK app framework. `spdk_sock_initialize()` is
+not thread safe and should be called only once. Subsequent calls with the same options will
+succeed, but with different options will return `-EALREADY`.
+
+Following APIs now return negative errno value on failure instead of -1 and setting errno:
+`spdk_sock_getaddr()`, `spdk_sock_close()`, `spdk_sock_flush()`, `spdk_sock_recv()`,
+`spdk_sock_writev()`, `spdk_sock_readv()`, `spdk_sock_recv_next()`,
+`spdk_sock_set_recvlowat()`, `spdk_sock_set_recvbuf()`, `spdk_sock_set_sendbuf()`,
+`spdk_sock_group_add_sock()`, `spdk_sock_group_remove_sock()`,
+`spdk_sock_group_provide_buf()`, `spdk_sock_group_poll()`, `spdk_sock_group_poll_count()`,
+`spdk_sock_group_close()`, `spdk_sock_impl_get_opts()`, `spdk_sock_impl_set_opts()`,
+`spdk_sock_set_default_impl()`, `spdk_sock_group_register_interrupt()`.
+
+Added `spdk_sock_group_get_interruptfd()` API to get the interrupt file descriptor for a socket
+group. This fd is suitable for use in APIs such as `spdk_interrupt_register_for_events()`.
+
+### util
+
+`spdk_net_getaddr()` returns negative errno value on failure instead of -1 and setting errno.
+
+## v25.09
+
+### rpc
+
+New option `num_ssl_tickets` was added to the `sock_impl_set_options` structure.
+
+### bdev
+
+`spdk_bdev_get_preferred_write_alignment`, `spdk_bdev_get_preferred_write_granularity`,
+`spdk_bdev_get_optimal_write_size`, `spdk_bdev_get_preferred_unmap_alignment` and
+`spdk_bdev_get_preferred_unmap_granularity` APIs were added.
+
+### bdev_compress
+
+The deprecated bdev_compress module was removed.
+
+### bdev_null
+
+Support was added to set the bdev's preferred write alignment, preferred write
+granularity, optimal write size, preferred unmap alignment and preferred unmap
+granularity. These can be set by users using new parameters to the `bdev_null_create`
+RPC.
+
+### bdev_nvme
+
+Add NVMe flush support to the bdev_nvme module. This support is optional and can be
+enabled using the new `enable_flush` parameter to the `bdev_nvme_set_options` RPC.
+The flush command is only sent to the namespace if the namespace reported that it
+had a volatile write cache.
+
+Support was added to set the bdev's preferred write alignment, preferred write
+granularity, optimal write size, preferred unmap alignment and preferred unmap
+granularity, if the NVMe namespace reports the associated values in its
+IDENTIFY data.
+
+### bdev_rbd
+
+Support was added for read-only RBD bdevs. Users can make an RBD bdev read-only
+by using the `-r` or `--readonly` flag with the `bdev_rbd_create` RPC.
+
+### blobfs
+
+The deprecated blobfs library was removed.
+
+### env_dpdk
+
+The DPDK submodule was updated to DPDK 25.07.
+
+Support was added for memory registration at a 4KB granularity.
+
+The deprecated `spdk_env_get_socket_id()` and `spdk_pci_device_get_socket_id()`
+APIs were removed. Users should use `spdk_env_get_numa_id()` and
+`spdk_pci_device_get_numa_id()` instead.
+
+### nvme
+
+Logging was significantly enhanced as part of this release. Transport address
+is now shown for fabrics controllers. QP related log messages now include
+information about the QP and its controller.
+
+### nvmf
+
+(CVE-2025-57275) Fixed (8981ddb1) an array-out-of-bounds access during update of registrants
+for a namespace when PTPL (Persist through power loss) was enabled.
+If number of registrants exceeded 16 (SPDK_NVMF_MAX_NUM_REGISTRANTS) memory after
+the array ended could have been written with data provided in Reservation Register
+command by the initiator. PTPL needed to be enabled explicitly, as it is disabled by default.
+Affected NVMe-oF transports include TCP and RDMA NVMe-oF in SPDK NVMe-oF target.
+
+Add NSSR support (NVMe Subsytem Reset) to NVMe-oF target. Once NSSR is issued - it is passed to all
+underlying namespaces (bdevs). Currenly only bdevs with PCIe transport would handle NSSR.
+See the NVMe Subsystem Reset (NSSR) section of nvmf.md for more information.
+
+Passthrough handlers for vendor-specific admin commands were added to the NVMe-oF target.
+They can be enabled using the optional `vendor_specific` parameter to the `nvmf_set_config`
+RPC.
+
+Vfio-user migration code was removed. This code was in a non-working state, and upstream
+libvfio-user has moved to a new v2-style interface which is significantly different.
+QEMU 10.1 has no live migration support currently, and when it does it will be v2-style
+based. This allows SPDK to use latest vfio-user and its vfio-user migration support
+is planned to be re-added at a later time.
+
+A namespace's IDENTIFY data is now populated with the preferred write alignment,
+preferred write granularity, optimal write size, preferred unmap alignment and
+preferred unmap granularity if they were specified by the underlying bdev.
+
+The nvmf target now reports support for NVMe version 1.4. To enable this upgrade,
+improved NSID and log page offset validation was added to the target.
+
+### python
+
+Moved all cli code inside the python package for easier generation and packaging.
+Split large rpc python file into modules.
+
+Deprecate python.spdk.rpc modules and use JSONRPCClient object directly.
+
+### reduce
+
+The deprecated reduce library was removed.
+
+### rocksdb
+
+The deprecated RocksDB plugin was removed.
+
+### sock
+
+Simplified spdk_sock_[listen|connect] impl_name handling. Previously, if NULL was provided and the
+connection or listen operation failed the code would continue checking other sock implementations.
+This behavior is no longer necessary, as VPP sock module was removed. The remaining uring and posix
+implementations both rely on network kernel stack and upcoming XLIO support shares the same
+addressing. This legacy behavior complicates the implementation of asynchronous connect,
+particularly when the socket object is returned immediately. Now, when NULL is provided, the default
+implementation is selected and terminates on failure without iterating over other sock
+implementations.
+
+Changed the return behavior of `spdk_sock_flush`. The function now returns 0 on success, as relying
+on the number of bytes returned was not recommended.
+
+Added `spdk_sock_connect_async` to enable asynchronous connect operations.
+
+### thread
+
+The `spdk_io_channel_ref` API was added to more efficiently take a reference to an
+existing and known I/O channel.
+
+### util
+
+The `spdk_bit_pool_set_bit_allocated` API was added to enable setting an `spdk_bit_pool`
+to a previously known state.
+
+## v25.05
 
 ### accel_mlx5
 

@@ -7,6 +7,7 @@
 #include "spdk/stdinc.h"
 #include "spdk/net.h"
 #include "spdk/log.h"
+#include "spdk/string.h"
 
 int
 spdk_net_get_interface_name(const char *ip, char *ifc, size_t len)
@@ -45,7 +46,7 @@ spdk_net_get_address_string(struct sockaddr *sa, char *addr, size_t len)
 	const char *result = NULL;
 
 	if (sa == NULL || addr == NULL) {
-		return -1;
+		return -EINVAL;
 	}
 
 	switch (sa->sa_family) {
@@ -61,11 +62,11 @@ spdk_net_get_address_string(struct sockaddr *sa, char *addr, size_t len)
 		break;
 	}
 
-	if (result != NULL) {
-		return 0;
-	} else {
+	if (result == NULL) {
 		return -errno;
 	}
+
+	return 0;
 }
 
 bool
@@ -91,7 +92,11 @@ spdk_net_is_loopback(int fd)
 		return is_loopback;
 	}
 
-	getifaddrs(&addrs);
+	rc = getifaddrs(&addrs);
+	if (rc != 0) {
+		return is_loopback;
+	}
+
 	for (tmp = addrs; tmp != NULL; tmp = tmp->ifa_next) {
 		if (tmp->ifa_addr && (tmp->ifa_flags & IFF_UP) &&
 		    (tmp->ifa_addr->sa_family == sa.ss_family)) {
@@ -130,8 +135,8 @@ spdk_net_getaddr(int fd, char *laddr, int llen, uint16_t *lport,
 	len = sizeof(sa);
 	rc = getsockname(fd, (struct sockaddr *)&sa, &len);
 	if (rc != 0) {
-		SPDK_ERRLOG("getsockname() failed (errno=%d)\n", errno);
-		return -1;
+		SPDK_ERRLOG("getsockname() failed, rc %d: %s\n", rc, spdk_strerror(errno));
+		return -errno;
 	}
 
 	switch (sa.ss_family) {
@@ -144,14 +149,14 @@ spdk_net_getaddr(int fd, char *laddr, int llen, uint16_t *lport,
 		break;
 	default:
 		/* Unsupported socket family */
-		return -1;
+		return -EINVAL;
 	}
 
 	if (laddr) {
 		rc = spdk_net_get_address_string((struct sockaddr *)&sa, laddr, llen);
 		if (rc != 0) {
-			SPDK_ERRLOG("spdk_net_get_address_string() failed (errno=%d)\n", rc);
-			return -1;
+			SPDK_ERRLOG("spdk_net_get_address_string() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
+			return rc;
 		}
 	}
 
@@ -169,7 +174,7 @@ spdk_net_getaddr(int fd, char *laddr, int llen, uint16_t *lport,
 		/* It is an error to getaddr for a peer address on a listen socket. */
 		if (paddr != NULL || pport != NULL) {
 			SPDK_ERRLOG("paddr, pport not valid on listen sockets\n");
-			return -1;
+			return -EINVAL;
 		}
 		return 0;
 	}
@@ -179,16 +184,16 @@ spdk_net_getaddr(int fd, char *laddr, int llen, uint16_t *lport,
 		len = sizeof(sa);
 		rc = getpeername(fd, (struct sockaddr *)&sa, &len);
 		if (rc != 0) {
-			SPDK_ERRLOG("getpeername() failed (errno=%d)\n", errno);
-			return -1;
+			SPDK_ERRLOG("getpeername() failed, rc %d: %s\n", rc, spdk_strerror(errno));
+			return -errno;
 		}
 	}
 
 	if (paddr) {
 		rc = spdk_net_get_address_string((struct sockaddr *)&sa, paddr, plen);
 		if (rc != 0) {
-			SPDK_ERRLOG("spdk_net_get_address_string() failed (errno=%d)\n", rc);
-			return -1;
+			SPDK_ERRLOG("spdk_net_get_address_string() failed, rc %d: %s\n", rc, spdk_strerror(-rc));
+			return rc;
 		}
 	}
 

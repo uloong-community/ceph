@@ -17,6 +17,14 @@
 
 struct spdk_nvmf_admin_passthru_conf {
 	bool identify_ctrlr;
+	bool identify_uuid_list;
+	bool get_log_page;
+	bool get_set_features;
+	bool sanitize;
+	bool security_send_recv;
+	bool fw_update;
+	bool nvme_mi;
+	bool vendor_specific;
 };
 
 struct spdk_nvmf_tgt_conf {

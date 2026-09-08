@@ -2,6 +2,8 @@
 #  Copyright (C) 2018 Intel Corporation.
 #  All rights reserved.
 
+import json
+
 from ..rpc.client import JSONRPCException
 from .ui_node import UINode
 
@@ -150,7 +152,7 @@ class UINVMfSubsystem(UINode):
         """
         disable = self.ui_eval_param(disable, "bool", None)
         self.get_root().nvmf_subsystem_allow_any_host(
-            nqn=self.subsystem.nqn, disable=disable)
+            nqn=self.subsystem.nqn, allow_any_host=False if disable else True)
 
     def summary(self):
         sn = None

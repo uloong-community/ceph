@@ -147,7 +147,6 @@ static void
 _pt_complete_io(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
 {
 	struct spdk_bdev_io *orig_io = cb_arg;
-	int status = success ? SPDK_BDEV_IO_STATUS_SUCCESS : SPDK_BDEV_IO_STATUS_FAILED;
 	struct passthru_bdev_io *io_ctx = (struct passthru_bdev_io *)orig_io->driver_ctx;
 
 	/* We setup this value in the submission routine, just showing here that it is
@@ -161,7 +160,8 @@ _pt_complete_io(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
 	/* Complete the original IO and then free the one that we created here
 	 * as a result of issuing an IO via submit_request.
 	 */
-	spdk_bdev_io_complete(orig_io, status);
+	spdk_bdev_io_complete_base_io_status(orig_io, bdev_io);
+
 	spdk_bdev_free_io(bdev_io);
 }
 
@@ -668,6 +668,8 @@ vbdev_passthru_register(const char *bdev_name)
 		pt_node->pt_bdev.dif_check_flags = bdev->dif_check_flags;
 		pt_node->pt_bdev.dif_pi_format = bdev->dif_pi_format;
 
+		pt_node->pt_bdev.numa = bdev->numa;
+
 		/* This is the context that is passed to us when the bdev
 		 * layer calls in so we'll save our pt_bdev node here.
 		 */
@@ -679,7 +681,7 @@ vbdev_passthru_register(const char *bdev_name)
 		spdk_io_device_register(pt_node, pt_bdev_ch_create_cb, pt_bdev_ch_destroy_cb,
 					sizeof(struct pt_io_channel),
 					name->vbdev_name);
-		SPDK_NOTICELOG("io_device created at: 0x%p\n", pt_node);
+		SPDK_NOTICELOG("io_device created at: %p\n", pt_node);
 
 		/* Save the thread where the base device is opened */
 		pt_node->thread = spdk_get_thread();

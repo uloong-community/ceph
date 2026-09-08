@@ -581,19 +581,25 @@ test_spdk_accel_module_find_by_name(void)
 	struct spdk_accel_module_if mod1 = {};
 	struct spdk_accel_module_if mod2 = {};
 	struct spdk_accel_module_if mod3 = {};
+	struct spdk_accel_module_if mod4 = {};
 	struct spdk_accel_module_if *accel_module = NULL;
 
 	mod1.name = "ioat";
 	mod2.name = "idxd";
-	mod3.name = "software";
+	mod3.name = "ae4dma";
+	mod4.name = "software";
 
 	TAILQ_INIT(&spdk_accel_module_list);
 	TAILQ_INSERT_TAIL(&spdk_accel_module_list, &mod1, tailq);
 	TAILQ_INSERT_TAIL(&spdk_accel_module_list, &mod2, tailq);
 	TAILQ_INSERT_TAIL(&spdk_accel_module_list, &mod3, tailq);
+	TAILQ_INSERT_TAIL(&spdk_accel_module_list, &mod4, tailq);
 
 	/* Now let's find a valid engine */
 	accel_module = _module_find_by_name("ioat");
+	CU_ASSERT(accel_module != NULL);
+
+	accel_module = _module_find_by_name("ae4dma");
 	CU_ASSERT(accel_module != NULL);
 
 	/* Try to find one that doesn't exist */
@@ -4188,6 +4194,7 @@ test_sequence_dix_generate_verify(void)
 	poll_threads();
 }
 
+#ifdef SPDK_CONFIG_ISAL_CRYPTO
 static void
 test_sequence_dix(void)
 {
@@ -4335,6 +4342,7 @@ test_sequence_dix(void)
 	spdk_put_io_channel(ioch);
 	poll_threads();
 }
+#endif
 
 static int
 test_sequence_setup(void)
@@ -4427,7 +4435,9 @@ main(int argc, char **argv)
 	CU_ADD_TEST(seq_suite, test_sequence_same_iovs);
 	CU_ADD_TEST(seq_suite, test_sequence_crc32);
 	CU_ADD_TEST(seq_suite, test_sequence_dix_generate_verify);
+#ifdef SPDK_CONFIG_ISAL_CRYPTO /* accel_sw requires isa-l-crypto for crypto operations */
 	CU_ADD_TEST(seq_suite, test_sequence_dix);
+#endif
 
 	suite = CU_add_suite("accel", test_setup, test_cleanup);
 	CU_ADD_TEST(suite, test_spdk_accel_task_complete);

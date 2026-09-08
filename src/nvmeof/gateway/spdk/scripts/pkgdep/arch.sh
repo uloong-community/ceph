@@ -8,15 +8,15 @@ pacman -Sy --needed --noconfirm gcc make cunit libaio openssl \
 	libutil-linux libiscsi python ncurses json-c cmocka ninja meson fuse3
 # Additional dependencies for SPDK CLI
 pacman -Sy --needed --noconfirm python-pexpect python-pip libffi
-pip install configshell_fb
-pip install pyelftools
-pip install ijson
-pip install python-magic
-pip install grpcio
-pip install grpcio-tools
-pip install pyyaml
-pip install Jinja2
-pip install tabulate
+
+# per PEP668 work inside virtual env
+virtdir=${PIP_VIRTDIR:-/var/spdk/dependencies/pip}
+python3 -m venv --upgrade-deps --system-site-packages "$virtdir"
+source "$virtdir/bin/activate"
+python -m pip install pip-tools
+pip-compile --extra dev --strip-extras -o "$rootdir/scripts/pkgdep/requirements.txt" "${rootdir}/python/pyproject.toml"
+pip install -r "$rootdir/scripts/pkgdep/requirements.txt"
+
 # Additional dependencies for DPDK
 pacman -Sy --needed --noconfirm numactl nasm
 # Additional dependencies for ISA-L used in compression
@@ -43,16 +43,6 @@ if [[ $INSTALL_DEV_TOOLS == "true" ]]; then
 		makepkg -si --needed --noconfirm;
 		cd .. && rm -rf lcov-git;
 		popd"
-fi
-if [[ $INSTALL_PMEM == "true" ]]; then
-	# Additional dependencies for building pmem based backends
-	pacman -Sy --needed --noconfirm ndctl pkg-config
-	git clone https://github.com/pmem/pmdk.git /tmp/pmdk -b 1.6.1
-	make -C /tmp/pmdk -j$(nproc)
-	make install prefix=/usr -C /tmp/pmdk
-	echo "/usr/local/lib" > /etc/ld.so.conf.d/pmdk.conf
-	ldconfig
-	rm -rf /tmp/pmdk
 fi
 if [[ $INSTALL_RBD == "true" ]]; then
 	echo "Arch Linux does not have librados-devel and librbd-devel in mainline repositories."

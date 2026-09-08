@@ -4,27 +4,18 @@
 #  All rights reserved.
 #
 
-import logging
 import argparse
-import sys
+import logging
 import shlex
+import sys
 
 try:
-    from spdk.rpc.client import print_dict, JSONRPCException
-    import spdk.rpc as rpc
+    from spdk.rpc.client import JSONRPCClient, JSONRPCException
+    from spdk.rpc.cmd_parser import print_dict
 except ImportError:
     print("SPDK RPC library missing. Please add spdk/python directory to PYTHONPATH:")
     print("'export PYTHONPATH=$PYTHONPATH:spdk/python'")
     exit(1)
-
-try:
-    from shlex import quote
-except ImportError:
-    from pipes import quote
-
-
-def print_array(a):
-    print(" ".join((quote(v) for v in a)))
 
 
 def perform_tests_func(client, name=None):
@@ -82,7 +73,7 @@ if __name__ == "__main__":
             call_rpc_func(args)
 
     args = parser.parse_args()
-    args.client = rpc.client.JSONRPCClient(args.server_addr, args.port, args.timeout, log_level=getattr(logging, args.verbose.upper()))
+    args.client = JSONRPCClient(args.server_addr, args.port, args.timeout, log_level=getattr(logging, args.verbose.upper()))
     if hasattr(args, 'func'):
         call_rpc_func(args)
     elif sys.stdin.isatty():

@@ -37,6 +37,7 @@ int __itt_init_ittlib(const char *, __itt_group_id);
 
 #define SPDK_BDEV_IO_POOL_SIZE			(64 * 1024 - 1)
 #define SPDK_BDEV_IO_CACHE_SIZE			256
+#define BDEV_IO_POPULATE_BATCH_SIZE		64
 #define SPDK_BDEV_AUTO_EXAMINE			true
 #define BUF_SMALL_CACHE_SIZE			128
 #define BUF_LARGE_CACHE_SIZE			16
@@ -153,6 +154,7 @@ static struct spdk_bdev_opts	g_bdev_opts = {
 
 static spdk_bdev_init_cb	g_init_cb_fn = NULL;
 static void			*g_init_cb_arg = NULL;
+static struct spdk_thread	*g_init_thread = NULL;
 
 static spdk_bdev_fini_cb	g_fini_cb_fn = NULL;
 static void			*g_fini_cb_arg = NULL;
@@ -345,8 +347,6 @@ struct media_event_entry {
 struct spdk_bdev_desc {
 	struct spdk_bdev		*bdev;
 	bool				write;
-	bool				memory_domains_supported;
-	bool				accel_sequence_supported[SPDK_BDEV_NUM_IO_TYPES];
 	struct spdk_bdev_open_opts	opts;
 	struct spdk_thread		*thread;
 	struct {
@@ -414,7 +414,7 @@ static void bdev_io_push_bounce_data(struct spdk_bdev_io *bdev_io);
 static void _bdev_io_get_accel_buf(struct spdk_bdev_io *bdev_io);
 
 static void bdev_write_zero_buffer_done(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg);
-static int bdev_write_zero_buffer(struct spdk_bdev_io *bdev_io);
+static void bdev_write_zero_buffer(void *bdev_io);
 
 static void bdev_enable_qos_msg(struct spdk_bdev_channel_iter *i, struct spdk_bdev *bdev,
 				struct spdk_io_channel *ch, void *_ctx);
@@ -432,6 +432,7 @@ static int bdev_writev_blocks_with_md(struct spdk_bdev_desc *desc, struct spdk_i
 				      struct spdk_memory_domain *domain, void *domain_ctx,
 				      struct spdk_accel_sequence *seq, uint32_t dif_check_flags,
 				      uint32_t nvme_cdw12_raw, uint32_t nvme_cdw13_raw,
+				      uint32_t crc32c, bool has_crc32c,
 				      spdk_bdev_io_completion_cb cb, void *cb_arg);
 
 static int bdev_lock_lba_range(struct spdk_bdev_desc *desc, struct spdk_io_channel *_ch,
@@ -444,6 +445,7 @@ static int bdev_unlock_lba_range(struct spdk_bdev_desc *desc, struct spdk_io_cha
 
 static bool bdev_abort_queued_io(bdev_io_tailq_t *queue, struct spdk_bdev_io *bio_to_abort);
 static bool bdev_abort_buf_io(struct spdk_bdev_mgmt_channel *ch, struct spdk_bdev_io *bio_to_abort);
+static bool bdev_abort_unsubmitted_buf_io(struct spdk_bdev_mgmt_channel *mgmt_ch, void *bio_cb_arg);
 
 static bool claim_type_is_v2(enum spdk_bdev_claim_type type);
 static void bdev_desc_release_claims(struct spdk_bdev_desc *desc);
@@ -1091,16 +1093,23 @@ bdev_io_needs_metadata(struct spdk_bdev_desc *desc, struct spdk_bdev_io *bdev_io
 		(bdev_io->u.bdev.dif_check_flags & SPDK_DIF_FLAGS_NVME_PRACT));
 }
 
+static bool
+bdev_io_accel_sequence_supported(struct spdk_bdev_io *bdev_io)
+{
+	/* For now, we don't allow splitting IOs with an accel sequence and will treat them as if
+	 * bdev module didn't support accel sequences */
+	return (bdev_io->bdev->accel_sequence_supported & (1u << bdev_io->type)) &&
+	       !bdev_io->internal.f.split;
+}
+
 static inline bool
-bdev_io_needs_sequence_exec(struct spdk_bdev_desc *desc, struct spdk_bdev_io *bdev_io)
+bdev_io_needs_sequence_exec(struct spdk_bdev_io *bdev_io)
 {
 	if (!bdev_io_use_accel_sequence(bdev_io)) {
 		return false;
 	}
 
-	/* For now, we don't allow splitting IOs with an accel sequence and will treat them as if
-	 * bdev module didn't support accel sequences */
-	return !desc->accel_sequence_supported[bdev_io->type] || bdev_io->internal.f.split;
+	return !bdev_io_accel_sequence_supported(bdev_io);
 }
 
 static inline void
@@ -1162,7 +1171,7 @@ bdev_io_exec_sequence(struct spdk_bdev_io *bdev_io, void (*cb_fn)(void *ctx, int
 {
 	struct spdk_bdev_channel *ch = bdev_io->internal.ch;
 
-	assert(bdev_io_needs_sequence_exec(bdev_io->internal.desc, bdev_io));
+	assert(bdev_io_needs_sequence_exec(bdev_io));
 	assert(bdev_io->type == SPDK_BDEV_IO_TYPE_WRITE || bdev_io->type == SPDK_BDEV_IO_TYPE_READ);
 	assert(bdev_io_use_accel_sequence(bdev_io));
 
@@ -1186,19 +1195,10 @@ static void
 bdev_io_get_buf_complete(struct spdk_bdev_io *bdev_io, bool status)
 {
 	struct spdk_io_channel *ch = spdk_bdev_io_get_io_channel(bdev_io);
-	void *buf;
 
-	if (spdk_unlikely(bdev_io->internal.get_aux_buf_cb != NULL)) {
-		buf = bdev_io->internal.buf.ptr;
-		bdev_io->internal.buf.ptr = NULL;
-		bdev_io->internal.f.has_buf = false;
-		bdev_io->internal.get_aux_buf_cb(ch, bdev_io, buf);
-		bdev_io->internal.get_aux_buf_cb = NULL;
-	} else {
-		assert(bdev_io->internal.get_buf_cb != NULL);
-		bdev_io->internal.get_buf_cb(ch, bdev_io, status);
-		bdev_io->internal.get_buf_cb = NULL;
-	}
+	assert(bdev_io->internal.get_buf_cb != NULL);
+	bdev_io->internal.get_buf_cb(ch, bdev_io, status);
+	bdev_io->internal.get_buf_cb = NULL;
 }
 
 static void
@@ -1396,7 +1396,7 @@ bdev_io_pull_data(struct spdk_bdev_io *bdev_io)
 			SPDK_ERRLOG("Failed to append generate/verify_copy to accel sequence: %p\n",
 				    bdev_io->internal.accel_sequence);
 		}
-	} else if (bdev_io_needs_sequence_exec(desc, bdev_io) ||
+	} else if (bdev_io_needs_sequence_exec(bdev_io) ||
 		   (bdev_io_use_accel_sequence(bdev_io) && bdev_io_use_memory_domain(bdev_io))) {
 		/* If we need to exec an accel sequence or the IO uses a memory domain buffer and has a
 		 * sequence, append a copy operation making accel change the src/dst buffers of the previous
@@ -1510,11 +1510,6 @@ _bdev_io_set_buf(struct spdk_bdev_io *bdev_io, void *buf, uint64_t len)
 	bdev_io->internal.buf.ptr = buf;
 	bdev_io->internal.f.has_buf = true;
 
-	if (spdk_unlikely(bdev_io->internal.get_aux_buf_cb != NULL)) {
-		bdev_io_get_buf_complete(bdev_io, true);
-		return;
-	}
-
 	alignment = spdk_bdev_get_buf_align(bdev);
 	buf_allocated = _is_buf_allocated(bdev_io->u.bdev.iovs);
 	aligned_buf = (void *)(((uintptr_t)buf + (alignment - 1)) & ~(alignment - 1));
@@ -1580,20 +1575,6 @@ bdev_io_put_buf(struct spdk_bdev_io *bdev_io)
 	bdev_io->internal.f.has_buf = false;
 }
 
-SPDK_LOG_DEPRECATION_REGISTER(spdk_bdev_io_put_aux_buf,
-			      "spdk_bdev_io_put_aux_buf is deprecated", "v25.01", 0);
-
-void
-spdk_bdev_io_put_aux_buf(struct spdk_bdev_io *bdev_io, void *buf)
-{
-	uint64_t len = bdev_io->u.bdev.num_blocks * bdev_io->bdev->blocklen;
-
-	SPDK_LOG_DEPRECATED(spdk_bdev_io_put_aux_buf);
-
-	assert(buf != NULL);
-	_bdev_io_put_buf(bdev_io, buf, len);
-}
-
 static inline void
 bdev_submit_request(struct spdk_bdev *bdev, struct spdk_io_channel *ioch,
 		    struct spdk_bdev_io *bdev_io)
@@ -1603,7 +1584,7 @@ bdev_submit_request(struct spdk_bdev *bdev, struct spdk_io_channel *ioch,
 	 * sequence pointer to make sure we won't touch it anymore. */
 	if ((bdev_io->type == SPDK_BDEV_IO_TYPE_WRITE ||
 	     bdev_io->type == SPDK_BDEV_IO_TYPE_READ) && bdev_io->u.bdev.accel_sequence != NULL) {
-		assert(!bdev_io_needs_sequence_exec(bdev_io->internal.desc, bdev_io));
+		assert(!bdev_io_needs_sequence_exec(bdev_io));
 		bdev_io->internal.f.has_accel_sequence = false;
 	}
 
@@ -2034,22 +2015,6 @@ bdev_io_get_accel_buf(struct spdk_bdev_io *bdev_io, spdk_bdev_io_get_buf_cb cb,
 	_bdev_io_get_accel_buf(bdev_io);
 }
 
-SPDK_LOG_DEPRECATION_REGISTER(spdk_bdev_io_get_aux_buf,
-			      "spdk_bdev_io_get_aux_buf is deprecated", "v25.01", 0);
-
-void
-spdk_bdev_io_get_aux_buf(struct spdk_bdev_io *bdev_io, spdk_bdev_io_get_aux_buf_cb cb)
-{
-	uint64_t len = bdev_io->u.bdev.num_blocks * bdev_io->bdev->blocklen;
-
-	SPDK_LOG_DEPRECATED(spdk_bdev_io_get_aux_buf);
-
-	assert(cb != NULL);
-	assert(bdev_io->internal.get_aux_buf_cb == NULL);
-	bdev_io->internal.get_aux_buf_cb = cb;
-	bdev_io_get_buf(bdev_io, len);
-}
-
 static int
 bdev_module_get_max_ctx_size(void)
 {
@@ -2190,8 +2155,8 @@ static int
 bdev_mgmt_channel_create(void *io_device, void *ctx_buf)
 {
 	struct spdk_bdev_mgmt_channel *ch = ctx_buf;
-	struct spdk_bdev_io *bdev_io;
-	uint32_t i;
+	struct spdk_bdev_io *bdev_ios[BDEV_IO_POPULATE_BATCH_SIZE];
+	uint32_t i, remaining, count;
 	int rc;
 
 	rc = spdk_iobuf_channel_init(&ch->iobuf, "bdev",
@@ -2203,20 +2168,26 @@ bdev_mgmt_channel_create(void *io_device, void *ctx_buf)
 	}
 
 	STAILQ_INIT(&ch->per_thread_cache);
-	ch->bdev_io_cache_size = g_bdev_opts.bdev_io_cache_size;
+	remaining = ch->bdev_io_cache_size = g_bdev_opts.bdev_io_cache_size;
 
 	/* Pre-populate bdev_io cache to ensure this thread cannot be starved. */
 	ch->per_thread_cache_count = 0;
-	for (i = 0; i < ch->bdev_io_cache_size; i++) {
-		bdev_io = spdk_mempool_get(g_bdev_mgr.bdev_io_pool);
-		if (bdev_io == NULL) {
+	while (remaining > 0) {
+		count = spdk_min(remaining, BDEV_IO_POPULATE_BATCH_SIZE);
+		rc = spdk_mempool_get_bulk(g_bdev_mgr.bdev_io_pool, (void **)bdev_ios, count);
+		if (rc) {
 			SPDK_ERRLOG("You need to increase bdev_io_pool_size using bdev_set_options RPC.\n");
 			assert(false);
 			bdev_mgmt_channel_destroy(io_device, ctx_buf);
 			return -1;
 		}
-		ch->per_thread_cache_count++;
-		STAILQ_INSERT_HEAD(&ch->per_thread_cache, bdev_io, internal.buf_link);
+
+		for (i = 0; i < count; i++) {
+			STAILQ_INSERT_HEAD(&ch->per_thread_cache, bdev_ios[i], internal.buf_link);
+			ch->per_thread_cache_count++;
+		}
+
+		remaining -= count;
 	}
 
 	TAILQ_INIT(&ch->shared_resources);
@@ -2226,15 +2197,24 @@ bdev_mgmt_channel_create(void *io_device, void *ctx_buf)
 }
 
 static void
-bdev_init_complete(int rc)
+_bdev_init_complete(void *ctx)
 {
 	spdk_bdev_init_cb cb_fn = g_init_cb_fn;
 	void *cb_arg = g_init_cb_arg;
+	int rc = (int)(uintptr_t)ctx;
+
+	g_init_cb_fn = NULL;
+	g_init_cb_arg = NULL;
+
+	cb_fn(cb_arg, rc);
+}
+
+static void
+bdev_init_complete(int rc)
+{
 	struct spdk_bdev_module *m;
 
 	g_bdev_mgr.init_complete = true;
-	g_init_cb_fn = NULL;
-	g_init_cb_arg = NULL;
 
 	/*
 	 * For modules that need to know when subsystem init is complete,
@@ -2248,7 +2228,7 @@ bdev_init_complete(int rc)
 		}
 	}
 
-	cb_fn(cb_arg, rc);
+	spdk_thread_exec_msg(g_init_thread, _bdev_init_complete, (void *)(uintptr_t)rc);
 }
 
 static bool
@@ -2294,8 +2274,10 @@ bdev_module_action_complete(void)
 }
 
 static void
-bdev_module_action_done(struct spdk_bdev_module *module)
+bdev_module_action_done(void *ctx)
 {
+	struct spdk_bdev_module *module = ctx;
+
 	spdk_spin_lock(&module->internal.spinlock);
 	assert(module->internal.action_in_progress > 0);
 	module->internal.action_in_progress--;
@@ -2307,13 +2289,13 @@ void
 spdk_bdev_module_init_done(struct spdk_bdev_module *module)
 {
 	assert(module->async_init);
-	bdev_module_action_done(module);
+	spdk_thread_exec_msg(spdk_thread_get_app_thread(), bdev_module_action_done, module);
 }
 
 void
 spdk_bdev_module_examine_done(struct spdk_bdev_module *module)
 {
-	bdev_module_action_done(module);
+	spdk_thread_exec_msg(spdk_thread_get_app_thread(), bdev_module_action_done, module);
 }
 
 /** The last initialized bdev module */
@@ -2360,19 +2342,15 @@ bdev_modules_init(void)
 	return 0;
 }
 
-void
-spdk_bdev_initialize(spdk_bdev_init_cb cb_fn, void *cb_arg)
+static void
+bdev_initialize(void *not_used)
 {
 	int rc = 0;
 	char mempool_name[32];
 
-	assert(cb_fn != NULL);
-
-	g_init_cb_fn = cb_fn;
-	g_init_cb_arg = cb_arg;
-
 	spdk_notify_type_register("bdev_register");
 	spdk_notify_type_register("bdev_unregister");
+	spdk_notify_type_register("bdev_resize");
 	spdk_notify_type_register("bdev_shrink");
 
 	snprintf(mempool_name, sizeof(mempool_name), "bdev_io_%d", getpid());
@@ -2424,11 +2402,41 @@ spdk_bdev_initialize(spdk_bdev_init_cb cb_fn, void *cb_arg)
 	bdev_module_action_complete();
 }
 
+SPDK_LOG_DEPRECATION_REGISTER(spdk_bdev_initialize,
+			      "calling spdk_bdev_initialize from any thread is deprecated",
+			      "v26.05", SPDK_LOG_DEPRECATION_ALWAYS);
+
+void
+spdk_bdev_initialize(spdk_bdev_init_cb cb_fn, void *cb_arg)
+{
+	assert(cb_fn != NULL);
+
+	if (!spdk_thread_is_app_thread(NULL)) {
+		SPDK_LOG_DEPRECATED(spdk_bdev_initialize);
+	}
+
+	g_init_cb_fn = cb_fn;
+	g_init_cb_arg = cb_arg;
+	g_init_thread = spdk_get_thread();
+
+	spdk_thread_exec_msg(spdk_thread_get_app_thread(), bdev_initialize, NULL);
+}
+
 static void
-bdev_mgr_unregister_cb(void *io_device)
+_bdev_finish_complete(void *not_used)
 {
 	spdk_bdev_fini_cb cb_fn = g_fini_cb_fn;
+	void *cb_arg = g_fini_cb_arg;
 
+	g_fini_cb_fn = NULL;
+	g_fini_cb_arg = NULL;
+
+	cb_fn(cb_arg);
+}
+
+static void
+bdev_finish_complete(void *not_used)
+{
 	if (g_bdev_mgr.bdev_io_pool) {
 		if (spdk_mempool_count(g_bdev_mgr.bdev_io_pool) != g_bdev_opts.bdev_io_pool_size) {
 			SPDK_ERRLOG("bdev IO pool count is %zu but should be %u\n",
@@ -2443,9 +2451,7 @@ bdev_mgr_unregister_cb(void *io_device)
 
 	bdev_examine_allowlist_free();
 
-	cb_fn(g_fini_cb_arg);
-	g_fini_cb_fn = NULL;
-	g_fini_cb_arg = NULL;
+	spdk_thread_exec_msg(g_fini_thread, _bdev_finish_complete, NULL);
 	g_bdev_mgr.init_complete = false;
 	g_bdev_mgr.module_init_complete = false;
 }
@@ -2461,7 +2467,7 @@ bdev_module_fini_iter(void *arg)
 	 * just call spdk_bdev_mgr_unregister_cb
 	 */
 	if (!g_bdev_mgr.module_init_complete) {
-		bdev_mgr_unregister_cb(NULL);
+		bdev_finish_complete(NULL);
 		return;
 	}
 
@@ -2496,17 +2502,13 @@ bdev_module_fini_iter(void *arg)
 	}
 
 	g_resume_bdev_module = NULL;
-	spdk_io_device_unregister(&g_bdev_mgr, bdev_mgr_unregister_cb);
+	spdk_io_device_unregister(&g_bdev_mgr, bdev_finish_complete);
 }
 
 void
 spdk_bdev_module_fini_done(void)
 {
-	if (spdk_get_thread() != g_fini_thread) {
-		spdk_thread_send_msg(g_fini_thread, bdev_module_fini_iter, NULL);
-	} else {
-		bdev_module_fini_iter(NULL);
-	}
+	spdk_thread_exec_msg(spdk_thread_get_app_thread(), bdev_module_fini_iter, NULL);
 }
 
 static void
@@ -2614,11 +2616,7 @@ bdev_module_fini_start_iter(void *arg)
 void
 spdk_bdev_module_fini_start_done(void)
 {
-	if (spdk_get_thread() != g_fini_thread) {
-		spdk_thread_send_msg(g_fini_thread, bdev_module_fini_start_iter, NULL);
-	} else {
-		bdev_module_fini_start_iter(NULL);
-	}
+	spdk_thread_exec_msg(spdk_thread_get_app_thread(), bdev_module_fini_start_iter, NULL);
 }
 
 static void
@@ -2629,25 +2627,37 @@ bdev_finish_wait_for_examine_done(void *cb_arg)
 
 static void bdev_open_async_fini(void);
 
-void
-spdk_bdev_finish(spdk_bdev_fini_cb cb_fn, void *cb_arg)
+static void
+bdev_finish_wait_for_examine(void *not_used)
 {
 	int rc;
-
-	assert(cb_fn != NULL);
-
-	g_fini_thread = spdk_get_thread();
-
-	g_fini_cb_fn = cb_fn;
-	g_fini_cb_arg = cb_arg;
-
-	bdev_open_async_fini();
 
 	rc = spdk_bdev_wait_for_examine(bdev_finish_wait_for_examine_done, NULL);
 	if (rc != 0) {
 		SPDK_ERRLOG("wait_for_examine failed: %s\n", spdk_strerror(-rc));
 		bdev_finish_wait_for_examine_done(NULL);
 	}
+}
+
+SPDK_LOG_DEPRECATION_REGISTER(spdk_bdev_finish,
+			      "calling spdk_bdev_finish from any thread is deprecated",
+			      "v26.05", SPDK_LOG_DEPRECATION_ALWAYS);
+
+void
+spdk_bdev_finish(spdk_bdev_fini_cb cb_fn, void *cb_arg)
+{
+	assert(cb_fn != NULL);
+
+	if (!spdk_thread_is_app_thread(NULL)) {
+		SPDK_LOG_DEPRECATED(spdk_bdev_finish);
+	}
+
+	g_fini_cb_fn = cb_fn;
+	g_fini_cb_arg = cb_arg;
+	g_fini_thread = spdk_get_thread();
+
+	bdev_open_async_fini();
+	spdk_thread_exec_msg(spdk_thread_get_app_thread(), bdev_finish_wait_for_examine, NULL);
 }
 
 struct spdk_bdev_io *
@@ -2779,6 +2789,7 @@ bdev_get_io_size_in_byte(struct spdk_bdev_io *bdev_io)
 		return bdev_io->u.nvme_passthru.nbytes;
 	case SPDK_BDEV_IO_TYPE_READ:
 	case SPDK_BDEV_IO_TYPE_WRITE:
+	case SPDK_BDEV_IO_TYPE_WRITE_UNCORRECTABLE:
 		return bdev_io->u.bdev.num_blocks * blocklen;
 	case SPDK_BDEV_IO_TYPE_ZCOPY:
 		/* Track the data in the start phase only */
@@ -3247,6 +3258,8 @@ bdev_io_split_submit(struct spdk_bdev_io *bdev_io, struct iovec *iov, int iovcnt
 						bdev_io->u.bdev.dif_check_flags,
 						bdev_io->u.bdev.nvme_cdw12.raw,
 						bdev_io->u.bdev.nvme_cdw13.raw,
+						bdev_io->u.bdev.crc32c,
+						bdev_io->u.bdev.has_crc32c,
 						bdev_io_split_done, bdev_io);
 		break;
 	case SPDK_BDEV_IO_TYPE_UNMAP:
@@ -3571,17 +3584,23 @@ static void
 bdev_io_split_done(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
 {
 	struct spdk_bdev_io *parent_io = cb_arg;
-
-	spdk_bdev_free_io(bdev_io);
+	bool use_accel_sequence;
+	void *caller_ctx;
 
 	assert(parent_io->internal.f.split);
 
 	if (!success) {
-		parent_io->internal.status = SPDK_BDEV_IO_STATUS_FAILED;
+		parent_io->internal.status = bdev_io->internal.status;
+		parent_io->internal.error = bdev_io->internal.error;
 		/* If any child I/O failed, stop further splitting process. */
 		parent_io->internal.split.current_offset_blocks += parent_io->internal.split.remaining_num_blocks;
 		parent_io->internal.split.remaining_num_blocks = 0;
 	}
+
+	use_accel_sequence = bdev_io_use_accel_sequence(bdev_io);
+	caller_ctx = bdev_io->internal.caller_ctx;
+	spdk_bdev_free_io(bdev_io);
+
 	parent_io->internal.split.outstanding--;
 	if (parent_io->internal.split.outstanding != 0) {
 		return;
@@ -3594,15 +3613,15 @@ bdev_io_split_done(struct spdk_bdev_io *bdev_io, bool success, void *cb_arg)
 		assert(parent_io->internal.cb != bdev_io_split_done);
 		bdev_ch_remove_from_io_submitted(parent_io);
 		spdk_trace_record(TRACE_BDEV_IO_DONE, parent_io->internal.ch->trace_id,
-				  0, (uintptr_t)parent_io, bdev_io->internal.caller_ctx,
+				  0, (uintptr_t)parent_io, caller_ctx,
 				  parent_io->internal.ch->queue_depth);
 
 		if (spdk_likely(parent_io->internal.status == SPDK_BDEV_IO_STATUS_SUCCESS)) {
-			if (bdev_io_needs_sequence_exec(parent_io->internal.desc, parent_io)) {
+			if (bdev_io_needs_sequence_exec(parent_io)) {
 				bdev_io_exec_sequence(parent_io, bdev_io_complete_parent_sequence_cb);
 				return;
 			} else if (parent_io->internal.f.has_bounce_buf &&
-				   !bdev_io_use_accel_sequence(bdev_io)) {
+				   !use_accel_sequence) {
 				/* bdev IO will be completed in the callback */
 				_bdev_io_push_bounce_data_buffer(parent_io, parent_bdev_io_complete);
 				return;
@@ -3754,6 +3773,7 @@ bdev_io_range_is_locked(struct spdk_bdev_io *bdev_io, struct lba_range *range)
 		}
 	/* fallthrough */
 	case SPDK_BDEV_IO_TYPE_WRITE:
+	case SPDK_BDEV_IO_TYPE_WRITE_UNCORRECTABLE:
 	case SPDK_BDEV_IO_TYPE_UNMAP:
 	case SPDK_BDEV_IO_TYPE_WRITE_ZEROES:
 	case SPDK_BDEV_IO_TYPE_ZCOPY:
@@ -3784,7 +3804,9 @@ bdev_io_submit(struct spdk_bdev_io *bdev_io)
 
 	assert(bdev_io->internal.status == SPDK_BDEV_IO_STATUS_PENDING);
 
-	if (!TAILQ_EMPTY(&ch->locked_ranges)) {
+	/* Child I/Os are not checked against locked ranges because their parent I/O was already
+	 * checked before splitting, so they must be allowed to proceed. */
+	if (!bdev_io->internal.f.child_io && !TAILQ_EMPTY(&ch->locked_ranges)) {
 		struct lba_range *range;
 
 		TAILQ_FOREACH(range, &ch->locked_ranges, tailq) {
@@ -3844,7 +3866,7 @@ _bdev_memory_domain_get_io_cb(struct spdk_io_channel *ch, struct spdk_bdev_io *b
 		return;
 	}
 
-	if (bdev_io_needs_sequence_exec(bdev_io->internal.desc, bdev_io)) {
+	if (bdev_io_needs_sequence_exec(bdev_io)) {
 		if (bdev_io->type == SPDK_BDEV_IO_TYPE_WRITE) {
 			bdev_io_exec_sequence(bdev_io, bdev_io_submit_sequence_cb);
 			return;
@@ -3904,8 +3926,8 @@ static inline bool
 bdev_io_needs_bounce_buffer(struct spdk_bdev_desc *desc, struct spdk_bdev_io *bdev_io)
 {
 	if (bdev_io_use_memory_domain(bdev_io)) {
-		if (!desc->memory_domains_supported ||
-		    (bdev_io_needs_sequence_exec(desc, bdev_io) &&
+		if (!bdev_io->bdev->memory_domains_supported ||
+		    (bdev_io_needs_sequence_exec(bdev_io) &&
 		     (bdev_io->internal.memory_domain == spdk_accel_get_memory_domain() ||
 		      bdev_io_needs_metadata(desc, bdev_io)))) {
 			return true;
@@ -3966,7 +3988,7 @@ _bdev_io_submit_ext(struct spdk_bdev_desc *desc, struct spdk_bdev_io *bdev_io)
 		return;
 	}
 
-	if (bdev_io_needs_sequence_exec(desc, bdev_io)) {
+	if (bdev_io_needs_sequence_exec(bdev_io)) {
 		if (bdev_io->type == SPDK_BDEV_IO_TYPE_WRITE) {
 			bdev_io_exec_sequence(bdev_io, bdev_io_submit_sequence_cb);
 			return;
@@ -4008,15 +4030,48 @@ bdev_io_init(struct spdk_bdev_io *bdev_io,
 	bdev_io->internal.error.nvme.cdw0 = 0;
 	bdev_io->num_retries = 0;
 	bdev_io->internal.get_buf_cb = NULL;
-	bdev_io->internal.get_aux_buf_cb = NULL;
 	bdev_io->internal.data_transfer_cpl = NULL;
-	bdev_io->internal.f.split = bdev_io_should_split(bdev_io);
+	bdev_io->internal.waitq_entry.dep_unblock = false;
+	if (cb == bdev_io_split_done) {
+		bdev_io->internal.f.child_io = true;
+		bdev_io->internal.f.split = false;
+	} else {
+		bdev_io->internal.f.child_io = false;
+		bdev_io->internal.f.split = bdev_io_should_split(bdev_io);
+	}
+}
+
+static bool
+bdev_module_accel_sequence_supported(struct spdk_bdev *bdev, enum spdk_bdev_io_type io_type)
+{
+
+	assert(spdk_thread_is_app_thread(NULL));
+
+	if (!bdev->fn_table->accel_sequence_supported) {
+		return false;
+	}
+
+	return bdev->fn_table->accel_sequence_supported(bdev->ctxt, io_type);
+}
+
+static bool
+bdev_module_io_type_supported(struct spdk_bdev *bdev, enum spdk_bdev_io_type io_type)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+
+	return bdev->fn_table->io_type_supported(bdev->ctxt, io_type);
 }
 
 static bool
 bdev_io_type_supported(struct spdk_bdev *bdev, enum spdk_bdev_io_type io_type)
 {
-	return bdev->fn_table->io_type_supported(bdev->ctxt, io_type);
+	SPDK_STATIC_ASSERT(SPDK_BDEV_NUM_IO_TYPES <= 32, "io_type exceeds 32 bits, adjust bitmask type");
+
+	if (spdk_unlikely(io_type <= SPDK_BDEV_IO_TYPE_INVALID || io_type >= SPDK_BDEV_NUM_IO_TYPES)) {
+		return false;
+	}
+
+	return bdev->io_type_supported & (1u << (uint32_t)io_type);
 }
 
 bool
@@ -4061,6 +4116,8 @@ static const char *g_io_type_strings[] = {
 	[SPDK_BDEV_IO_TYPE_SEEK_DATA] = "seek_data",
 	[SPDK_BDEV_IO_TYPE_COPY] = "copy",
 	[SPDK_BDEV_IO_TYPE_NVME_IOV_MD] = "nvme_iov_md",
+	[SPDK_BDEV_IO_TYPE_NVME_NSSR] = "nvme_nssr",
+	[SPDK_BDEV_IO_TYPE_WRITE_UNCORRECTABLE] = "write_uncorrectable",
 	[SPDK_BDEV_IO_TYPE_IO_CANCEL] = "io_cancel",
 };
 
@@ -4582,7 +4639,7 @@ bdev_abort_all_buf_io_cb(struct spdk_iobuf_channel *ch, struct spdk_iobuf_entry 
 	if (bdev_io->internal.ch == bdev_ch) {
 		buf_len = bdev_io_get_max_buf_len(bdev_io, bdev_io->internal.buf.len);
 		spdk_iobuf_entry_abort(ch, entry, buf_len);
-		spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_ABORTED);
+		bdev_io_get_buf_complete(bdev_io, false);
 	}
 
 	return 0;
@@ -4637,10 +4694,15 @@ static bool
 bdev_abort_queued_io(bdev_io_tailq_t *queue, struct spdk_bdev_io *bio_to_abort)
 {
 	struct spdk_bdev_io *bdev_io;
+	struct spdk_bdev_channel *ch;
 
 	TAILQ_FOREACH(bdev_io, queue, internal.link) {
 		if (bdev_io == bio_to_abort) {
 			TAILQ_REMOVE(queue, bio_to_abort, internal.link);
+			if (bdev_io->type != SPDK_BDEV_IO_TYPE_RESET) {
+				ch = bdev_io->internal.ch;
+				bdev_io_increment_outstanding(ch, ch->shared_resource);
+			}
 			spdk_bdev_io_complete(bio_to_abort, SPDK_BDEV_IO_STATUS_ABORTED);
 			return true;
 		}
@@ -4659,7 +4721,7 @@ bdev_abort_buf_io_cb(struct spdk_iobuf_channel *ch, struct spdk_iobuf_entry *ent
 	if (bdev_io == bio_to_abort) {
 		buf_len = bdev_io_get_max_buf_len(bdev_io, bdev_io->internal.buf.len);
 		spdk_iobuf_entry_abort(ch, entry, buf_len);
-		spdk_bdev_io_complete(bio_to_abort, SPDK_BDEV_IO_STATUS_ABORTED);
+		bdev_io_get_buf_complete(bdev_io, false);
 		return 1;
 	}
 
@@ -4672,6 +4734,35 @@ bdev_abort_buf_io(struct spdk_bdev_mgmt_channel *mgmt_ch, struct spdk_bdev_io *b
 	int rc;
 
 	rc = spdk_iobuf_for_each_entry(&mgmt_ch->iobuf, bdev_abort_buf_io_cb, bio_to_abort);
+	return rc == 1;
+}
+
+static int
+bdev_abort_unsubmitted_buf_io_cb(struct spdk_iobuf_channel *ch, struct spdk_iobuf_entry *entry,
+				 void *cb_ctx)
+{
+	void *bio_cb_arg = cb_ctx;
+	struct spdk_bdev_io *bdev_io;
+	uint64_t buf_len;
+
+	bdev_io = SPDK_CONTAINEROF(entry, struct spdk_bdev_io, internal.iobuf);
+	if (bdev_io->internal.caller_ctx == bio_cb_arg) {
+		buf_len = bdev_io_get_max_buf_len(bdev_io, bdev_io->internal.buf.len);
+		spdk_iobuf_entry_abort(ch, entry, buf_len);
+		bdev_io_get_buf_complete(bdev_io, false);
+		return true;
+	}
+
+	return false;
+}
+
+static bool
+bdev_abort_unsubmitted_buf_io(struct spdk_bdev_mgmt_channel *mgmt_ch, void *bio_cb_arg)
+{
+	int rc;
+
+	rc = spdk_iobuf_for_each_entry(&mgmt_ch->iobuf, bdev_abort_unsubmitted_buf_io_cb,
+				       bio_cb_arg);
 	return rc == 1;
 }
 
@@ -4804,6 +4895,15 @@ spdk_bdev_reset_io_stat(struct spdk_bdev_io_stat *stat, enum spdk_bdev_reset_sta
 		return;
 	}
 
+	if (mode == SPDK_BDEV_RESET_STAT_ERROR || mode == SPDK_BDEV_RESET_STAT_ALL) {
+		if (stat->io_error != NULL) {
+			memset(stat->io_error, 0, sizeof(struct spdk_bdev_io_error_stat));
+		}
+		if (mode == SPDK_BDEV_RESET_STAT_ERROR) {
+			return;
+		}
+	}
+
 	stat->max_read_latency_ticks = 0;
 	stat->min_read_latency_ticks = UINT64_MAX;
 	stat->max_write_latency_ticks = 0;
@@ -4829,10 +4929,6 @@ spdk_bdev_reset_io_stat(struct spdk_bdev_io_stat *stat, enum spdk_bdev_reset_sta
 	stat->write_latency_ticks = 0;
 	stat->unmap_latency_ticks = 0;
 	stat->copy_latency_ticks = 0;
-
-	if (stat->io_error != NULL) {
-		memset(stat->io_error, 0, sizeof(struct spdk_bdev_io_error_stat));
-	}
 }
 
 struct spdk_bdev_io_stat *
@@ -5054,16 +5150,22 @@ spdk_bdev_alias_del(struct spdk_bdev *bdev, const char *alias)
 	return rc;
 }
 
-void
-spdk_bdev_alias_del_all(struct spdk_bdev *bdev)
+static void
+bdev_alias_del_all(struct spdk_bdev *bdev, void (*alias_del_fn)(struct spdk_bdev_name *n))
 {
 	struct spdk_bdev_alias *p, *tmp;
 
 	TAILQ_FOREACH_SAFE(p, &bdev->aliases, tailq, tmp) {
 		TAILQ_REMOVE(&bdev->aliases, p, tailq);
-		bdev_name_del(&p->alias);
+		alias_del_fn(&p->alias);
 		free(p);
 	}
+}
+
+void
+spdk_bdev_alias_del_all(struct spdk_bdev *bdev)
+{
+	bdev_alias_del_all(bdev, bdev_name_del);
 }
 
 struct spdk_io_channel *
@@ -5224,6 +5326,36 @@ uint32_t
 spdk_bdev_get_physical_block_size(const struct spdk_bdev *bdev)
 {
 	return bdev->phys_blocklen;
+}
+
+uint32_t
+spdk_bdev_get_preferred_write_alignment(const struct spdk_bdev *bdev)
+{
+	return bdev->preferred_write_alignment;
+}
+
+uint32_t
+spdk_bdev_get_preferred_write_granularity(const struct spdk_bdev *bdev)
+{
+	return bdev->preferred_write_granularity;
+}
+
+uint32_t
+spdk_bdev_get_optimal_write_size(const struct spdk_bdev *bdev)
+{
+	return bdev->optimal_write_size;
+}
+
+uint32_t
+spdk_bdev_get_preferred_unmap_alignment(const struct spdk_bdev *bdev)
+{
+	return bdev->preferred_unmap_alignment;
+}
+
+uint32_t
+spdk_bdev_get_preferred_unmap_granularity(const struct spdk_bdev *bdev)
+{
+	return bdev->preferred_unmap_granularity;
 }
 
 static uint32_t
@@ -5623,6 +5755,7 @@ spdk_bdev_notify_blockcnt_change(struct spdk_bdev *bdev, uint64_t size)
 		}
 		ret = -EBUSY;
 	} else {
+		spdk_notify_send("bdev_resize", spdk_bdev_get_name(bdev));
 		bdev->blockcnt = size;
 		TAILQ_FOREACH(desc, &bdev->internal.open_descs, link) {
 			event_notify(desc, _resize_notify);
@@ -6098,6 +6231,7 @@ bdev_writev_blocks_with_md(struct spdk_bdev_desc *desc, struct spdk_io_channel *
 			   struct spdk_memory_domain *domain, void *domain_ctx,
 			   struct spdk_accel_sequence *seq, uint32_t dif_check_flags,
 			   uint32_t nvme_cdw12_raw, uint32_t nvme_cdw13_raw,
+			   uint32_t crc32c, bool has_crc32c,
 			   spdk_bdev_io_completion_cb cb, void *cb_arg)
 {
 	struct spdk_bdev *bdev = spdk_bdev_desc_get_bdev(desc);
@@ -6143,6 +6277,8 @@ bdev_writev_blocks_with_md(struct spdk_bdev_desc *desc, struct spdk_io_channel *
 	bdev_io->u.bdev.dif_check_flags = dif_check_flags;
 	bdev_io->u.bdev.nvme_cdw12.raw = nvme_cdw12_raw;
 	bdev_io->u.bdev.nvme_cdw13.raw = nvme_cdw13_raw;
+	bdev_io->u.bdev.crc32c = crc32c;
+	bdev_io->u.bdev.has_crc32c = has_crc32c;
 
 	_bdev_io_submit_ext(desc, bdev_io);
 
@@ -6174,7 +6310,7 @@ spdk_bdev_writev_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 
 	return bdev_writev_blocks_with_md(desc, ch, iov, iovcnt, NULL, offset_blocks,
 					  num_blocks, NULL, NULL, NULL, bdev->dif_check_flags, 0, 0,
-					  cb, cb_arg);
+					  0, false, cb, cb_arg);
 }
 
 int
@@ -6195,7 +6331,7 @@ spdk_bdev_writev_blocks_with_md(struct spdk_bdev_desc *desc, struct spdk_io_chan
 
 	return bdev_writev_blocks_with_md(desc, ch, iov, iovcnt, md_buf, offset_blocks,
 					  num_blocks, NULL, NULL, NULL, bdev->dif_check_flags, 0, 0,
-					  cb, cb_arg);
+					  0, false, cb, cb_arg);
 }
 
 int
@@ -6212,6 +6348,8 @@ spdk_bdev_writev_blocks_ext(struct spdk_bdev_desc *desc, struct spdk_io_channel 
 	struct spdk_bdev *bdev = spdk_bdev_desc_get_bdev(desc);
 	uint32_t nvme_cdw12_raw = 0;
 	uint32_t nvme_cdw13_raw = 0;
+	uint32_t crc32c = 0;
+	bool has_crc32c = false;
 
 	if (opts) {
 		if (spdk_unlikely(!_bdev_io_check_opts(opts, iov))) {
@@ -6223,6 +6361,8 @@ spdk_bdev_writev_blocks_ext(struct spdk_bdev_desc *desc, struct spdk_io_channel 
 		seq = bdev_get_ext_io_opt(opts, accel_sequence, NULL);
 		nvme_cdw12_raw = bdev_get_ext_io_opt(opts, nvme_cdw12.raw, 0);
 		nvme_cdw13_raw = bdev_get_ext_io_opt(opts, nvme_cdw13.raw, 0);
+		crc32c = bdev_get_ext_io_opt(opts, crc32c, 0);
+		has_crc32c = bdev_get_ext_io_opt(opts, has_crc32c, false);
 		if (md) {
 			if (spdk_unlikely(!spdk_bdev_is_md_separate(bdev))) {
 				return -EINVAL;
@@ -6252,7 +6392,7 @@ spdk_bdev_writev_blocks_ext(struct spdk_bdev_desc *desc, struct spdk_io_channel 
 
 	return bdev_writev_blocks_with_md(desc, ch, iov, iovcnt, md, offset_blocks, num_blocks,
 					  domain, domain_ctx, seq, dif_check_flags,
-					  nvme_cdw12_raw, nvme_cdw13_raw, cb, cb_arg);
+					  nvme_cdw12_raw, nvme_cdw13_raw, crc32c, has_crc32c, cb, cb_arg);
 }
 
 static void
@@ -6750,7 +6890,49 @@ spdk_bdev_write_zeroes_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channe
 
 	assert(_bdev_get_block_size_with_md(bdev) <= ZERO_BUFFER_SIZE);
 
-	return bdev_write_zero_buffer(bdev_io);
+	bdev_write_zero_buffer(bdev_io);
+	return 0;
+}
+
+int
+spdk_bdev_write_uncorrectable_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
+				     uint64_t offset_blocks, uint64_t num_blocks, spdk_bdev_io_completion_cb cb, void *cb_arg)
+{
+	struct spdk_bdev *bdev = spdk_bdev_desc_get_bdev(desc);
+	struct spdk_bdev_io *bdev_io;
+	struct spdk_bdev_channel *channel = __io_ch_to_bdev_ch(ch);
+
+	if (!desc->write) {
+		return -EBADF;
+	}
+
+	if (!bdev_io_valid_blocks(bdev, offset_blocks, num_blocks)) {
+		return -EINVAL;
+	}
+
+	if (!bdev_io_type_supported(bdev, SPDK_BDEV_IO_TYPE_WRITE_UNCORRECTABLE)) {
+		return -ENOTSUP;
+	}
+
+	bdev_io = bdev_channel_get_io(channel);
+	if (!bdev_io) {
+		return -ENOMEM;
+	}
+
+	bdev_io->type = SPDK_BDEV_IO_TYPE_WRITE_UNCORRECTABLE;
+	bdev_io->internal.ch = channel;
+	bdev_io->internal.desc = desc;
+	bdev_io->u.bdev.iovs = NULL;
+	bdev_io->u.bdev.iovcnt = 0;
+	bdev_io->u.bdev.offset_blocks = offset_blocks;
+	bdev_io->u.bdev.num_blocks = num_blocks;
+	bdev_io_init(bdev_io, bdev, cb_arg, cb);
+	bdev_io->u.bdev.memory_domain = NULL;
+	bdev_io->u.bdev.memory_domain_ctx = NULL;
+	bdev_io->u.bdev.accel_sequence = NULL;
+
+	bdev_io_submit(bdev_io);
+	return 0;
 }
 
 int
@@ -6993,6 +7175,7 @@ bdev_reset_freeze_channel(struct spdk_bdev_channel_iter *i, struct spdk_bdev *bd
 static void
 bdev_start_reset(struct spdk_bdev_io *bdev_io)
 {
+	struct spdk_io_channel *io_ch = spdk_io_channel_from_ctx(bdev_io->internal.ch);
 	struct spdk_bdev *bdev = bdev_io->bdev;
 	bool freeze_channel = false;
 
@@ -7004,7 +7187,7 @@ bdev_start_reset(struct spdk_bdev_io *bdev_io)
 	 *  the reset is completed.  We will release the reference when this
 	 *  reset is completed.
 	 */
-	bdev_io->u.reset.ch_ref = spdk_get_io_channel(__bdev_to_io_dev(bdev));
+	bdev_io->u.reset.ch_ref = spdk_io_channel_ref(io_ch);
 
 	spdk_spin_lock(&bdev->internal.spinlock);
 	if (bdev->internal.reset_in_progress == NULL) {
@@ -7019,6 +7202,34 @@ bdev_start_reset(struct spdk_bdev_io *bdev_io)
 		spdk_bdev_for_each_channel(bdev, bdev_reset_freeze_channel, bdev_io,
 					   bdev_reset_freeze_channel_done);
 	}
+}
+
+int
+spdk_bdev_nvme_nssr(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
+		    spdk_bdev_io_completion_cb cb, void *cb_arg)
+{
+	struct spdk_bdev *bdev = spdk_bdev_desc_get_bdev(desc);
+	struct spdk_bdev_io *bdev_io;
+	struct spdk_bdev_channel *channel = __io_ch_to_bdev_ch(ch);
+
+	if (!bdev_io_type_supported(spdk_bdev_desc_get_bdev(desc),
+				    SPDK_BDEV_IO_TYPE_NVME_NSSR)) {
+		return -ENOTSUP;
+	}
+
+	bdev_io = bdev_channel_get_io(channel);
+	if (!bdev_io) {
+		return -ENOMEM;
+	}
+
+	bdev_io->internal.ch = channel;
+	bdev_io->internal.desc = desc;
+	bdev_io->internal.submit_tsc = spdk_get_ticks();
+	bdev_io->type = SPDK_BDEV_IO_TYPE_NVME_NSSR;
+	bdev_io_init(bdev_io, bdev, cb_arg, cb);
+
+	bdev_io_submit(bdev_io);
+	return 0;
 }
 
 int
@@ -7519,6 +7730,18 @@ bdev_abort_retry(void *ctx)
 	parent_io->internal.split.outstanding = matched_ios;
 }
 
+static bool
+bdev_abort_unsubmitted_io(struct spdk_bdev_io *parent_io)
+{
+	struct spdk_bdev_mgmt_channel *mgmt_ch;
+	void *bio_cb_arg;
+
+	mgmt_ch = parent_io->internal.ch->shared_resource->mgmt_ch;
+	bio_cb_arg = parent_io->u.bdev.abort.bio_cb_arg;
+
+	return bdev_abort_unsubmitted_buf_io(mgmt_ch, bio_cb_arg);
+}
+
 static void
 bdev_abort(struct spdk_bdev_io *parent_io)
 {
@@ -7529,6 +7752,9 @@ bdev_abort(struct spdk_bdev_io *parent_io)
 	if (matched_ios == 0) {
 		if (parent_io->internal.status == SPDK_BDEV_IO_STATUS_NOMEM) {
 			bdev_queue_io_wait_with_cb(parent_io, bdev_abort_retry);
+		} else if (bdev_abort_unsubmitted_io(parent_io)) {
+			parent_io->internal.status = SPDK_BDEV_IO_STATUS_SUCCESS;
+			bdev_io_complete(parent_io);
 		} else {
 			/* The case the no target I/O was found is failure. */
 			parent_io->internal.status = SPDK_BDEV_IO_STATUS_FAILED;
@@ -7599,7 +7825,11 @@ spdk_bdev_queue_io_wait(struct spdk_bdev *bdev, struct spdk_io_channel *ch,
 		return -EINVAL;
 	}
 
-	TAILQ_INSERT_TAIL(&mgmt_ch->io_wait_queue, entry, link);
+	if (entry->dep_unblock) {
+		TAILQ_INSERT_HEAD(&mgmt_ch->io_wait_queue, entry, link);
+	} else {
+		TAILQ_INSERT_TAIL(&mgmt_ch->io_wait_queue, entry, link);
+	}
 	return 0;
 }
 
@@ -7888,7 +8118,7 @@ spdk_bdev_io_complete(struct spdk_bdev_io *bdev_io, enum spdk_bdev_io_status sta
 	} else {
 		bdev_io_decrement_outstanding(bdev_ch, shared_resource);
 		if (spdk_likely(status == SPDK_BDEV_IO_STATUS_SUCCESS)) {
-			if (bdev_io_needs_sequence_exec(bdev_io->internal.desc, bdev_io)) {
+			if (bdev_io_needs_sequence_exec(bdev_io)) {
 				bdev_io_exec_sequence(bdev_io, bdev_io_complete_sequence_cb);
 				return;
 			} else if (spdk_unlikely(bdev_io->internal.f.has_bounce_buf &&
@@ -7908,9 +8138,9 @@ spdk_bdev_io_complete(struct spdk_bdev_io *bdev_io, enum spdk_bdev_io_status sta
 	bdev_io_complete(bdev_io);
 }
 
-void
-spdk_bdev_io_complete_scsi_status(struct spdk_bdev_io *bdev_io, enum spdk_scsi_status sc,
-				  enum spdk_scsi_sense sk, uint8_t asc, uint8_t ascq)
+spdk_bdev_io_status_t
+spdk_bdev_io_set_scsi_status(struct spdk_bdev_io *bdev_io, enum spdk_scsi_status sc,
+			     enum spdk_scsi_sense sk, uint8_t asc, uint8_t ascq)
 {
 	enum spdk_bdev_io_status status;
 
@@ -7923,6 +8153,15 @@ spdk_bdev_io_complete_scsi_status(struct spdk_bdev_io *bdev_io, enum spdk_scsi_s
 		bdev_io->internal.error.scsi.asc = asc;
 		bdev_io->internal.error.scsi.ascq = ascq;
 	}
+
+	return status;
+}
+
+void
+spdk_bdev_io_complete_scsi_status(struct spdk_bdev_io *bdev_io, enum spdk_scsi_status sc,
+				  enum spdk_scsi_sense sk, uint8_t asc, uint8_t ascq)
+{
+	enum spdk_bdev_io_status status = spdk_bdev_io_set_scsi_status(bdev_io, sc, sk, asc, ascq);
 
 	spdk_bdev_io_complete(bdev_io, status);
 }
@@ -7967,8 +8206,8 @@ spdk_bdev_io_get_scsi_status(const struct spdk_bdev_io *bdev_io,
 	}
 }
 
-void
-spdk_bdev_io_complete_aio_status(struct spdk_bdev_io *bdev_io, int aio_result)
+spdk_bdev_io_status_t
+spdk_bdev_io_set_aio_status(struct spdk_bdev_io *bdev_io, int aio_result)
 {
 	enum spdk_bdev_io_status status;
 
@@ -7979,6 +8218,14 @@ spdk_bdev_io_complete_aio_status(struct spdk_bdev_io *bdev_io, int aio_result)
 	}
 
 	bdev_io->internal.error.aio_result = aio_result;
+
+	return status;
+}
+
+void
+spdk_bdev_io_complete_aio_status(struct spdk_bdev_io *bdev_io, int aio_result)
+{
+	enum spdk_bdev_io_status status = spdk_bdev_io_set_aio_status(bdev_io, aio_result);
 
 	spdk_bdev_io_complete(bdev_io, status);
 }
@@ -7997,8 +8244,8 @@ spdk_bdev_io_get_aio_status(const struct spdk_bdev_io *bdev_io, int *aio_result)
 	}
 }
 
-void
-spdk_bdev_io_complete_nvme_status(struct spdk_bdev_io *bdev_io, uint32_t cdw0, int sct, int sc)
+spdk_bdev_io_status_t
+spdk_bdev_io_set_nvme_status(struct spdk_bdev_io *bdev_io, uint32_t cdw0, int sct, int sc)
 {
 	enum spdk_bdev_io_status status;
 
@@ -8013,6 +8260,14 @@ spdk_bdev_io_complete_nvme_status(struct spdk_bdev_io *bdev_io, uint32_t cdw0, i
 	bdev_io->internal.error.nvme.cdw0 = cdw0;
 	bdev_io->internal.error.nvme.sct = sct;
 	bdev_io->internal.error.nvme.sc = sc;
+
+	return status;
+}
+
+void
+spdk_bdev_io_complete_nvme_status(struct spdk_bdev_io *bdev_io, uint32_t cdw0, int sct, int sc)
+{
+	enum spdk_bdev_io_status status = spdk_bdev_io_set_nvme_status(bdev_io, cdw0, sct, sc);
 
 	spdk_bdev_io_complete(bdev_io, status);
 }
@@ -8105,31 +8360,44 @@ spdk_bdev_io_get_nvme_fused_status(const struct spdk_bdev_io *bdev_io, uint32_t 
 	*cdw0 = bdev_io->internal.error.nvme.cdw0;
 }
 
+spdk_bdev_io_status_t
+spdk_bdev_io_set_base_io_status(struct spdk_bdev_io *bdev_io,
+				const struct spdk_bdev_io *base_io)
+{
+	enum spdk_bdev_io_status status;
+
+	switch (base_io->internal.status) {
+	case SPDK_BDEV_IO_STATUS_NVME_ERROR:
+		status = spdk_bdev_io_set_nvme_status(bdev_io,
+						      base_io->internal.error.nvme.cdw0,
+						      base_io->internal.error.nvme.sct,
+						      base_io->internal.error.nvme.sc);
+		break;
+	case SPDK_BDEV_IO_STATUS_SCSI_ERROR:
+		status = spdk_bdev_io_set_scsi_status(bdev_io,
+						      base_io->internal.error.scsi.sc,
+						      base_io->internal.error.scsi.sk,
+						      base_io->internal.error.scsi.asc,
+						      base_io->internal.error.scsi.ascq);
+		break;
+	case SPDK_BDEV_IO_STATUS_AIO_ERROR:
+		status = spdk_bdev_io_set_aio_status(bdev_io, base_io->internal.error.aio_result);
+		break;
+	default:
+		status = base_io->internal.status;
+		break;
+	}
+
+	return status;
+}
+
 void
 spdk_bdev_io_complete_base_io_status(struct spdk_bdev_io *bdev_io,
 				     const struct spdk_bdev_io *base_io)
 {
-	switch (base_io->internal.status) {
-	case SPDK_BDEV_IO_STATUS_NVME_ERROR:
-		spdk_bdev_io_complete_nvme_status(bdev_io,
-						  base_io->internal.error.nvme.cdw0,
-						  base_io->internal.error.nvme.sct,
-						  base_io->internal.error.nvme.sc);
-		break;
-	case SPDK_BDEV_IO_STATUS_SCSI_ERROR:
-		spdk_bdev_io_complete_scsi_status(bdev_io,
-						  base_io->internal.error.scsi.sc,
-						  base_io->internal.error.scsi.sk,
-						  base_io->internal.error.scsi.asc,
-						  base_io->internal.error.scsi.ascq);
-		break;
-	case SPDK_BDEV_IO_STATUS_AIO_ERROR:
-		spdk_bdev_io_complete_aio_status(bdev_io, base_io->internal.error.aio_result);
-		break;
-	default:
-		spdk_bdev_io_complete(bdev_io, base_io->internal.status);
-		break;
-	}
+	enum spdk_bdev_io_status status = spdk_bdev_io_set_base_io_status(bdev_io, base_io);
+
+	spdk_bdev_io_complete(bdev_io, status);
 }
 
 struct spdk_thread *
@@ -8150,6 +8418,7 @@ bdev_register(struct spdk_bdev *bdev)
 	char *bdev_name;
 	char uuid[SPDK_UUID_STRING_LEN];
 	struct spdk_iobuf_opts iobuf_opts;
+	enum spdk_bdev_io_type io_type;
 	int ret;
 
 	assert(bdev->module != NULL);
@@ -8209,6 +8478,18 @@ bdev_register(struct spdk_bdev *bdev)
 			return ret;
 		}
 	}
+
+	for (io_type = SPDK_BDEV_IO_TYPE_READ; io_type < SPDK_BDEV_NUM_IO_TYPES; ++io_type) {
+		if (bdev_module_io_type_supported(bdev, io_type)) {
+			bdev->io_type_supported |= (1u << (uint32_t)io_type);
+		}
+
+		if (bdev_module_accel_sequence_supported(bdev, io_type)) {
+			bdev->accel_sequence_supported |= (1u << (uint32_t)io_type);
+		}
+	}
+
+	bdev->memory_domains_supported = spdk_bdev_get_memory_domains(bdev, NULL, 0) > 0;
 
 	/* If the user didn't specify a write unit size, set it to one. */
 	if (bdev->write_unit_size == 0) {
@@ -8270,6 +8551,9 @@ bdev_register(struct spdk_bdev *bdev)
 	ret = bdev_name_add(&bdev->internal.bdev_name, bdev, bdev->name);
 	if (ret != 0) {
 		spdk_io_device_unregister(__bdev_to_io_dev(bdev), NULL);
+		if (strcmp(bdev->name, uuid) != 0) {
+			spdk_bdev_alias_del(bdev, uuid);
+		}
 		bdev_free_io_stat(bdev->internal.stat);
 		spdk_spin_destroy(&bdev->internal.spinlock);
 		free(bdev_name);
@@ -8298,6 +8582,8 @@ bdev_destroy_cb(void *io_device)
 		spdk_thread_send_msg(bdev->internal.unregister_td, bdev_destroy_cb, io_device);
 		return;
 	}
+
+	assert(TAILQ_EMPTY(&bdev->internal.locked_ranges));
 
 	cb_fn = bdev->internal.unregister_cb;
 	cb_arg = bdev->internal.unregister_ctx;
@@ -8340,7 +8626,6 @@ bdev_unregister_unsafe(struct spdk_bdev *bdev)
 	struct spdk_bdev_desc	*desc, *tmp;
 	struct spdk_bdev_alias	*alias;
 	int			rc = 0;
-	char			uuid[SPDK_UUID_STRING_LEN];
 
 	assert(spdk_spin_held(&g_bdev_mgr.spinlock));
 	assert(spdk_spin_held(&bdev->internal.spinlock));
@@ -8357,19 +8642,23 @@ bdev_unregister_unsafe(struct spdk_bdev *bdev)
 		event_notify(desc, _remove_notify);
 	}
 
+	if (bdev->internal.qos_mod_in_progress) {
+		/* QoS setup is in progress, can't unregister for now. */
+		rc = -EBUSY;
+	}
+
 	/* If there are no descriptors, proceed removing the bdev */
 	if (rc == 0) {
 		bdev_examine_allowlist_remove(bdev->name);
 		TAILQ_FOREACH(alias, &bdev->aliases, tailq) {
 			bdev_examine_allowlist_remove(alias->alias.name);
 		}
+		bdev_alias_del_all(bdev, bdev_name_del_unsafe);
 		TAILQ_REMOVE(&g_bdev_mgr.bdevs, bdev, internal.link);
 		SPDK_DEBUGLOG(bdev, "Removing bdev %s from list done\n", bdev->name);
 
-		/* Delete the name and the UUID alias */
-		spdk_uuid_fmt_lower(uuid, sizeof(uuid), &bdev->uuid);
+		/* Delete the name */
 		bdev_name_del_unsafe(&bdev->internal.bdev_name);
-		bdev_alias_del(bdev, uuid, bdev_name_del_unsafe);
 
 		spdk_notify_send("bdev_unregister", spdk_bdev_get_name(bdev));
 
@@ -8401,6 +8690,12 @@ bdev_unregister(struct spdk_bdev *bdev, void *_ctx, int status)
 
 	spdk_spin_lock(&g_bdev_mgr.spinlock);
 	spdk_spin_lock(&bdev->internal.spinlock);
+	if (!TAILQ_EMPTY(&bdev->internal.locked_ranges)) {
+		/* Unregister will be continued after all ranges are unlocked. */
+		spdk_spin_unlock(&bdev->internal.spinlock);
+		spdk_spin_unlock(&g_bdev_mgr.spinlock);
+		return;
+	}
 	/*
 	 * Set the status to REMOVING after completing to abort channels. Otherwise,
 	 * the last spdk_bdev_close() may call spdk_io_device_unregister() while
@@ -8416,6 +8711,18 @@ bdev_unregister(struct spdk_bdev *bdev, void *_ctx, int status)
 		spdk_io_device_unregister(__bdev_to_io_dev(bdev), bdev_destroy_cb);
 	}
 }
+
+static void
+_bdev_unregister(void *ctx)
+{
+	struct spdk_bdev *bdev = ctx;
+
+	bdev_unregister(bdev, NULL, 0);
+}
+
+SPDK_LOG_DEPRECATION_REGISTER(spdk_bdev_unregister,
+			      "calling spdk_bdev_unregister from any thread is deprecated",
+			      "v26.05", SPDK_LOG_DEPRECATION_EVERY_24H);
 
 void
 spdk_bdev_unregister(struct spdk_bdev *bdev, spdk_bdev_unregister_cb cb_fn, void *cb_arg)
@@ -8433,6 +8740,10 @@ spdk_bdev_unregister(struct spdk_bdev *bdev, spdk_bdev_unregister_cb cb_fn, void
 		return;
 	}
 
+	if (!spdk_thread_is_app_thread(NULL)) {
+		SPDK_LOG_DEPRECATED(spdk_bdev_unregister);
+	}
+
 	spdk_spin_lock(&g_bdev_mgr.spinlock);
 	if (bdev->internal.status == SPDK_BDEV_STATUS_UNREGISTERING ||
 	    bdev->internal.status == SPDK_BDEV_STATUS_REMOVING) {
@@ -8448,6 +8759,15 @@ spdk_bdev_unregister(struct spdk_bdev *bdev, spdk_bdev_unregister_cb cb_fn, void
 	bdev->internal.unregister_cb = cb_fn;
 	bdev->internal.unregister_ctx = cb_arg;
 	bdev->internal.unregister_td = thread;
+
+	/* kill QoS, if it's still running */
+	if (bdev->internal.qos && bdev->internal.qos->poller && TAILQ_EMPTY(&bdev->internal.open_descs)) {
+		SPDK_DEBUGLOG(bdev, "Data race detected - QoS poller still present on closed bdev name: %s",
+			      bdev->name);
+		if (bdev_qos_destroy(bdev)) {
+			SPDK_ERRLOG("Unable to shut down QoS poller. It will continue running on the current thread.\n");
+		}
+	}
 	spdk_spin_unlock(&bdev->internal.spinlock);
 	spdk_spin_unlock(&g_bdev_mgr.spinlock);
 
@@ -8500,6 +8820,7 @@ bdev_start_qos(struct spdk_bdev *bdev)
 			return -ENOMEM;
 		}
 		ctx->bdev = bdev;
+		ctx->bdev->internal.qos_mod_in_progress = true;
 		spdk_bdev_for_each_channel(bdev, bdev_enable_qos_msg, ctx, bdev_enable_qos_done);
 	}
 
@@ -8677,7 +8998,6 @@ bdev_desc_alloc(struct spdk_bdev *bdev, spdk_bdev_event_cb_t event_cb, void *eve
 	TAILQ_INIT(&desc->pending_media_events);
 	TAILQ_INIT(&desc->free_media_events);
 
-	desc->memory_domains_supported = spdk_bdev_get_memory_domains(bdev, NULL, 0) > 0;
 	desc->callback.event_fn = event_cb;
 	desc->callback.ctx = event_ctx;
 	spdk_spin_init(&desc->spinlock);
@@ -8702,14 +9022,6 @@ bdev_desc_alloc(struct spdk_bdev *bdev, spdk_bdev_event_cb_t event_cb, void *eve
 		for (i = 0; i < MEDIA_EVENT_POOL_SIZE; ++i) {
 			TAILQ_INSERT_TAIL(&desc->free_media_events,
 					  &desc->media_events_buffer[i], tailq);
-		}
-	}
-
-	if (bdev->fn_table->accel_sequence_supported != NULL) {
-		for (i = 0; i < SPDK_BDEV_NUM_IO_TYPES; ++i) {
-			desc->accel_sequence_supported[i] =
-				bdev->fn_table->accel_sequence_supported(bdev->ctxt,
-						(enum spdk_bdev_io_type)i);
 		}
 	}
 
@@ -9182,7 +9494,7 @@ spdk_bdev_claim_get_name(enum spdk_bdev_claim_type type)
 	case SPDK_BDEV_CLAIM_READ_MANY_WRITE_NONE:
 		return "read_many_write_none";
 	case SPDK_BDEV_CLAIM_READ_MANY_WRITE_SHARED:
-		return "read_many_write_many";
+		return "read_many_write_shared";
 	default:
 		break;
 	}
@@ -9634,6 +9946,33 @@ spdk_for_each_bdev_leaf(void *ctx, spdk_for_each_bdev_fn fn)
 	return rc;
 }
 
+int
+spdk_for_each_bdev_by_name(void *ctx, spdk_for_each_bdev_fn fn, const char **names, size_t count)
+{
+	struct spdk_bdev *bdev;
+	struct spdk_bdev_desc *desc;
+	int rc = 0;
+	size_t i = 0;
+
+	assert(fn != NULL);
+
+	for (i = 0; i < count; i++) {
+		rc = spdk_bdev_open_ext(names[i], false, _tmp_bdev_event_cb, NULL, &desc);
+		if (rc != 0) {
+			SPDK_DEBUGLOG(bdev, "Failed to open bdev '%s': %d\n", names[i], rc);
+			break;
+		}
+		bdev = spdk_bdev_desc_get_bdev(desc);
+		rc = fn(ctx, bdev);
+		spdk_bdev_close(desc);
+		if (rc != 0) {
+			break;
+		}
+	}
+
+	return rc;
+}
+
 void
 spdk_bdev_io_get_iovec(struct spdk_bdev_io *bdev_io, struct iovec **iovp, int *iovcntp)
 {
@@ -9733,11 +10072,13 @@ spdk_bdev_module_list_find(const char *name)
 	return bdev_module;
 }
 
-static int
-bdev_write_zero_buffer(struct spdk_bdev_io *bdev_io)
+static void
+bdev_write_zero_buffer(void *ctx)
 {
+	struct spdk_bdev_io *bdev_io = ctx;
 	uint64_t num_blocks;
 	void *md_buf = NULL;
+	int rc;
 
 	num_blocks = bdev_io->u.bdev.num_blocks;
 
@@ -9746,11 +10087,22 @@ bdev_write_zero_buffer(struct spdk_bdev_io *bdev_io)
 			 spdk_bdev_get_block_size(bdev_io->bdev) * num_blocks;
 	}
 
-	return bdev_write_blocks_with_md(bdev_io->internal.desc,
-					 spdk_io_channel_from_ctx(bdev_io->internal.ch),
-					 g_bdev_mgr.zero_buffer, md_buf,
-					 bdev_io->u.bdev.offset_blocks, num_blocks,
-					 bdev_write_zero_buffer_done, bdev_io);
+	rc = bdev_write_blocks_with_md(bdev_io->internal.desc,
+				       spdk_io_channel_from_ctx(bdev_io->internal.ch),
+				       g_bdev_mgr.zero_buffer, md_buf,
+				       bdev_io->u.bdev.offset_blocks, num_blocks,
+				       bdev_write_zero_buffer_done, bdev_io);
+	if (spdk_likely(rc == 0)) {
+		return;
+	} else {
+		if (spdk_unlikely(rc == -ENOMEM)) {
+			bdev_queue_io_wait_with_cb(bdev_io, bdev_write_zero_buffer);
+			return;
+		}
+
+		bdev_io->internal.status = SPDK_BDEV_IO_STATUS_FAILED;
+		bdev_io->internal.cb(bdev_io, false, bdev_io->internal.caller_ctx);
+	}
 }
 
 static void
@@ -9767,6 +10119,9 @@ bdev_write_zero_buffer_done(struct spdk_bdev_io *bdev_io, bool success, void *cb
 static void
 bdev_set_qos_limit_done(struct set_qos_limit_ctx *ctx, int status)
 {
+	struct spdk_bdev *bdev;
+	int rc;
+
 	spdk_spin_lock(&ctx->bdev->internal.spinlock);
 	ctx->bdev->internal.qos_mod_in_progress = false;
 	spdk_spin_unlock(&ctx->bdev->internal.spinlock);
@@ -9774,7 +10129,24 @@ bdev_set_qos_limit_done(struct set_qos_limit_ctx *ctx, int status)
 	if (ctx->cb_fn) {
 		ctx->cb_fn(ctx->cb_arg, status);
 	}
+	bdev = ctx->bdev;
 	free(ctx);
+
+	spdk_spin_lock(&g_bdev_mgr.spinlock);
+	spdk_spin_lock(&bdev->internal.spinlock);
+	if (bdev->internal.status == SPDK_BDEV_STATUS_REMOVING && TAILQ_EMPTY(&bdev->internal.open_descs)) {
+		SPDK_DEBUGLOG(bdev, "Data race detected - trying to enable QoS on unregistered bdev %s",
+			      bdev->name);
+		rc = bdev_unregister_unsafe(bdev);
+		spdk_spin_unlock(&bdev->internal.spinlock);
+
+		if (rc == 0) {
+			spdk_io_device_unregister(__bdev_to_io_dev(bdev), bdev_destroy_cb);
+		}
+	} else {
+		spdk_spin_unlock(&bdev->internal.spinlock);
+	}
+	spdk_spin_unlock(&g_bdev_mgr.spinlock);
 }
 
 static void
@@ -9853,11 +10225,24 @@ bdev_enable_qos_msg(struct spdk_bdev_channel_iter *i, struct spdk_bdev *bdev,
 		    struct spdk_io_channel *ch, void *_ctx)
 {
 	struct spdk_bdev_channel *bdev_ch = __io_ch_to_bdev_ch(ch);
+	int rc = 0;
 
 	spdk_spin_lock(&bdev->internal.spinlock);
-	bdev_enable_qos(bdev, bdev_ch);
+	if (bdev->internal.status == SPDK_BDEV_STATUS_READY) {
+		bdev_enable_qos(bdev, bdev_ch);
+	} else {
+		SPDK_DEBUGLOG(bdev,
+			      "Data race detected - requested to enable QoS on wrong bdev state bdev name: %s, bdev state: %d",
+			      bdev->name, bdev->internal.status);
+		if (bdev->internal.qos &&
+		    bdev->internal.qos->ch == NULL) { /* QoS has not been fully created yet, shall clean up */
+			free(bdev->internal.qos);
+			bdev->internal.qos = NULL;
+			rc = -EAGAIN;
+		}
+	}
 	spdk_spin_unlock(&bdev->internal.spinlock);
-	spdk_bdev_for_each_channel_continue(i, 0);
+	spdk_bdev_for_each_channel_continue(i, rc);
 }
 
 static void
@@ -9930,7 +10315,9 @@ spdk_bdev_set_qos_rate_limits(struct spdk_bdev *bdev, uint64_t *limits, uint64_t
 
 	ctx = calloc(1, sizeof(*ctx));
 	if (ctx == NULL) {
-		cb_fn(cb_arg, -ENOMEM);
+		if (cb_fn) {
+			cb_fn(cb_arg, -ENOMEM);
+		}
 		return;
 	}
 
@@ -9942,7 +10329,9 @@ spdk_bdev_set_qos_rate_limits(struct spdk_bdev *bdev, uint64_t *limits, uint64_t
 	if (bdev->internal.qos_mod_in_progress) {
 		spdk_spin_unlock(&bdev->internal.spinlock);
 		free(ctx);
-		cb_fn(cb_arg, -EAGAIN);
+		if (cb_fn) {
+			cb_fn(cb_arg, -EAGAIN);
+		}
 		return;
 	}
 	bdev->internal.qos_mod_in_progress = true;
@@ -10328,6 +10717,7 @@ struct locked_lba_range_ctx {
 	struct lba_range		*current_range;
 	struct lba_range		*owner_range;
 	struct spdk_poller		*poller;
+	struct spdk_io_channel		*ch_ref;
 	lock_range_cb			cb_fn;
 	void				*cb_arg;
 };
@@ -10396,9 +10786,20 @@ bdev_lock_lba_range_check_io(void *_i)
 	 */
 	TAILQ_FOREACH(bdev_io, &ch->io_submitted, internal.ch_link) {
 		if (bdev_io_range_is_locked(bdev_io, range)) {
+			if (ctx->ch_ref == NULL) {
+				/* Take another reference to ch to prevent it getting freed while
+				 * the poller is running. */
+				ctx->ch_ref = spdk_get_io_channel(__bdev_to_io_dev(bdev_io->bdev));
+				assert(ctx->ch_ref != NULL);
+			}
 			ctx->poller = SPDK_POLLER_REGISTER(bdev_lock_lba_range_check_io, i, 100);
 			return SPDK_POLLER_BUSY;
 		}
+	}
+
+	if (ctx->ch_ref != NULL) {
+		spdk_put_io_channel(ctx->ch_ref);
+		ctx->ch_ref = NULL;
 	}
 
 	spdk_bdev_for_each_channel_continue(i, 0);
@@ -10561,6 +10962,11 @@ bdev_unlock_lba_range_cb(struct spdk_bdev *bdev, void *_ctx, int status)
 			spdk_thread_send_msg(pending_ctx->range.owner_thread,
 					     bdev_lock_lba_range_ctx_msg, pending_ctx);
 		}
+	}
+
+	if (bdev->internal.status == SPDK_BDEV_STATUS_UNREGISTERING &&
+	    TAILQ_EMPTY(&bdev->internal.locked_ranges)) {
+		spdk_thread_send_msg(bdev->internal.unregister_td, _bdev_unregister, bdev);
 	}
 	spdk_spin_unlock(&bdev->internal.spinlock);
 
@@ -10741,6 +11147,13 @@ _spdk_bdev_quiesce(struct spdk_bdev *bdev, struct spdk_bdev_module *module,
 	if (!bdev_io_valid_blocks(bdev, offset, length)) {
 		return -EINVAL;
 	}
+
+	spdk_spin_lock(&bdev->internal.spinlock);
+	if (bdev->internal.status == SPDK_BDEV_STATUS_REMOVING && TAILQ_EMPTY(&bdev->internal.open_descs)) {
+		spdk_spin_unlock(&bdev->internal.spinlock);
+		return -ENODEV;
+	}
+	spdk_spin_unlock(&bdev->internal.spinlock);
 
 	if (unquiesce) {
 		struct lba_range *range;

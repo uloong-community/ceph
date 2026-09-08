@@ -596,10 +596,23 @@ Description: Crimson OSD server for the ceph storage system
  Ceph storage system. It is responsible for storing objects on a
  local file system and providing access to them over the network.
 
+Package: libcephfs-daemon
+Architecture: linux-any
+Depends:
+ libcephfs2 (= ${binary:Version}),
+ ${misc:Depends},
+ ${shlibs:Depends},
+Description: Libcephfs proxy daemon
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.  This allows applications to share
+ libcephfs' CephFS mounts to reduce resource consumption.
+
 Package: libcephfs-dev
 Architecture: linux-any
 Section: libdevel
 Depends:
+ libcephfs-proxy2 (= ${binary:Version}),
  libcephfs2 (= ${binary:Version}),
  ${misc:Depends},
 Conflicts:
@@ -618,6 +631,20 @@ Description: Ceph distributed file system client library (development files)
  .
  This package contains development files needed for building applications that
  link against libcephfs2.
+
+Package: libcephfs-proxy2
+Architecture: linux-any
+Section: libs
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+Recommends:
+ libcephfs-daemon (= ${binary:Version}),
+Description: Libcephfs proxy library
+ Ceph is a massively scalable, open-source, distributed
+ storage system that runs on commodity hardware and delivers object,
+ block and file system storage.  This allows applications to share
+ libcephfs' CephFS mounts to reduce resource consumption.
 
 Package: libcephfs-java
 Architecture: all
@@ -658,6 +685,7 @@ Replaces:
  libceph,
  libceph1,
  libcephfs,
+Recommends: libcephfs-proxy2 (= ${binary:Version})
 Depends:
  ${misc:Depends},
  ${shlibs:Depends},

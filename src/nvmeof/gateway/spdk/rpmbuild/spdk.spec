@@ -22,6 +22,16 @@ Summary:        Storage Performance Development Kit
 # can be defined through a comma-separated list passed via $requirements when building
 # the spec.
 Requires: glibc
+
+%if 0%{?suse_version}
+Requires: libaio1
+Requires: libgcc_s1
+Requires: libstdc++6
+Requires: libuuid1
+Requires: libncurses6
+Requires: libnuma1
+Requires: libopenssl1_1
+%else
 Requires: libaio
 Requires: libgcc
 Requires: libstdc++
@@ -29,6 +39,8 @@ Requires: libuuid
 Requires: ncurses-libs
 Requires: numactl-libs
 Requires: openssl-libs
+%endif
+
 Requires: zlib
 
 %if %{requirements}
@@ -58,6 +70,7 @@ make clean %{make} &>/dev/null || :
 %setup
 
 %build
+cd %{name}-%{version} 2>/dev/null || :
 set +x
 
 cfs() {
@@ -87,7 +100,7 @@ _PKGDEP_OPTS="$_PKGDEP_OPTS --rbd"
 #git submodule update --init
 ./configure --disable-unit-tests --disable-tests %{configure}
 make %{make}
-make DESTDIR=%{buildroot} install %{make}
+make VIRTUAL_ENV= DESTDIR=%{buildroot} install %{make}
 # DPDK always builds both static and shared, so we need to remove one or the other
 # SPDK always builds static, so remove it if we want shared.
 %if %{shared}
