@@ -264,10 +264,7 @@ if(WITH_RBD AND LINUX)
 endif()
 
 # libnbd
-if(WITH_RBD AND NOT WIN32)
-  find_package(libnbd 1.0 REQUIRED)
-  set(HAVE_LIBNBD ${LIBNBD_FOUND})
-endif()
+set(HAVE_LIBNBD OFF)
 
 include(CMakeDependentOption)
 
