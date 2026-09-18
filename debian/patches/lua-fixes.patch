@@ -1,0 +1,20 @@
+Description: Fix compilation issues with Lua 5.5
+Author: Luciano Lo Giudice <luciano.logiudice@canonical.com>
+Forwarded: not-needed
+
+diff --git a/src/rgw/rgw_lua_utils.cc b/src/rgw/rgw_lua_utils.cc
+index b5448189db..281113f4a0 100644
+--- a/src/rgw/rgw_lua_utils.cc
++++ b/src/rgw/rgw_lua_utils.cc
+@@ -115,7 +115,11 @@ void* allocator(void* ud, void* ptr, std::size_t osize, std::size_t nsize) {
+ 
+ // create new lua state together with reference to the guard
+ lua_State* newstate(lua_state_guard* guard) {
++#if LUA_VERSION_NUM >= 505
++  lua_State* L = lua_newstate(allocator, guard, 0);
++#else
+   lua_State* L = lua_newstate(allocator, guard);
++#endif
+   if (L) {
+     lua_atpanic(L, [](lua_State* L) -> int {
+       const char* msg = lua_tostring(L, -1);
