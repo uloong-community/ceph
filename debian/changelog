@@ -1,3 +1,13 @@
+ceph (20.2.0-0ubuntu2.1) resolute-security; urgency=medium
+
+  * SECURITY UPDATE: RGW SigV4 unsigned header acceptance
+    - debian/patches/CVE-2026-54330.patch: Reject SigV4 requests with
+      unsigned host and x-amz-* headers to prevent privilege escalation;
+      add rgw_sigv4_insecure config option for multisite compatibility.
+    - CVE-2026-54330
+
+ -- Chrisa Oikonomou <chrisa.oikonomou@canonical.com>  Thu, 24 Sep 2026 15:32:09 +0300
+
 ceph (20.2.0-0ubuntu2) resolute; urgency=medium
 
   * SECURITY UPDATE: Improper certificate checking via Pybind
