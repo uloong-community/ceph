@@ -22,3 +22,4 @@ lp2131790-1-publish-commit-with-etag.patch
 lp2131790-2-CompleteMultipart-uses-s-object-instead.patch
 lp2131790-3-CompleteMultipart-uses-s-object-for.patch
 lp2131790-4-move-publish-complete-back-to.patch
+CVE-2026-54330.patch
