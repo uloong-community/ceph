@@ -24,3 +24,4 @@ cephadm-pyo3-fix.patch
 fix-ceph-volume-argparse.patch
 cephadm-id-fix.patch
 lua-fixes.patch
+CVE-2026-54330.patch
