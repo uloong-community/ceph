@@ -28,8 +28,7 @@ if(ARROW_HDFS)
                  PREFIX
                  "arrow-io"
                  EXTRA_LINK_LIBS
-                 Boost::filesystem
-                 Boost::system)
+                 Boost::filesystem)
 endif()
 
 add_arrow_test(memory_test PREFIX "arrow-io")
