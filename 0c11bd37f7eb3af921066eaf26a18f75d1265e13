@@ -1,0 +1,25 @@
+  [ Luciano Lo Giudice ]
+  * New upstream point release (LP: #2166817)
+  * d/p/*: Refresh
+  * d/p/CVE-2024-47866.patch: Removed, no longer needed.
+  * d/p/boost-resolute-fix.patch: Removed neorados hunk, no longer needed.
+  * d/p/cephadm-pyo3-fix.patch: Removed, no longer needed.
+  * d/p/fix-ceph-volume-argparse.patch: Removed, no longer needed.
+  * d/p/lua-fixes.patch: Fix compilation issues with Lua 5.5
+  * d/p/python-3.14.patch: Allow builds with Python 3.14
+  * d/p/s390x-noexec.patch: Disable executable stacks on s390x
+  * d/control: Add the libcephfs-proxy2 and libcephfs-daemon packages
+  * d/ceph-mgr-modules-core.install: Add the mds_autoscaler, smb and rgw modules
+  [ Matthew Ruffell ]
+  * d/gbp.conf: change to stonking.
+  * Starting an effort to merge to debian unstable. Changes adopted:
+    - d/ceph-fuse.install: added manpage.
+    - d/cephfs-mirror.install: added manpage.
+    - d/libcephfs-dev.install: added types.h
+    - d/radosgw.install: added manpage.
+  * Make source tarball repack visible, add +ds. (LP: #2165173):
+    - d/watch: merge with unstable, remove d/repack usage.
+  * Refresh and update excluded files (LP: #2165179):
+    - d/clean: moved to d/source/options. 
+    - d/copyright
+    - d/source/options: entire file from unstable.
