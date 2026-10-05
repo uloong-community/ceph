@@ -1,0 +1,5 @@
+  * SECURITY UPDATE: RGW SigV4 unsigned header acceptance
+    - debian/patches/CVE-2026-54330.patch: Reject SigV4 requests with
+      unsigned host and x-amz-* headers to prevent privilege escalation;
+      add rgw_sigv4_insecure config option for multisite compatibility.
+    - CVE-2026-54330
