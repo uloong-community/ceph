@@ -48,6 +48,8 @@ class TrackedOp;
 class OpHistory;
 
 typedef boost::intrusive_ptr<TrackedOp> TrackedOpRef;
+inline void intrusive_ptr_add_ref (TrackedOp *);
+inline void intrusive_ptr_release (TrackedOp *);
 
 class OpHistoryServiceThread : public Thread
 {
@@ -455,15 +457,6 @@ public:
     }
   }
 
-  // ref counting via intrusive_ptr, with special behavior on final
-  // put for historical op tracking
-  friend void intrusive_ptr_add_ref(TrackedOp *o) {
-    o->get();
-  }
-  friend void intrusive_ptr_release(TrackedOp *o) {
-    o->put();
-  }
-
 protected:
   virtual std::string _get_state_string() const {
     return events.empty() ? std::string() : std::string(events.rbegin()->str);
@@ -472,6 +465,14 @@ protected:
 
 inline void OpTracker::default_dumper(const TrackedOp& op, Formatter* f) {
   op._dump(f);
+}
+
+inline void intrusive_ptr_add_ref(TrackedOp *op) {
+  op->get();
+}
+
+inline void intrusive_ptr_release(TrackedOp *op) {
+  op->put();
 }
 
 #endif
