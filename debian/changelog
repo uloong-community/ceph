@@ -1,3 +1,11 @@
+ceph (20.2.4+ds1-0ubuntu1) stonking; urgency=medium
+
+  * Repack orig tarball, due to it being packed incorrectly
+    in the previous upload. (LP: #2169774)
+  * d/copyright: Add missing .chm to excluded files.
+
+ -- Matthew Ruffell <matthew.ruffell@canonical.com>  Wed, 07 Oct 2026 11:24:03 +1300
+
 ceph (20.2.4+ds-0ubuntu1) stonking; urgency=medium
 
   [ Luciano Lo Giudice ]
