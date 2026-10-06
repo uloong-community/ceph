@@ -9,6 +9,7 @@ Files-Excluded:
  src/test/ubuntu-20.04
  src/s3select/rapidjson/bin/jsonchecker/*
  src/boost/libs/beast/test/extern/zlib-1.2.12/contrib/dotzlib/DotZLib.chm
+ src/boost/libs/iostreams/test/zlib-1.2.11/contrib/dotzlib/DotZLib.chm
  src/boost/tools/boost_install/test/iostreams/zlib-1.2.11/contrib/dotzlib/DotZLib.chm
  src/rocksdb/docs/*
  qa/workunits/erasure-code/jquery.*.js
