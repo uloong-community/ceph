@@ -1,0 +1,3 @@
+  * Repack orig tarball, due to it being packed incorrectly
+    in the previous upload. (LP: #2169774)
+  * d/copyright: Add missing .chm to excluded files.
