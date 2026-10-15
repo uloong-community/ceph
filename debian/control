@@ -7,7 +7,7 @@ Uploaders:
  James Page <jamespage@debian.org>,
  Thomas Goirand <zigo@debian.org>,
 Build-Depends:
- debhelper-compat (= 11),
+ debhelper-compat (= 14),
  dh-exec,
  dh-python,
  architecture-is-64-bit,
@@ -96,6 +96,7 @@ Build-Depends:
  libtool,
  libudev-dev,
  liburing-dev,
+ libusdm-dev [amd64],
  libutf8proc-dev,
  libxml2-dev,
  libxsimd-dev,
@@ -153,7 +154,6 @@ Depends:
  ceph-mgr (= ${binary:Version}),
  ceph-mon (= ${binary:Version}),
  ceph-osd (= ${binary:Version}),
- ${misc:Depends},
 Suggests:
  ceph-mds (= ${binary:Version}),
 Description: distributed storage and file system
@@ -178,11 +178,6 @@ Depends:
  smartmontools,
  uuid-runtime,
  xfsprogs,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
-Pre-Depends:
- ${misc:Pre-Depends},
 Recommends:
  ceph-mds (= ${binary:Version}),
  chrony | time-daemon | ntp,
@@ -202,7 +197,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  ceph-base (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for ceph-base
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -222,15 +216,6 @@ Depends:
  python3-rados (= ${binary:Version}),
  python3-rbd (= ${binary:Version}),
  python3-requests,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
-Breaks:
- radosgw (<< 18),
-Replaces:
- radosgw (<< 18),
-Conflicts:
- ceph-client-tools,
 Suggests:
  ceph,
  ceph-mds,
@@ -244,7 +229,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  ceph-common (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for ceph-common
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -255,9 +239,6 @@ Package: ceph-fuse
 Architecture: amd64
 Depends:
  python3,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Recommends:
  fuse3,
 Description: FUSE-based client for the Ceph distributed file system
@@ -276,9 +257,6 @@ Package: ceph-fuse-dbg
 Architecture: amd64
 Depends:
  python3,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Recommends:
  fuse3,
 Description: FUSE-based client for the Ceph distributed file system - debug
@@ -297,8 +275,7 @@ Description: FUSE-based client for the Ceph distributed file system - debug
 
 Package: ceph-grafana-dashboards
 Architecture: all
-Depends:
- ${misc:Depends},
+Multi-Arch: foreign
 Description: grafana dashboards for the ceph dashboard
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -312,8 +289,6 @@ Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: Ceph daemon for immutable object cache
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -325,7 +300,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  ceph-immutable-object-cache (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for ceph-immutable-object-cache
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -338,8 +312,6 @@ Package: ceph-mds
 Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Recommends:
  ceph-common,
  ceph-fuse,
@@ -356,7 +328,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  ceph-mds (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for ceph-mds
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -382,9 +353,6 @@ Depends:
  python3-requests,
  python3-werkzeug,
  python3-yaml,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Suggests:
  ceph-mgr-dashboard,
  ceph-mgr-diskprediction-local,
@@ -408,8 +376,6 @@ Depends:
  python3-cherrypy3,
  python3-cryptography,
  python3-jinja2,
- ${misc:Depends},
- ${python3:Depends},
 Description: cephadm orchestrator module for ceph-mgr
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -436,9 +402,6 @@ Depends:
  python3-routes,
  python3-werkzeug,
  python3-yaml,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Description: dashboard plugin for ceph-mgr
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -456,7 +419,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  ceph-mgr (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for ceph-mgr
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -470,8 +432,6 @@ Depends:
  ceph-mgr (>= ${binary:Version}),
  python3-kubernetes,
  python3-yaml,
- ${misc:Depends},
- ${python3:Depends},
 Description: kubernetes events plugin for ceph-mgr
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -490,13 +450,6 @@ Depends:
  python3-openssl,
  python3-packaging,
  python3-requests,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
-Replaces:
- ceph-mgr (<< 15.1.0),
-Breaks:
- ceph-mgr (<< 15.1.0),
 Description: ceph manager modules which are always enabled
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -511,9 +464,6 @@ Depends:
  ceph-mgr (>= ${binary:Version}),
  python3-jsonpatch,
  python3-kubernetes,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Description: rook plugin for ceph-mgr
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -527,9 +477,6 @@ Package: ceph-mon
 Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Description: monitor server for the ceph storage system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -545,7 +492,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  ceph-mon (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for ceph-mon
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -560,9 +506,6 @@ Depends:
  ceph-volume (= ${source:Version}),
  lvm2,
  sudo,
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Suggests:
  nvme-cli,
 Recommends:
@@ -583,7 +526,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  ceph-osd (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for ceph-osd
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -593,8 +535,8 @@ Description: debugging symbols for ceph-osd
 
 Package: ceph-prometheus-alerts
 Architecture: all
+Multi-Arch: foreign
 Depends:
- ${misc:Depends},
 Description: prometheus alerts for the ceph dashboard
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -611,7 +553,6 @@ Recommends:
 Depends:
  ceph (>= ${binary:Version}),
  resource-agents,
- ${misc:Depends},
 Description: OCF-compliant resource agents for Ceph
  Ceph is a distributed storage and network file system designed to provide
  excellent performance, reliability, and scalability.
@@ -628,8 +569,6 @@ Depends:
  jq,
  socat,
  xmlstarlet,
- ${misc:Depends},
- ${shlibs:Depends},
 Description: Ceph test and benchmarking tools
  This package contains tools for testing and benchmarking Ceph.
 
@@ -637,8 +576,6 @@ Package: ceph-test-dbg
 Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: Ceph test and benchmarking tools - ceph-test debug
  Ceph is a distributed storage and network file system designed to provide
  excellent performance, reliability, and scalability.
@@ -654,10 +591,6 @@ Depends:
  lvm2,
  parted,
  xfsprogs,
- ${misc:Depends},
- ${python3:Depends},
-Conflicts:
- ceph-osd (<< 18),
 Description: tool to facilidate OSD deployment
  Ceph is a distributed storage and network file system designed to provide
  excellent performance, reliability, and scalability.
@@ -673,8 +606,6 @@ Recommends:
 Depends:
  adduser,
  lvm2,
- ${misc:Depends},
- ${python3:Depends},
 Description: utility to bootstrap ceph daemons with systemd and containers
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -689,8 +620,6 @@ Depends:
  ceph-common (= ${binary:Version}),
  libcephfs2 (= ${binary:Version}),
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
  block and file system storage. This is a daemon for mirroring CephFS
@@ -701,7 +630,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  cephfs-mirror (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for cephfs-mirror
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -712,8 +640,6 @@ Package: cephfs-shell
 Architecture: all
 Depends:
  python3-cephfs,
- ${misc:Depends},
- ${python3:Depends},
 Description: interactive shell for the Ceph distributed file system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -725,9 +651,6 @@ Description: interactive shell for the Ceph distributed file system
 
 Package: cephfs-top
 Architecture: all
-Depends:
- ${misc:Depends},
- ${python3:Depends},
 Description: top like utility for Ceph filesystem
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -742,8 +665,6 @@ Package: libcephfs-daemon
 Architecture: linux-any
 Depends:
  libcephfs2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: Libcephfs proxy daemon
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -756,7 +677,6 @@ Section: debug
 Priority: extra
 Depends:
  libcephfs-daemon (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for libcephfs-daemon
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -771,15 +691,6 @@ Section: libdevel
 Depends:
  libcephfs-proxy2 (= ${binary:Version}),
  libcephfs2 (= ${binary:Version}),
- ${misc:Depends},
-Conflicts:
- libceph-dev,
- libceph1-dev,
- libcephfs2-dev,
-Replaces:
- libceph-dev,
- libceph1-dev,
- libcephfs2-dev,
 Description: Ceph distributed file system client library (development files)
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
@@ -794,8 +705,6 @@ Architecture: all
 Section: java
 Depends:
  libcephfs-jni (>= ${binary:Version}),
- ${java:Depends},
- ${misc:Depends},
 Description: Java library for the Ceph File System
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -808,8 +717,6 @@ Architecture: linux-any
 Section: libs
 Depends:
  libcephfs2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: Java Native Interface library for CephFS Java bindings
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -819,10 +726,8 @@ Description: Java Native Interface library for CephFS Java bindings
 
 Package: libcephfs-proxy2
 Architecture: linux-any
+Multi-Arch: same
 Section: libs
-Depends:
- ${misc:Depends},
- ${shlibs:Depends},
 Recommends:
  libcephfs-daemon (= ${binary:Version}),
 Description: Libcephfs proxy library
@@ -837,7 +742,6 @@ Section: debug
 Priority: extra
 Depends:
  libcephfs-proxy2 (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for libcephfs-proxy2
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -849,19 +753,6 @@ Description: debugging symbols for libcephfs-proxy2
 Package: libcephfs2
 Architecture: linux-any
 Section: libs
-Conflicts:
- libceph,
- libceph1,
- libcephfs,
-Replaces:
- libceph,
- libceph1,
- libcephfs,
-Depends:
- ${misc:Depends},
- ${shlibs:Depends},
-Pre-Depends:
- ${misc:Pre-Depends},
 Description: Ceph distributed file system client library
  Ceph is a distributed network file system designed to provide
  excellent performance, reliability, and scalability.  This is a
@@ -873,11 +764,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  libcephfs2 (= ${binary:Version}),
- ${misc:Depends},
-Conflicts:
- libceph1-dbg,
-Replaces:
- libceph1-dbg,
 Description: debugging symbols for libcephfs2
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -892,14 +778,6 @@ Architecture: linux-any
 Section: libdevel
 Depends:
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
-Conflicts:
- librados1-dev,
- librados2-dev,
-Replaces:
- librados1-dev,
- librados2-dev,
 Description: RADOS distributed object store client library (development files)
  RADOS is a reliable, autonomic distributed object storage cluster
  developed as part of the Ceph distributed storage system.  This is a
@@ -911,18 +789,8 @@ Description: RADOS distributed object store client library (development files)
 
 Package: librados2
 Architecture: linux-any
+Multi-Arch: same
 Section: libs
-Conflicts:
- librados,
- librados1,
-Replaces:
- librados,
- librados1,
-Depends:
- ${misc:Depends},
- ${shlibs:Depends},
-Pre-Depends:
- ${misc:Pre-Depends},
 Description: RADOS distributed object store client library
  RADOS is a reliable, autonomic distributed object storage cluster
  developed as part of the Ceph distributed storage system.  This is a
@@ -934,7 +802,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  librados2 (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for librados
  RADOS is a reliable, autonomic distributed object storage cluster
  developed as part of the Ceph distributed storage system.  This is a
@@ -948,8 +815,6 @@ Architecture: linux-any
 Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: RADOS distributed object store client C++ library (development files)
  RADOS is a reliable, autonomic distributed object storage cluster
  developed as part of the Ceph distributed storage system.  This is a
@@ -964,7 +829,6 @@ Architecture: linux-any
 Section: libdevel
 Depends:
  libradosstriper1 (= ${binary:Version}),
- ${misc:Depends},
 Description: RADOS striping interface (development files)
  libradosstriper is a striping interface built on top of the rados
  library, allowing to stripe bigger objects onto several standard
@@ -978,8 +842,6 @@ Architecture: linux-any
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: RADOS striping interface
  Striping interface built on top of the rados library, allowing
  to stripe bigger objects onto several standard rados objects using
@@ -990,7 +852,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  libradosstriper1 (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for libradosstriper
  libradosstriper is a striping interface built on top of the rados
  library, allowing to stripe bigger objects onto several standard
@@ -1004,11 +865,6 @@ Section: libdevel
 Depends:
  librados-dev,
  librbd1 (= ${binary:Version}),
- ${misc:Depends},
-Conflicts:
- librbd1-dev,
-Replaces:
- librbd1-dev,
 Description: RADOS block device client library (development files)
  RBD is a block device striped across multiple distributed objects
  in RADOS, a reliable, autonomic distributed object storage cluster
@@ -1023,10 +879,6 @@ Architecture: linux-any
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
-Pre-Depends:
- ${misc:Pre-Depends},
 Description: RADOS block device client library
  RBD is a block device striped across multiple distributed objects
  in RADOS, a reliable, autonomic distributed object storage cluster
@@ -1038,7 +890,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  librbd1 (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for librbd1
  RBD is a block device striped across multiple distributed objects
  in RADOS, a reliable, autonomic distributed object storage cluster
@@ -1053,7 +904,6 @@ Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
  librgw2 (= ${binary:Version}),
- ${misc:Depends},
 Description: RADOS client library (development files)
  RADOS is a distributed object store used by the Ceph distributed
  storage system.  This package provides a REST gateway to the
@@ -1068,8 +918,6 @@ Architecture: linux-any
 Section: libs
 Depends:
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: RADOS Gateway client library
  RADOS is a distributed object store used by the Ceph distributed
  storage system.  This package provides a REST gateway to the
@@ -1083,7 +931,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  librgw2 (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for librbd1
  RADOS is a distributed object store used by the Ceph distributed
  storage system.  This package provides a REST gateway to the
@@ -1095,9 +942,6 @@ Description: debugging symbols for librbd1
 Package: libsqlite3-mod-ceph
 Architecture: any
 Section: libs
-Depends:
- ${misc:Depends},
- ${shlibs:Depends},
 Description: SQLite3 VFS for Ceph
  A SQLite3 VFS for storing and manipulating databases stored on Ceph's RADOS
  distributed object store.
@@ -1109,7 +953,6 @@ Architecture: any
 Section: debug
 Depends:
  libsqlite3-mod-ceph (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for libsqlite3-mod-ceph
  A SQLite3 VFS for storing and manipulating databases stored on Ceph's RADOS
  distributed object store.
@@ -1122,7 +965,6 @@ Section: libdevel
 Depends:
  libsqlite3-dev,
  libsqlite3-mod-ceph (= ${binary:Version}),
- ${misc:Depends},
 Description: SQLite3 VFS for Ceph (development files)
  A SQLite3 VFS for storing and manipulating databases stored on Ceph's RADOS
  distributed object store.
@@ -1142,7 +984,6 @@ Depends:
  python3-rbd (>= ${source:Version}),
  python3-rgw (<< ${source:Version}.1~),
  python3-rgw (>= ${source:Version}),
- ${misc:Depends},
 Description: Meta-package for all Python 3.x modules for the Ceph libraries
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1153,9 +994,6 @@ Description: Meta-package for all Python 3.x modules for the Ceph libraries
 Package: python3-ceph-argparse
 Architecture: linux-any
 Section: python
-Depends:
- ${misc:Depends},
- ${python3:Depends},
 Description: Python 3 utility libraries for Ceph CLI
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1167,9 +1005,6 @@ Description: Python 3 utility libraries for Ceph CLI
 Package: python3-ceph-common
 Architecture: all
 Section: python
-Depends:
- ${misc:Depends},
- ${python3:Depends},
 Description: Python 3 utility libraries for Ceph
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1185,9 +1020,6 @@ Depends:
  libcephfs2 (= ${binary:Version}),
  python3-ceph-argparse (= ${binary:Version}),
  python3-rados (= ${binary:Version}),
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Description: Python 3 libraries for the Ceph libcephfs library
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1201,9 +1033,6 @@ Architecture: linux-any
 Section: python
 Depends:
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Description: Python 3 libraries for the Ceph librados library
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1217,9 +1046,6 @@ Architecture: linux-any
 Section: python
 Depends:
  librbd1 (>= ${binary:Version}),
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Description: Python 3 libraries for the Ceph librbd library
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1234,9 +1060,6 @@ Section: python
 Depends:
  librgw2 (>= ${binary:Version}),
  python3-rados (= ${binary:Version}),
- ${misc:Depends},
- ${python3:Depends},
- ${shlibs:Depends},
 Description: Python 3 libraries for the Ceph librgw library
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1250,7 +1073,6 @@ Architecture: linux-any
 Section: libdevel
 Depends:
  librados-dev (= ${binary:Version}),
- ${misc:Depends},
 Description: RADOS object class development kit.
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1265,8 +1087,6 @@ Depends:
  ceph-common (= ${binary:Version}),
  librgw2 (= ${binary:Version}),
  media-types,
- ${misc:Depends},
- ${shlibs:Depends},
 Suggests:
  logrotate,
 Description: REST gateway for RADOS distributed object store
@@ -1282,7 +1102,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  radosgw (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for radosgw
  RADOS is a distributed object store used by the Ceph distributed
  storage system.  This package provides a REST gateway to the
@@ -1293,9 +1112,6 @@ Description: debugging symbols for radosgw
 
 Package: rbd-fuse
 Architecture: linux-any
-Depends:
- ${misc:Depends},
- ${shlibs:Depends},
 Recommends:
  fuse3,
 Description: FUSE-based rbd client for the Ceph distributed file system
@@ -1308,7 +1124,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  rbd-fuse (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for rbd-fuse
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1322,8 +1137,6 @@ Architecture: linux-any
 Depends:
  ceph-common (= ${binary:Version}),
  librados2 (= ${binary:Version}),
- ${misc:Depends},
- ${shlibs:Depends},
 Description: Ceph daemon for mirroring RBD images
  Ceph is a distributed storage system designed to provide excellent
  performance, reliability, and scalability.
@@ -1336,7 +1149,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  rbd-mirror (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for rbd-mirror
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1348,9 +1160,6 @@ Description: debugging symbols for rbd-mirror
 
 Package: rbd-nbd
 Architecture: linux-any
-Depends:
- ${misc:Depends},
- ${shlibs:Depends},
 Description: NBD-based rbd client for the Ceph distributed file system
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,
@@ -1366,7 +1175,6 @@ Architecture: linux-any
 Section: debug
 Depends:
  rbd-nbd (= ${binary:Version}),
- ${misc:Depends},
 Description: debugging symbols for rbd-nbd
  Ceph is a massively scalable, open-source, distributed
  storage system that runs on commodity hardware and delivers object,

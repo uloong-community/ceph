@@ -53,9 +53,9 @@ if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 
 	# Unlock $SERVER_USER in case it is locked from an uninstall
 	if [ -f /etc/shadow ]; then
-		usermod -U -e '' $SERVER_USER
+		usermod -U -e '' $SERVER_USER || true
 	else
-		usermod -U $SERVER_USER
+		usermod -U $SERVER_USER || true
 	fi
 
 	# adjust file and directory permissions
