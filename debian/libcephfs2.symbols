@@ -7,7 +7,8 @@ libcephfs.so.2 libcephfs2 #MINVER#
  _ZTINSt6thread11_State_implINS_8_InvokerISt5tupleIJZ17make_named_threadIZN4ceph5async15io_context_pool5startEsEUlvE_JEES_St17basic_string_viewIcSt11char_traitsIcEEOT_DpOT0_EUlSD_SG_E_S7_EEEEEE@Base 16.2.6+ds
  _ZTSNSt6thread11_State_implINS_8_InvokerISt5tupleIJZ17make_named_threadIZN4ceph5async15io_context_pool5startEsEUlvE_JEES_St17basic_string_viewIcSt11char_traitsIcEEOT_DpOT0_EUlSD_SG_E_S7_EEEEEE@Base 16.2.6+ds
  _ZTVNSt6thread11_State_implINS_8_InvokerISt5tupleIJZ17make_named_threadIZN4ceph5async15io_context_pool5startEsEUlvE_JEES_St17basic_string_viewIcSt11char_traitsIcEEOT_DpOT0_EUlSD_SG_E_S7_EEEEEE@Base 16.2.6+ds
- boost_asio_detail_posix_thread_function@Base 18.2.0+ds
+ asio_detail_posix_thread_function@Base 20.2.4+ds-1+b1
+#MISSING: 20.2.4+ds-1+b1# boost_asio_detail_posix_thread_function@Base 18.2.0+ds
  ceph_abort_conn@Base 14.2.0
  ceph_buffer_free@Base 12.0.3
  ceph_chdir@Base 12.0.3

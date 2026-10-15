@@ -1,3 +1,27 @@
+ceph (20.2.4+ds-2) sid; urgency=medium
+
+  [ Daniel Baumann ]
+  * Adding #1143748 reference to previous changelog entry.
+  * Adding multi-arch fields.
+  * Updating to debhelper 14.
+  * Removing pre-trixie conflicts/replaces.
+  * Updating libcephfs2 symbols (Closes: #1150311).
+  * Updating libradosstriper1 symbols (Closes: #1150311).
+  * Adding missing libusdm-dev to build-depends to make ceph use system
+    qatlib as intended (which showed up because the silently used embedded
+    qatlib now fails to build).
+  * Also adding WITH_SYSTEM_QAT in addition to WITH_SYSTEM_QATLIB (ceph is
+    inconsitent here and uses both) which is required to really actually
+    use the qatlib from the system.
+  * Temporarily building with dh_missing list-missing only, this will need
+    sorting out later.
+
+  [ Luke Yasuda ]
+  * ceph-common.postinst: do not fail when unlocking ceph user (Closes:
+    #1150288)
+
+ -- Daniel Baumann <mail@daniel-baumann.ch>  Thu, 15 Oct 2026 04:14:16 +0200
+
 ceph (20.2.4+ds-1) sid; urgency=high
 
   * Merging upstream version 20.2.4+ds (Closes: #1144947):
@@ -57,7 +81,8 @@ ceph (20.2.4+ds-1) sid; urgency=high
     version.
   * Moving debian specific patches to debian subdirectory within
     debian/patches.
-  * Cherry-picking patches from upstream to fix FTBFS with gcc-16.
+  * Cherry-picking patches from upstream to fix FTBFS with gcc-16 (Closes:
+    #1143748).
   * Refreshing common-Formatter-Include-cstdint.patch.
   * Cherry-picking patch from upstream to fix FTBFS linking rgw.
 

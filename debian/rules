@@ -108,6 +108,7 @@ extraopts += -DWITH_SYSTEM_ZSTD=ON
 extraopts += -DWITH_SYSTEM_JERASURE=ON
 # libqat-dev is only available on amd64 in Debian
 ifeq ($(DEB_HOST_ARCH),amd64)
+extraopts += -DWITH_SYSTEM_QAT=ON
 extraopts += -DWITH_SYSTEM_QATLIB=ON
 extraopts += -DWITH_SYSTEM_QATZIP=ON
 endif
@@ -489,3 +490,5 @@ override_dh_fixperms:
 		fi ; \
 	done
 
+override_dh_missing:
+	dh_missing --list-missing
