@@ -1,0 +1,18 @@
+  [ Daniel Baumann ]
+  * Adding #1143748 reference to previous changelog entry.
+  * Adding multi-arch fields.
+  * Updating to debhelper 14.
+  * Removing pre-trixie conflicts/replaces.
+  * Updating libcephfs2 symbols (Closes: #1150311).
+  * Updating libradosstriper1 symbols (Closes: #1150311).
+  * Adding missing libusdm-dev to build-depends to make ceph use system
+    qatlib as intended (which showed up because the silently used embedded
+    qatlib now fails to build).
+  * Also adding WITH_SYSTEM_QAT in addition to WITH_SYSTEM_QATLIB (ceph is
+    inconsitent here and uses both) which is required to really actually
+    use the qatlib from the system.
+  * Temporarily building with dh_missing list-missing only, this will need
+    sorting out later.
+  [ Luke Yasuda ]
+  * ceph-common.postinst: do not fail when unlocking ceph user (Closes:
+    #1150288)
