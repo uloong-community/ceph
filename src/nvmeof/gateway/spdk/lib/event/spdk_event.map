@@ -12,6 +12,7 @@
 	spdk_app_get_core_mask;
 	spdk_app_parse_args;
 	spdk_app_usage;
+	spdk_app_setup_trace;
 	spdk_event_allocate;
 	spdk_event_call;
 	spdk_framework_enable_context_switch_monitor;
@@ -23,6 +24,8 @@
 	spdk_scheduler_register;
 	spdk_scheduler_set_period;
 	spdk_scheduler_get_period;
+	spdk_scheduler_get_scheduling_lcore;
+	spdk_scheduler_set_scheduling_lcore;
 	spdk_governor_set;
 	spdk_governor_get;
 	spdk_governor_register;

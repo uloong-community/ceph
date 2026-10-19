@@ -441,6 +441,7 @@ auto RGWRESTSimpleRequest::forward_request(const DoutPrefixProvider *dpp, const 
   for (const auto& kv: new_env.get_map()) {
     headers.emplace_back(kv);
   }
+
   string params_str;
   get_params_str(new_info.args.get_params(), params_str);
 

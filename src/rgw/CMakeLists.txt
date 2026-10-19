@@ -3,6 +3,9 @@ if(NOT GPERF)
   message(FATAL_ERROR "Can't find gperf")
 endif()
 
+# Work around Boost.Asio thread-local small-block recycling crashes in RGW HTTP completions.
+add_compile_definitions(BOOST_ASIO_DISABLE_SMALL_BLOCK_RECYCLING)
+
 if(WITH_RADOSGW_BACKTRACE_LOGGING)
   add_definitions(-D_BACKTRACE_LOGGING)
 endif(WITH_RADOSGW_BACKTRACE_LOGGING)
@@ -36,7 +39,6 @@ endfunction()
 find_package(ICU 52.0 COMPONENTS uc REQUIRED)
 
 set(librgw_common_srcs
-  services/svc_finisher.cc
   services/svc_bi_rados.cc
   services/svc_bilog_rados.cc
   services/svc_bucket.cc
@@ -174,6 +176,7 @@ set(librgw_common_srcs
   driver/rados/groups.cc
   driver/rados/rgw_bucket.cc
   driver/rados/rgw_bucket_sync.cc
+  driver/rados/rgw_bl_rados.cc
   driver/rados/rgw_cr_rados.cc
   driver/rados/rgw_cr_tools.cc
   driver/rados/rgw_d3n_datacache.cc

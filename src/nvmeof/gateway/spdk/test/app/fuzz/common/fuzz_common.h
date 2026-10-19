@@ -102,22 +102,13 @@ fuzz_get_base_64_buffer_value(void *item, size_t len, char *buf, size_t buf_len)
 static ssize_t
 read_json_into_buffer(const char *filename, struct spdk_json_val **values, void **file_data)
 {
-	FILE *file = fopen(filename, "r");
 	size_t file_data_size;
 	ssize_t num_json_values = 0, rc;
 
-	if (file == NULL) {
-		/* errno is set by fopen */
-		return 0;
-	}
-
-	*file_data = spdk_posix_file_load(file, &file_data_size);
+	*file_data = spdk_posix_file_load_from_name(filename, &file_data_size);
 	if (*file_data == NULL) {
-		fclose(file);
 		return 0;
 	}
-
-	fclose(file);
 
 	num_json_values = spdk_json_parse(*file_data, file_data_size, NULL, 0, NULL,
 					  SPDK_JSON_PARSE_FLAG_ALLOW_COMMENTS);
@@ -175,7 +166,7 @@ fuzz_parse_args_into_array(const char *file, void **arr, size_t ele_size, const 
 {
 	ssize_t i, num_json_values;
 	struct spdk_json_val *values = NULL, *values_head = NULL, *obj_start;
-	void *file_data = NULL;;
+	void *file_data = NULL;
 	char *arr_idx_pointer;
 	size_t num_arr_elements, arr_elements_used, values_in_obj;
 	bool rc;

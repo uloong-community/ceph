@@ -1,0 +1,107 @@
+Description: Reinstance 'auth_supported' option in librbd
+Subject: In version 20.2.4, upstream Ceph removed the 'auth_supported' option
+  from the valid list of options in librbd. This breaks existing clients such
+  as libvirt and Apache Cloudstack. This patch re-adds the option.
+Author: Luciano Lo Giudice <luciano.logiudice@canonical.com>
+Forwarded: not needed
+
+diff --git a/src/auth/AuthRegistry.cc b/src/auth/AuthRegistry.cc
+index 60cf275a30..dafa4972ce 100644
+--- a/src/auth/AuthRegistry.cc
++++ b/src/auth/AuthRegistry.cc
+@@ -38,6 +38,7 @@ AuthRegistry::~AuthRegistry()
+ std::vector<std::string> AuthRegistry::get_tracked_keys() const noexcept
+ {
+   return {
++    "auth_supported"s,
+     "auth_client_required"s,
+     "auth_cluster_required"s,
+     "auth_service_required"s,
+@@ -115,19 +116,15 @@ void AuthRegistry::_parse_mode_list(const string& s,
+ 
+ void AuthRegistry::_refresh_config()
+ {
+-  auto cluster_required = cct->_conf.get_val<std::string>("auth_cluster_required");
+-  auto service_required = cct->_conf.get_val<std::string>("auth_service_required");
+-  auto client_required = cct->_conf.get_val<std::string>("auth_client_required");
+-
+-  ldout(cct,10) << __func__ << ": conf values "
+-                << " cluster_required=" << cluster_required
+-                << " service_required=" << service_required
+-                << " client_required=" << client_required
+-                << dendl;
+-
+-  _parse_method_list(cluster_required, &cluster_methods);
+-  _parse_method_list(service_required, &service_methods);
+-  _parse_method_list(client_required, &client_methods);
++  if (cct->_conf->auth_supported.size()) {
++    _parse_method_list(cct->_conf->auth_supported, &cluster_methods);
++    _parse_method_list(cct->_conf->auth_supported, &service_methods);
++    _parse_method_list(cct->_conf->auth_supported, &client_methods);
++  } else {
++    _parse_method_list(cct->_conf->auth_cluster_required, &cluster_methods);
++    _parse_method_list(cct->_conf->auth_service_required, &service_methods);
++    _parse_method_list(cct->_conf->auth_client_required, &client_methods);
++  }
+ 
+   _parse_mode_list(cct->_conf.get_val<string>("ms_mon_cluster_mode"),
+ 		   &mon_cluster_modes);
+diff --git a/src/common/options/global.yaml.in b/src/common/options/global.yaml.in
+index 2ef6c99ea8..f6c941a4a6 100644
+--- a/src/common/options/global.yaml.in
++++ b/src/common/options/global.yaml.in
+@@ -2152,8 +2152,7 @@ options:
+    ``ceph-osd``, ``ceph-mds`` and ``ceph-mgr``) must authenticate with
+    each other. Valid settings are ``cephx`` or ``none``.
+   default: cephx
+-  flags:
+-    - runtime
++  with_legacy: true
+ - name: auth_exit_on_failure
+   type: int
+   level: dev
+@@ -2170,8 +2169,7 @@ options:
+    to authenticate with the Ceph Storage Cluster in order to access
+    Ceph services. Valid settings are ``cephx`` or ``none``.
+   default: cephx
+-  flags:
+-    - runtime
++  with_legacy: true
+ # what clients require of daemons
+ - name: auth_client_required
+   type: str
+@@ -2181,8 +2179,13 @@ options:
+    authenticate with the Ceph Client. Valid settings are ``cephx``
+    or ``none``.
+   default: cephx, none
+-  flags:
+-    - runtime
++  with_legacy: true
++# deprecated; default value for above if they are not defined.
++- name: auth_supported
++  type: str
++  level: advanced
++  desc: authentication methods required (deprecated)
++  with_legacy: true
+ - name: max_rotating_auth_attempts
+   type: int
+   level: advanced
+diff --git a/src/mon/Monitor.cc b/src/mon/Monitor.cc
+index ace3fce709..cfd6ff2b36 100644
+--- a/src/mon/Monitor.cc
++++ b/src/mon/Monitor.cc
+@@ -178,8 +178,12 @@ Monitor::Monitor(CephContext* cct_, string nm, MonitorDBStore *s,
+   logger(NULL), cluster_logger(NULL), cluster_logger_registered(false),
+   monmap(map),
+   log_client(cct_, messenger, monmap, LogClient::FLAG_MON),
+-  auth_cluster_required(cct, cct->_conf.get_val<std::string>("auth_cluster_required")),
+-  auth_service_required(cct, cct->_conf.get_val<std::string>("auth_service_required")),
++  auth_cluster_required(cct,
++			cct->_conf->auth_supported.empty() ?
++			cct->_conf->auth_cluster_required : cct->_conf->auth_supported),
++  auth_service_required(cct,
++			cct->_conf->auth_supported.empty() ?
++			cct->_conf->auth_service_required : cct->_conf->auth_supported),
+   mgr_messenger(mgr_m),
+   mgr_client(cct_, mgr_m, monmap),
+   gss_ktfile_client(cct->_conf.get_val<std::string>("gss_ktab_client_file")),

@@ -10,7 +10,7 @@ tasks:
 - print: "**** done install task..."
 - cephadm:
     image: quay.ceph.io/ceph-ci/ceph:squid
-    roleless: true
+    skip_dashboard: true
     compiled_cephadm_branch: squid
     conf:
       osd:

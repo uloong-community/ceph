@@ -94,7 +94,7 @@ section .text
 %macro CBC_DECRYPT_BLOCKS 17
 %define %%TOT_ROUNDS	%1
 %define %%num_blocks    %2      ; can be 0..13
-%define %%EARLY_LOADS   %3	; number of data blocks to laod before processing
+%define %%EARLY_LOADS   %3	; number of data blocks to load before processing
 %define %%MOVDQ		%4
 %define %%PXOR          %5
 %define %%AES_DEC       %6
@@ -153,7 +153,7 @@ section .text
 ; subloops
 ; if data > 16 load next block into a next XDATA reg (XDATA(p_next))
 ; load first uncached key into TMP0 (if any)
-; AES block encript XDATA(P_FIRST)
+; AES block encrypt XDATA(P_FIRST)
 ; if data > 16 XOR next2 block (XDATA(p_next)) with current (XDATA(P_FIRST))
 ; save current (XDATA(P_FIRST))
 ; update indexes for P_FIRST
@@ -256,7 +256,7 @@ section .text
 
 ;
 ;	SCHEDULE_DATA_LOAD
-; pre-loades message data into xmm regs
+; pre-loads message data into xmm regs
 ; updates global 'blocks_loaded' that tracks which data blocks have been loaded
 ; 'blocks_loaded' is an in/out global and must be declared in the using macro or function
 %macro SCHEDULE_DATA_LOAD 5
@@ -275,7 +275,7 @@ section .text
 
 ;
 ;	INIT_SELECT_KEY
-; determine which xmm reg holds the key data needed or loades it into the temp register if not cached
+; determine which xmm reg holds the key data needed or loads it into the temp register if not cached
 ; 'current_tmp' is an in/out global and must be declared in the using macro or function
 %macro INIT_SELECT_KEY 6
 %define %%TOT_ROUNDS	%1
@@ -293,7 +293,7 @@ section .text
 
 ;
 ;	SELECT_KEY
-; determine which xmm reg holds the key data needed or loades it into the temp register if not cached
+; determine which xmm reg holds the key data needed or loads it into the temp register if not cached
 ; 'current_tmp' is an in/out global and must be declared in the using macro or function
 %macro SELECT_KEY 8
 %define %%ROUND		%1
@@ -390,7 +390,7 @@ section .text
 ;
 ;	AES_ENC_BLOCKS
 ; load first uncached key into TMP0 (if any)
-; AES block encript XDATA(p_first)
+; AES block encrypt XDATA(p_first)
 ;   before using uncached key in TMP0, load next key in TMP1
 ;   before using uncached key in TMP1, load next key in TMP0
 %macro AES_ENC_BLOCKS 11

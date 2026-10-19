@@ -6,21 +6,20 @@
 
 import argparse
 import base64
-import errno
 import json
 import os
 import socket
 import ssl
 import sys
+
 try:
-    from BaseHTTPServer import HTTPServer, BaseHTTPRequestHandler
+    from BaseHTTPServer import BaseHTTPRequestHandler, HTTPServer
 except ImportError:
-    from http.server import HTTPServer
-    from http.server import BaseHTTPRequestHandler
+    from http.server import BaseHTTPRequestHandler, HTTPServer
 
 sys.path.append(os.path.dirname(__file__) + '/../python')
 
-from spdk.rpc.client import print_json  # noqa
+from spdk.rpc.cmd_parser import print_json
 
 rpc_sock = None
 
@@ -31,12 +30,6 @@ parser.add_argument('user', help='User name used for authentication')
 parser.add_argument('password', help='Password used for authentication')
 parser.add_argument('-s', dest='sock', help='RPC domain socket path', default='/var/tmp/spdk.sock')
 parser.add_argument('-c', dest='cert', help='SSL certificate')
-
-
-def print_usage_and_exit(status):
-    print('Usage: rpc_http_proxy.py <server IP> <server port> <user name>' +
-          ' <password> <SPDK RPC socket (optional, default: /var/tmp/spdk.sock)>')
-    sys.exit(status)
 
 
 def rpc_call(req):

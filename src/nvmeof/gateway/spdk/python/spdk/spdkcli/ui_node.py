@@ -2,10 +2,12 @@
 #  Copyright (C) 2018 Intel Corporation.
 #  All rights reserved.
 
-from configshell_fb import ConfigNode, ExecutionError
-from uuid import UUID
-from ..rpc.client import JSONRPCException
 import json
+from uuid import UUID
+
+from configshell_fb import ConfigNode
+
+from ..rpc.client import JSONRPCException
 
 
 def convert_bytes_to_human(size):
@@ -50,11 +52,10 @@ class UINode(ConfigNode):
             return result
         finally:
             if self.shell.interactive and\
-                command in ["create", "delete", "delete_all", "add_initiator",
+                command in ["create", "start", "delete", "delete_all", "add_initiator",
                             "allow_any_host", "bdev_split_create", "add_lun",
                             "iscsi_target_node_add_pg_ig_maps", "remove_target", "add_secret",
-                            "bdev_split_delete", "bdev_pmem_delete_pool",
-                            "bdev_pmem_create_pool", "delete_secret_all",
+                            "bdev_split_delete", "delete_secret_all",
                             "delete_initiator", "set_auth", "delete_secret",
                             "iscsi_target_node_remove_pg_ig_maps", "load_config",
                             "load_subsystem_config"]:
@@ -76,7 +77,6 @@ class UIBdevs(UINode):
         UINullBdev(self)
         UIErrorBdev(self)
         UISplitBdev(self)
-        UIPmemBdev(self)
         UIRbdBdev(self)
         UIiSCSIBdev(self)
         UIVirtioBlkBdev(self)
@@ -268,10 +268,9 @@ class UILvolBdev(UIBdev):
             lvs_name = lvs
 
         size = self.ui_eval_param(size, "number", None)
-        size *= (1024 * 1024)
         thin_provision = self.ui_eval_param(thin_provision, "bool", False)
 
-        ret_uuid = self.get_root().create_lvol_bdev(lvol_name=name, size=size,
+        ret_uuid = self.get_root().create_lvol_bdev(lvol_name=name, size_in_mib=size,
                                                     lvs_name=lvs_name, uuid=uuid,
                                                     thin_provision=thin_provision)
         self.shell.log.info(ret_uuid)
@@ -423,44 +422,6 @@ class UISplitBdev(UIBdev):
         """
 
         self.get_root().bdev_split_delete(base_bdev=base_bdev)
-
-
-class UIPmemBdev(UIBdev):
-    def __init__(self, parent):
-        UIBdev.__init__(self, "pmemblk", parent)
-
-    def delete(self, name):
-        self.get_root().bdev_pmem_delete(name=name)
-
-    def ui_command_bdev_pmem_create_pool(self, pmem_file, total_size, block_size):
-        total_size = self.ui_eval_param(total_size, "number", None)
-        block_size = self.ui_eval_param(block_size, "number", None)
-        num_blocks = int((total_size * 1024 * 1024) / block_size)
-
-        self.get_root().bdev_pmem_create_pool(pmem_file=pmem_file,
-                                              num_blocks=num_blocks,
-                                              block_size=block_size)
-
-    def ui_command_bdev_pmem_delete_pool(self, pmem_file):
-        self.get_root().bdev_pmem_delete_pool(pmem_file=pmem_file)
-
-    def ui_command_bdev_pmem_get_pool_info(self, pmem_file):
-        ret = self.get_root().bdev_pmem_get_pool_info(pmem_file=pmem_file)
-        self.shell.log.info(json.dumps(ret, indent=2))
-
-    def ui_command_create(self, pmem_file, name):
-        ret_name = self.get_root().bdev_pmem_create(pmem_file=pmem_file,
-                                                    name=name)
-        self.shell.log.info(ret_name)
-
-    def ui_command_delete(self, name):
-        """
-        Deletes pmem bdev from configuration.
-
-        Arguments:
-        name - Is a unique identifier of the pmem bdev to be deleted - UUID number or name alias.
-        """
-        self.delete(name)
 
 
 class UIRbdBdev(UIBdev):
@@ -716,16 +677,20 @@ class UIVhostScsi(UIVhost):
         for ctrlr in self.get_root().vhost_get_controllers(ctrlr_type=self.name):
             UIVhostScsiCtrlObj(ctrlr, self)
 
-    def ui_command_create(self, name, cpumask=None):
+    def ui_command_create(self, name, delay=None, cpumask=None):
         """
         Create a Vhost SCSI controller.
 
         Arguments:
         name - Controller name.
+        delay - Optional. whether delay starting controller or not.
+                Default: False.
         cpumask - Optional. Integer to specify mask of CPUs to use.
                   Default: 1.
         """
+        delay = self.ui_eval_param(delay, "bool", False)
         self.get_root().vhost_create_scsi_controller(ctrlr=name,
+                                                     delay=delay,
                                                      cpumask=cpumask)
 
 
@@ -753,6 +718,15 @@ class UIVhostScsiCtrlObj(UIVhostCtrl):
         self._children = set([])
         for lun in self.ctrlr.backend_specific["scsi"]:
             UIVhostTargetObj(lun, self)
+
+    def ui_command_start(self, name):
+        """
+        Start a Vhost SCSI controller.
+
+        Arguments:
+        name - Controller name.
+        """
+        self.get_root().vhost_start_scsi_controller(ctrlr=name)
 
     def ui_command_remove_target(self, target_num):
         """
@@ -875,7 +849,7 @@ class UIUringBdev(UIBdev):
     def delete(self, name):
         self.get_root().bdev_uring_delete(name=name)
 
-    def ui_command_create(self, filename, name, block_size):
+    def ui_command_create(self, filename, name, block_size, uuid=None):
         """
         Construct a uring bdev.
 
@@ -883,12 +857,14 @@ class UIUringBdev(UIBdev):
         filename - Path to device or file.
         name - Name to use for bdev.
         block_size - Integer, block size to use when constructing bdev.
+        uuid: UUID of block device (optional)
         """
 
         block_size = self.ui_eval_param(block_size, "number", None)
         ret_name = self.get_root().bdev_uring_create(filename=filename,
                                                      name=name,
-                                                     block_size=int(block_size))
+                                                     block_size=int(block_size),
+                                                     uuid=uuid)
         self.shell.log.info(ret_name)
 
     def ui_command_delete(self, name):

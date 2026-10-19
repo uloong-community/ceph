@@ -107,8 +107,8 @@ function vms_setup() {
 		used_vms+=" ${conf[0]}"
 
 		setup_cmd="vm_setup --disk-type=$test_type --force=${conf[0]}"
-		[[ x"${conf[1]}" != x"" ]] && setup_cmd+=" --os=${conf[1]}"
-		[[ x"${conf[2]}" != x"" ]] && setup_cmd+=" --disks=${conf[2]}"
+		[[ -n "${conf[1]}" ]] && setup_cmd+=" --os=${conf[1]}"
+		[[ -n "${conf[2]}" ]] && setup_cmd+=" --disks=${conf[2]}"
 		$setup_cmd
 	done
 }
@@ -139,10 +139,7 @@ function vms_prepare() {
 function vms_reboot_all() {
 	notice "Rebooting all vms "
 	for vm_num in $1; do
-		vm_exec $vm_num "reboot" || true
-		while vm_os_booted $vm_num; do
-			sleep 0.5
-		done
+		VM_SSH_OPTIONS="-oServerAliveInterval=1" vm_exec $vm_num "reboot -f" || true
 	done
 
 	vm_wait_for_boot 300 $1

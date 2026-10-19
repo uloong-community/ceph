@@ -20,6 +20,7 @@ enum nvmf_tgt_state {
 	NVMF_TGT_INIT_START_SUBSYSTEMS,
 	NVMF_TGT_RUNNING,
 	NVMF_TGT_FINI_STOP_SUBSYSTEMS,
+	NVMF_TGT_FINI_STOP_LISTEN,
 	NVMF_TGT_FINI_DESTROY_SUBSYSTEMS,
 	NVMF_TGT_FINI_DESTROY_POLL_GROUPS,
 	NVMF_TGT_FINI_DESTROY_TARGET,
@@ -33,14 +34,40 @@ struct nvmf_tgt_poll_group {
 	TAILQ_ENTRY(nvmf_tgt_poll_group)	link;
 };
 
+#define NVMF_TGT_DEFAULT_DIGESTS (SPDK_BIT(SPDK_NVMF_DHCHAP_HASH_SHA256) | \
+				  SPDK_BIT(SPDK_NVMF_DHCHAP_HASH_SHA384) | \
+				  SPDK_BIT(SPDK_NVMF_DHCHAP_HASH_SHA512))
+
+#define NVMF_TGT_DEFAULT_DHGROUPS (SPDK_BIT(SPDK_NVMF_DHCHAP_DHGROUP_NULL) | \
+				   SPDK_BIT(SPDK_NVMF_DHCHAP_DHGROUP_2048) | \
+				   SPDK_BIT(SPDK_NVMF_DHCHAP_DHGROUP_3072) | \
+				   SPDK_BIT(SPDK_NVMF_DHCHAP_DHGROUP_4096) | \
+				   SPDK_BIT(SPDK_NVMF_DHCHAP_DHGROUP_6144) | \
+				   SPDK_BIT(SPDK_NVMF_DHCHAP_DHGROUP_8192))
+
 struct spdk_nvmf_tgt_conf g_spdk_nvmf_tgt_conf = {
-	.admin_passthru.identify_ctrlr = false
+	.opts = {
+		.size = SPDK_SIZEOF(&g_spdk_nvmf_tgt_conf.opts, dhchap_dhgroups),
+		.name = "nvmf_tgt",
+		.max_subsystems = 0,
+		.crdt = { 0, 0, 0 },
+		.discovery_filter = SPDK_NVMF_TGT_DISCOVERY_MATCH_ANY,
+		.dhchap_digests = NVMF_TGT_DEFAULT_DIGESTS,
+		.dhchap_dhgroups = NVMF_TGT_DEFAULT_DHGROUPS,
+	},
+	.admin_passthru.identify_ctrlr = false,
+	.admin_passthru.identify_uuid_list = false,
+	.admin_passthru.get_log_page = false,
+	.admin_passthru.get_set_features = false,
+	.admin_passthru.sanitize = false,
+	.admin_passthru.security_send_recv = false,
+	.admin_passthru.fw_update = false,
+	.admin_passthru.nvme_mi = false,
+	.admin_passthru.vendor_specific = false
 };
 
 struct spdk_cpuset *g_poll_groups_mask = NULL;
 struct spdk_nvmf_tgt *g_spdk_nvmf_tgt = NULL;
-uint32_t g_spdk_nvmf_tgt_max_subsystems = 0;
-uint16_t g_spdk_nvmf_tgt_crdt[3] = {0, 0, 0};
 
 static enum nvmf_tgt_state g_tgt_state;
 
@@ -192,7 +219,7 @@ nvmf_tgt_create_poll_groups(void)
 		if (g_poll_groups_mask && !spdk_cpuset_get_cpu(g_poll_groups_mask, cpu)) {
 			continue;
 		}
-		snprintf(thread_name, sizeof(thread_name), "nvmf_tgt_poll_group_%u", count++);
+		snprintf(thread_name, sizeof(thread_name), "nvmf_tgt_poll_group_%03u", count++);
 
 		thread = spdk_thread_create(thread_name, g_poll_groups_mask);
 		assert(thread != NULL);
@@ -239,8 +266,37 @@ nvmf_tgt_subsystem_stopped(struct spdk_nvmf_subsystem *subsystem,
 		return;
 	}
 
-	g_tgt_state = NVMF_TGT_FINI_DESTROY_SUBSYSTEMS;
+	g_tgt_state = NVMF_TGT_FINI_STOP_LISTEN;
 	nvmf_tgt_advance_state();
+}
+
+static void
+nvmf_tgt_stop_listen(void)
+{
+	struct spdk_nvmf_subsystem *subsystem;
+	struct spdk_nvmf_subsystem_listener *listener;
+	const struct spdk_nvme_transport_id *trid;
+	struct spdk_nvmf_transport *transport;
+	int rc;
+
+	for (subsystem = spdk_nvmf_subsystem_get_first(g_spdk_nvmf_tgt);
+	     subsystem != NULL;
+	     subsystem = spdk_nvmf_subsystem_get_next(subsystem)) {
+		for (listener = spdk_nvmf_subsystem_get_first_listener(subsystem);
+		     listener != NULL;
+		     listener = spdk_nvmf_subsystem_get_next_listener(subsystem, listener)) {
+			trid = spdk_nvmf_subsystem_listener_get_trid(listener);
+			transport = spdk_nvmf_tgt_get_transport(g_spdk_nvmf_tgt, trid->trstring);
+			rc = spdk_nvmf_transport_stop_listen(transport, trid);
+			if (rc != 0) {
+				SPDK_ERRLOG("Unable to stop subsystem %s listener %s:%s, rc %d. Trying others.\n",
+					    spdk_nvmf_subsystem_get_nqn(subsystem), trid->traddr, trid->trsvcid, rc);
+				continue;
+			}
+		}
+	}
+
+	g_tgt_state = NVMF_TGT_FINI_DESTROY_SUBSYSTEMS;
 }
 
 static void
@@ -285,7 +341,7 @@ nvmf_add_discovery_subsystem(void)
 	struct spdk_nvmf_subsystem *subsystem;
 
 	subsystem = spdk_nvmf_subsystem_create(g_spdk_nvmf_tgt, SPDK_NVMF_DISCOVERY_NQN,
-					       SPDK_NVMF_SUBTYPE_DISCOVERY, 0);
+					       SPDK_NVMF_SUBTYPE_DISCOVERY_CURRENT, 0);
 	if (subsystem == NULL) {
 		SPDK_ERRLOG("Failed creating discovery nvmf library subsystem\n");
 		return -1;
@@ -299,16 +355,7 @@ nvmf_add_discovery_subsystem(void)
 static int
 nvmf_tgt_create_target(void)
 {
-	struct spdk_nvmf_target_opts opts = {
-		.name = "nvmf_tgt"
-	};
-
-	opts.max_subsystems = g_spdk_nvmf_tgt_max_subsystems;
-	opts.crdt[0] = g_spdk_nvmf_tgt_crdt[0];
-	opts.crdt[1] = g_spdk_nvmf_tgt_crdt[1];
-	opts.crdt[2] = g_spdk_nvmf_tgt_crdt[2];
-	opts.discovery_filter = g_spdk_nvmf_tgt_conf.discovery_filter;
-	g_spdk_nvmf_tgt = spdk_nvmf_tgt_create(&opts);
+	g_spdk_nvmf_tgt = spdk_nvmf_tgt_create(&g_spdk_nvmf_tgt_conf.opts);
 	if (!g_spdk_nvmf_tgt) {
 		SPDK_ERRLOG("spdk_nvmf_tgt_create() failed\n");
 		return -1;
@@ -323,17 +370,179 @@ nvmf_tgt_create_target(void)
 }
 
 static void
+get_log_page_offset_and_len(struct spdk_nvmf_request *req, size_t page_size, uint64_t *offset,
+			    size_t *copy_len)
+{
+	struct spdk_nvme_cmd *cmd = spdk_nvmf_request_get_cmd(req);
+	uint64_t len;
+	uint32_t numdl, numdu;
+
+	*offset = (uint64_t)cmd->cdw12 | ((uint64_t)cmd->cdw13 << 32);
+	numdl = cmd->cdw10_bits.get_log_page.numdl;
+	numdu = cmd->cdw11_bits.get_log_page.numdu;
+	len = ((numdu << 16) + numdl + (uint64_t)1) * 4;
+
+	if (*offset > page_size) {
+		return;
+	}
+
+	*copy_len = spdk_min(page_size - *offset, len);
+}
+
+static void
+fixup_get_cmds_and_effects_log_page(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_cmds_and_effect_log_page nvme_log_data = {};
+	struct spdk_nvme_cmds_and_effect_log_page nvmf_log_data = {};
+	struct spdk_nvmf_ctrlr *ctrlr = spdk_nvmf_request_get_ctrlr(req);
+	uint32_t page_size = sizeof(struct spdk_nvme_cmds_and_effect_log_page);
+	uint64_t offset;
+	size_t datalen, copy_len = 0;
+
+	get_log_page_offset_and_len(req, page_size, &offset, &copy_len);
+
+	if (copy_len == 0) {
+		return;
+	}
+
+	/* This is cmds_and_effects log page from the NVMe drive */
+	datalen = spdk_nvmf_request_copy_to_buf(req, (uint8_t *) &nvme_log_data + offset,
+						copy_len);
+
+	/* Those are cmds_and_effects log page from SPDK */
+	spdk_nvmf_get_cmds_and_effects_log_page(ctrlr, &nvmf_log_data);
+
+	/* if vendor specific commands are supported, mark it as supported in result stuct */
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.vendor_specific) {
+		int i;
+		for (i = SPDK_NVME_OPC_VENDOR_SPECIFIC_START; i <= SPDK_NVME_MAX_OPC; i++) {
+			nvmf_log_data.admin_cmds_supported[i] = nvme_log_data.admin_cmds_supported[i];
+		}
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.sanitize) {
+		nvmf_log_data.admin_cmds_supported[SPDK_NVME_OPC_SANITIZE] =
+			nvme_log_data.admin_cmds_supported[SPDK_NVME_OPC_SANITIZE];
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.security_send_recv) {
+		nvmf_log_data.admin_cmds_supported[SPDK_NVME_OPC_SECURITY_SEND] =
+			nvme_log_data.admin_cmds_supported[SPDK_NVME_OPC_SECURITY_SEND];
+		nvmf_log_data.admin_cmds_supported[SPDK_NVME_OPC_SECURITY_RECEIVE] =
+			nvme_log_data.admin_cmds_supported[SPDK_NVME_OPC_SECURITY_RECEIVE];
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.fw_update) {
+		nvmf_log_data.admin_cmds_supported[SPDK_NVME_OPC_FIRMWARE_COMMIT] =
+			nvme_log_data.admin_cmds_supported[SPDK_NVME_OPC_FIRMWARE_COMMIT];
+		nvmf_log_data.admin_cmds_supported[SPDK_NVME_OPC_FIRMWARE_IMAGE_DOWNLOAD] =
+			nvme_log_data.admin_cmds_supported[SPDK_NVME_OPC_FIRMWARE_IMAGE_DOWNLOAD];
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.nvme_mi) {
+		nvmf_log_data.admin_cmds_supported[SPDK_NVME_OPC_NVME_MI_RECEIVE] =
+			nvme_log_data.admin_cmds_supported[SPDK_NVME_OPC_NVME_MI_RECEIVE];
+		nvmf_log_data.admin_cmds_supported[SPDK_NVME_OPC_NVME_MI_SEND] =
+			nvme_log_data.admin_cmds_supported[SPDK_NVME_OPC_NVME_MI_SEND];
+	}
+
+	/* Copy the fixed SPDK struct to the request */
+	spdk_nvmf_request_copy_from_buf(req, (uint8_t *) &nvmf_log_data + offset, datalen);
+}
+
+static void
+fixup_get_supported_log_pages(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_supported_log_pages nvme_log_data = {};
+	struct spdk_nvme_supported_log_pages nvmf_log_data = {};
+	struct spdk_nvmf_ctrlr *ctrlr = spdk_nvmf_request_get_ctrlr(req);
+	uint32_t page_size = sizeof(struct spdk_nvme_supported_log_pages);
+	uint64_t offset;
+	size_t datalen, copy_len = 0;
+
+	get_log_page_offset_and_len(req, page_size, &offset, &copy_len);
+
+	if (copy_len == 0) {
+		return;
+	}
+
+	/* Those are supported log pages from the NVMe drive */
+	datalen = spdk_nvmf_request_copy_to_buf(req, (uint8_t *) &nvme_log_data + offset,
+						copy_len);
+
+	/* Those are supported log pages from SPDK */
+	spdk_nvmf_get_supported_log_pages(ctrlr, &nvmf_log_data);
+
+	/* Make sure that logs handled by SPDK are added as well */
+	nvme_log_data.lids[SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS] =
+		nvmf_log_data.lids[SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS];
+	nvme_log_data.lids[SPDK_NVME_LOG_CHANGED_NS_LIST] =
+		nvmf_log_data.lids[SPDK_NVME_LOG_CHANGED_NS_LIST];
+	nvme_log_data.lids[SPDK_NVME_LOG_FEATURE_IDS_EFFECTS] =
+		nvmf_log_data.lids[SPDK_NVME_LOG_FEATURE_IDS_EFFECTS];
+	nvme_log_data.lids[SPDK_NVME_LOG_COMMAND_EFFECTS_LOG] =
+		nvmf_log_data.lids[SPDK_NVME_LOG_COMMAND_EFFECTS_LOG];
+
+	/* Copy the data back to the request */
+	spdk_nvmf_request_copy_from_buf(req, (uint8_t *) &nvme_log_data + offset, datalen);
+}
+
+static void
+fixup_get_feature_ids_effects_log_page(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_feature_ids_effects_log_page nvme_log_data = {};
+	struct spdk_nvme_feature_ids_effects_log_page nvmf_log_data = {};
+	struct spdk_nvmf_ctrlr *ctrlr = spdk_nvmf_request_get_ctrlr(req);
+	uint32_t page_size = sizeof(struct spdk_nvme_feature_ids_effects_log_page);
+	uint64_t offset;
+	size_t datalen, copy_len = 0;
+
+	get_log_page_offset_and_len(req, page_size, &offset, &copy_len);
+
+	if (copy_len == 0) {
+		return;
+	}
+
+	/* This is supported features log page from the NVMe drive */
+	datalen = spdk_nvmf_request_copy_to_buf(req, (uint8_t *) &nvme_log_data + offset,
+						copy_len);
+
+	/* This is supported features log page from SPDK */
+	spdk_nvmf_get_feature_ids_effects_log_page(ctrlr, &nvmf_log_data);
+
+	if (!g_spdk_nvmf_tgt_conf.admin_passthru.get_set_features) {
+		/* Passthru support to the drive is disabled for get/set features OPC
+		 * Report only SPDK supported features.
+		 */
+		spdk_nvmf_request_copy_from_buf(req, (uint8_t *) &nvmf_log_data + offset, datalen);
+		return;
+	}
+
+	/* Make sure that features not handled by custom handler are added as well */
+	nvme_log_data.fis[SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION] =
+		nvmf_log_data.fis[SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION];
+	nvme_log_data.fis[SPDK_NVME_FEAT_KEEP_ALIVE_TIMER] =
+		nvmf_log_data.fis[SPDK_NVME_FEAT_KEEP_ALIVE_TIMER];
+	nvme_log_data.fis[SPDK_NVME_FEAT_NUMBER_OF_QUEUES] =
+		nvmf_log_data.fis[SPDK_NVME_FEAT_NUMBER_OF_QUEUES];
+	nvme_log_data.fis[SPDK_NVME_FEAT_HOST_RESERVE_MASK] =
+		nvmf_log_data.fis[SPDK_NVME_FEAT_HOST_RESERVE_MASK];
+	nvme_log_data.fis[SPDK_NVME_FEAT_HOST_RESERVE_PERSIST] =
+		nvmf_log_data.fis[SPDK_NVME_FEAT_HOST_RESERVE_PERSIST];
+
+	/* Copy the data back to the request */
+	spdk_nvmf_request_copy_from_buf(req, (uint8_t *) &nvme_log_data + offset, datalen);
+}
+
+static void
 fixup_identify_ctrlr(struct spdk_nvmf_request *req)
 {
-	uint32_t length;
-	int rc;
-	struct spdk_nvme_ctrlr_data *nvme_cdata;
+	struct spdk_nvme_ctrlr_data nvme_cdata = {};
 	struct spdk_nvme_ctrlr_data nvmf_cdata = {};
 	struct spdk_nvmf_ctrlr *ctrlr = spdk_nvmf_request_get_ctrlr(req);
 	struct spdk_nvme_cpl *rsp = spdk_nvmf_request_get_response(req);
+	size_t datalen;
+	int rc;
 
 	/* This is the identify data from the NVMe drive */
-	spdk_nvmf_request_get_data(req, (void **)&nvme_cdata, &length);
+	datalen = spdk_nvmf_request_copy_to_buf(req, &nvme_cdata,
+						sizeof(nvme_cdata));
 
 	/* Get the NVMF identify data */
 	rc = spdk_nvmf_ctrlr_identify_ctrlr(ctrlr, &nvmf_cdata);
@@ -346,32 +555,52 @@ fixup_identify_ctrlr(struct spdk_nvmf_request *req)
 	/* Fixup NVMF identify data with NVMe identify data */
 
 	/* Serial Number (SN) */
-	memcpy(&nvmf_cdata.sn[0], &nvme_cdata->sn[0], sizeof(nvmf_cdata.sn));
+	memcpy(&nvmf_cdata.sn[0], &nvme_cdata.sn[0], sizeof(nvmf_cdata.sn));
 	/* Model Number (MN) */
-	memcpy(&nvmf_cdata.mn[0], &nvme_cdata->mn[0], sizeof(nvmf_cdata.mn));
+	memcpy(&nvmf_cdata.mn[0], &nvme_cdata.mn[0], sizeof(nvmf_cdata.mn));
 	/* Firmware Revision (FR) */
-	memcpy(&nvmf_cdata.fr[0], &nvme_cdata->fr[0], sizeof(nvmf_cdata.fr));
+	memcpy(&nvmf_cdata.fr[0], &nvme_cdata.fr[0], sizeof(nvmf_cdata.fr));
 	/* IEEE OUI Identifier (IEEE) */
-	memcpy(&nvmf_cdata.ieee[0], &nvme_cdata->ieee[0], sizeof(nvmf_cdata.ieee));
+	memcpy(&nvmf_cdata.ieee[0], &nvme_cdata.ieee[0], sizeof(nvmf_cdata.ieee));
 	/* FRU Globally Unique Identifier (FGUID) */
 
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.get_log_page) {
+		nvmf_cdata.lpa = nvme_cdata.lpa;
+		nvmf_cdata.elpe = nvme_cdata.elpe;
+		nvmf_cdata.pels = nvme_cdata.pels;
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.sanitize) {
+		nvmf_cdata.sanicap = nvme_cdata.sanicap;
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.security_send_recv) {
+		nvmf_cdata.oacs.ssrs = nvme_cdata.oacs.ssrs;
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.fw_update) {
+		nvmf_cdata.oacs.fwds = nvme_cdata.oacs.fwds;
+		nvmf_cdata.frmw = nvme_cdata.frmw;
+		nvmf_cdata.fwug = nvme_cdata.fwug;
+		nvmf_cdata.mtfa = nvme_cdata.mtfa;
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.nvme_mi) {
+		nvmf_cdata.oacs.nsrs = nvme_cdata.oacs.nsrs;
+	}
+	if (g_spdk_nvmf_tgt_conf.admin_passthru.identify_uuid_list) {
+		nvmf_cdata.ctratt.bits.uuid_list = nvme_cdata.ctratt.bits.uuid_list;
+	}
+
 	/* Copy the fixed up data back to the response */
-	memcpy(nvme_cdata, &nvmf_cdata, length);
+	spdk_nvmf_request_copy_from_buf(req, &nvmf_cdata, datalen);
 }
 
 static int
-nvmf_custom_identify_hdlr(struct spdk_nvmf_request *req)
+nvmf_admin_passthru_generic_hdlr(struct spdk_nvmf_request *req,
+				 spdk_nvmf_nvme_passthru_cmd_cb cb_fn)
 {
-	struct spdk_nvme_cmd *cmd = spdk_nvmf_request_get_cmd(req);
 	struct spdk_bdev *bdev;
 	struct spdk_bdev_desc *desc;
 	struct spdk_io_channel *ch;
 	struct spdk_nvmf_subsystem *subsys;
 	int rc;
-
-	if (cmd->cdw10_bits.identify.cns != SPDK_NVME_IDENTIFY_CTRLR) {
-		return -1; /* continue */
-	}
 
 	subsys = spdk_nvmf_request_get_subsystem(req);
 	if (subsys == NULL) {
@@ -386,7 +615,7 @@ nvmf_custom_identify_hdlr(struct spdk_nvmf_request *req)
 	/* Forward to first namespace if it supports NVME admin commands */
 	rc = spdk_nvmf_request_get_bdev(1, req, &bdev, &desc, &ch);
 	if (rc) {
-		/* No bdev found for this namespace. Continue. */
+		/* No bdev found for this namespace */
 		return -1;
 	}
 
@@ -394,7 +623,98 @@ nvmf_custom_identify_hdlr(struct spdk_nvmf_request *req)
 		return -1;
 	}
 
-	return spdk_nvmf_bdev_ctrlr_nvme_passthru_admin(bdev, desc, ch, req, fixup_identify_ctrlr);
+	return spdk_nvmf_bdev_ctrlr_nvme_passthru_admin(bdev, desc, ch, req, cb_fn);
+}
+
+static int
+nvmf_custom_identify_hdlr(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_cmd *cmd = spdk_nvmf_request_get_cmd(req);
+
+	if (cmd->cdw10_bits.identify.cns == SPDK_NVME_IDENTIFY_CTRLR &&
+	    g_spdk_nvmf_tgt_conf.admin_passthru.identify_ctrlr) {
+		return nvmf_admin_passthru_generic_hdlr(req, fixup_identify_ctrlr);
+	}
+
+	if (cmd->cdw10_bits.identify.cns == SPDK_NVME_IDENTIFY_UUID_LIST &&
+	    g_spdk_nvmf_tgt_conf.admin_passthru.identify_uuid_list) {
+		return nvmf_admin_passthru_generic_hdlr(req, NULL);
+	}
+
+	return -1;
+}
+
+static int
+nvmf_custom_admin_no_cb_hdlr(struct spdk_nvmf_request *req)
+{
+	return nvmf_admin_passthru_generic_hdlr(req, NULL);
+}
+
+static int
+nvmf_custom_get_log_page_hdlr(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_cmd *cmd = spdk_nvmf_request_get_cmd(req);
+
+	switch (cmd->cdw10_bits.get_log_page.lid) {
+	/* ANA log and Changed NS List have to be handled by SPDK.
+	 * Do not passthru them to the drive.
+	 */
+	case SPDK_NVME_LOG_ASYMMETRIC_NAMESPACE_ACCESS:
+	case SPDK_NVME_LOG_CHANGED_NS_LIST:
+		return -1;
+	/* SPDK reports zeroed buffer for NVMe MI Commands log
+	 * indicating that no NVMe MI commands are supported by SPDK.
+	 * If NVMe MI Send/Receive passthru is enabled let the drive
+	 * handle this log page.
+	 */
+	case SPDK_NVME_LOG_NVME_MI_COMMANDS_EFFECTS:
+		if (g_spdk_nvmf_tgt_conf.admin_passthru.nvme_mi) {
+			return nvmf_admin_passthru_generic_hdlr(req, NULL);
+		}
+		return -1;
+	case SPDK_NVME_LOG_FEATURE_IDS_EFFECTS:
+		return nvmf_admin_passthru_generic_hdlr(req, fixup_get_feature_ids_effects_log_page);
+	case SPDK_NVME_LOG_COMMAND_EFFECTS_LOG:
+		return nvmf_admin_passthru_generic_hdlr(req, fixup_get_cmds_and_effects_log_page);
+	case SPDK_NVME_LOG_SUPPORTED_LOG_PAGES:
+		return nvmf_admin_passthru_generic_hdlr(req, fixup_get_supported_log_pages);
+	default:
+		return nvmf_admin_passthru_generic_hdlr(req, NULL);
+	}
+}
+
+static int
+nvmf_custom_set_features(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_cmd *cmd = spdk_nvmf_request_get_cmd(req);
+
+	switch (cmd->cdw10_bits.set_features.fid) {
+	case SPDK_NVME_FEAT_KEEP_ALIVE_TIMER:
+	case SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION:
+	case SPDK_NVME_FEAT_NUMBER_OF_QUEUES:
+	case SPDK_NVME_FEAT_HOST_RESERVE_MASK:
+	case SPDK_NVME_FEAT_HOST_RESERVE_PERSIST:
+		return -1;
+	default:
+		return nvmf_admin_passthru_generic_hdlr(req, NULL);
+	}
+}
+
+static int
+nvmf_custom_get_features(struct spdk_nvmf_request *req)
+{
+	struct spdk_nvme_cmd *cmd = spdk_nvmf_request_get_cmd(req);
+
+	switch (cmd->cdw10_bits.get_features.fid) {
+	case SPDK_NVME_FEAT_KEEP_ALIVE_TIMER:
+	case SPDK_NVME_FEAT_ASYNC_EVENT_CONFIGURATION:
+	case SPDK_NVME_FEAT_NUMBER_OF_QUEUES:
+	case SPDK_NVME_FEAT_HOST_RESERVE_MASK:
+	case SPDK_NVME_FEAT_HOST_RESERVE_PERSIST:
+		return -1;
+	default:
+		return nvmf_admin_passthru_generic_hdlr(req, NULL);
+	}
 }
 
 static void
@@ -418,9 +738,47 @@ nvmf_tgt_advance_state(void)
 			g_tgt_state = (ret == 0) ? NVMF_TGT_INIT_CREATE_POLL_GROUPS : NVMF_TGT_ERROR;
 			break;
 		case NVMF_TGT_INIT_CREATE_POLL_GROUPS:
-			if (g_spdk_nvmf_tgt_conf.admin_passthru.identify_ctrlr) {
-				SPDK_NOTICELOG("Custom identify ctrlr handler enabled\n");
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.identify_ctrlr ||
+			    g_spdk_nvmf_tgt_conf.admin_passthru.identify_uuid_list) {
+				SPDK_NOTICELOG("Custom identify OPC handler enabled\n");
 				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_IDENTIFY, nvmf_custom_identify_hdlr);
+			}
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.get_log_page) {
+				SPDK_NOTICELOG("Custom get log page handler enabled\n");
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_GET_LOG_PAGE, nvmf_custom_get_log_page_hdlr);
+			}
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.get_set_features) {
+				SPDK_NOTICELOG("Custom get/set_feature commands handlers enabled\n");
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_SET_FEATURES, nvmf_custom_set_features);
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_GET_FEATURES, nvmf_custom_get_features);
+			}
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.sanitize) {
+				SPDK_NOTICELOG("Custom sanitize command handlers enabled\n");
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_SANITIZE, nvmf_custom_admin_no_cb_hdlr);
+			}
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.security_send_recv) {
+				SPDK_NOTICELOG("Custom security send/recv commands handlers enabled\n");
+				SPDK_WARNLOG("Warning: Passing Opal keys openly is not secure. Make sure to use transport encryption like nvme/tls or ipsec.\n");
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_SECURITY_SEND, nvmf_custom_admin_no_cb_hdlr);
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_SECURITY_RECEIVE, nvmf_custom_admin_no_cb_hdlr);
+			}
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.fw_update) {
+				SPDK_NOTICELOG("Custom firmware update commands handlers enabled\n");
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_FIRMWARE_COMMIT, nvmf_custom_admin_no_cb_hdlr);
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_FIRMWARE_IMAGE_DOWNLOAD,
+								    nvmf_custom_admin_no_cb_hdlr);
+			}
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.nvme_mi) {
+				SPDK_NOTICELOG("Custom NVMe-MI send/recv commands handlers enabled\n");
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_NVME_MI_RECEIVE, nvmf_custom_admin_no_cb_hdlr);
+				spdk_nvmf_set_custom_admin_cmd_hdlr(SPDK_NVME_OPC_NVME_MI_SEND, nvmf_custom_admin_no_cb_hdlr);
+			}
+			if (g_spdk_nvmf_tgt_conf.admin_passthru.vendor_specific) {
+				int i;
+				SPDK_NOTICELOG("Custom vendor specific commands handlers enabled\n");
+				for (i = SPDK_NVME_OPC_VENDOR_SPECIFIC_START; i <= SPDK_NVME_MAX_OPC; i++) {
+					spdk_nvmf_set_custom_admin_cmd_hdlr(i, nvmf_custom_admin_no_cb_hdlr);
+				}
 			}
 			/* Create poll group threads, and send a message to each thread
 			 * and create a poll group.
@@ -457,10 +815,13 @@ nvmf_tgt_advance_state(void)
 					nvmf_tgt_subsystem_stopped(subsystem, NULL, 0);
 				}
 			} else {
-				g_tgt_state = NVMF_TGT_FINI_DESTROY_SUBSYSTEMS;
+				g_tgt_state = NVMF_TGT_FINI_STOP_LISTEN;
 			}
 			break;
 		}
+		case NVMF_TGT_FINI_STOP_LISTEN:
+			nvmf_tgt_stop_listen();
+			break;
 		case NVMF_TGT_FINI_DESTROY_SUBSYSTEMS:
 			_nvmf_tgt_subsystem_destroy(NULL);
 			/* Function above can be asynchronous, it will call nvmf_tgt_advance_state() once done.
@@ -505,20 +866,23 @@ nvmf_subsystem_dump_discover_filter(struct spdk_json_write_ctx *w)
 		"transport,address,svcid"
 	};
 
-	if ((g_spdk_nvmf_tgt_conf.discovery_filter & ~(SPDK_NVMF_TGT_DISCOVERY_MATCH_TRANSPORT_TYPE |
+	if ((g_spdk_nvmf_tgt_conf.opts.discovery_filter & ~(SPDK_NVMF_TGT_DISCOVERY_MATCH_TRANSPORT_TYPE |
 			SPDK_NVMF_TGT_DISCOVERY_MATCH_TRANSPORT_ADDRESS |
 			SPDK_NVMF_TGT_DISCOVERY_MATCH_TRANSPORT_SVCID)) != 0) {
-		SPDK_ERRLOG("Incorrect discovery filter %d\n", g_spdk_nvmf_tgt_conf.discovery_filter);
+		SPDK_ERRLOG("Incorrect discovery filter %d\n", g_spdk_nvmf_tgt_conf.opts.discovery_filter);
 		assert(0);
 		return;
 	}
 
-	spdk_json_write_named_string(w, "discovery_filter", answers[g_spdk_nvmf_tgt_conf.discovery_filter]);
+	spdk_json_write_named_string(w, "discovery_filter",
+				     answers[g_spdk_nvmf_tgt_conf.opts.discovery_filter]);
 }
 
 static void
 nvmf_subsystem_write_config_json(struct spdk_json_write_ctx *w)
 {
+	int i;
+
 	spdk_json_write_array_begin(w);
 
 	spdk_json_write_object_begin(w);
@@ -529,10 +893,40 @@ nvmf_subsystem_write_config_json(struct spdk_json_write_ctx *w)
 	spdk_json_write_named_object_begin(w, "admin_cmd_passthru");
 	spdk_json_write_named_bool(w, "identify_ctrlr",
 				   g_spdk_nvmf_tgt_conf.admin_passthru.identify_ctrlr);
+	spdk_json_write_named_bool(w, "identify_uuid_list",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.identify_uuid_list);
+	spdk_json_write_named_bool(w, "get_log_page",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.get_log_page);
+	spdk_json_write_named_bool(w, "get_set_features",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.get_set_features);
+	spdk_json_write_named_bool(w, "sanitize",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.sanitize);
+	spdk_json_write_named_bool(w, "security_send_recv",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.security_send_recv);
+	spdk_json_write_named_bool(w, "fw_update",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.fw_update);
+	spdk_json_write_named_bool(w, "nvme_mi",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.nvme_mi);
+	spdk_json_write_named_bool(w, "vendor_specific",
+				   g_spdk_nvmf_tgt_conf.admin_passthru.vendor_specific);
 	spdk_json_write_object_end(w);
 	if (g_poll_groups_mask) {
 		spdk_json_write_named_string(w, "poll_groups_mask", spdk_cpuset_fmt(g_poll_groups_mask));
 	}
+	spdk_json_write_named_array_begin(w, "dhchap_digests");
+	for (i = 0; i < 32; ++i) {
+		if (g_spdk_nvmf_tgt_conf.opts.dhchap_digests & SPDK_BIT(i)) {
+			spdk_json_write_string(w, spdk_nvme_dhchap_get_digest_name(i));
+		}
+	}
+	spdk_json_write_array_end(w);
+	spdk_json_write_named_array_begin(w, "dhchap_dhgroups");
+	for (i = 0; i < 32; ++i) {
+		if (g_spdk_nvmf_tgt_conf.opts.dhchap_dhgroups & SPDK_BIT(i)) {
+			spdk_json_write_string(w, spdk_nvme_dhchap_get_dhgroup_name(i));
+		}
+	}
+	spdk_json_write_array_end(w);
 	spdk_json_write_object_end(w);
 	spdk_json_write_object_end(w);
 
@@ -549,4 +943,5 @@ static struct spdk_subsystem g_spdk_subsystem_nvmf = {
 
 SPDK_SUBSYSTEM_REGISTER(g_spdk_subsystem_nvmf)
 SPDK_SUBSYSTEM_DEPEND(nvmf, bdev)
+SPDK_SUBSYSTEM_DEPEND(nvmf, keyring)
 SPDK_SUBSYSTEM_DEPEND(nvmf, sock)

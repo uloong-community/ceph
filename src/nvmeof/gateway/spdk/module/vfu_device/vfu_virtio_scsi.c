@@ -112,10 +112,10 @@ vfu_virtio_scsi_vring_poll(void *ctx)
 
 		if (vq->packed.packed_ring) {
 			/* packed vring */
-			count += vfu_virito_dev_process_packed_ring(dev, vq);
+			count += vfu_virtio_dev_process_packed_ring(dev, vq);
 		} else {
 			/* split vring */
-			count += vfu_virito_dev_process_split_ring(dev, vq);
+			count += vfu_virtio_dev_process_split_ring(dev, vq);
 		}
 	}
 
@@ -501,7 +501,7 @@ virtio_scsi_process_req(struct vfu_virtio_endpoint *virtio_endpoint, struct vfu_
 	}
 
 	/* SCSI command */
-	return virtio_scsi_cmd_req(scsi_endpoint, scsi_req);;
+	return virtio_scsi_cmd_req(scsi_endpoint, scsi_req);
 }
 
 static void

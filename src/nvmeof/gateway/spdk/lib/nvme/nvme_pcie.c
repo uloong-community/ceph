@@ -79,15 +79,15 @@ _nvme_pcie_event_process(struct spdk_pci_event *event, void *cb_ctx)
 			return;
 		}
 
-		ctrlr = nvme_get_ctrlr_by_trid_unsafe(&trid);
+		ctrlr = nvme_get_ctrlr_by_trid_unsafe(&trid, NULL);
 		if (ctrlr == NULL) {
 			return;
 		}
-		SPDK_DEBUGLOG(nvme, "remove nvme address: %s\n", trid.traddr);
+		NVME_CTRLR_DEBUGLOG(ctrlr, "remove\n");
 
-		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
+		nvme_ctrlr_lock(ctrlr);
 		nvme_ctrlr_fail(ctrlr, true);
-		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
+		nvme_ctrlr_unlock(ctrlr);
 
 		/* get the user app to clean up and stop I/O */
 		if (ctrlr->remove_cb) {
@@ -103,6 +103,7 @@ _nvme_pcie_hotplug_monitor(struct spdk_nvme_probe_ctx *probe_ctx)
 {
 	struct spdk_nvme_ctrlr *ctrlr, *tmp;
 	struct spdk_pci_event event;
+	int rc = 0;
 
 	if (g_spdk_nvme_driver->hotplug_fd >= 0) {
 		while (spdk_pci_get_event(g_spdk_nvme_driver->hotplug_fd, &event) > 0) {
@@ -124,12 +125,13 @@ _nvme_pcie_hotplug_monitor(struct spdk_nvme_probe_ctx *probe_ctx)
 		pctrlr = nvme_pcie_ctrlr(ctrlr);
 		if (spdk_pci_device_is_removed(pctrlr->devhandle)) {
 			do_remove = true;
+			rc = 1;
 		}
 
 		if (do_remove) {
-			nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
+			nvme_ctrlr_lock(ctrlr);
 			nvme_ctrlr_fail(ctrlr, true);
-			nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
+			nvme_ctrlr_unlock(ctrlr);
 			if (ctrlr->remove_cb) {
 				nvme_robust_mutex_unlock(&g_spdk_nvme_driver->lock);
 				ctrlr->remove_cb(ctrlr->cb_ctx, ctrlr);
@@ -137,7 +139,7 @@ _nvme_pcie_hotplug_monitor(struct spdk_nvme_probe_ctx *probe_ctx)
 			}
 		}
 	}
-	return 0;
+	return rc;
 }
 
 static volatile void *
@@ -146,6 +148,14 @@ nvme_pcie_reg_addr(struct spdk_nvme_ctrlr *ctrlr, uint32_t offset)
 	struct nvme_pcie_ctrlr *pctrlr = nvme_pcie_ctrlr(ctrlr);
 
 	return (volatile void *)((uintptr_t)pctrlr->regs + offset);
+}
+
+static volatile struct spdk_nvme_registers *
+nvme_pcie_ctrlr_get_registers(struct spdk_nvme_ctrlr *ctrlr)
+{
+	struct nvme_pcie_ctrlr *pctrlr = nvme_pcie_ctrlr(ctrlr);
+
+	return pctrlr->regs;
 }
 
 static int
@@ -316,9 +326,13 @@ nvme_pcie_ctrlr_map_cmb(struct nvme_pcie_ctrlr *pctrlr)
 	union spdk_nvme_cmbloc_register cmbloc;
 	uint64_t size, unit_size, offset, bar_size = 0, bar_phys_addr = 0;
 
+	if (!pctrlr->regs->cap.bits.cmbs) {
+		goto exit;
+	}
+
 	if (nvme_pcie_ctrlr_get_cmbsz(pctrlr, &cmbsz) ||
 	    nvme_pcie_ctrlr_get_cmbloc(pctrlr, &cmbloc)) {
-		SPDK_ERRLOG("get registers failed\n");
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "get registers failed\n");
 		goto exit;
 	}
 
@@ -381,7 +395,7 @@ nvme_pcie_ctrlr_unmap_cmb(struct nvme_pcie_ctrlr *pctrlr)
 		}
 
 		if (nvme_pcie_ctrlr_get_cmbloc(pctrlr, &cmbloc)) {
-			SPDK_ERRLOG("get_cmbloc() failed\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "get_cmbloc() failed\n");
 			return -EIO;
 		}
 		rc = spdk_pci_device_unmap_bar(pctrlr->devhandle, cmbloc.bits.bir, addr);
@@ -395,12 +409,12 @@ nvme_pcie_ctrlr_reserve_cmb(struct spdk_nvme_ctrlr *ctrlr)
 	struct nvme_pcie_ctrlr *pctrlr = nvme_pcie_ctrlr(ctrlr);
 
 	if (pctrlr->cmb.bar_va == NULL) {
-		SPDK_DEBUGLOG(nvme, "CMB not available\n");
+		NVME_CTRLR_DEBUGLOG(ctrlr, "CMB not available\n");
 		return -ENOTSUP;
 	}
 
 	if (ctrlr->opts.use_cmb_sqs) {
-		SPDK_ERRLOG("CMB is already in use for submission queues.\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "CMB is already in use for submission queues.\n");
 		return -ENOTSUP;
 	}
 
@@ -424,18 +438,18 @@ nvme_pcie_ctrlr_map_io_cmb(struct spdk_nvme_ctrlr *ctrlr, size_t *size)
 	*size = 0;
 
 	if (pctrlr->cmb.bar_va == NULL) {
-		SPDK_DEBUGLOG(nvme, "CMB not available\n");
+		NVME_CTRLR_DEBUGLOG(ctrlr, "CMB not available\n");
 		return NULL;
 	}
 
 	if (ctrlr->opts.use_cmb_sqs) {
-		SPDK_ERRLOG("CMB is already in use for submission queues.\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "CMB is already in use for submission queues.\n");
 		return NULL;
 	}
 
 	if (nvme_pcie_ctrlr_get_cmbsz(pctrlr, &cmbsz) ||
 	    nvme_pcie_ctrlr_get_cmbloc(pctrlr, &cmbloc)) {
-		SPDK_ERRLOG("get registers failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "get registers failed\n");
 		return NULL;
 	}
 
@@ -456,7 +470,7 @@ nvme_pcie_ctrlr_map_io_cmb(struct spdk_nvme_ctrlr *ctrlr, size_t *size)
 
 	rc = spdk_mem_register((void *)mem_register_start, mem_register_end - mem_register_start);
 	if (rc) {
-		SPDK_ERRLOG("spdk_mem_register() failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "spdk_mem_register() failed\n");
 		return NULL;
 	}
 
@@ -501,20 +515,20 @@ nvme_pcie_ctrlr_map_pmr(struct nvme_pcie_ctrlr *pctrlr)
 	}
 
 	if (nvme_pcie_ctrlr_get_pmrcap(pctrlr, &pmrcap)) {
-		SPDK_ERRLOG("get registers failed\n");
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "get registers failed\n");
 		return;
 	}
 
 	bir = pmrcap.bits.bir;
 	/* Values 2 3 4 5 are valid for BAR */
 	if (bir > 5 || bir < 2) {
-		SPDK_ERRLOG("invalid base indicator register value\n");
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "invalid base indicator register value\n");
 		return;
 	}
 
 	rc = spdk_pci_device_map_bar(pctrlr->devhandle, bir, &addr, &bar_phys_addr, &bar_size);
 	if ((rc != 0) || addr == NULL) {
-		SPDK_ERRLOG("could not map the bar %d\n", bir);
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "could not map the bar %d\n", bir);
 		return;
 	}
 
@@ -527,29 +541,29 @@ nvme_pcie_ctrlr_map_pmr(struct nvme_pcie_ctrlr *pctrlr)
 		pmrmscu = (uint32_t)((bar_phys_addr >> 32ULL) & 0xFFFFFFFFULL);
 
 		if (nvme_pcie_ctrlr_set_pmrmscu(pctrlr, pmrmscu)) {
-			SPDK_ERRLOG("set_pmrmscu() failed\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "set_pmrmscu() failed\n");
 			spdk_pci_device_unmap_bar(pctrlr->devhandle, bir, addr);
 			return;
 		}
 
 		if (nvme_pcie_ctrlr_set_pmrmscl(pctrlr, pmrmscl)) {
-			SPDK_ERRLOG("set_pmrmscl() failed\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "set_pmrmscl() failed\n");
 			spdk_pci_device_unmap_bar(pctrlr->devhandle, bir, addr);
 			return;
 		}
 
 		if (nvme_pcie_ctrlr_get_pmrsts(pctrlr, &pmrsts)) {
-			SPDK_ERRLOG("get pmrsts failed\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "get pmrsts failed\n");
 			spdk_pci_device_unmap_bar(pctrlr->devhandle, bir, addr);
 			return;
 		}
 
 		if (pmrsts.bits.cbai) {
-			SPDK_ERRLOG("Controller Memory Space Enable Failure\n");
-			SPDK_ERRLOG("CBA Invalid - Host Addresses cannot reference PMR\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "Controller Memory Space Enable Failure\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "CBA Invalid - Host Addresses cannot reference PMR\n");
 		} else {
-			SPDK_DEBUGLOG(nvme, "Controller Memory Space Enable Success\n");
-			SPDK_DEBUGLOG(nvme, "Host Addresses can reference PMR\n");
+			NVME_CTRLR_DEBUGLOG(&pctrlr->ctrlr, "Controller Memory Space Enable Success\n");
+			NVME_CTRLR_DEBUGLOG(&pctrlr->ctrlr, "Host Addresses can reference PMR\n");
 		}
 	}
 
@@ -574,17 +588,17 @@ nvme_pcie_ctrlr_unmap_pmr(struct nvme_pcie_ctrlr *pctrlr)
 	}
 
 	if (nvme_pcie_ctrlr_get_pmrcap(pctrlr, &pmrcap)) {
-		SPDK_ERRLOG("get_pmrcap() failed\n");
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "get_pmrcap() failed\n");
 		return -EIO;
 	}
 
 	if (pmrcap.bits.cmss) {
 		if (nvme_pcie_ctrlr_set_pmrmscu(pctrlr, 0)) {
-			SPDK_ERRLOG("set_pmrmscu() failed\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "set_pmrmscu() failed\n");
 		}
 
 		if (nvme_pcie_ctrlr_set_pmrmscl(pctrlr, 0)) {
-			SPDK_ERRLOG("set_pmrmscl() failed\n");
+			NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "set_pmrmscl() failed\n");
 		}
 	}
 
@@ -604,12 +618,12 @@ nvme_pcie_ctrlr_config_pmr(struct spdk_nvme_ctrlr *ctrlr, bool enable)
 	uint64_t timeout_in_ms, ticks_per_ms, timeout_in_ticks, now_ticks;
 
 	if (!pctrlr->regs->cap.bits.pmrs) {
-		SPDK_ERRLOG("PMR is not supported by the controller\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "PMR is not supported by the controller\n");
 		return -ENOTSUP;
 	}
 
 	if (nvme_pcie_ctrlr_get_pmrcap(pctrlr, &pmrcap)) {
-		SPDK_ERRLOG("get registers failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "get registers failed\n");
 		return -EIO;
 	}
 
@@ -617,7 +631,7 @@ nvme_pcie_ctrlr_config_pmr(struct spdk_nvme_ctrlr *ctrlr, bool enable)
 	pmrtu = pmrcap.bits.pmrtu;
 
 	if (pmrtu > 1) {
-		SPDK_ERRLOG("PMR Time Units Invalid\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "PMR Time Units Invalid\n");
 		return -EINVAL;
 	}
 
@@ -626,22 +640,22 @@ nvme_pcie_ctrlr_config_pmr(struct spdk_nvme_ctrlr *ctrlr, bool enable)
 	timeout_in_ticks = timeout_in_ms * ticks_per_ms;
 
 	if (nvme_pcie_ctrlr_get_pmrctl(pctrlr, &pmrctl)) {
-		SPDK_ERRLOG("get pmrctl failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "get pmrctl failed\n");
 		return -EIO;
 	}
 
 	if (enable && pmrctl.bits.en != 0) {
-		SPDK_ERRLOG("PMR is already enabled\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "PMR is already enabled\n");
 		return -EINVAL;
 	} else if (!enable && pmrctl.bits.en != 1) {
-		SPDK_ERRLOG("PMR is already disabled\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "PMR is already disabled\n");
 		return -EINVAL;
 	}
 
 	pmrctl.bits.en = enable;
 
 	if (nvme_pcie_ctrlr_set_pmrctl(pctrlr, &pmrctl)) {
-		SPDK_ERRLOG("set pmrctl failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "set pmrctl failed\n");
 		return -EIO;
 	}
 
@@ -649,18 +663,18 @@ nvme_pcie_ctrlr_config_pmr(struct spdk_nvme_ctrlr *ctrlr, bool enable)
 
 	do {
 		if (nvme_pcie_ctrlr_get_pmrsts(pctrlr, &pmrsts)) {
-			SPDK_ERRLOG("get pmrsts failed\n");
+			NVME_CTRLR_ERRLOG(ctrlr, "get pmrsts failed\n");
 			return -EIO;
 		}
 
 		if (pmrsts.bits.nrdy == enable &&
 		    spdk_get_ticks() > now_ticks + timeout_in_ticks) {
-			SPDK_ERRLOG("PMR Enable - Timed Out\n");
+			NVME_CTRLR_ERRLOG(ctrlr, "PMR Enable - Timed Out\n");
 			return -ETIMEDOUT;
 		}
 	} while (pmrsts.bits.nrdy == enable);
 
-	SPDK_DEBUGLOG(nvme, "PMR %s\n", enable ? "Enabled" : "Disabled");
+	NVME_CTRLR_DEBUGLOG(ctrlr, "PMR %s\n", enable ? "Enabled" : "Disabled");
 
 	return 0;
 }
@@ -686,7 +700,7 @@ nvme_pcie_ctrlr_map_io_pmr(struct spdk_nvme_ctrlr *ctrlr, size_t *size)
 	int rc;
 
 	if (!pctrlr->regs->cap.bits.pmrs) {
-		SPDK_ERRLOG("PMR is not supported by the controller\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "PMR is not supported by the controller\n");
 		return NULL;
 	}
 
@@ -698,12 +712,12 @@ nvme_pcie_ctrlr_map_io_pmr(struct spdk_nvme_ctrlr *ctrlr, size_t *size)
 	*size = 0;
 
 	if (pctrlr->pmr.bar_va == NULL) {
-		SPDK_DEBUGLOG(nvme, "PMR not available\n");
+		NVME_CTRLR_DEBUGLOG(ctrlr, "PMR not available\n");
 		return NULL;
 	}
 
 	if (nvme_pcie_ctrlr_get_pmrcap(pctrlr, &pmrcap)) {
-		SPDK_ERRLOG("get registers failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "get registers failed\n");
 		return NULL;
 	}
 
@@ -722,7 +736,7 @@ nvme_pcie_ctrlr_map_io_pmr(struct spdk_nvme_ctrlr *ctrlr, size_t *size)
 
 	rc = spdk_mem_register((void *)mem_register_start, mem_register_end - mem_register_start);
 	if (rc) {
-		SPDK_ERRLOG("spdk_mem_register() failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "spdk_mem_register() failed\n");
 		return NULL;
 	}
 
@@ -764,8 +778,8 @@ nvme_pcie_ctrlr_allocate_bars(struct nvme_pcie_ctrlr *pctrlr)
 				     &phys_addr, &size);
 
 	if ((addr == NULL) || (rc != 0)) {
-		SPDK_ERRLOG("nvme_pcicfg_map_bar failed with rc %d or bar %p\n",
-			    rc, addr);
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "nvme_pcicfg_map_bar failed with rc %d or bar %p\n",
+				  rc, addr);
 		return -1;
 	}
 
@@ -790,13 +804,13 @@ nvme_pcie_ctrlr_free_bars(struct nvme_pcie_ctrlr *pctrlr)
 
 	rc = nvme_pcie_ctrlr_unmap_pmr(pctrlr);
 	if (rc != 0) {
-		SPDK_ERRLOG("nvme_ctrlr_unmap_pmr failed with error code %d\n", rc);
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "nvme_ctrlr_unmap_pmr failed with error code %d\n", rc);
 		return -1;
 	}
 
 	rc = nvme_pcie_ctrlr_unmap_cmb(pctrlr);
 	if (rc != 0) {
-		SPDK_ERRLOG("nvme_ctrlr_unmap_cmb failed with error code %d\n", rc);
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "nvme_ctrlr_unmap_cmb failed with error code %d\n", rc);
 		return -1;
 	}
 
@@ -816,17 +830,28 @@ pcie_nvme_enum_cb(void *ctx, struct spdk_pci_device *pci_dev)
 	struct spdk_nvme_transport_id trid = {};
 	struct nvme_pcie_enum_ctx *enum_ctx = ctx;
 	struct spdk_nvme_ctrlr *ctrlr;
-	struct spdk_pci_addr pci_addr;
+	struct spdk_pci_addr pci_addr, _pci_addr;
 
 	pci_addr = spdk_pci_device_get_addr(pci_dev);
 
 	spdk_nvme_trid_populate_transport(&trid, SPDK_NVME_TRANSPORT_PCIE);
 	spdk_pci_addr_fmt(trid.traddr, sizeof(trid.traddr), &pci_addr);
 
-	ctrlr = nvme_get_ctrlr_by_trid_unsafe(&trid);
+	if (spdk_pci_addr_parse(&_pci_addr, trid.traddr)) {
+		SPDK_ERRLOG("spdk_pci_addr_parse failed; likely internal environment layer issue.\n");
+		assert(false);
+		return -1;
+	}
+
+	ctrlr = nvme_get_ctrlr_by_trid_unsafe(&trid, NULL);
 	if (!spdk_process_is_primary()) {
 		if (!ctrlr) {
 			SPDK_ERRLOG("Controller must be constructed in the primary process first.\n");
+			return -1;
+		}
+
+		if (ctrlr->opts.enable_interrupts) {
+			NVME_CTRLR_ERRLOG(ctrlr, "Secondary processes are not supported in interrupt mode.\n");
 			return -1;
 		}
 
@@ -840,6 +865,16 @@ pcie_nvme_enum_cb(void *ctx, struct spdk_pci_device *pci_dev)
 	}
 
 	return nvme_ctrlr_probe(&trid, enum_ctx->probe_ctx, pci_dev);
+}
+
+static int
+nvme_pci_ctrlr_scan_attached(struct spdk_nvme_probe_ctx *probe_ctx)
+{
+	/* Only the primary process can monitor hotplug. */
+	if (spdk_process_is_primary()) {
+		return _nvme_pcie_hotplug_monitor(probe_ctx);
+	}
+	return 0;
 }
 
 static int
@@ -858,8 +893,10 @@ nvme_pcie_ctrlr_scan(struct spdk_nvme_probe_ctx *probe_ctx,
 	}
 
 	/* Only the primary process can monitor hotplug. */
-	if (spdk_process_is_primary()) {
-		_nvme_pcie_hotplug_monitor(probe_ctx);
+	if (nvme_pci_ctrlr_scan_attached(probe_ctx) > 0) {
+		/* Some removal events were received. Return immediately, avoiding
+		 * an spdk_pci_enumerate() which could trigger issue #3205. */
+		return 0;
 	}
 
 	if (enum_ctx.has_pci_addr == false) {
@@ -891,7 +928,7 @@ static struct spdk_nvme_ctrlr *
 	}
 
 	pctrlr = spdk_zmalloc(sizeof(struct nvme_pcie_ctrlr), 64, NULL,
-			      SPDK_ENV_SOCKET_ID_ANY, SPDK_MALLOC_SHARE);
+			      SPDK_ENV_NUMA_ID_ANY, SPDK_MALLOC_SHARE);
 	if (pctrlr == NULL) {
 		spdk_pci_device_unclaim(pci_dev);
 		SPDK_ERRLOG("could not allocate ctrlr\n");
@@ -907,6 +944,10 @@ static struct spdk_nvme_ctrlr *
 					      NVME_PCIE_MIN_ADMIN_QUEUE_SIZE);
 	pci_id = spdk_pci_device_get_id(pci_dev);
 	pctrlr->ctrlr.quirks = nvme_get_quirks(&pci_id);
+	if (pci_dev->numa_id != SPDK_ENV_NUMA_ID_ANY) {
+		pctrlr->ctrlr.numa.id_valid = 1;
+		pctrlr->ctrlr.numa.id = pci_dev->numa_id;
+	}
 
 	rc = nvme_ctrlr_construct(&pctrlr->ctrlr);
 	if (rc != 0) {
@@ -928,7 +969,7 @@ static struct spdk_nvme_ctrlr *
 	spdk_pci_device_cfg_write16(pci_dev, cmd_reg, 4);
 
 	if (nvme_ctrlr_get_cap(&pctrlr->ctrlr, &cap)) {
-		SPDK_ERRLOG("get_cap() failed\n");
+		NVME_CTRLR_ERRLOG(&pctrlr->ctrlr, "get_cap() failed\n");
 		spdk_pci_device_unclaim(pci_dev);
 		spdk_free(pctrlr);
 		return NULL;
@@ -968,12 +1009,12 @@ nvme_pcie_ctrlr_enable(struct spdk_nvme_ctrlr *ctrlr)
 	union spdk_nvme_aqa_register aqa;
 
 	if (nvme_pcie_ctrlr_set_asq(pctrlr, padminq->cmd_bus_addr)) {
-		SPDK_ERRLOG("set_asq() failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "set_asq() failed\n");
 		return -EIO;
 	}
 
 	if (nvme_pcie_ctrlr_set_acq(pctrlr, padminq->cpl_bus_addr)) {
-		SPDK_ERRLOG("set_acq() failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "set_acq() failed\n");
 		return -EIO;
 	}
 
@@ -983,7 +1024,7 @@ nvme_pcie_ctrlr_enable(struct spdk_nvme_ctrlr *ctrlr)
 	aqa.bits.asqs = nvme_pcie_qpair(ctrlr->adminq)->num_entries - 1;
 
 	if (nvme_pcie_ctrlr_set_aqa(pctrlr, &aqa)) {
-		SPDK_ERRLOG("set_aqa() failed\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "set_aqa() failed\n");
 		return -EIO;
 	}
 
@@ -1002,16 +1043,33 @@ nvme_pcie_ctrlr_destruct(struct spdk_nvme_ctrlr *ctrlr)
 
 	nvme_ctrlr_destruct_finish(ctrlr);
 
-	nvme_ctrlr_free_processes(ctrlr);
-
 	nvme_pcie_ctrlr_free_bars(pctrlr);
 
 	if (devhandle) {
+		if (ctrlr->opts.enable_interrupts) {
+			spdk_pci_device_disable_interrupts(devhandle);
+		}
 		spdk_pci_device_unclaim(devhandle);
 		spdk_pci_device_detach(devhandle);
 	}
 
 	spdk_free(pctrlr);
+
+	return 0;
+}
+
+static int
+nvme_pcie_ctrlr_enable_interrupts(struct spdk_nvme_ctrlr *ctrlr)
+{
+	struct spdk_pci_device *devhandle = nvme_ctrlr_proc_get_devhandle(ctrlr);
+	int rc;
+
+	assert(devhandle != NULL);
+	rc = spdk_pci_device_enable_interrupts(devhandle, ctrlr->opts.num_io_queues);
+	if (rc) {
+		NVME_CTRLR_ERRLOG(ctrlr, "enable_interrupts() failed\n");
+		return -EIO;
+	}
 
 	return 0;
 }
@@ -1064,9 +1122,12 @@ const struct spdk_nvme_transport_ops pcie_ops = {
 	.type = SPDK_NVME_TRANSPORT_PCIE,
 	.ctrlr_construct = nvme_pcie_ctrlr_construct,
 	.ctrlr_scan = nvme_pcie_ctrlr_scan,
+	.ctrlr_scan_attached = nvme_pci_ctrlr_scan_attached,
 	.ctrlr_destruct = nvme_pcie_ctrlr_destruct,
 	.ctrlr_enable = nvme_pcie_ctrlr_enable,
+	.ctrlr_enable_interrupts = nvme_pcie_ctrlr_enable_interrupts,
 
+	.ctrlr_get_registers = nvme_pcie_ctrlr_get_registers,
 	.ctrlr_set_reg_4 = nvme_pcie_ctrlr_set_reg_4,
 	.ctrlr_set_reg_8 = nvme_pcie_ctrlr_set_reg_8,
 	.ctrlr_get_reg_4 = nvme_pcie_ctrlr_get_reg_4,
@@ -1094,6 +1155,7 @@ const struct spdk_nvme_transport_ops pcie_ops = {
 	.qpair_submit_request = nvme_pcie_qpair_submit_request,
 	.qpair_process_completions = nvme_pcie_qpair_process_completions,
 	.qpair_iterate_requests = nvme_pcie_qpair_iterate_requests,
+	.qpair_get_fd = nvme_pcie_qpair_get_fd,
 	.admin_qpair_abort_aers = nvme_pcie_admin_qpair_abort_aers,
 
 	.poll_group_create = nvme_pcie_poll_group_create,
@@ -1102,6 +1164,7 @@ const struct spdk_nvme_transport_ops pcie_ops = {
 	.poll_group_add = nvme_pcie_poll_group_add,
 	.poll_group_remove = nvme_pcie_poll_group_remove,
 	.poll_group_process_completions = nvme_pcie_poll_group_process_completions,
+	.poll_group_check_disconnected_qpairs = nvme_pcie_poll_group_check_disconnected_qpairs,
 	.poll_group_destroy = nvme_pcie_poll_group_destroy,
 	.poll_group_get_stats = nvme_pcie_poll_group_get_stats,
 	.poll_group_free_stats = nvme_pcie_poll_group_free_stats

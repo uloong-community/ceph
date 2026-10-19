@@ -375,7 +375,7 @@ show_bs_cb(void *arg1, spdk_blob_id blobid, int bserrno)
 		printf("\tsuper blob ID: none assigned\n");
 	}
 
-	printf("\tpage size: %" PRIu64 "\n", cli_context->page_size);
+	printf("\tmd page size: %" PRIu64 "\n", cli_context->page_size);
 	printf("\tio unit size: %" PRIu64 "\n", cli_context->io_unit_size);
 
 	val = spdk_bs_get_cluster_size(cli_context->bs);
@@ -422,8 +422,8 @@ show_blob(struct cli_context_t *cli_context)
 	printf("# of bytes: %" PRIu64 "\n",
 	       val * spdk_bs_get_cluster_size(cli_context->bs));
 
-	val = spdk_blob_get_num_pages(cli_context->blob);
-	printf("# of pages: %" PRIu64 "\n", val);
+	val = spdk_blob_get_num_io_units(cli_context->blob);
+	printf("# of io units: %" PRIu64 "\n", val);
 
 	spdk_blob_get_xattr_names(cli_context->blob, &names);
 
@@ -662,6 +662,8 @@ static void
 dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 {
 	struct cli_context_t *cli_context = cb_arg;
+	long filesize;
+	int rc;
 
 	if (bserrno) {
 		unload_bs(cli_context, "Error in blob open callback",
@@ -711,12 +713,37 @@ dump_imp_open_cb(void *cb_arg, struct spdk_blob *blob, int bserrno)
 		}
 
 		/* get the filesize then rewind read a io_unit of data from file */
-		fseek(cli_context->fp, 0L, SEEK_END);
-		cli_context->filesize = ftell(cli_context->fp);
+		rc = fseek(cli_context->fp, 0L, SEEK_END);
+		if (rc != 0) {
+			printf("Error in fseek: errno %d\n", errno);
+			spdk_blob_close(cli_context->blob, close_cb, cli_context);
+			return;
+		}
+
+		filesize = ftell(cli_context->fp);
+		if (filesize == -1) {
+			printf("Error in ftell: errno %d\n", errno);
+			spdk_blob_close(cli_context->blob, close_cb, cli_context);
+			return;
+		}
+		cli_context->filesize = filesize;
+
+		errno = 0;
 		rewind(cli_context->fp);
+		if (errno != 0) {
+			printf("Error in rewind: errno %d\n", errno);
+			spdk_blob_close(cli_context->blob, close_cb, cli_context);
+			return;
+		}
+
 		cli_context->bytes_so_far = fread(cli_context->buff, NUM_IO_UNITS,
 						  cli_context->io_unit_size,
 						  cli_context->fp);
+		if (cli_context->bytes_so_far < cli_context->filesize && ferror(cli_context->fp)) {
+			printf("Error in fread: errno %d\n", errno);
+			spdk_blob_close(cli_context->blob, close_cb, cli_context);
+			return;
+		}
 
 		/* if the file is < a io_unit, fill the rest with 0s */
 		if (cli_context->filesize < cli_context->io_unit_size) {
@@ -1012,18 +1039,7 @@ static void
 bsdump_print_xattr(FILE *fp, const char *bstype, const char *name, const void *value,
 		   size_t value_len)
 {
-	if (strncmp(bstype, "BLOBFS", SPDK_BLOBSTORE_TYPE_LENGTH) == 0) {
-		if (strcmp(name, "name") == 0) {
-			fprintf(fp, "%.*s", (int)value_len, (char *)value);
-		} else if (strcmp(name, "length") == 0 && value_len == sizeof(uint64_t)) {
-			uint64_t length;
-
-			memcpy(&length, value, sizeof(length));
-			fprintf(fp, "%" PRIu64, length);
-		} else {
-			fprintf(fp, "?");
-		}
-	} else if (strncmp(bstype, "LVOLSTORE", SPDK_BLOBSTORE_TYPE_LENGTH) == 0) {
+	if (strncmp(bstype, "LVOLSTORE", SPDK_BLOBSTORE_TYPE_LENGTH) == 0) {
 		if (strcmp(name, "name") == 0) {
 			fprintf(fp, "%s", (char *)value);
 		} else if (strcmp(name, "uuid") == 0) {
@@ -1273,12 +1289,13 @@ line_parser(struct cli_context_t *cli_context)
 {
 	bool cmd_chosen;
 	char *tok = NULL;
+	char *sp = NULL;
 	int blob_num = 0;
 	int start_idx = cli_context->argc;
 	int i;
 
 	printf("\nSCRIPT NOW PROCESSING: %s\n", g_script.cmdline[g_script.cmdline_idx]);
-	tok = strtok(g_script.cmdline[g_script.cmdline_idx], " ");
+	tok = strtok_r(g_script.cmdline[g_script.cmdline_idx], " ", &sp);
 	while (tok != NULL) {
 		/*
 		 * We support one replaceable token right now, a $Bn
@@ -1308,7 +1325,7 @@ line_parser(struct cli_context_t *cli_context)
 			}
 		}
 		cli_context->argc++;
-		tok = strtok(NULL, " ");
+		tok = strtok_r(NULL, " ", &sp);
 	}
 
 	/* call parse cmd line with user input as args */
@@ -1411,6 +1428,7 @@ cli_shell(void *arg1, void *arg2)
 	ssize_t bytes_in = 0;
 	ssize_t tok_len = 0;
 	char *tok = NULL;
+	char *sp = NULL;
 	bool cmd_chosen = false;
 	int start_idx = cli_context->argc;
 	int i;
@@ -1427,13 +1445,13 @@ cli_shell(void *arg1, void *arg2)
 
 	/* parse input and update cli_context so we can use common option parser */
 	if (bytes_in > 0) {
-		tok = strtok(line, " ");
+		tok = strtok_r(line, " ", &sp);
 	}
 	while ((tok != NULL) && (cli_context->argc < MAX_ARGS)) {
 		cli_context->argv[cli_context->argc] = strdup(tok);
 		tok_len = strlen(tok);
 		cli_context->argc++;
-		tok = strtok(NULL, " ");
+		tok = strtok_r(NULL, " ", &sp);
 	}
 
 	/* replace newline on last arg with null */
@@ -1598,6 +1616,7 @@ main(int argc, char **argv)
 	spdk_app_opts_init(&opts, sizeof(opts));
 	opts.name = "blobcli";
 	opts.json_config_file = cli_context->config_file;
+	opts.rpc_addr = NULL;
 
 	cli_context->app_started = true;
 	rc = spdk_app_start(&opts, cli_start, cli_context);

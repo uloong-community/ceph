@@ -9,35 +9,40 @@ source $rootdir/test/common/autotest_common.sh
 
 # simply check if rpc commands have any effect on spdk
 function rpc_integrity() {
-	time {
-		bdevs=$($rpc bdev_get_bdevs)
-		[ "$(jq length <<< "$bdevs")" == "0" ]
+	bdevs=$($rpc bdev_get_bdevs)
+	[ "$(jq length <<< "$bdevs")" == "0" ]
 
-		malloc=$($rpc bdev_malloc_create 8 512)
-		bdevs=$($rpc bdev_get_bdevs)
-		[ "$(jq length <<< "$bdevs")" == "1" ]
+	malloc=$($rpc bdev_malloc_create 8 512)
+	bdevs=$($rpc bdev_get_bdevs)
+	[ "$(jq length <<< "$bdevs")" == "1" ]
 
-		$rpc bdev_passthru_create -b "$malloc" -p Passthru0
-		bdevs=$($rpc bdev_get_bdevs)
-		[ "$(jq length <<< "$bdevs")" == "2" ]
+	$rpc bdev_passthru_create -b "$malloc" -p Passthru0
+	bdevs=$($rpc bdev_get_bdevs)
+	[ "$(jq length <<< "$bdevs")" == "2" ]
 
-		$rpc bdev_passthru_delete Passthru0
-		$rpc bdev_malloc_delete $malloc
-		bdevs=$($rpc bdev_get_bdevs)
-		[ "$(jq length <<< "$bdevs")" == "0" ]
-	}
+	$rpc bdev_passthru_delete Passthru0
+	$rpc bdev_malloc_delete $malloc
+	bdevs=$($rpc bdev_get_bdevs)
+	[ "$(jq length <<< "$bdevs")" == "0" ]
 }
 
 function rpc_plugins() {
-	time {
-		malloc=$($rpc --plugin rpc_plugin create_malloc)
-		bdevs=$($rpc bdev_get_bdevs)
-		[ "$(jq length <<< "$bdevs")" == "1" ]
+	malloc=$($rpc --plugin rpc_plugin create_malloc)
+	bdevs=$($rpc bdev_get_bdevs)
+	[ "$(jq length <<< "$bdevs")" == "1" ]
 
-		$rpc --plugin rpc_plugin delete_malloc $malloc
-		bdevs=$($rpc bdev_get_bdevs)
-		[ "$(jq length <<< "$bdevs")" == "0" ]
-	}
+	$rpc --plugin rpc_plugin delete_malloc $malloc
+	bdevs=$($rpc bdev_get_bdevs)
+	[ "$(jq length <<< "$bdevs")" == "0" ]
+}
+
+function rpc_dry_run() {
+	local rpc_py="$rootdir/scripts/rpc.py"
+
+	# Remove first line with 'Request:'
+	json=$($rpc_py --dry-run bdev_get_bdevs -b bdev_name | sed '1d')
+	[ "$(jq -r '.method' <<< "$json")" == "bdev_get_bdevs" ]
+	[ "$(jq -r '.params.name' <<< "$json")" == "bdev_name" ]
 }
 
 function rpc_trace_cmd_test() {
@@ -51,7 +56,21 @@ function rpc_trace_cmd_test() {
 	[ "$(jq -r .bdev.tpoint_mask <<< "$info")" != "0x0" ]
 }
 
-$SPDK_BIN_DIR/spdk_tgt -e bdev &
+function go_rpc() {
+	bdevs=$($rootdir/build/examples/hello_gorpc)
+	[ "$(jq length <<< "$bdevs")" == "0" ]
+
+	malloc=$($rpc bdev_malloc_create 8 512)
+
+	bdevs=$($rootdir/build/examples/hello_gorpc)
+	[ "$(jq length <<< "$bdevs")" == "1" ]
+
+	$rpc bdev_malloc_delete $malloc
+	bdevs=$($rootdir/build/examples/hello_gorpc)
+	[ "$(jq length <<< "$bdevs")" == "0" ]
+}
+
+run_app_bg $SPDK_BIN_DIR/spdk_tgt -e bdev
 spdk_pid=$!
 trap 'killprocess $spdk_pid; exit 1' SIGINT SIGTERM EXIT
 waitforlisten $spdk_pid
@@ -62,7 +81,11 @@ export PYTHONPATH=$PYTHONPATH:$testdir
 rpc=rpc_cmd
 run_test "rpc_integrity" rpc_integrity
 run_test "rpc_plugins" rpc_plugins
+run_test "rpc_dry_run" rpc_dry_run
 run_test "rpc_trace_cmd_test" rpc_trace_cmd_test
+if [[ $SPDK_JSONRPC_GO_CLIENT -eq 1 ]]; then
+	run_test "go_rpc" go_rpc
+fi
 # same integrity test, but with rpc_cmd() instead
 rpc="rpc_cmd"
 run_test "rpc_daemon_integrity" rpc_integrity

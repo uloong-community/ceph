@@ -13,10 +13,6 @@
 #define GVE_TX_MAX_HDR_SIZE_DQO 255
 #define GVE_TX_MIN_TSO_MSS_DQO 88
 
-#ifndef __LITTLE_ENDIAN_BITFIELD
-#error "Only little endian supported"
-#endif
-
 /* Basic TX descriptor (DTYPE 0x0C) */
 struct gve_tx_pkt_desc_dqo {
 	__le64 buf_addr;
@@ -251,5 +247,9 @@ GVE_CHECK_STRUCT_LEN(32, gve_rx_compl_desc_dqo);
  * HW requires this value to be at least 8.
  */
 #define GVE_RX_BUF_THRESH_DQO 32
+
+/* GVE IRQ */
+#define GVE_NO_INT_MODE_DQO BIT(30)
+#define GVE_ITR_NO_UPDATE_DQO (3 << 3)
 
 #endif /* _GVE_DESC_DQO_H_ */

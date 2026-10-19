@@ -1,0 +1,25 @@
+Description: common/crc32c: mark s390x CRC assembly as not needing an executable stack
+ src/common/crc32c_s390x_le-vx.S carries no .note.GNU-stack section, so GNU
+ ld 2.42 on noble assumes it needs an executable stack and marks
+ libceph-common.so.2 and ceph-osd (which links the same object statically)
+ PT_GNU_STACK RWE on s390x.  Emit the empty note from the shared vx-insn
+ header so the linker produces a RW stack segment, as on every other
+ architecture.
+Origin: upstream, https://github.com/ceph/ceph/commit/df8d6756e47faeb83aefd770570f01716dc380df
+Bug: https://tracker.ceph.com/issues/74751
+Applied-Upstream: tentacle branch (milestone v20.2.5, not yet tagged), https://github.com/ceph/ceph/pull/67478
+Forwarded: not-needed
+Last-Update: 2026-09-04
+---
+--- a/src/common/crc32c_s390x_vx-insn.h
++++ b/src/common/crc32c_s390x_vx-insn.h
+@@ -491,4 +491,9 @@
+     MRXBOPC	0, 0x7D, v1, v2, v3
+ .endm
+ 
++/* inform linker that this doesn't require executable stack */
++#if defined(__linux__) && defined(__ELF__)
++.section .note.GNU-stack,"",%progbits
++#endif
++
+ #endif	/* __ASM_S390_VX_INSN_H */

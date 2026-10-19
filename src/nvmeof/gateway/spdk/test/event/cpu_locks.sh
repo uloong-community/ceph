@@ -8,8 +8,6 @@ testdir=$(readlink -f "$(dirname $0)")
 rootdir=$(readlink -f "$testdir/../../")
 source "$rootdir/test/common/autotest_common.sh"
 
-shopt -s nullglob
-
 rpc_sock1=/var/tmp/spdk.sock
 rpc_sock2=/var/tmp/spdk2.sock
 
@@ -26,7 +24,11 @@ locks_exist() {
 
 no_locks() {
 	local lock_files=(/var/tmp/spdk_cpu_lock*)
-	((${#lock_files[@]} == 0))
+	if ((${#lock_files[@]} != 0)); then
+		sleep 1
+		lock_files=(/var/tmp/spdk_cpu_lock*)
+		((${#lock_files[@]} == 0))
+	fi
 }
 
 check_remaining_locks() {
@@ -130,7 +132,7 @@ locking_overlapped_coremask() {
 	spdk_tgt_pid=$!
 	waitforlisten "$spdk_tgt_pid" "$rpc_sock1"
 
-	"${SPDK_APP[@]}" -m 0x1c -r "$rpc_sock2" &
+	"${SPDK_APP[@]}" -m 0xc -r "$rpc_sock2" &
 	spdk_tgt_pid2=$!
 	NOT waitforlisten "$spdk_tgt_pid2" "$rpc_sock2"
 
@@ -146,7 +148,7 @@ locking_overlapped_coremask_via_rpc() {
 	spdk_tgt_pid=$!
 	waitforlisten "$spdk_tgt_pid" "$rpc_sock1"
 
-	"${SPDK_APP[@]}" -m 0x1c -r "$rpc_sock2" --disable-cpumask-locks &
+	"${SPDK_APP[@]}" -m 0xc -r "$rpc_sock2" --disable-cpumask-locks &
 	spdk_tgt_pid2=$!
 	waitforlisten "$spdk_tgt_pid2" "$rpc_sock2"
 

@@ -48,7 +48,7 @@ nvme_fabric_prop_set_cmd_sync(struct spdk_nvme_ctrlr *ctrlr,
 
 	status = calloc(1, sizeof(*status));
 	if (!status) {
-		SPDK_ERRLOG("Failed to allocate status tracker\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "Failed to allocate status tracker\n");
 		return -ENOMEM;
 	}
 
@@ -59,14 +59,12 @@ nvme_fabric_prop_set_cmd_sync(struct spdk_nvme_ctrlr *ctrlr,
 		return rc;
 	}
 
-	if (nvme_wait_for_completion_robust_lock(ctrlr->adminq, status, &ctrlr->ctrlr_lock)) {
-		if (!status->timed_out) {
-			free(status);
-		}
-		SPDK_ERRLOG("Property Set failed\n");
+	rc = nvme_wait_for_adminq_completion(ctrlr, status, true);
+	if (rc) {
+		NVME_CTRLR_ERRLOG(ctrlr, "wait for nvme_fabric_prop_set_cmd offset=%x, size=%u failed: rc=%s\n",
+				  offset, size, spdk_strerror(abs(rc)));
 		return -1;
 	}
-	free(status);
 
 	return 0;
 }
@@ -90,7 +88,7 @@ nvme_fabric_prop_set_cmd_async(struct spdk_nvme_ctrlr *ctrlr,
 
 	ctx = calloc(1, sizeof(*ctx));
 	if (ctx == NULL) {
-		SPDK_ERRLOG("Failed to allocate fabrics property context\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "Failed to allocate fabrics property context\n");
 		return -ENOMEM;
 	}
 
@@ -101,7 +99,7 @@ nvme_fabric_prop_set_cmd_async(struct spdk_nvme_ctrlr *ctrlr,
 	rc = nvme_fabric_prop_set_cmd(ctrlr, offset, size, value,
 				      nvme_fabric_prop_set_cmd_done, ctx);
 	if (rc != 0) {
-		SPDK_ERRLOG("Failed to send Property Set fabrics command\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "Failed to send Property Set fabrics command\n");
 		free(ctx);
 	}
 
@@ -130,12 +128,12 @@ nvme_fabric_prop_get_cmd_sync(struct spdk_nvme_ctrlr *ctrlr,
 			      uint32_t offset, uint8_t size, uint64_t *value)
 {
 	struct nvme_completion_poll_status *status;
-	struct spdk_nvmf_fabric_prop_get_rsp *response;
+	struct spdk_nvmf_fabric_prop_get_rsp response;
 	int rc;
 
 	status = calloc(1, sizeof(*status));
 	if (!status) {
-		SPDK_ERRLOG("Failed to allocate status tracker\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "Failed to allocate status tracker\n");
 		return -ENOMEM;
 	}
 
@@ -145,23 +143,23 @@ nvme_fabric_prop_get_cmd_sync(struct spdk_nvme_ctrlr *ctrlr,
 		return rc;
 	}
 
-	if (nvme_wait_for_completion_robust_lock(ctrlr->adminq, status, &ctrlr->ctrlr_lock)) {
-		if (!status->timed_out) {
-			free(status);
-		}
-		SPDK_ERRLOG("Property Get failed\n");
+	rc = nvme_wait_for_adminq_completion(ctrlr, status, false);
+	response = *(struct spdk_nvmf_fabric_prop_get_rsp *)&status->cpl;
+	if (!status->timed_out) {
+		free(status);
+	}
+
+	if (rc) {
+		NVME_CTRLR_ERRLOG(ctrlr, "wait for nvme_fabric_prop_get_cmd offset=%x, size=%u failed: rc=%s\n",
+				  offset, size, spdk_strerror(abs(rc)));
 		return -1;
 	}
 
-	response = (struct spdk_nvmf_fabric_prop_get_rsp *)&status->cpl;
-
 	if (size == SPDK_NVMF_PROP_SIZE_4) {
-		*value = response->value.u32.low;
+		*value = response.value.u32.low;
 	} else {
-		*value = response->value.u64;
+		*value = response.value.u64;
 	}
-
-	free(status);
 
 	return 0;
 }
@@ -201,7 +199,7 @@ nvme_fabric_prop_get_cmd_async(struct spdk_nvme_ctrlr *ctrlr, uint32_t offset, u
 
 	ctx = calloc(1, sizeof(*ctx));
 	if (ctx == NULL) {
-		SPDK_ERRLOG("Failed to allocate fabrics property context\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "Failed to allocate fabrics property context\n");
 		return -ENOMEM;
 	}
 
@@ -211,7 +209,7 @@ nvme_fabric_prop_get_cmd_async(struct spdk_nvme_ctrlr *ctrlr, uint32_t offset, u
 
 	rc = nvme_fabric_prop_get_cmd(ctrlr, offset, size, nvme_fabric_prop_get_cmd_done, ctx);
 	if (rc != 0) {
-		SPDK_ERRLOG("Failed to send Property Get fabrics command\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "Failed to send Property Get fabrics command\n");
 		free(ctx);
 	}
 
@@ -290,8 +288,10 @@ nvme_fabric_discover_probe(struct spdk_nvmf_discovery_log_page_entry *entry,
 
 	memset(&trid, 0, sizeof(trid));
 
-	if (entry->subtype == SPDK_NVMF_SUBTYPE_DISCOVERY) {
-		SPDK_WARNLOG("Skipping unsupported discovery service referral\n");
+	if (entry->subtype == SPDK_NVMF_SUBTYPE_DISCOVERY_CURRENT ||
+	    entry->subtype == SPDK_NVMF_SUBTYPE_DISCOVERY) {
+		SPDK_WARNLOG("Skipping unsupported current discovery service or"
+			     " discovery service referral\n");
 		return;
 	} else if (entry->subtype != SPDK_NVMF_SUBTYPE_NVME) {
 		SPDK_WARNLOG("Skipping unknown subtype %u\n", entry->subtype);
@@ -351,7 +351,7 @@ nvme_fabric_get_discovery_log_page(struct spdk_nvme_ctrlr *ctrlr,
 
 	status = calloc(1, sizeof(*status));
 	if (!status) {
-		SPDK_ERRLOG("Failed to allocate status tracker\n");
+		NVME_CTRLR_ERRLOG(ctrlr, "Failed to allocate status tracker\n");
 		return -ENOMEM;
 	}
 
@@ -362,13 +362,11 @@ nvme_fabric_get_discovery_log_page(struct spdk_nvme_ctrlr *ctrlr,
 		return -1;
 	}
 
-	if (nvme_wait_for_completion(ctrlr->adminq, status)) {
-		if (!status->timed_out) {
-			free(status);
-		}
+	rc = nvme_wait_for_adminq_completion(ctrlr, status, true);
+	if (rc) {
+		SPDK_ERRLOG("wait for spdk_nvme_ctrlr_cmd_get_log_page failed: rc=%s\n", spdk_strerror(abs(rc)));
 		return -1;
 	}
-	free(status);
 
 	return 0;
 }
@@ -407,7 +405,7 @@ nvme_fabric_ctrlr_scan(struct spdk_nvme_probe_ctx *probe_ctx,
 
 	status = calloc(1, sizeof(*status));
 	if (!status) {
-		SPDK_ERRLOG("Failed to allocate status tracker\n");
+		NVME_CTRLR_ERRLOG(discovery_ctrlr, "Failed to allocate status tracker\n");
 		nvme_ctrlr_destruct(discovery_ctrlr);
 		return -ENOMEM;
 	}
@@ -417,22 +415,19 @@ nvme_fabric_ctrlr_scan(struct spdk_nvme_probe_ctx *probe_ctx,
 				     &discovery_ctrlr->cdata, sizeof(discovery_ctrlr->cdata),
 				     nvme_completion_poll_cb, status);
 	if (rc != 0) {
-		SPDK_ERRLOG("Failed to identify cdata\n");
+		NVME_CTRLR_ERRLOG(discovery_ctrlr, "Failed to identify cdata\n");
 		nvme_ctrlr_destruct(discovery_ctrlr);
 		free(status);
 		return rc;
 	}
 
-	if (nvme_wait_for_completion(discovery_ctrlr->adminq, status)) {
-		SPDK_ERRLOG("nvme_identify_controller failed!\n");
+	rc = nvme_wait_for_adminq_completion(discovery_ctrlr, status, true);
+	if (rc) {
+		NVME_CTRLR_ERRLOG(discovery_ctrlr, "wait for nvme_identify_controller failed: rc=%s\n",
+				  spdk_strerror(abs(rc)));
 		nvme_ctrlr_destruct(discovery_ctrlr);
-		if (!status->timed_out) {
-			free(status);
-		}
-		return -ENXIO;
+		return rc;
 	}
-
-	free(status);
 
 	/* Direct attach through spdk_nvme_connect() API */
 	if (direct_connect == true) {
@@ -468,7 +463,7 @@ nvme_fabric_ctrlr_discover(struct spdk_nvme_ctrlr *ctrlr,
 	do {
 		rc = nvme_fabric_get_discovery_log_page(ctrlr, buffer, sizeof(buffer), log_page_offset);
 		if (rc < 0) {
-			SPDK_DEBUGLOG(nvme, "Get Log Page - Discovery error\n");
+			NVME_CTRLR_DEBUGLOG(ctrlr, "Get Log Page - Discovery error\n");
 			return rc;
 		}
 
@@ -476,7 +471,7 @@ nvme_fabric_ctrlr_discover(struct spdk_nvme_ctrlr *ctrlr,
 			log_page = (struct spdk_nvmf_discovery_log_page *)buffer;
 			recfmt = from_le16(&log_page->recfmt);
 			if (recfmt != 0) {
-				SPDK_ERRLOG("Unrecognized discovery log record format %" PRIu16 "\n", recfmt);
+				NVME_CTRLR_ERRLOG(ctrlr, "Unrecognized discovery log record format %" PRIu16 "\n", recfmt);
 				return -EPROTO;
 			}
 			remaining_num_rec = log_page->numrec;
@@ -520,13 +515,13 @@ nvme_fabric_qpair_connect_async(struct spdk_nvme_qpair *qpair, uint32_t num_entr
 	nvmf_data = spdk_zmalloc(sizeof(*nvmf_data), 0, NULL,
 				 SPDK_ENV_LCORE_ID_ANY, SPDK_MALLOC_DMA);
 	if (!nvmf_data) {
-		SPDK_ERRLOG("nvmf_data allocation error\n");
+		NVME_QPAIR_ERRLOG(qpair, "nvmf_data allocation error\n");
 		return -ENOMEM;
 	}
 
 	status = calloc(1, sizeof(*status));
 	if (!status) {
-		SPDK_ERRLOG("Failed to allocate status tracker\n");
+		NVME_QPAIR_ERRLOG(qpair, "Failed to allocate status tracker\n");
 		spdk_free(nvmf_data);
 		return -ENOMEM;
 	}
@@ -542,6 +537,9 @@ nvme_fabric_qpair_connect_async(struct spdk_nvme_qpair *qpair, uint32_t num_entr
 
 	assert(qpair->reserved_req != NULL);
 	req = qpair->reserved_req;
+	NVME_INIT_REQUEST(req, nvme_completion_poll_cb, status, NVME_PAYLOAD_CONTIG(nvmf_data, NULL),
+			  sizeof(*nvmf_data), 0);
+
 	memcpy(&req->cmd, &cmd, sizeof(cmd));
 
 	if (nvme_qpair_is_admin_queue(qpair)) {
@@ -556,12 +554,9 @@ nvme_fabric_qpair_connect_async(struct spdk_nvme_qpair *qpair, uint32_t num_entr
 	snprintf(nvmf_data->hostnqn, sizeof(nvmf_data->hostnqn), "%s", ctrlr->opts.hostnqn);
 	snprintf(nvmf_data->subnqn, sizeof(nvmf_data->subnqn), "%s", ctrlr->trid.subnqn);
 
-	NVME_INIT_REQUEST(req, nvme_completion_poll_cb, status, NVME_PAYLOAD_CONTIG(nvmf_data, NULL),
-			  sizeof(*nvmf_data), 0);
-
 	rc = nvme_qpair_submit_request(qpair, req);
 	if (rc < 0) {
-		SPDK_ERRLOG("Failed to allocate/submit FABRIC_CONNECT command, rc %d\n", rc);
+		NVME_QPAIR_ERRLOG(qpair, "Failed to allocate/submit FABRIC_CONNECT command, rc %d\n", rc);
 		spdk_free(status->dma_data);
 		free(status);
 		return rc;
@@ -573,8 +568,30 @@ nvme_fabric_qpair_connect_async(struct spdk_nvme_qpair *qpair, uint32_t num_entr
 				      spdk_get_ticks_hz() / SPDK_SEC_TO_USEC;
 	}
 
-	qpair->poll_status = status;
+	qpair->auth.flags.raw = 0;
+	qpair->fabric_poll_status = status;
 	return 0;
+}
+
+void
+nvme_fabric_qpair_poll_cleanup(struct spdk_nvme_qpair *qpair)
+{
+	struct nvme_completion_poll_status *status = qpair->fabric_poll_status;
+
+	qpair->fabric_poll_status = NULL;
+	if (!status->timed_out) {
+		spdk_free(status->dma_data);
+		free(status);
+	}
+}
+
+void
+nvme_fabric_qpair_auth_cleanup(struct spdk_nvme_qpair *qpair, int status)
+{
+	if (qpair->auth.cb_fn != NULL) {
+		qpair->auth.cb_fn(qpair->auth.cb_ctx, status);
+		qpair->auth.cb_fn = NULL;
+	}
 }
 
 int
@@ -586,45 +603,53 @@ nvme_fabric_qpair_connect_poll(struct spdk_nvme_qpair *qpair)
 	int rc = 0;
 
 	ctrlr = qpair->ctrlr;
-	status = qpair->poll_status;
+	status = qpair->fabric_poll_status;
 
-	if (nvme_wait_for_completion_robust_lock_timeout_poll(qpair, status, NULL) == -EAGAIN) {
+	if (nvme_wait_for_completion_poll(qpair, status) == -EAGAIN) {
 		return -EAGAIN;
 	}
 
 	if (status->timed_out || spdk_nvme_cpl_is_error(&status->cpl)) {
-		SPDK_ERRLOG("Connect command failed, rc %d, trtype:%s adrfam:%s "
-			    "traddr:%s trsvcid:%s subnqn:%s\n",
-			    status->timed_out ? -ECANCELED : -EIO,
-			    spdk_nvme_transport_id_trtype_str(ctrlr->trid.trtype),
-			    spdk_nvme_transport_id_adrfam_str(ctrlr->trid.adrfam),
-			    ctrlr->trid.traddr,
-			    ctrlr->trid.trsvcid,
-			    ctrlr->trid.subnqn);
+		NVME_QPAIR_ERRLOG(qpair, "Connect command failed, rc %d, trtype:%s adrfam:%s "
+				  "traddr:%s trsvcid:%s subnqn:%s\n",
+				  status->timed_out ? -ECANCELED : -EIO,
+				  spdk_nvme_transport_id_trtype_str(ctrlr->trid.trtype),
+				  spdk_nvme_transport_id_adrfam_str(ctrlr->trid.adrfam),
+				  ctrlr->trid.traddr,
+				  ctrlr->trid.trsvcid,
+				  ctrlr->trid.subnqn);
 		if (status->timed_out) {
 			rc = -ECANCELED;
 		} else {
-			SPDK_ERRLOG("Connect command completed with error: sct %d, sc %d\n",
-				    status->cpl.status.sct, status->cpl.status.sc);
+			NVME_QPAIR_ERRLOG(qpair, "Connect command completed with error: sct %d, sc %d\n",
+					  status->cpl.status.sct, status->cpl.status.sc);
 			rc = -EIO;
 		}
 
 		goto finish;
 	}
 
+	rsp = (struct spdk_nvmf_fabric_connect_rsp *)&status->cpl;
 	if (nvme_qpair_is_admin_queue(qpair)) {
-		rsp = (struct spdk_nvmf_fabric_connect_rsp *)&status->cpl;
 		ctrlr->cntlid = rsp->status_code_specific.success.cntlid;
-		SPDK_DEBUGLOG(nvme, "CNTLID 0x%04" PRIx16 "\n", ctrlr->cntlid);
+		NVME_CTRLR_DEBUGLOG(ctrlr, "cntlid set\n");
+	}
+	if (rsp->status_code_specific.success.authreq.atr) {
+		qpair->auth.flags.atr = true;
+	}
+	if (rsp->status_code_specific.success.authreq.ascr) {
+		qpair->auth.flags.ascr = true;
 	}
 finish:
-	qpair->poll_status = NULL;
-	if (!status->timed_out) {
-		spdk_free(status->dma_data);
-		free(status);
-	}
-
+	nvme_fabric_qpair_poll_cleanup(qpair);
 	return rc;
+}
+
+bool
+nvme_fabric_qpair_auth_required(struct spdk_nvme_qpair *qpair)
+{
+	return qpair->auth.flags.atr || qpair->auth.flags.ascr ||
+	       qpair->ctrlr->opts.dhchap_ctrlr_key != NULL || qpair->auth.cb_fn != NULL;
 }
 
 int

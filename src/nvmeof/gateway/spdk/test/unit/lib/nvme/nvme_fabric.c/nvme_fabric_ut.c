@@ -5,7 +5,7 @@
  */
 
 #include "spdk/stdinc.h"
-#include "spdk_cunit.h"
+#include "spdk_internal/cunit.h"
 #include "nvme/nvme_fabric.c"
 #include "common/lib/test_env.c"
 
@@ -51,6 +51,9 @@ DEFINE_STUB(spdk_nvme_transport_id_adrfam_str, const char *,
 	    (enum spdk_nvmf_adrfam adrfam), NULL);
 
 DEFINE_STUB(nvme_ctrlr_process_init, int, (struct spdk_nvme_ctrlr *ctrlr), 0);
+DEFINE_STUB(nvme_fabric_qpair_authenticate_async, int, (struct spdk_nvme_qpair *qpair), 0);
+DEFINE_STUB(nvme_fabric_qpair_authenticate_poll, int, (struct spdk_nvme_qpair *qpair), 0);
+DEFINE_STUB(nvme_qpair_state_string, const char *, (enum nvme_qpair_state state), NULL);
 
 static struct spdk_nvmf_fabric_connect_data g_nvmf_data;
 static struct nvme_request *g_request;
@@ -82,9 +85,8 @@ nvme_completion_poll_cb(void *arg, const struct spdk_nvme_cpl *cpl)
 static bool g_nvme_wait_for_completion_timeout;
 
 int
-nvme_wait_for_completion_robust_lock_timeout_poll(struct spdk_nvme_qpair *qpair,
-		struct nvme_completion_poll_status *status,
-		pthread_mutex_t *robust_mutex)
+nvme_wait_for_completion_poll(struct spdk_nvme_qpair *qpair,
+			      struct nvme_completion_poll_status *status)
 {
 	struct spdk_nvmf_fabric_connect_rsp *rsp = (void *)&status->cpl;
 
@@ -157,24 +159,18 @@ spdk_nvme_transport_id_trtype_str(enum spdk_nvme_transport_type trtype)
 	}
 }
 
-DEFINE_RETURN_MOCK(nvme_wait_for_completion, int);
+DEFINE_RETURN_MOCK(nvme_wait_for_adminq_completion, int);
 int
-nvme_wait_for_completion(struct spdk_nvme_qpair *qpair,
-			 struct nvme_completion_poll_status *status)
+nvme_wait_for_adminq_completion(struct spdk_nvme_ctrlr *ctrlr,
+				struct nvme_completion_poll_status *status, bool release)
 {
 	status->timed_out = false;
-	HANDLE_RETURN_MOCK(nvme_wait_for_completion);
-	return 0;
-}
 
-DEFINE_RETURN_MOCK(nvme_wait_for_completion_robust_lock, int);
-int
-nvme_wait_for_completion_robust_lock(struct spdk_nvme_qpair *qpair,
-				     struct nvme_completion_poll_status *status,
-				     pthread_mutex_t *robust_mutex)
-{
-	status->timed_out = false;
-	HANDLE_RETURN_MOCK(nvme_wait_for_completion_robust_lock);
+	if (release) {
+		free(status);
+	}
+
+	HANDLE_RETURN_MOCK(nvme_wait_for_adminq_completion);
 	return 0;
 }
 
@@ -286,11 +282,11 @@ test_nvme_fabric_get_discovery_log_page(void)
 	MOCK_CLEAR(spdk_nvme_ctrlr_cmd_get_log_page);
 
 	/* Completion time out */
-	MOCK_SET(nvme_wait_for_completion, -1);
+	MOCK_SET(nvme_wait_for_adminq_completion, -1);
 
 	rc = nvme_fabric_get_discovery_log_page(&ctrlr, buffer, sizeof(buffer), offset);
 	CU_ASSERT(rc == -1);
-	MOCK_CLEAR(nvme_wait_for_completion);
+	MOCK_CLEAR(nvme_wait_for_adminq_completion);
 }
 
 static void
@@ -325,7 +321,7 @@ test_nvme_fabric_discover_probe(void)
 	memset(&g_ut_trid, 0, sizeof(g_ut_trid));
 
 	/* Entry type unsupported */
-	entry.subtype = SPDK_NVMF_SUBTYPE_DISCOVERY;
+	entry.subtype = SPDK_NVMF_SUBTYPE_DISCOVERY_CURRENT;
 
 	nvme_fabric_discover_probe(&entry, &probe_ctx, 1);
 	CU_ASSERT(g_ut_ctrlr_is_probed == false);
@@ -425,7 +421,6 @@ main(int argc, char **argv)
 	CU_pSuite	suite = NULL;
 	unsigned int	num_failures;
 
-	CU_set_error_action(CUEA_ABORT);
 	CU_initialize_registry();
 
 	suite = CU_add_suite("nvme_fabric", NULL, NULL);
@@ -435,9 +430,7 @@ main(int argc, char **argv)
 	CU_ADD_TEST(suite, test_nvme_fabric_discover_probe);
 	CU_ADD_TEST(suite, test_nvme_fabric_qpair_connect);
 
-	CU_basic_set_mode(CU_BRM_VERBOSE);
-	CU_basic_run_tests();
-	num_failures = CU_get_number_of_failures();
+	num_failures = spdk_ut_run_tests(argc, argv, NULL);
 	CU_cleanup_registry();
 	return num_failures;
 }

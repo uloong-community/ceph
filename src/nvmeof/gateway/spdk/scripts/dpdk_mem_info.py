@@ -265,11 +265,10 @@ def parse_segment(line):
 
 
 def parse_mempool_name(line):
-    trash, info = line.split()
     name, addr = line.split('@')
     name = name.replace("<", "")
     name = name.replace(">", "")
-    trash, name = name.split()
+    trash, sep, name = name.partition(' ')
 
     return name
 
@@ -339,7 +338,7 @@ def parse_mem_stats(stat_path):
                     try:
                         field, value = line.strip().split('=')
                         mempool_info[field] = value
-                    except Exception as e:
+                    except Exception:
                         pass
                 line = stats.readline()
 

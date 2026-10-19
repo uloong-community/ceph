@@ -10,6 +10,10 @@
 #include "spdk/nvmf.h"
 #include "spdk/bdev.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum spdk_nvmf_request_exec_status {
 	SPDK_NVMF_REQUEST_EXEC_STATUS_COMPLETE,
 	SPDK_NVMF_REQUEST_EXEC_STATUS_ASYNCHRONOUS,
@@ -24,6 +28,34 @@ enum spdk_nvmf_request_exec_status {
  */
 int spdk_nvmf_ctrlr_identify_ctrlr(struct spdk_nvmf_ctrlr *ctrlr,
 				   struct spdk_nvme_ctrlr_data *cdata);
+
+/**
+ * Fills log page struct with supported cmds and effects log page for specified controller
+ *
+ * \param ctrlr The NVMe-oF controller
+ * \param log_page target structure to be filled with cmds and effects supported by the controller
+ */
+void spdk_nvmf_get_cmds_and_effects_log_page(struct spdk_nvmf_ctrlr *ctrlr,
+		struct spdk_nvme_cmds_and_effect_log_page *log_page);
+
+/**
+ * Fills log page struct with feature identifiers effects log page for specified controller
+ *
+ * \param ctrlr The NVMe-oF controller
+ * \param log_page target struct to be filled with log page data
+ */
+
+void spdk_nvmf_get_feature_ids_effects_log_page(struct spdk_nvmf_ctrlr *ctrlr,
+		struct spdk_nvme_feature_ids_effects_log_page *log_page);
+
+/**
+ * Fill the log page struct with supported log pages for specified controller
+ *
+ * \param ctrlr The NVMe-oF controller
+ * \param log_page target struct to be filled with log pages supported by the controller
+ */
+void spdk_nvmf_get_supported_log_pages(struct spdk_nvmf_ctrlr *ctrlr,
+				       struct spdk_nvme_supported_log_pages *log_page);
 
 /**
  * Fills the I/O Command Set specific Identify Namespace data structure (CNS
@@ -61,6 +93,22 @@ int spdk_nvmf_ctrlr_identify_iocs_specific(struct spdk_nvmf_ctrlr *ctrlr,
 		void *cdata,
 		size_t cdata_size);
 
+
+/**
+ * Fills the I/O Command Set Independent Identify Namespace Data Structure
+ * (CNS 08h)
+ *
+ * \param ctrlr The NVMe-oF controller
+ * \param cmd The NVMe command
+ * \param rsp The NVMe command completion
+ * \param nsdata The filled in I/O Command Set Independent Identify Namespace Data
+ * \return \ref spdk_nvmf_request_exec_status
+ */
+int spdk_nvmf_identify_ns_iocs_independent(struct spdk_nvmf_ctrlr *ctrlr,
+		struct spdk_nvme_cmd *cmd,
+		struct spdk_nvme_cpl *rsp,
+		struct spdk_nvme_ns_iocs_independent_data *nsdata);
+
 /**
  * Fills the identify namespace attributes for the specified controller
  *
@@ -74,6 +122,19 @@ int spdk_nvmf_ctrlr_identify_ns(struct spdk_nvmf_ctrlr *ctrlr,
 				struct spdk_nvme_cmd *cmd,
 				struct spdk_nvme_cpl *rsp,
 				struct spdk_nvme_ns_data *nsdata);
+
+/**
+ * Fills the identify namespace attributes for the specified controller.
+ *
+ * This funtion uses nvme passthru for the namespaces that are backed by bdevs
+ * that support NVME_ADMIN IO type. It differs from spdk_nvmf_ctrlr_identify_ns
+ * by requesting identify namespace data and populate performance and atomic
+ * operations fields.
+ *
+ * \param req The NVMe-oF request
+ * \return \ref spdk_nvmf_request_exec_status
+ */
+int spdk_nvmf_ctrlr_identify_ns_ext(struct spdk_nvmf_request *req);
 
 /**
  * Callback function definition for a custom admin command handler.
@@ -153,6 +214,20 @@ int spdk_nvmf_bdev_ctrlr_abort_cmd(struct spdk_bdev *bdev, struct spdk_bdev_desc
 				   struct spdk_io_channel *ch, struct spdk_nvmf_request *req,
 				   struct spdk_nvmf_request *req_to_abort);
 
+
+/**
+ * Attempts to abort a request in the specified bdev
+ *
+ * \param bdev Bdev that is processing req_to_abort
+ * \param desc Bdev desc
+ * \param ch Channel on which req_to_abort was originally submitted
+ * \param req Abort cmd req
+ * \param req_to_abort The request that should be aborted
+ */
+int spdk_nvmf_bdev_ctrlr_io_cancel_cmd(struct spdk_bdev *bdev, struct spdk_bdev_desc *desc,
+				       struct spdk_io_channel *ch, struct spdk_nvmf_request *req,
+				       struct spdk_nvmf_request *req_to_abort);
+
 /**
  * Provide access to the underlying bdev that is associated with a namespace.
  *
@@ -195,13 +270,28 @@ struct spdk_nvmf_ctrlr *spdk_nvmf_request_get_ctrlr(struct spdk_nvmf_request *re
 struct spdk_nvmf_subsystem *spdk_nvmf_request_get_subsystem(struct spdk_nvmf_request *req);
 
 /**
- * Get the data and length associated with this request.
+ * Copy the data from the given @buf into the request iovec.
  *
  * \param req The NVMe-oF request
- * \param data The data buffer associated with this request
- * \param length The length of the data buffer
+ * \param buf The data buffer
+ * \param buflen The length of the data buffer
+ *
+ * \return the number of bytes copied
  */
-void spdk_nvmf_request_get_data(struct spdk_nvmf_request *req, void **data, uint32_t *length);
+size_t spdk_nvmf_request_copy_from_buf(struct spdk_nvmf_request *req,
+				       void *buf, size_t buflen);
+
+/**
+ * Copy the data from the request iovec into the given @buf.
+ *
+ * \param req The NVMe-oF request
+ * \param buf The data buffer
+ * \param buflen The length of the data buffer
+ *
+ * \return the number of bytes copied
+ */
+size_t spdk_nvmf_request_copy_to_buf(struct spdk_nvmf_request *req,
+				     void *buf, size_t buflen);
 
 /**
  * Get the NVMe-oF command associated with this request.
@@ -230,5 +320,9 @@ struct spdk_nvme_cpl *spdk_nvmf_request_get_response(struct spdk_nvmf_request *r
  * \return req_to_abort The NVMe-oF request that is in process of being aborted
  */
 struct spdk_nvmf_request *spdk_nvmf_request_get_req_to_abort(struct spdk_nvmf_request *req);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SPDK_NVMF_CMD_H_ */

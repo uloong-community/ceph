@@ -1,10 +1,11 @@
 /*   SPDX-License-Identifier: BSD-3-Clause
  *   Copyright (C) 2021 Intel Corporation. All rights reserved.
  *   Copyright (c) 2019, 2021 Mellanox Technologies LTD. All rights reserved.
+ *   Copyright (c) 2025, Oracle and/or its affiliates.
  */
 
 #include "spdk/stdinc.h"
-#include "spdk_cunit.h"
+#include "spdk_internal/cunit.h"
 #include "common/lib/test_env.c"
 #include "nvmf/nvmf.c"
 #include "spdk/bdev_module.h"
@@ -26,11 +27,12 @@ DEFINE_STUB(nvmf_ctrlr_async_event_ana_change_notice, int,
 	    (struct spdk_nvmf_ctrlr *ctrlr), 0);
 DEFINE_STUB(nvmf_transport_poll_group_remove, int, (struct spdk_nvmf_transport_poll_group *group,
 		struct spdk_nvmf_qpair *qpair), 0);
-DEFINE_STUB(nvmf_transport_req_free, int, (struct spdk_nvmf_request *req), 0);
+DEFINE_STUB_V(nvmf_transport_req_free, (struct spdk_nvmf_request *req));
 DEFINE_STUB(nvmf_transport_poll_group_poll, int, (struct spdk_nvmf_transport_poll_group *group), 0);
-DEFINE_STUB(nvmf_transport_accept, uint32_t, (struct spdk_nvmf_transport *transport), 0);
 DEFINE_STUB_V(nvmf_subsystem_remove_all_listeners, (struct spdk_nvmf_subsystem *subsystem,
 		bool stop));
+DEFINE_STUB_V(nvmf_subsystem_poll_group_update_ns_reservation, (const struct spdk_nvmf_ns *ns,
+		struct spdk_nvmf_subsystem_pg_ns_info *pg_ns));
 DEFINE_STUB(spdk_nvmf_subsystem_destroy, int, (struct spdk_nvmf_subsystem *subsystem,
 		nvmf_subsystem_destroy_cb cpl_cb, void *cpl_cb_arg), 0);
 DEFINE_STUB(spdk_nvmf_subsystem_get_first_listener, struct spdk_nvmf_subsystem_listener *,
@@ -56,8 +58,6 @@ DEFINE_STUB(spdk_nvmf_subsystem_get_min_cntlid, uint16_t,
 	    (const struct spdk_nvmf_subsystem *subsystem), 0);
 DEFINE_STUB(spdk_nvmf_subsystem_get_max_cntlid, uint16_t,
 	    (const struct spdk_nvmf_subsystem *subsystem), 0);
-DEFINE_STUB(spdk_nvmf_subsystem_listener_get_trid, const struct spdk_nvme_transport_id *,
-	    (struct spdk_nvmf_subsystem_listener *listener), NULL);
 DEFINE_STUB(spdk_nvme_transport_id_adrfam_str, const char *, (enum spdk_nvmf_adrfam adrfam), NULL);
 DEFINE_STUB(spdk_nvmf_subsystem_get_first_host, struct spdk_nvmf_host *,
 	    (struct spdk_nvmf_subsystem *subsystem), 0);
@@ -66,7 +66,8 @@ DEFINE_STUB(spdk_nvmf_subsystem_get_next_host, struct spdk_nvmf_host *,
 	    (struct spdk_nvmf_subsystem *subsystem, struct spdk_nvmf_host *prev_host), NULL);
 DEFINE_STUB(spdk_nvmf_subsystem_get_first_ns, struct spdk_nvmf_ns *,
 	    (struct spdk_nvmf_subsystem *subsystem), NULL);
-DEFINE_STUB(nvmf_subsystem_get_ana_reporting, bool, (struct spdk_nvmf_subsystem *subsystem), false);
+DEFINE_STUB(spdk_nvmf_subsystem_get_ana_reporting, bool, (struct spdk_nvmf_subsystem *subsystem),
+	    false);
 DEFINE_STUB_V(spdk_nvmf_ns_get_opts, (const struct spdk_nvmf_ns *ns,
 				      struct spdk_nvmf_ns_opts *opts, size_t opts_size));
 DEFINE_STUB(spdk_nvmf_ns_get_id, uint32_t, (const struct spdk_nvmf_ns *ns), 0);
@@ -106,8 +107,18 @@ DEFINE_STUB(spdk_nvmf_subsystem_get_first, struct spdk_nvmf_subsystem *,
 	    (struct spdk_nvmf_tgt *tgt), NULL);
 DEFINE_STUB_V(nvmf_transport_dump_opts, (struct spdk_nvmf_transport *transport,
 		struct spdk_json_write_ctx *w, bool named));
-DEFINE_STUB_V(nvmf_transport_listen_dump_opts, (struct spdk_nvmf_transport *transport,
-		const struct spdk_nvme_transport_id *trid, struct spdk_json_write_ctx *w));
+DEFINE_STUB_V(nvmf_transport_listen_dump_trid, (const struct spdk_nvme_transport_id *trid,
+		struct spdk_json_write_ctx *w));
+DEFINE_STUB(spdk_nvme_transport_id_compare, int, (const struct spdk_nvme_transport_id *trid1,
+		const struct spdk_nvme_transport_id *trid2), 0);
+DEFINE_STUB_V(spdk_nvmf_send_discovery_log_notice, (struct spdk_nvmf_tgt *tgt,
+		const char *hostnqn));
+DEFINE_STUB(nvmf_nqn_is_valid, bool, (const char *nqn), true);
+DEFINE_STUB(nvmf_nqn_is_discovery, bool, (const char *nqn), true);
+DEFINE_STUB(spdk_key_get_name, const char *, (struct spdk_key *k), NULL);
+DEFINE_STUB(nvmf_qpair_auth_init, int, (struct spdk_nvmf_qpair *q), 0);
+DEFINE_STUB_V(nvmf_qpair_auth_destroy, (struct spdk_nvmf_qpair *q));
+DEFINE_STUB_V(nvmf_tgt_stop_mdns_prr, (struct spdk_nvmf_tgt *tgt));
 
 struct spdk_io_channel {
 	struct spdk_thread		*thread;
@@ -155,18 +166,20 @@ test_nvmf_tgt_create_poll_group(void)
 	MOCK_SET(spdk_bdev_get_io_channel, &ch);
 
 	tgt.max_subsystems = 1;
-	tgt.subsystems = calloc(tgt.max_subsystems, sizeof(struct spdk_nvmf_subsystem *));
-	SPDK_CU_ASSERT_FATAL(tgt.subsystems != NULL);
+	RB_INIT(&tgt.subsystems);
 
-	tgt.subsystems[0] = &subsystem;
-	tgt.subsystems[0]->id = 0;
-	tgt.subsystems[0]->max_nsid = 1;
-	tgt.subsystems[0]->ns = calloc(1, sizeof(struct spdk_nvmf_ns *));
-	SPDK_CU_ASSERT_FATAL(tgt.subsystems[0]->ns != NULL);
+	/* Make sure subsystem has enough in subnqn so it can be
+	 * inserted into RB-tree.
+	 */
+	snprintf(subsystem.subnqn, sizeof(subsystem.subnqn), "abc");
+	RB_INSERT(subsystem_tree, &tgt.subsystems, &subsystem);
+	subsystem.id = 0;
+	subsystem.max_nsid = 1;
+	subsystem.ns = calloc(1, sizeof(struct spdk_nvmf_ns *));
+	SPDK_CU_ASSERT_FATAL(subsystem.ns != NULL);
+	MOCK_SET(spdk_nvmf_subsystem_get_first, &subsystem);
 
-	tgt.subsystems[0]->ns[0] = &ns;
-	ns.crkey = 0xaa;
-	ns.rtype = 0xbb;
+	subsystem.ns[0] = &ns;
 	TAILQ_INIT(&ns.registrants);
 	ns.bdev = &bdev;
 	spdk_uuid_generate(&bdev.uuid);
@@ -174,6 +187,7 @@ test_nvmf_tgt_create_poll_group(void)
 
 	TAILQ_INIT(&tgt.transports);
 	TAILQ_INIT(&tgt.poll_groups);
+	tgt.num_poll_groups = 0;
 	pthread_mutex_init(&tgt.mutex, NULL);
 	transport.tgt = &tgt;
 	TAILQ_INSERT_TAIL(&tgt.transports, &transport, link);
@@ -188,16 +202,15 @@ test_nvmf_tgt_create_poll_group(void)
 	CU_ASSERT(group.sgroups[0].ns_info[0].channel == &ch);
 	CU_ASSERT(!memcmp(&group.sgroups[0].ns_info[0].uuid, &bdev.uuid, 16));
 	CU_ASSERT(group.sgroups[0].ns_info[0].num_blocks == 512);
-	CU_ASSERT(group.sgroups[0].ns_info[0].crkey == 0xaa);
-	CU_ASSERT(group.sgroups[0].ns_info[0].rtype == 0xbb);
 	CU_ASSERT(TAILQ_FIRST(&tgt.poll_groups) == &group);
+	CU_ASSERT(tgt.num_poll_groups == 1);
 	CU_ASSERT(group.thread == thread);
-	CU_ASSERT(group.poller != NULL);
 
 	nvmf_tgt_destroy_poll_group((void *)&tgt, (void *)&group);
 	CU_ASSERT(TAILQ_EMPTY(&tgt.poll_groups));
-	free(tgt.subsystems[0]->ns);
-	free(tgt.subsystems);
+	CU_ASSERT(tgt.num_poll_groups == 0);
+	free(subsystem.ns);
+	MOCK_CLEAR(spdk_nvmf_subsystem_get_first);
 
 	spdk_thread_exit(thread);
 	while (!spdk_thread_is_exited(thread)) {
@@ -213,16 +226,13 @@ main(int argc, char **argv)
 	CU_pSuite	suite = NULL;
 	unsigned int	num_failures;
 
-	CU_set_error_action(CUEA_ABORT);
 	CU_initialize_registry();
 
 	suite = CU_add_suite("nvmf", NULL, NULL);
 
 	CU_ADD_TEST(suite, test_nvmf_tgt_create_poll_group);
 
-	CU_basic_set_mode(CU_BRM_VERBOSE);
-	CU_basic_run_tests();
-	num_failures = CU_get_number_of_failures();
+	num_failures = spdk_ut_run_tests(argc, argv, NULL);
 	CU_cleanup_registry();
 	return num_failures;
 }

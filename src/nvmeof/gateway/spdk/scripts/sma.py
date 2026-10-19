@@ -4,7 +4,6 @@
 #  All rights reserved.
 #
 
-from argparse import ArgumentParser
 import importlib
 import logging
 import os
@@ -12,6 +11,8 @@ import signal
 import sys
 import threading
 import time
+from argparse import ArgumentParser
+
 import yaml
 
 sys.path.append(os.path.dirname(__file__) + '/../python')
@@ -133,7 +134,7 @@ def run(agent):
     agent.stop()
 
 
-if __name__ == '__main__':
+def main():
     logging.basicConfig(level=os.environ.get('SMA_LOGLEVEL', 'WARNING').upper())
 
     config = parse_argv()
@@ -152,3 +153,7 @@ if __name__ == '__main__':
     init_crypto(config, client)
     register_devices(agent, devices, config)
     run(agent)
+
+
+if __name__ == '__main__':
+    main()

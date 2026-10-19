@@ -87,7 +87,7 @@ digest variables
 	declare_var_vector_reg	l1_abcd_saved,6
 	declare_var_vector_reg	l1_efgh_saved,7
 /*
-Temporay variables
+Temporary variables
 */
 	declare_var_vector_reg	l0_tmp0,8
 	declare_var_vector_reg	l0_tmp1,9
@@ -110,10 +110,10 @@ Message variables
 
 
 /*
-	void sha256_mb_ce_x2(SHA256_JOB *, SHA256_JOB *, int);
+	void sha256_mb_ce_x2(ISAL_SHA256_JOB *, ISAL_SHA256_JOB *, int);
 */
 /*
-Arguements list
+Arguments list
 */
 	l0_job 	.req	x0
 	l1_job 	.req	x1
@@ -141,7 +141,8 @@ sha256_mb_ce_x2:
 start_loop:
 
 	//load key addr
-	adr	tmp, KEY
+	adrp	tmp, KEY
+	add	tmp, tmp, :lo12:KEY
 	//load msgs
 	ld1	{l0_msg0_v.4s-l0_msg3_v.4s},[l0_data]
 	ld1	{l1_msg0_v.4s-l1_msg3_v.4s},[l1_data]

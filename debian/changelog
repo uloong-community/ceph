@@ -1,5 +1,41 @@
-ceph (20.2.0-0ubuntu2.1) resolute-security; urgency=medium
+ceph (20.2.4+ds1-0ubuntu0.26.04.1) resolute; urgency=medium
 
+  [ Luciano Lo Giudice ]
+  * New upstream point release (LP: #2166817)
+  * d/p/*: Refresh
+  * d/p/CVE-2024-47866.patch: Removed, no longer needed.
+  * d/p/CVE-2026-54330.patch: Removed, no longer needed.
+  * d/p/boost-resolute-fix.patch: Removed neorados hunk, no longer needed.
+  * d/p/cephadm-pyo3-fix.patch: Removed, no longer needed.
+  * d/p/python-3.14.patch: Allow builds with Python 3.14
+  * d/p/s390x-noexec.patch: Disable executable stacks on s390x
+  * d/p/CVE-2024-31884.patch: Removed, no longer needed.
+  * d/p/snapshot-upgrade-fix.patch: Removed, no longer needed.
+  * d/control: Add the libcephfs-proxy2 and libcephfs-daemon packages
+  * d/ceph-mgr-modules-core.install: Add the mds_autoscaler, smb and rgw modules
+  * d/ceph-mgr.install: Add the cherrypy_mgr module (LP: #2169663)
+  * d/p/reinstate-auth-supported.patch: Re-add the 'auth_supported' librbd option (LP: #2172324)
+  * d/plibsqlite3-mod-ceph.symbols: New symbol file for sqlite3 bindings
+  * d/p/boost-resolute-fix.patch: Add fix for RGW crash (LP: #2154304)
+  * d/control: Update dependencies for cephadm (LP: #2150665)
+
+  [ Matthew Ruffell ]
+  * Starting an effort to merge to debian unstable. Changes adopted:
+    - d/ceph-fuse.install: added manpage.
+    - d/cephfs-mirror.install: added manpage.
+    - d/libcephfs-dev.install: added types.h
+    - d/radosgw.install: added manpage.
+  * Make source tarball repack visible, add +ds. (LP: #2165173):
+    - d/watch: merge with unstable, remove d/repack usage.
+  * Refresh and update excluded files (LP: #2165179):
+    - d/clean: moved to d/source/options.
+    - d/copyright
+    - d/source/options: entire file from unstable.
+
+ -- Luciano Lo Giudice <luciano.logiudice@canonical.com>  Thu, 19 Oct 2026 11:14:08 -0300
+
+ceph (20.2.0-0ubuntu2.1) resolute-security; urgency=medium
+ 
   * SECURITY UPDATE: RGW SigV4 unsigned header acceptance
     - debian/patches/CVE-2026-54330.patch: Reject SigV4 requests with
       unsigned host and x-amz-* headers to prevent privilege escalation;
