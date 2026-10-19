@@ -7,7 +7,7 @@ Author: Luciano Lo Giudice <luciano.logiudice@canonical.com>
 Forwarded: not-needed
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 73769ebc88..d74ae639c2 100644
+index 39c7e2d4f7..351748bc24 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -716,8 +716,8 @@ option(WITH_SYSTEM_BOOST "require and build with system Boost" OFF)
@@ -22,10 +22,10 @@ index 73769ebc88..d74ae639c2 100644
  
  if(WITH_MGR)
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index a0e8c583ab..ce651d80a3 100644
+index dc272546b9..186c2f9ff2 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -496,7 +496,6 @@ set(ceph_common_deps
+@@ -503,7 +503,6 @@ set(ceph_common_deps
    json_spirit erasure_code extblkdev arch crc32
    ${LIB_RESOLV}
    Boost::thread
@@ -192,6 +192,39 @@ index c6e3ab50b8..8b28590734 100644
 +}
 +
  #endif
+diff --git a/src/common/async/completion.h b/src/common/async/completion.h
+index 6cdfaaa63b..08e9f93bb7 100644
+--- a/src/common/async/completion.h
++++ b/src/common/async/completion.h
+@@ -246,9 +246,28 @@ class CompletionImpl final : public Completion<void(Args...), T> {
+                                            std::forward<TArgs>(args)...)};
+   }
+ 
++#if __cplusplus >= 202002L
++
++  // C++20 destroying delete.
++  // When this overload is selected by `delete ptr`, the compiler does NOT call
++  // ~CompletionImpl(). We must do the full teardown here. We route through
++  // destroy() so that:
++  //  - the completion’s custom lifecycle (defer/dispatch/post) is honored,
++  //  - the object’s destructor is invoked, and
++  //  - deallocation is performed using the matching allocator (RebindAlloc2).
++  // Keep this function noexcept; destroy() is responsible for both destruction
++  // and allocator-aware deallocation.
++  static void operator delete(CompletionImpl* ptr, std::destroying_delete_t) noexcept {
++    ptr->destroy();
++  }
++
++#else
++
+   static void operator delete(void *p) {
+     static_cast<CompletionImpl*>(p)->destroy();
+   }
++
++#endif
+ };
+ 
+ } // namespace detail
 diff --git a/src/include/uuid.h b/src/include/uuid.h
 index a5d63c3729..3e9003a9ca 100644
 --- a/src/include/uuid.h
@@ -290,10 +323,20 @@ index 51f1687fc4..88aea2f14c 100644
  	  monc->get_version(
  	    "osdmap",
 diff --git a/src/rgw/CMakeLists.txt b/src/rgw/CMakeLists.txt
-index f6ae85fd4e..428297a5d0 100644
+index f6ae85fd4e..0479b8f154 100644
 --- a/src/rgw/CMakeLists.txt
 +++ b/src/rgw/CMakeLists.txt
-@@ -350,7 +350,7 @@ if(WITH_OPENLDAP)
+@@ -3,6 +3,9 @@ if(NOT GPERF)
+   message(FATAL_ERROR "Can't find gperf")
+ endif()
+ 
++# Work around Boost.Asio thread-local small-block recycling crashes in RGW HTTP completions.
++add_compile_definitions(BOOST_ASIO_DISABLE_SMALL_BLOCK_RECYCLING)
++
+ if(WITH_RADOSGW_BACKTRACE_LOGGING)
+   add_definitions(-D_BACKTRACE_LOGGING)
+ endif(WITH_RADOSGW_BACKTRACE_LOGGING)
+@@ -350,7 +353,7 @@ if(WITH_OPENLDAP)
  endif()
  if(WITH_RADOSGW_LUA_PACKAGES)
    target_link_libraries(rgw_common
@@ -516,19 +559,6 @@ index 2143a092f2..93ddc03a24 100644
  install(TARGETS
    ceph_test_lazy_omap_stats
    DESTINATION ${CMAKE_INSTALL_BINDIR})
-diff --git a/src/test/librados/CMakeLists.txt b/src/test/librados/CMakeLists.txt
-index e80f646065..b3f7539dac 100644
---- a/src/test/librados/CMakeLists.txt
-+++ b/src/test/librados/CMakeLists.txt
-@@ -132,7 +132,7 @@ target_include_directories(ceph_test_rados_api_tier_pp
-   PUBLIC "${CMAKE_SOURCE_DIR}/src/rgw/driver/rados"
-   PUBLIC "${CMAKE_SOURCE_DIR}/src/rgw")
- target_link_libraries(ceph_test_rados_api_tier_pp
--  librados global ${UNITTEST_LIBS} Boost::system radostest-cxx cls_cas_internal
-+  librados global ${UNITTEST_LIBS} radostest-cxx cls_cas_internal
-   cls_cas_client Boost::context)
- 
- add_executable(ceph_test_rados_api_snapshots
 diff --git a/src/test/mon/CMakeLists.txt b/src/test/mon/CMakeLists.txt
 index 8c271407e9..5035e4c124 100644
 --- a/src/test/mon/CMakeLists.txt
@@ -542,19 +572,6 @@ index 8c271407e9..5035e4c124 100644
  set_target_properties(ceph_test_mon_memory_target PROPERTIES
    SKIP_RPATH TRUE
    INSTALL_RPATH "")
-diff --git a/src/test/neorados/CMakeLists.txt b/src/test/neorados/CMakeLists.txt
-index 968ef609cd..f40efd8085 100644
---- a/src/test/neorados/CMakeLists.txt
-+++ b/src/test/neorados/CMakeLists.txt
-@@ -11,7 +11,7 @@ target_link_libraries(ceph_test_neorados_start_stop global libneorados
-   ${unittest_libs})
- 
- add_executable(ceph_test_neorados_completions completions.cc)
--target_link_libraries(ceph_test_neorados_completions Boost::system pthread
-+target_link_libraries(ceph_test_neorados_completions pthread
-   ${unittest_libs})
- 
- add_executable(ceph_test_neorados_op_speed op_speed.cc)
 diff --git a/src/tools/immutable_object_cache/CacheServer.cc b/src/tools/immutable_object_cache/CacheServer.cc
 index a4c4e3bc36..43765fa972 100644
 --- a/src/tools/immutable_object_cache/CacheServer.cc

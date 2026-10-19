@@ -80,7 +80,10 @@ describe('Dashbord Component', () => {
       num_pools: 14,
       bytes_used: 3236978688,
       bytes_total: 325343772672,
-      num_pgs: 497
+      num_pgs: 497,
+      write_bytes_sec: 0,
+      read_bytes_sec: 0,
+      recovering_bytes_per_sec: 0
     },
     mgrmap: {
       num_active: 1,
@@ -119,7 +122,8 @@ describe('Dashbord Component', () => {
         inhibitedBy: null
       },
       receivers: ['ceph2'],
-      fingerprint: 'fingerprint'
+      fingerprint: 'fingerprint',
+      alert_count: 1
     },
     {
       labels: {
@@ -141,7 +145,8 @@ describe('Dashbord Component', () => {
         inhibitedBy: null
       },
       receivers: ['default'],
-      fingerprint: 'fingerprint'
+      fingerprint: 'fingerprint',
+      alert_count: 1
     },
     {
       labels: {
@@ -163,7 +168,8 @@ describe('Dashbord Component', () => {
         inhibitedBy: null
       },
       receivers: ['ceph'],
-      fingerprint: 'fingerprint'
+      fingerprint: 'fingerprint',
+      alert_count: 1
     }
   ];
 
@@ -201,7 +207,7 @@ describe('Dashbord Component', () => {
     component.prometheusAlertService.alerts = alertsPayload;
     component.isAlertmanagerConfigured = true;
     let prometheusAlertService = TestBed.inject(PrometheusAlertService);
-    spyOn(prometheusAlertService, 'getAlerts').and.callFake(() => of([]));
+    spyOn(prometheusAlertService, 'getGroupedAlerts').and.callFake(() => of([]));
     prometheusAlertService.activeCriticalAlerts = 2;
     prometheusAlertService.activeWarningAlerts = 1;
   });

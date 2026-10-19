@@ -13,15 +13,19 @@
 #include "spdk/string.h"
 #include "spdk/util.h"
 #include "spdk/bit_array.h"
+#include "spdk/config.h"
+#include "nvmf_controller_stats.h"
 
 #include "spdk_internal/assert.h"
 
 #include "nvmf_internal.h"
 
+static int rpc_ana_state_parse(const char *str, enum spdk_nvme_ana_state *ana_state);
+
 static int
 json_write_hex_str(struct spdk_json_write_ctx *w, const void *data, size_t size)
 {
-	static const char hex_char[16] = "0123456789ABCDEF";
+	static const char __spdk_nonstring hex_char[16] = "0123456789ABCDEF";
 	const uint8_t *buf = data;
 	char *str, *out;
 	int rc;
@@ -142,27 +146,12 @@ decode_ns_eui64(const struct spdk_json_val *val, void *out)
 	return rc;
 }
 
-static int
-decode_ns_uuid(const struct spdk_json_val *val, void *out)
-{
-	char *str = NULL;
-	int rc;
-
-	rc = spdk_json_decode_string(val, &str);
-	if (rc == 0) {
-		rc = spdk_uuid_parse(out, str);
-	}
-
-	free(str);
-	return rc;
-}
-
 struct rpc_get_subsystem {
 	char *nqn;
 	char *tgt_name;
 };
 
-static const struct spdk_json_object_decoder rpc_get_subsystem_decoders[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_get_subsystems_decoders[] = {
 	{"nqn", offsetof(struct rpc_get_subsystem, nqn), spdk_json_decode_string, true},
 	{"tgt_name", offsetof(struct rpc_get_subsystem, tgt_name), spdk_json_decode_string, true},
 };
@@ -185,24 +174,13 @@ dump_nvmf_subsystem(struct spdk_json_write_ctx *w, struct spdk_nvmf_subsystem *s
 
 	spdk_json_write_named_array_begin(w, "listen_addresses");
 
-	for (listener = spdk_nvmf_subsystem_get_first_listener(subsystem); listener != NULL;
-	     listener = spdk_nvmf_subsystem_get_next_listener(subsystem, listener)) {
-		const struct spdk_nvme_transport_id *trid;
-		const char *adrfam;
-
-		trid = spdk_nvmf_subsystem_listener_get_trid(listener);
+	TAILQ_FOREACH(listener, &subsystem->listeners, link) {
+		if (!nvmf_subsystem_listener_is_active(listener)) {
+			continue;
+		}
 
 		spdk_json_write_object_begin(w);
-		adrfam = spdk_nvme_transport_id_adrfam_str(trid->adrfam);
-		if (adrfam == NULL) {
-			adrfam = "unknown";
-		}
-		/* NOTE: "transport" is kept for compatibility; new code should use "trtype" */
-		spdk_json_write_named_string(w, "transport", trid->trstring);
-		spdk_json_write_named_string(w, "trtype", trid->trstring);
-		spdk_json_write_named_string(w, "adrfam", adrfam);
-		spdk_json_write_named_string(w, "traddr", trid->traddr);
-		spdk_json_write_named_string(w, "trsvcid", trid->trsvcid);
+		nvmf_transport_listen_dump_trid(listener->trid, w);
 		spdk_json_write_object_end(w);
 	}
 	spdk_json_write_array_end(w);
@@ -216,6 +194,14 @@ dump_nvmf_subsystem(struct spdk_json_write_ctx *w, struct spdk_nvmf_subsystem *s
 	     host = spdk_nvmf_subsystem_get_next_host(subsystem, host)) {
 		spdk_json_write_object_begin(w);
 		spdk_json_write_named_string(w, "nqn", spdk_nvmf_host_get_nqn(host));
+		if (host->dhchap_key != NULL) {
+			spdk_json_write_named_string(w, "dhchap_key",
+						     spdk_key_get_name(host->dhchap_key));
+		}
+		if (host->dhchap_ctrlr_key != NULL) {
+			spdk_json_write_named_string(w, "dhchap_ctrlr_key",
+						     spdk_key_get_name(host->dhchap_ctrlr_key));
+		}
 		spdk_json_write_object_end(w);
 	}
 	spdk_json_write_array_end(w);
@@ -233,6 +219,8 @@ dump_nvmf_subsystem(struct spdk_json_write_ctx *w, struct spdk_nvmf_subsystem *s
 		if (max_namespaces != 0) {
 			spdk_json_write_named_uint32(w, "max_namespaces", max_namespaces);
 		}
+
+		spdk_json_write_named_bool(w, "passthrough", subsystem->passthrough);
 
 		spdk_json_write_named_uint32(w, "min_cntlid", spdk_nvmf_subsystem_get_min_cntlid(subsystem));
 		spdk_json_write_named_uint32(w, "max_cntlid", spdk_nvmf_subsystem_get_max_cntlid(subsystem));
@@ -259,14 +247,11 @@ dump_nvmf_subsystem(struct spdk_json_write_ctx *w, struct spdk_nvmf_subsystem *s
 				json_write_hex_str(w, ns_opts.eui64, sizeof(ns_opts.eui64));
 			}
 
-			if (!spdk_mem_all_zero(&ns_opts.uuid, sizeof(ns_opts.uuid))) {
-				char uuid_str[SPDK_UUID_STRING_LEN];
-
-				spdk_uuid_fmt_lower(uuid_str, sizeof(uuid_str), &ns_opts.uuid);
-				spdk_json_write_named_string(w, "uuid", uuid_str);
+			if (!spdk_uuid_is_null(&ns_opts.uuid)) {
+				spdk_json_write_named_uuid(w, "uuid", &ns_opts.uuid);
 			}
 
-			if (nvmf_subsystem_get_ana_reporting(subsystem)) {
+			if (spdk_nvmf_subsystem_get_ana_reporting(subsystem)) {
 				spdk_json_write_named_uint32(w, "anagrpid", ns_opts.anagrpid);
 			}
 
@@ -287,8 +272,8 @@ rpc_nvmf_get_subsystems(struct spdk_jsonrpc_request *request,
 	struct spdk_nvmf_tgt *tgt;
 
 	if (params) {
-		if (spdk_json_decode_object(params, rpc_get_subsystem_decoders,
-					    SPDK_COUNTOF(rpc_get_subsystem_decoders),
+		if (spdk_json_decode_object(params, rpc_nvmf_get_subsystems_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_get_subsystems_decoders),
 					    &req)) {
 			SPDK_ERRLOG("spdk_json_decode_object failed\n");
 			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -335,6 +320,296 @@ rpc_nvmf_get_subsystems(struct spdk_jsonrpc_request *request,
 }
 SPDK_RPC_REGISTER("nvmf_get_subsystems", rpc_nvmf_get_subsystems, SPDK_RPC_RUNTIME)
 
+struct rpc_get_ctrl_io_stats {
+	char *nqn;
+	char *host_nqn;
+	char *tgt_name;
+	bool reset;
+};
+
+static const struct spdk_json_object_decoder rpc_get_ctrl_io_stats_decoders[] = {
+	{"nqn", offsetof(struct rpc_get_ctrl_io_stats, nqn), spdk_json_decode_string, true},
+	{"host_nqn", offsetof(struct rpc_get_ctrl_io_stats, host_nqn), spdk_json_decode_string, true},
+	{"tgt_name", offsetof(struct rpc_get_ctrl_io_stats, tgt_name), spdk_json_decode_string, true},
+	{"reset", offsetof(struct rpc_get_ctrl_io_stats, reset), spdk_json_decode_bool, true}
+};
+
+struct rpc_max_qp_ctx {
+	struct qp_io_stats stats;
+	struct spdk_nvmf_ctrlr *ctrlr;
+	struct spdk_jsonrpc_request *request;
+	bool supported;
+	bool has_max;
+	bool reset_stats;
+};
+
+static void
+rpc_collect_qp_stats(struct spdk_io_channel_iter *i)
+{
+	struct rpc_max_qp_ctx *ctx = spdk_io_channel_iter_get_ctx(i);
+	struct spdk_nvmf_poll_group *pg;
+	struct spdk_nvmf_qpair *qpair;
+
+	struct spdk_io_channel *ch = spdk_io_channel_iter_get_channel(i);
+	if (!ch) {
+		spdk_for_each_channel_continue(i, -ENOMEM);
+		return;
+	}
+	pg = spdk_io_channel_get_ctx(ch);
+	TAILQ_FOREACH(qpair, &pg->qpairs, link) {
+		if (qpair->ctrlr != ctx->ctrlr) {
+			continue;
+		}
+		struct qp_io_stats *stats = NULL;
+		if (qpair->transport->ops->get_qp_statistics) {
+			qpair->transport->ops->get_qp_statistics(qpair, (void **)&stats, false);
+		}
+		if (stats == NULL) {
+			ctx->supported = false;
+			continue;
+		}
+		if (ctx->reset_stats) {
+			spdk_nvmf_stats_reset_qp(stats);
+		} else {
+			spdk_nvmf_accumulate_stats(&ctx->stats, stats);
+			ctx->has_max = true;
+		}
+	}
+	spdk_for_each_channel_continue(i, 0);
+}
+
+static void
+rpc_collect_done(struct spdk_io_channel_iter *i, int status)
+{
+	struct rpc_max_qp_ctx *ctx = spdk_io_channel_iter_get_ctx(i);
+	struct spdk_json_write_ctx *w;
+	w = spdk_jsonrpc_begin_result(ctx->request);
+	if (!ctx->supported) {
+		SPDK_NOTICELOG("RPC io stats feature not supported\n");
+		spdk_json_write_object_begin(w);
+		spdk_json_write_named_string(w, "supported", "io statistics feature is not supported");
+		spdk_json_write_object_end(w);
+	} else if (ctx->reset_stats) {
+		spdk_json_write_object_begin(w);
+		spdk_json_write_named_bool(w, "reset", true);
+		spdk_json_write_object_end(w);
+	} else if (ctx->has_max) {
+		spdk_nvmf_dump_ctrl_stats(w, &ctx->stats);
+	} else {
+		spdk_nvmf_dump_empty_ctrl_stats(w);
+	}
+	spdk_jsonrpc_end_result(ctx->request, w);
+	free(ctx);
+}
+
+static void
+rpc_nvmf_get_ctrl_io_stats(struct spdk_jsonrpc_request *request,
+			   const struct spdk_json_val *params)
+{
+	struct rpc_get_ctrl_io_stats req = { 0 };
+	struct spdk_nvmf_subsystem *subsystem = NULL;
+	struct spdk_nvmf_tgt *tgt;
+	struct spdk_nvmf_ctrlr *ctrlr = NULL;
+	bool found_ctrl = false;
+	struct rpc_max_qp_ctx *ctx = NULL;
+	if (params) {
+		if (spdk_json_decode_object(params, rpc_get_ctrl_io_stats_decoders,
+					SPDK_COUNTOF(rpc_get_ctrl_io_stats_decoders),
+					&req)) {
+			SPDK_ERRLOG("spdk_json_decode_object failed\n");
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+			return;
+		}
+	}
+	tgt = spdk_nvmf_get_tgt(req.tgt_name);
+	if (!tgt) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		goto cleanup;
+	}
+	if (!req.nqn || !req.host_nqn) {
+		spdk_jsonrpc_send_error_response(request,
+						SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						"nqn and host_nqn are required");
+		goto cleanup;
+	}
+	if (req.nqn) {
+		subsystem = spdk_nvmf_tgt_find_subsystem(tgt, req.nqn);
+		if (!subsystem) {
+			SPDK_ERRLOG("subsystem '%s' does not exist\n", req.nqn);
+			spdk_jsonrpc_send_error_response(request, -ENODEV, spdk_strerror(ENODEV));
+			goto cleanup;
+		}
+		TAILQ_FOREACH(ctrlr, &subsystem->ctrlrs, link) {
+			if (strcmp(ctrlr->hostnqn, req.host_nqn) == 0) {
+				/* Found controller */
+				found_ctrl = true;
+				ctx = calloc(1, sizeof(*ctx));
+				if (!ctx) {
+					spdk_jsonrpc_send_error_response(request,
+									 SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+									 "Out of memory");
+					goto cleanup;
+				}
+				spdk_nvmf_stats_reset_qp(&ctx->stats);
+				ctx->ctrlr = ctrlr;
+				break;
+			}
+		}
+		if (!found_ctrl) {
+			SPDK_ERRLOG("controller does not exist for host '%s'\n", req.host_nqn);
+			spdk_jsonrpc_send_error_response(request, -ENODEV, spdk_strerror(ENODEV));
+			goto cleanup;
+		}
+	}
+	ctx->request = request;
+	ctx->reset_stats = req.reset;
+	ctx->supported = true;
+	SPDK_NOTICELOG("RPC starting for_each_channel ctx=%p ctrlr=%p tgt=%s reset? %d\n",
+		       ctx, ctx->ctrlr, req.tgt_name, ctx->reset_stats);
+	spdk_for_each_channel(tgt, rpc_collect_qp_stats, ctx, rpc_collect_done);
+cleanup:
+	free(req.tgt_name);
+	free(req.nqn);
+	free(req.host_nqn);
+}
+
+SPDK_RPC_REGISTER("nvmf_get_ctrl_io_stats", rpc_nvmf_get_ctrl_io_stats, SPDK_RPC_RUNTIME)
+
+struct rpc_enable_ctrl_io_stats {
+	char *trtype;
+	char *tgt_name;
+	bool  enable;
+};
+
+static const struct spdk_json_object_decoder rpc_enable_ctrl_io_stats_decoders[] = {
+	{"trtype", offsetof(struct rpc_enable_ctrl_io_stats, trtype), spdk_json_decode_string, true},
+	{"tgt_name", offsetof(struct rpc_enable_ctrl_io_stats, tgt_name), spdk_json_decode_string, true},
+	{"enable", offsetof(struct rpc_enable_ctrl_io_stats, enable), spdk_json_decode_bool, true}
+};
+
+struct rpc_reset_all_ctrls_stats_ctx {
+	struct spdk_jsonrpc_request *request;
+	char *tgt_name;
+	bool  enable;
+	char *trtype;
+};
+
+static void
+rpc_reset_qp_stats(struct spdk_io_channel_iter *i)
+{
+	struct spdk_nvmf_poll_group *pg;
+	struct spdk_nvmf_qpair *qpair;
+
+	struct spdk_io_channel *ch = spdk_io_channel_iter_get_channel(i);
+	if (!ch) {
+		spdk_for_each_channel_continue(i, -ENOMEM);
+		return;
+	}
+	pg = spdk_io_channel_get_ctx(ch);
+	TAILQ_FOREACH(qpair, &pg->qpairs, link) {
+		if (qpair->ctrlr) {
+			struct qp_io_stats *stats = NULL;
+			if (qpair->transport->ops->get_qp_statistics) {
+				qpair->transport->ops->get_qp_statistics(qpair, (void **)&stats, true);
+			}
+			if (stats == NULL) {
+				continue;
+			}
+			SPDK_NOTICELOG("reset statistics for qp %p\n",qpair);
+			spdk_nvmf_stats_reset_qp(stats);
+		}
+	}
+	spdk_for_each_channel_continue(i, 0);
+}
+
+static void
+rpc_reset_done(struct spdk_io_channel_iter *i, int status)
+{
+	struct rpc_reset_all_ctrls_stats_ctx *ctx = spdk_io_channel_iter_get_ctx(i);
+	struct spdk_json_write_ctx *w;
+
+	w = spdk_jsonrpc_begin_result(ctx->request);
+	spdk_json_write_object_begin(w);
+	spdk_json_write_named_string(w, "trtype", ctx->trtype);
+	spdk_json_write_named_bool(w, "enabled", ctx->enable);
+	spdk_json_write_object_end(w);
+	spdk_jsonrpc_end_result(ctx->request, w);
+	free(ctx->trtype);
+	free(ctx->tgt_name);
+	free(ctx);
+}
+
+static void
+rpc_nvmf_enable_ctrl_io_stats(struct spdk_jsonrpc_request *request,
+			   const struct spdk_json_val *params)
+{
+	struct rpc_enable_ctrl_io_stats req = { 0 };
+	struct spdk_nvmf_tgt *tgt;
+	if (params) {
+		if (spdk_json_decode_object(params, rpc_enable_ctrl_io_stats_decoders,
+					SPDK_COUNTOF(rpc_enable_ctrl_io_stats_decoders),
+					&req)) {
+			SPDK_ERRLOG("spdk_json_decode_object failed\n");
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+			return;
+		}
+	}
+	tgt = spdk_nvmf_get_tgt(req.tgt_name);
+	if (!tgt) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		goto cleanup;
+	}
+	/* find a transport ops and set  enable value*/
+	if (req.trtype) {
+			struct spdk_nvmf_transport * transport = spdk_nvmf_tgt_get_transport(tgt, req.trtype);
+			if (transport == NULL) {
+				SPDK_ERRLOG("transport '%s' does not exist\n", req.trtype);
+				spdk_jsonrpc_send_error_response(request, -ENODEV, spdk_strerror(ENODEV));
+				goto cleanup;
+			}
+			if (transport->ops->enable_qp_statistics) {
+				transport->ops->enable_qp_statistics(req.enable);
+				/* for all created controllers reset qp statistics*/
+				if (req.enable == false) {
+					struct rpc_reset_all_ctrls_stats_ctx *ctx = calloc(1, sizeof(*ctx));
+					if (!ctx) {
+						spdk_jsonrpc_send_error_response(request,
+								SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+								"Out of memory");
+						goto cleanup;
+					}
+					ctx->request = request;
+					ctx->tgt_name = req.tgt_name;
+					ctx->trtype = req.trtype;
+					ctx->enable = req.enable;
+					spdk_for_each_channel(tgt, rpc_reset_qp_stats, ctx, rpc_reset_done);
+					return;
+				}
+				else {
+					struct spdk_json_write_ctx *w;
+					w = spdk_jsonrpc_begin_result(request);
+					spdk_json_write_object_begin(w);
+					spdk_json_write_named_string(w, "trtype", req.trtype);
+					spdk_json_write_named_bool(w, "enabled", req.enable);
+					spdk_json_write_object_end(w);
+					spdk_jsonrpc_end_result(request, w);
+				}
+			}
+			else {
+				spdk_jsonrpc_send_error_response(request,
+				-ENOTSUP,
+				"Transport does not support QP statistics");
+			}
+	}
+cleanup:
+		free(req.trtype);
+		free(req.tgt_name);
+}
+
+SPDK_RPC_REGISTER("nvmf_enable_ctrl_io_stats", rpc_nvmf_enable_ctrl_io_stats, SPDK_RPC_RUNTIME)
+
 struct rpc_subsystem_create {
 	char *nqn;
 	char *serial_number;
@@ -345,9 +620,13 @@ struct rpc_subsystem_create {
 	bool ana_reporting;
 	uint16_t min_cntlid;
 	uint16_t max_cntlid;
+	uint64_t max_discard_size_kib;
+	uint64_t max_write_zeroes_size_kib;
+	bool passthrough;
+	bool enable_nssr;
 };
 
-static const struct spdk_json_object_decoder rpc_subsystem_create_decoders[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_create_subsystem_decoders[] = {
 	{"nqn", offsetof(struct rpc_subsystem_create, nqn), spdk_json_decode_string},
 	{"serial_number", offsetof(struct rpc_subsystem_create, serial_number), spdk_json_decode_string, true},
 	{"model_number", offsetof(struct rpc_subsystem_create, model_number), spdk_json_decode_string, true},
@@ -357,6 +636,10 @@ static const struct spdk_json_object_decoder rpc_subsystem_create_decoders[] = {
 	{"ana_reporting", offsetof(struct rpc_subsystem_create, ana_reporting), spdk_json_decode_bool, true},
 	{"min_cntlid", offsetof(struct rpc_subsystem_create, min_cntlid), spdk_json_decode_uint16, true},
 	{"max_cntlid", offsetof(struct rpc_subsystem_create, max_cntlid), spdk_json_decode_uint16, true},
+	{"max_discard_size_kib", offsetof(struct rpc_subsystem_create, max_discard_size_kib), spdk_json_decode_uint64, true},
+	{"max_write_zeroes_size_kib", offsetof(struct rpc_subsystem_create, max_write_zeroes_size_kib), spdk_json_decode_uint64, true},
+	{"passthrough", offsetof(struct rpc_subsystem_create, passthrough), spdk_json_decode_bool, true},
+	{"enable_nssr", offsetof(struct rpc_subsystem_create, enable_nssr), spdk_json_decode_bool, true},
 };
 
 static void
@@ -394,8 +677,8 @@ rpc_nvmf_create_subsystem(struct spdk_jsonrpc_request *request,
 	req->min_cntlid = NVMF_MIN_CNTLID;
 	req->max_cntlid = NVMF_MAX_CNTLID;
 
-	if (spdk_json_decode_object(params, rpc_subsystem_create_decoders,
-				    SPDK_COUNTOF(rpc_subsystem_create_decoders),
+	if (spdk_json_decode_object(params, rpc_nvmf_create_subsystem_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_create_subsystem_decoders),
 				    req)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -441,13 +724,30 @@ rpc_nvmf_create_subsystem(struct spdk_jsonrpc_request *request,
 
 	spdk_nvmf_subsystem_set_ana_reporting(subsystem, req->ana_reporting);
 
-	if (nvmf_subsystem_set_cntlid_range(subsystem, req->min_cntlid, req->max_cntlid)) {
+	if (spdk_nvmf_subsystem_set_cntlid_range(subsystem, req->min_cntlid, req->max_cntlid)) {
 		SPDK_ERRLOG("Subsystem %s: invalid cntlid range [%u-%u]\n", req->nqn, req->min_cntlid,
 			    req->max_cntlid);
 		spdk_jsonrpc_send_error_response_fmt(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 						     "Invalid cntlid range [%u-%u]", req->min_cntlid, req->max_cntlid);
 		goto cleanup;
 	}
+
+	subsystem->max_discard_size_kib = req->max_discard_size_kib;
+
+	/* max_write_zeroes_size_kib must be aligned to 4 and power of 2 */
+	if (req->max_write_zeroes_size_kib == 0 || (req->max_write_zeroes_size_kib > 2 &&
+			spdk_u64_is_pow2(req->max_write_zeroes_size_kib))) {
+		subsystem->max_write_zeroes_size_kib = req->max_write_zeroes_size_kib;
+	} else {
+		SPDK_ERRLOG("Subsystem %s: invalid max_write_zeroes_size_kib %"PRIu64"\n", req->nqn,
+			    req->max_write_zeroes_size_kib);
+		spdk_jsonrpc_send_error_response_fmt(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						     "Invalid max_write_zeroes_size_kib %"PRIu64, req->max_write_zeroes_size_kib);
+		goto cleanup;
+	}
+
+	subsystem->passthrough = req->passthrough;
+	subsystem->nssr_enabled = req->enable_nssr;
 
 	rc = spdk_nvmf_subsystem_start(subsystem,
 				       rpc_nvmf_subsystem_started,
@@ -513,7 +813,7 @@ rpc_nvmf_subsystem_stopped(struct spdk_nvmf_subsystem *subsystem,
 	spdk_jsonrpc_send_bool_response(request, true);
 }
 
-static const struct spdk_json_object_decoder rpc_delete_subsystem_decoders[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_delete_subsystem_decoders[] = {
 	{"nqn", offsetof(struct rpc_delete_subsystem, nqn), spdk_json_decode_string},
 	{"tgt_name", offsetof(struct rpc_delete_subsystem, tgt_name), spdk_json_decode_string, true},
 };
@@ -527,8 +827,8 @@ rpc_nvmf_delete_subsystem(struct spdk_jsonrpc_request *request,
 	struct spdk_nvmf_tgt *tgt;
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_delete_subsystem_decoders,
-				    SPDK_COUNTOF(rpc_delete_subsystem_decoders),
+	if (spdk_json_decode_object(params, rpc_nvmf_delete_subsystem_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_delete_subsystem_decoders),
 				    &req)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		goto invalid;
@@ -576,16 +876,14 @@ invalid_custom_response:
 SPDK_RPC_REGISTER("nvmf_delete_subsystem", rpc_nvmf_delete_subsystem, SPDK_RPC_RUNTIME)
 
 struct rpc_listen_address {
-	char *transport;
+	char *trtype;
 	char *adrfam;
 	char *traddr;
 	char *trsvcid;
 };
 
-static const struct spdk_json_object_decoder rpc_listen_address_decoders[] = {
-	/* NOTE: "transport" is kept for compatibility; new code should use "trtype" */
-	{"transport", offsetof(struct rpc_listen_address, transport), spdk_json_decode_string, true},
-	{"trtype", offsetof(struct rpc_listen_address, transport), spdk_json_decode_string, true},
+static const struct spdk_json_object_decoder rpc_nvmf_listen_address_decoders[] = {
+	{"trtype", offsetof(struct rpc_listen_address, trtype), spdk_json_decode_string, true},
 	{"adrfam", offsetof(struct rpc_listen_address, adrfam), spdk_json_decode_string, true},
 	{"traddr", offsetof(struct rpc_listen_address, traddr), spdk_json_decode_string},
 	{"trsvcid", offsetof(struct rpc_listen_address, trsvcid), spdk_json_decode_string, true},
@@ -595,19 +893,15 @@ static int
 decode_rpc_listen_address(const struct spdk_json_val *val, void *out)
 {
 	struct rpc_listen_address *req = (struct rpc_listen_address *)out;
-	if (spdk_json_decode_object(val, rpc_listen_address_decoders,
-				    SPDK_COUNTOF(rpc_listen_address_decoders),
-				    req)) {
-		SPDK_ERRLOG("spdk_json_decode_object failed\n");
-		return -1;
-	}
-	return 0;
+
+	return spdk_json_decode_object(val, rpc_nvmf_listen_address_decoders,
+				       SPDK_COUNTOF(rpc_nvmf_listen_address_decoders), req);
 }
 
 static void
 free_rpc_listen_address(struct rpc_listen_address *r)
 {
-	free(r->transport);
+	free(r->trtype);
 	free(r->adrfam);
 	free(r->traddr);
 	free(r->trsvcid);
@@ -635,12 +929,22 @@ struct nvmf_rpc_listener_ctx {
 	enum nvmf_rpc_listen_op		op;
 	bool				response_sent;
 	struct spdk_nvmf_listen_opts	opts;
+
+	/* Hole at bytes 705-711 */
+	uint8_t reserved1[7];
+
+	/* Additional options for listener creation.
+	 * Must be 8-byte aligned. */
+	struct spdk_nvmf_listener_opts	listener_opts;
 };
 
-static const struct spdk_json_object_decoder nvmf_rpc_listener_decoder[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_add_listener_decoders[] = {
 	{"nqn", offsetof(struct nvmf_rpc_listener_ctx, nqn), spdk_json_decode_string},
 	{"listen_address", offsetof(struct nvmf_rpc_listener_ctx, address), decode_rpc_listen_address},
 	{"tgt_name", offsetof(struct nvmf_rpc_listener_ctx, tgt_name), spdk_json_decode_string, true},
+	{"secure_channel", offsetof(struct nvmf_rpc_listener_ctx, listener_opts.secure_channel), spdk_json_decode_bool, true},
+	{"ana_state", offsetof(struct nvmf_rpc_listener_ctx, ana_state_str), spdk_json_decode_string, true},
+	{"sock_impl", offsetof(struct nvmf_rpc_listener_ctx, listener_opts.sock_impl), spdk_json_decode_string, true},
 };
 
 static void
@@ -747,34 +1051,45 @@ nvmf_rpc_listen_paused(struct spdk_nvmf_subsystem *subsystem,
 	struct nvmf_rpc_listener_ctx *ctx = cb_arg;
 	int rc;
 
-	if (ctx->op == NVMF_RPC_LISTEN_ADD) {
-		if (!nvmf_subsystem_find_listener(subsystem, &ctx->trid)) {
-			rc = spdk_nvmf_tgt_listen_ext(ctx->tgt, &ctx->trid, &ctx->opts);
-			if (rc == 0) {
-				spdk_nvmf_subsystem_add_listener(ctx->subsystem, &ctx->trid, nvmf_rpc_subsystem_listen, ctx);
-				return;
-			}
-
+	switch (ctx->op) {
+	case NVMF_RPC_LISTEN_ADD:
+		if (nvmf_subsystem_find_listener(subsystem, &ctx->trid)) {
+			SPDK_ERRLOG("Listener already exists\n");
 			spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
 							 "Invalid parameters");
 			ctx->response_sent = true;
+			break;
 		}
-	} else if (ctx->op == NVMF_RPC_LISTEN_REMOVE) {
-		rc = spdk_nvmf_subsystem_remove_listener(subsystem, &ctx->trid);
-		if (rc == 0) {
-			spdk_nvmf_transport_stop_listen_async(ctx->transport, &ctx->trid, subsystem,
-							      nvmf_rpc_stop_listen_async_done, ctx);
-			return;
+
+		rc = spdk_nvmf_tgt_listen_ext(ctx->tgt, &ctx->trid, &ctx->opts);
+		if (rc) {
+			spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			ctx->response_sent = true;
+			break;
 		}
-		SPDK_ERRLOG("Unable to remove listener, rc %d\n", rc);
-		spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
-						 "Invalid parameters");
-		ctx->response_sent = true;
-	} else if (ctx->op == NVMF_RPC_LISTEN_SET_ANA_STATE) {
-		nvmf_subsystem_set_ana_state(subsystem, &ctx->trid, ctx->ana_state, ctx->anagrpid,
-					     nvmf_rpc_set_ana_state_done, ctx);
+
+		spdk_nvmf_subsystem_add_listener_ext(ctx->subsystem, &ctx->trid, nvmf_rpc_subsystem_listen, ctx,
+						     &ctx->listener_opts);
 		return;
-	} else {
+	case NVMF_RPC_LISTEN_REMOVE:
+		rc = spdk_nvmf_subsystem_remove_listener(subsystem, &ctx->trid);
+		if (rc) {
+			SPDK_ERRLOG("Unable to remove listener, rc %d\n", rc);
+			spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			ctx->response_sent = true;
+			break;
+		}
+
+		spdk_nvmf_transport_stop_listen_async(ctx->transport, &ctx->trid, subsystem,
+						      nvmf_rpc_stop_listen_async_done, ctx);
+		return;
+	case NVMF_RPC_LISTEN_SET_ANA_STATE:
+		spdk_nvmf_subsystem_set_ana_state(subsystem, &ctx->trid, ctx->ana_state, ctx->anagrpid,
+						  nvmf_rpc_set_ana_state_done, ctx);
+		return;
+	default:
 		SPDK_UNREACHABLE();
 	}
 
@@ -783,6 +1098,7 @@ nvmf_rpc_listen_paused(struct spdk_nvmf_subsystem *subsystem,
 			spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
 							 "Internal error");
 		}
+
 		nvmf_rpc_listener_ctx_free(ctx);
 		/* Can't really do anything to recover here - subsystem will remain paused. */
 	}
@@ -796,13 +1112,13 @@ rpc_listen_address_to_trid(const struct rpc_listen_address *address,
 
 	memset(trid, 0, sizeof(*trid));
 
-	if (spdk_nvme_transport_id_populate_trstring(trid, address->transport)) {
-		SPDK_ERRLOG("Invalid transport string: %s\n", address->transport);
+	if (spdk_nvme_transport_id_populate_trstring(trid, address->trtype)) {
+		SPDK_ERRLOG("Invalid trtype string: %s\n", address->trtype);
 		return -EINVAL;
 	}
 
-	if (spdk_nvme_transport_id_parse_trtype(&trid->trtype, address->transport)) {
-		SPDK_ERRLOG("Invalid transport type: %s\n", address->transport);
+	if (spdk_nvme_transport_id_parse_trtype(&trid->trtype, address->trtype)) {
+		SPDK_ERRLOG("Invalid trtype type: %s\n", address->trtype);
 		return -EINVAL;
 	}
 
@@ -854,8 +1170,10 @@ rpc_nvmf_subsystem_add_listener(struct spdk_jsonrpc_request *request,
 
 	ctx->request = request;
 
-	if (spdk_json_decode_object_relaxed(params, nvmf_rpc_listener_decoder,
-					    SPDK_COUNTOF(nvmf_rpc_listener_decoder),
+	spdk_nvmf_subsystem_listener_opts_init(&ctx->listener_opts, sizeof(ctx->listener_opts));
+
+	if (spdk_json_decode_object_relaxed(params, rpc_nvmf_subsystem_add_listener_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_subsystem_add_listener_decoders),
 					    ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object_relaxed failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -893,20 +1211,40 @@ rpc_nvmf_subsystem_add_listener(struct spdk_jsonrpc_request *request,
 	ctx->op = NVMF_RPC_LISTEN_ADD;
 	spdk_nvmf_listen_opts_init(&ctx->opts, sizeof(ctx->opts));
 	ctx->opts.transport_specific = params;
+	if (spdk_nvmf_subsystem_get_allow_any_host(subsystem) && ctx->listener_opts.secure_channel) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Cannot establish secure channel, when 'allow_any_host' is set");
+		nvmf_rpc_listener_ctx_free(ctx);
+		return;
+	}
+	ctx->opts.secure_channel = ctx->listener_opts.secure_channel;
+
+	if (ctx->ana_state_str) {
+		if (rpc_ana_state_parse(ctx->ana_state_str, &ctx->ana_state)) {
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			nvmf_rpc_listener_ctx_free(ctx);
+			return;
+		}
+		ctx->listener_opts.ana_state = ctx->ana_state;
+	}
+
+	ctx->opts.sock_impl = ctx->listener_opts.sock_impl;
 
 	rc = spdk_nvmf_subsystem_pause(subsystem, 0, nvmf_rpc_listen_paused, ctx);
 	if (rc != 0) {
-		if (rc == -EBUSY) {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
-							 "subsystem busy, retry later.\n");
-		} else {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
-		}
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
 		nvmf_rpc_listener_ctx_free(ctx);
 	}
 }
 SPDK_RPC_REGISTER("nvmf_subsystem_add_listener", rpc_nvmf_subsystem_add_listener,
 		  SPDK_RPC_RUNTIME);
+
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_remove_listener_decoders[] = {
+	{"nqn", offsetof(struct nvmf_rpc_listener_ctx, nqn), spdk_json_decode_string},
+	{"listen_address", offsetof(struct nvmf_rpc_listener_ctx, address), decode_rpc_listen_address},
+	{"tgt_name", offsetof(struct nvmf_rpc_listener_ctx, tgt_name), spdk_json_decode_string, true},
+};
 
 static void
 rpc_nvmf_subsystem_remove_listener(struct spdk_jsonrpc_request *request,
@@ -925,8 +1263,8 @@ rpc_nvmf_subsystem_remove_listener(struct spdk_jsonrpc_request *request,
 
 	ctx->request = request;
 
-	if (spdk_json_decode_object(params, nvmf_rpc_listener_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_listener_decoder),
+	if (spdk_json_decode_object(params, rpc_nvmf_subsystem_remove_listener_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_subsystem_remove_listener_decoders),
 				    ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -975,19 +1313,267 @@ rpc_nvmf_subsystem_remove_listener(struct spdk_jsonrpc_request *request,
 
 	rc = spdk_nvmf_subsystem_pause(subsystem, 0, nvmf_rpc_listen_paused, ctx);
 	if (rc != 0) {
-		if (rc == -EBUSY) {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
-							 "subsystem busy, retry later.\n");
-		} else {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
-		}
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
 		nvmf_rpc_listener_ctx_free(ctx);
 	}
 }
 SPDK_RPC_REGISTER("nvmf_subsystem_remove_listener", rpc_nvmf_subsystem_remove_listener,
 		  SPDK_RPC_RUNTIME);
 
-static const struct spdk_json_object_decoder nvmf_rpc_set_ana_state_decoder[] = {
+struct nvmf_rpc_referral_ctx {
+	char				*tgt_name;
+	struct rpc_listen_address	address;
+	bool				secure_channel;
+	char				*subnqn;
+};
+
+static const struct spdk_json_object_decoder rpc_nvmf_discovery_add_referral_decoders[] = {
+	{"address", offsetof(struct nvmf_rpc_referral_ctx, address), decode_rpc_listen_address},
+	{"tgt_name", offsetof(struct nvmf_rpc_referral_ctx, tgt_name), spdk_json_decode_string, true},
+	{"secure_channel", offsetof(struct nvmf_rpc_referral_ctx, secure_channel), spdk_json_decode_bool, true},
+	{"subnqn", offsetof(struct nvmf_rpc_referral_ctx, subnqn), spdk_json_decode_string, true},
+};
+
+static void
+nvmf_rpc_referral_ctx_free(struct nvmf_rpc_referral_ctx *ctx)
+{
+	free(ctx->tgt_name);
+	free(ctx->subnqn);
+	free_rpc_listen_address(&ctx->address);
+}
+
+static void
+rpc_nvmf_discovery_add_referral(struct spdk_jsonrpc_request *request,
+				const struct spdk_json_val *params)
+{
+	struct nvmf_rpc_referral_ctx ctx = {};
+	struct spdk_nvme_transport_id trid = {};
+	struct spdk_nvmf_tgt *tgt;
+	struct spdk_nvmf_referral_opts opts = {};
+	int rc;
+
+	if (spdk_json_decode_object_relaxed(params, rpc_nvmf_discovery_add_referral_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_discovery_add_referral_decoders),
+					    &ctx)) {
+		SPDK_ERRLOG("spdk_json_decode_object_relaxed failed\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	tgt = spdk_nvmf_get_tgt(ctx.tgt_name);
+	if (!tgt) {
+		SPDK_ERRLOG("Unable to find a target object.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	if (rpc_listen_address_to_trid(&ctx.address, &trid)) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "Invalid parameters");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	if (ctx.subnqn != NULL) {
+		rc = snprintf(trid.subnqn, sizeof(trid.subnqn), "%s", ctx.subnqn);
+		if (rc < 0 || (size_t)rc >= sizeof(trid.subnqn)) {
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid subsystem NQN");
+			nvmf_rpc_referral_ctx_free(&ctx);
+			return;
+		}
+	}
+
+	if ((trid.trtype == SPDK_NVME_TRANSPORT_TCP ||
+	     trid.trtype == SPDK_NVME_TRANSPORT_RDMA) &&
+	    !strlen(trid.trsvcid)) {
+		SPDK_ERRLOG("Service ID is required.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Service ID is required.");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	opts.size = SPDK_SIZEOF(&opts, allow_any_host);
+	opts.trid = trid;
+	opts.secure_channel = ctx.secure_channel;
+	opts.allow_any_host = true;
+
+	rc = spdk_nvmf_tgt_add_referral(tgt, &opts);
+	if (rc != 0) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Internal error");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	nvmf_rpc_referral_ctx_free(&ctx);
+
+	spdk_jsonrpc_send_bool_response(request, true);
+}
+
+SPDK_RPC_REGISTER("nvmf_discovery_add_referral", rpc_nvmf_discovery_add_referral, SPDK_RPC_RUNTIME);
+
+static const struct spdk_json_object_decoder rpc_nvmf_discovery_remove_referral_decoders[] = {
+	{"address", offsetof(struct nvmf_rpc_referral_ctx, address), decode_rpc_listen_address},
+	{"tgt_name", offsetof(struct nvmf_rpc_referral_ctx, tgt_name), spdk_json_decode_string, true},
+	{"subnqn", offsetof(struct nvmf_rpc_referral_ctx, subnqn), spdk_json_decode_string, true},
+};
+
+static void
+rpc_nvmf_discovery_remove_referral(struct spdk_jsonrpc_request *request,
+				   const struct spdk_json_val *params)
+{
+	struct nvmf_rpc_referral_ctx ctx = {};
+	struct spdk_nvme_transport_id trid = {};
+	struct spdk_nvmf_referral_opts opts = {};
+	struct spdk_nvmf_tgt *tgt;
+	int rc;
+
+	if (spdk_json_decode_object(params, rpc_nvmf_discovery_remove_referral_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_discovery_remove_referral_decoders),
+				    &ctx)) {
+		SPDK_ERRLOG("spdk_json_decode_object failed\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	tgt = spdk_nvmf_get_tgt(ctx.tgt_name);
+	if (!tgt) {
+		SPDK_ERRLOG("Unable to find a target object.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	if (rpc_listen_address_to_trid(&ctx.address, &trid)) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "Invalid parameters");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	if (ctx.subnqn != NULL) {
+		rc = snprintf(trid.subnqn, sizeof(trid.subnqn), "%s", ctx.subnqn);
+		if (rc < 0 || (size_t)rc >= sizeof(trid.subnqn)) {
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid subsystem NQN");
+			nvmf_rpc_referral_ctx_free(&ctx);
+			return;
+		}
+	}
+
+	opts.size = SPDK_SIZEOF(&opts, secure_channel);
+	opts.trid = trid;
+
+	if (spdk_nvmf_tgt_remove_referral(tgt, &opts)) {
+		SPDK_ERRLOG("Failed to remove referral.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to remove a referral.");
+		nvmf_rpc_referral_ctx_free(&ctx);
+		return;
+	}
+
+	nvmf_rpc_referral_ctx_free(&ctx);
+
+	spdk_jsonrpc_send_bool_response(request, true);
+}
+
+SPDK_RPC_REGISTER("nvmf_discovery_remove_referral", rpc_nvmf_discovery_remove_referral,
+		  SPDK_RPC_RUNTIME);
+
+static void
+dump_nvmf_referral(struct spdk_json_write_ctx *w,
+		   struct spdk_nvmf_referral *referral)
+{
+	spdk_json_write_object_begin(w);
+
+	spdk_json_write_named_object_begin(w, "address");
+	nvmf_transport_listen_dump_trid(&referral->trid, w);
+	spdk_json_write_object_end(w);
+	spdk_json_write_named_bool(w, "secure_channel",
+				   referral->entry.treq.secure_channel == SPDK_NVMF_TREQ_SECURE_CHANNEL_REQUIRED);
+	spdk_json_write_named_string(w, "subnqn", referral->trid.subnqn);
+
+	spdk_json_write_object_end(w);
+}
+
+struct rpc_get_referrals_ctx {
+	char *tgt_name;
+};
+
+static const struct spdk_json_object_decoder rpc_nvmf_discovery_get_referrals_decoders[] = {
+	{"tgt_name", offsetof(struct rpc_get_referrals_ctx, tgt_name), spdk_json_decode_string, true},
+};
+
+static void
+free_rpc_get_referrals_ctx(struct rpc_get_referrals_ctx *ctx)
+{
+	free(ctx->tgt_name);
+	free(ctx);
+}
+
+static void
+rpc_nvmf_discovery_get_referrals(struct spdk_jsonrpc_request *request,
+				 const struct spdk_json_val *params)
+{
+	struct rpc_get_referrals_ctx *ctx;
+	struct spdk_nvmf_tgt *tgt;
+	struct spdk_json_write_ctx *w;
+	struct spdk_nvmf_referral *referral;
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Out of memory");
+		return;
+	}
+
+	if (params) {
+		if (spdk_json_decode_object(params, rpc_nvmf_discovery_get_referrals_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_discovery_get_referrals_decoders),
+					    ctx)) {
+			SPDK_ERRLOG("spdk_json_decode_object failed\n");
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			free_rpc_get_referrals_ctx(ctx);
+			return;
+		}
+	}
+
+	tgt = spdk_nvmf_get_tgt(ctx->tgt_name);
+	if (!tgt) {
+		SPDK_ERRLOG("Unable to find a target object.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target");
+		free_rpc_get_referrals_ctx(ctx);
+		return;
+	}
+
+	w = spdk_jsonrpc_begin_result(request);
+
+	spdk_json_write_array_begin(w);
+
+	TAILQ_FOREACH(referral, &tgt->referrals, link) {
+		dump_nvmf_referral(w, referral);
+	}
+
+	spdk_json_write_array_end(w);
+
+	spdk_jsonrpc_end_result(request, w);
+
+	free_rpc_get_referrals_ctx(ctx);
+}
+SPDK_RPC_REGISTER("nvmf_discovery_get_referrals", rpc_nvmf_discovery_get_referrals,
+		  SPDK_RPC_RUNTIME);
+
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_listener_set_ana_state_decoders[] =
+{
 	{"nqn", offsetof(struct nvmf_rpc_listener_ctx, nqn), spdk_json_decode_string},
 	{"listen_address", offsetof(struct nvmf_rpc_listener_ctx, address), decode_rpc_listen_address},
 	{"ana_state", offsetof(struct nvmf_rpc_listener_ctx, ana_state_str), spdk_json_decode_string},
@@ -1032,8 +1618,8 @@ rpc_nvmf_subsystem_listener_set_ana_state(struct spdk_jsonrpc_request *request,
 
 	ctx->request = request;
 
-	if (spdk_json_decode_object(params, nvmf_rpc_set_ana_state_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_set_ana_state_decoder),
+	if (spdk_json_decode_object(params, rpc_nvmf_subsystem_listener_set_ana_state_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_subsystem_listener_set_ana_state_decoders),
 				    ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
@@ -1046,7 +1632,7 @@ rpc_nvmf_subsystem_listener_set_ana_state(struct spdk_jsonrpc_request *request,
 	if (!tgt) {
 		SPDK_ERRLOG("Unable to find a target object.\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
-						 "Unable to find a target.\n");
+						 "Unable to find a target.");
 		nvmf_rpc_listener_ctx_free(ctx);
 		return;
 	}
@@ -1090,7 +1676,7 @@ rpc_nvmf_subsystem_listener_set_ana_state(struct spdk_jsonrpc_request *request,
 SPDK_RPC_REGISTER("nvmf_subsystem_listener_set_ana_state",
 		  rpc_nvmf_subsystem_listener_set_ana_state, SPDK_RPC_RUNTIME);
 
-struct spdk_nvmf_ns_params {
+struct nvmf_rpc_ns_params {
 	char *bdev_name;
 	char *ptpl_file;
 	uint32_t nsid;
@@ -1098,38 +1684,43 @@ struct spdk_nvmf_ns_params {
 	char eui64[8];
 	struct spdk_uuid uuid;
 	uint32_t anagrpid;
+	bool no_auto_visible;
+	bool hide_metadata;
 };
 
-static const struct spdk_json_object_decoder rpc_ns_params_decoders[] = {
-	{"nsid", offsetof(struct spdk_nvmf_ns_params, nsid), spdk_json_decode_uint32, true},
-	{"bdev_name", offsetof(struct spdk_nvmf_ns_params, bdev_name), spdk_json_decode_string},
-	{"ptpl_file", offsetof(struct spdk_nvmf_ns_params, ptpl_file), spdk_json_decode_string, true},
-	{"nguid", offsetof(struct spdk_nvmf_ns_params, nguid), decode_ns_nguid, true},
-	{"eui64", offsetof(struct spdk_nvmf_ns_params, eui64), decode_ns_eui64, true},
-	{"uuid", offsetof(struct spdk_nvmf_ns_params, uuid), decode_ns_uuid, true},
-	{"anagrpid", offsetof(struct spdk_nvmf_ns_params, anagrpid), spdk_json_decode_uint32, true},
+static const struct spdk_json_object_decoder rpc_nvmf_namespace_decoders[] = {
+	{"nsid", offsetof(struct nvmf_rpc_ns_params, nsid), spdk_json_decode_uint32, true},
+	{"bdev_name", offsetof(struct nvmf_rpc_ns_params, bdev_name), spdk_json_decode_string},
+	{"ptpl_file", offsetof(struct nvmf_rpc_ns_params, ptpl_file), spdk_json_decode_string, true},
+	{"nguid", offsetof(struct nvmf_rpc_ns_params, nguid), decode_ns_nguid, true},
+	{"eui64", offsetof(struct nvmf_rpc_ns_params, eui64), decode_ns_eui64, true},
+	{"uuid", offsetof(struct nvmf_rpc_ns_params, uuid), spdk_json_decode_uuid, true},
+	{"anagrpid", offsetof(struct nvmf_rpc_ns_params, anagrpid), spdk_json_decode_uint32, true},
+	{"no_auto_visible", offsetof(struct nvmf_rpc_ns_params, no_auto_visible), spdk_json_decode_bool, true},
+	{"hide_metadata", offsetof(struct nvmf_rpc_ns_params, hide_metadata), spdk_json_decode_bool, true},
 };
 
 static int
 decode_rpc_ns_params(const struct spdk_json_val *val, void *out)
 {
-	struct spdk_nvmf_ns_params *ns_params = out;
+	struct nvmf_rpc_ns_params *ns_params = out;
 
-	return spdk_json_decode_object(val, rpc_ns_params_decoders,
-				       SPDK_COUNTOF(rpc_ns_params_decoders),
+	return spdk_json_decode_object(val, rpc_nvmf_namespace_decoders,
+				       SPDK_COUNTOF(rpc_nvmf_namespace_decoders),
 				       ns_params);
 }
 
 struct nvmf_rpc_ns_ctx {
 	char *nqn;
 	char *tgt_name;
-	struct spdk_nvmf_ns_params ns_params;
+	struct nvmf_rpc_ns_params ns_params;
 
 	struct spdk_jsonrpc_request *request;
+	const struct spdk_json_val *params;
 	bool response_sent;
 };
 
-static const struct spdk_json_object_decoder nvmf_rpc_subsystem_ns_decoder[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_add_ns_decoders[] = {
 	{"nqn", offsetof(struct nvmf_rpc_ns_ctx, nqn), spdk_json_decode_string},
 	{"namespace", offsetof(struct nvmf_rpc_ns_ctx, ns_params), decode_rpc_ns_params},
 	{"tgt_name", offsetof(struct nvmf_rpc_ns_ctx, tgt_name), spdk_json_decode_string, true},
@@ -1214,6 +1805,7 @@ nvmf_rpc_ns_paused(struct spdk_nvmf_subsystem *subsystem,
 
 	spdk_nvmf_ns_opts_get_defaults(&ns_opts, sizeof(ns_opts));
 	ns_opts.nsid = ctx->ns_params.nsid;
+	ns_opts.transport_specific = ctx->params;
 
 	SPDK_STATIC_ASSERT(sizeof(ns_opts.nguid) == sizeof(ctx->ns_params.nguid), "size mismatch");
 	memcpy(ns_opts.nguid, ctx->ns_params.nguid, sizeof(ns_opts.nguid));
@@ -1221,11 +1813,13 @@ nvmf_rpc_ns_paused(struct spdk_nvmf_subsystem *subsystem,
 	SPDK_STATIC_ASSERT(sizeof(ns_opts.eui64) == sizeof(ctx->ns_params.eui64), "size mismatch");
 	memcpy(ns_opts.eui64, ctx->ns_params.eui64, sizeof(ns_opts.eui64));
 
-	if (!spdk_mem_all_zero(&ctx->ns_params.uuid, sizeof(ctx->ns_params.uuid))) {
+	if (!spdk_uuid_is_null(&ctx->ns_params.uuid)) {
 		ns_opts.uuid = ctx->ns_params.uuid;
 	}
 
 	ns_opts.anagrpid = ctx->ns_params.anagrpid;
+	ns_opts.no_auto_visible = ctx->ns_params.no_auto_visible;
+	ns_opts.hide_metadata = ctx->ns_params.hide_metadata;
 
 	ctx->ns_params.nsid = spdk_nvmf_subsystem_add_ns_ext(subsystem, ctx->ns_params.bdev_name,
 			      &ns_opts, sizeof(ns_opts),
@@ -1260,9 +1854,8 @@ rpc_nvmf_subsystem_add_ns(struct spdk_jsonrpc_request *request,
 		return;
 	}
 
-	if (spdk_json_decode_object(params, nvmf_rpc_subsystem_ns_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_subsystem_ns_decoder),
-				    ctx)) {
+	if (spdk_json_decode_object_relaxed(params, rpc_nvmf_subsystem_add_ns_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_subsystem_add_ns_decoders), ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
 		nvmf_rpc_ns_ctx_free(ctx);
@@ -1270,6 +1863,7 @@ rpc_nvmf_subsystem_add_ns(struct spdk_jsonrpc_request *request,
 	}
 
 	ctx->request = request;
+	ctx->params = params;
 	ctx->response_sent = false;
 
 	tgt = spdk_nvmf_get_tgt(ctx->tgt_name);
@@ -1291,16 +1885,247 @@ rpc_nvmf_subsystem_add_ns(struct spdk_jsonrpc_request *request,
 
 	rc = spdk_nvmf_subsystem_pause(subsystem, ctx->ns_params.nsid, nvmf_rpc_ns_paused, ctx);
 	if (rc != 0) {
-		if (rc == -EBUSY) {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
-							 "subsystem busy, retry later.\n");
-		} else {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
-		}
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
 		nvmf_rpc_ns_ctx_free(ctx);
 	}
 }
 SPDK_RPC_REGISTER("nvmf_subsystem_add_ns", rpc_nvmf_subsystem_add_ns, SPDK_RPC_RUNTIME)
+
+struct nvmf_rpc_ana_group_ctx {
+	char *nqn;
+	char *tgt_name;
+	uint32_t nsid;
+	uint32_t anagrpid;
+
+	struct spdk_jsonrpc_request *request;
+	bool response_sent;
+};
+
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_set_ns_ana_group_decoders[] = {
+	{"nqn", offsetof(struct nvmf_rpc_ana_group_ctx, nqn), spdk_json_decode_string},
+	{"nsid", offsetof(struct nvmf_rpc_ana_group_ctx, nsid), spdk_json_decode_uint32},
+	{"anagrpid", offsetof(struct nvmf_rpc_ana_group_ctx, anagrpid), spdk_json_decode_uint32},
+	{"tgt_name", offsetof(struct nvmf_rpc_ana_group_ctx, tgt_name), spdk_json_decode_string, true},
+};
+
+static void
+nvmf_rpc_ana_group_ctx_free(struct nvmf_rpc_ana_group_ctx *ctx)
+{
+	free(ctx->nqn);
+	free(ctx->tgt_name);
+	free(ctx);
+}
+
+static void
+nvmf_rpc_anagrpid_resumed(struct spdk_nvmf_subsystem *subsystem,
+			  void *cb_arg, int status)
+{
+	struct nvmf_rpc_ana_group_ctx *ctx = cb_arg;
+	struct spdk_jsonrpc_request *request = ctx->request;
+	bool response_sent = ctx->response_sent;
+
+	nvmf_rpc_ana_group_ctx_free(ctx);
+
+	if (response_sent) {
+		return;
+	}
+
+	spdk_jsonrpc_send_bool_response(request, true);
+}
+
+static void
+nvmf_rpc_ana_group(struct spdk_nvmf_subsystem *subsystem,
+		   void *cb_arg, int status)
+{
+	struct nvmf_rpc_ana_group_ctx *ctx = cb_arg;
+	int rc;
+
+	rc = spdk_nvmf_subsystem_set_ns_ana_group(subsystem, ctx->nsid, ctx->anagrpid);
+	if (rc != 0) {
+		SPDK_ERRLOG("Unable to change ANA group ID\n");
+		spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "Invalid parameters");
+		ctx->response_sent = true;
+	}
+
+	if (spdk_nvmf_subsystem_resume(subsystem, nvmf_rpc_anagrpid_resumed, ctx)) {
+		if (!ctx->response_sent) {
+			spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+							 "Internal error");
+		}
+		nvmf_rpc_ana_group_ctx_free(ctx);
+	}
+}
+
+static void
+rpc_nvmf_subsystem_set_ns_ana_group(struct spdk_jsonrpc_request *request,
+				    const struct spdk_json_val *params)
+{
+	struct nvmf_rpc_ana_group_ctx *ctx;
+	struct spdk_nvmf_subsystem *subsystem;
+	struct spdk_nvmf_tgt *tgt;
+	int rc;
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Out of memory");
+		return;
+	}
+
+	if (spdk_json_decode_object(params, rpc_nvmf_subsystem_set_ns_ana_group_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_subsystem_set_ns_ana_group_decoders), ctx)) {
+		SPDK_ERRLOG("spdk_json_decode_object failed\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_ana_group_ctx_free(ctx);
+		return;
+	}
+
+	ctx->request = request;
+	ctx->response_sent = false;
+
+	tgt = spdk_nvmf_get_tgt(ctx->tgt_name);
+	if (!tgt) {
+		SPDK_ERRLOG("Unable to find a target object.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		nvmf_rpc_ana_group_ctx_free(ctx);
+		return;
+	}
+
+	subsystem = spdk_nvmf_tgt_find_subsystem(tgt, ctx->nqn);
+	if (!subsystem) {
+		SPDK_ERRLOG("Unable to find subsystem with NQN %s\n", ctx->nqn);
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_ana_group_ctx_free(ctx);
+		return;
+	}
+
+	rc = spdk_nvmf_subsystem_pause(subsystem, ctx->nsid, nvmf_rpc_ana_group, ctx);
+	if (rc != 0) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
+		nvmf_rpc_ana_group_ctx_free(ctx);
+	}
+}
+SPDK_RPC_REGISTER("nvmf_subsystem_set_ns_ana_group", rpc_nvmf_subsystem_set_ns_ana_group,
+		  SPDK_RPC_RUNTIME)
+
+struct nvmf_rpc_visibility_ctx {
+	char *nqn;
+	char *tgt_name;
+	uint32_t nsid;
+	bool auto_visible;
+
+	struct spdk_jsonrpc_request *request;
+	bool response_sent;
+};
+
+static const struct spdk_json_object_decoder nvmf_rpc_subsystem_visibility_decoder[] = {
+	{"nqn", offsetof(struct nvmf_rpc_visibility_ctx, nqn), spdk_json_decode_string},
+	{"nsid", offsetof(struct nvmf_rpc_visibility_ctx, nsid), spdk_json_decode_uint32},
+	{"auto_visible", offsetof(struct nvmf_rpc_visibility_ctx, auto_visible), spdk_json_decode_bool},
+	{"tgt_name", offsetof(struct nvmf_rpc_visibility_ctx, tgt_name), spdk_json_decode_string, true},
+};
+
+static void
+nvmf_rpc_visibility_ctx_free(struct nvmf_rpc_visibility_ctx *ctx)
+{
+	free(ctx->nqn);
+	free(ctx->tgt_name);
+	free(ctx);
+}
+
+static void
+nvmf_rpc_visibility_resumed(struct spdk_nvmf_subsystem *subsystem,
+			  void *cb_arg, int status)
+{
+	struct nvmf_rpc_visibility_ctx *ctx = cb_arg;
+	struct spdk_jsonrpc_request *request = ctx->request;
+	bool response_sent = ctx->response_sent;
+
+	nvmf_rpc_visibility_ctx_free(ctx);
+
+	if (response_sent) {
+		return;
+	}
+
+	spdk_jsonrpc_send_bool_response(request, true);
+}
+
+static void
+nvmf_rpc_visibility(struct spdk_nvmf_subsystem *subsystem,
+		   void *cb_arg, int status)
+{
+	struct nvmf_rpc_visibility_ctx *ctx = cb_arg;
+	int rc;
+
+	rc = spdk_nvmf_subsystem_set_ns_visibility(subsystem, ctx->nsid, ctx->auto_visible);
+	if (rc != 0) {
+		SPDK_ERRLOG("Unable to change visibility\n");
+		spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "Invalid parameters");
+		ctx->response_sent = true;
+	}
+
+	if (spdk_nvmf_subsystem_resume(subsystem, nvmf_rpc_visibility_resumed, ctx)) {
+		if (!ctx->response_sent) {
+			spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+							 "Internal error");
+		}
+		nvmf_rpc_visibility_ctx_free(ctx);
+	}
+}
+
+static void
+rpc_nvmf_subsystem_set_ns_visibility(struct spdk_jsonrpc_request *request,
+				    const struct spdk_json_val *params)
+{
+	struct nvmf_rpc_visibility_ctx *ctx;
+	struct spdk_nvmf_subsystem *subsystem;
+	struct spdk_nvmf_tgt *tgt;
+	int rc;
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Out of memory");
+		return;
+	}
+
+	if (spdk_json_decode_object(params, nvmf_rpc_subsystem_visibility_decoder,
+				    SPDK_COUNTOF(nvmf_rpc_subsystem_visibility_decoder), ctx)) {
+		SPDK_ERRLOG("spdk_json_decode_object failed\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_visibility_ctx_free(ctx);
+		return;
+	}
+
+	ctx->request = request;
+	ctx->response_sent = false;
+
+	tgt = spdk_nvmf_get_tgt(ctx->tgt_name);
+	if (!tgt) {
+		SPDK_ERRLOG("Unable to find a target object.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		nvmf_rpc_visibility_ctx_free(ctx);
+		return;
+	}
+
+	subsystem = spdk_nvmf_tgt_find_subsystem(tgt, ctx->nqn);
+	if (!subsystem) {
+		SPDK_ERRLOG("Unable to find subsystem with NQN %s\n", ctx->nqn);
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_visibility_ctx_free(ctx);
+		return;
+	}
+
+	rc = spdk_nvmf_subsystem_pause(subsystem, ctx->nsid, nvmf_rpc_visibility, ctx);
+	if (rc != 0) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
+		nvmf_rpc_visibility_ctx_free(ctx);
+	}
+}
+SPDK_RPC_REGISTER("nvmf_subsystem_set_ns_visibility", rpc_nvmf_subsystem_set_ns_visibility,
+		  SPDK_RPC_RUNTIME)
 
 struct nvmf_rpc_remove_ns_ctx {
 	char *nqn;
@@ -1311,7 +2136,7 @@ struct nvmf_rpc_remove_ns_ctx {
 	bool response_sent;
 };
 
-static const struct spdk_json_object_decoder nvmf_rpc_subsystem_remove_ns_decoder[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_remove_ns_decoders[] = {
 	{"nqn", offsetof(struct nvmf_rpc_remove_ns_ctx, nqn), spdk_json_decode_string},
 	{"nsid", offsetof(struct nvmf_rpc_remove_ns_ctx, nsid), spdk_json_decode_uint32},
 	{"tgt_name", offsetof(struct nvmf_rpc_remove_ns_ctx, tgt_name), spdk_json_decode_string, true},
@@ -1380,8 +2205,8 @@ rpc_nvmf_subsystem_remove_ns(struct spdk_jsonrpc_request *request,
 		return;
 	}
 
-	if (spdk_json_decode_object(params, nvmf_rpc_subsystem_remove_ns_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_subsystem_remove_ns_decoder),
+	if (spdk_json_decode_object(params, rpc_nvmf_subsystem_remove_ns_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_subsystem_remove_ns_decoders),
 				    ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -1411,29 +2236,164 @@ rpc_nvmf_subsystem_remove_ns(struct spdk_jsonrpc_request *request,
 
 	rc = spdk_nvmf_subsystem_pause(subsystem, ctx->nsid, nvmf_rpc_remove_ns_paused, ctx);
 	if (rc != 0) {
-		if (rc == -EBUSY) {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
-							 "subsystem busy, retry later.\n");
-		} else {
-			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
-		}
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
 		nvmf_rpc_remove_ns_ctx_free(ctx);
 	}
 }
 SPDK_RPC_REGISTER("nvmf_subsystem_remove_ns", rpc_nvmf_subsystem_remove_ns, SPDK_RPC_RUNTIME)
+
+struct nvmf_rpc_ns_visible_ctx {
+	struct spdk_jsonrpc_request *request;
+	char *nqn;
+	uint32_t nsid;
+	char *host;
+	char *tgt_name;
+	bool visible;
+	bool response_sent;
+};
+
+static const struct spdk_json_object_decoder rpc_nvmf_ns_add_host_decoders[] = {
+	{"nqn", offsetof(struct nvmf_rpc_ns_visible_ctx, nqn), spdk_json_decode_string},
+	{"nsid", offsetof(struct nvmf_rpc_ns_visible_ctx, nsid), spdk_json_decode_uint32},
+	{"host", offsetof(struct nvmf_rpc_ns_visible_ctx, host), spdk_json_decode_string},
+	{"tgt_name", offsetof(struct nvmf_rpc_ns_visible_ctx, tgt_name), spdk_json_decode_string, true},
+};
+
+static void
+nvmf_rpc_ns_visible_ctx_free(struct nvmf_rpc_ns_visible_ctx *ctx)
+{
+	free(ctx->nqn);
+	free(ctx->host);
+	free(ctx->tgt_name);
+	free(ctx);
+}
+
+static void
+nvmf_rpc_ns_visible_resumed(struct spdk_nvmf_subsystem *subsystem,
+			    void *cb_arg, int status)
+{
+	struct nvmf_rpc_ns_visible_ctx *ctx = cb_arg;
+	struct spdk_jsonrpc_request *request = ctx->request;
+	bool response_sent = ctx->response_sent;
+
+	nvmf_rpc_ns_visible_ctx_free(ctx);
+
+	if (!response_sent) {
+		spdk_jsonrpc_send_bool_response(request, true);
+	}
+}
+
+static void
+nvmf_rpc_ns_visible_paused(struct spdk_nvmf_subsystem *subsystem,
+			   void *cb_arg, int status)
+{
+	struct nvmf_rpc_ns_visible_ctx *ctx = cb_arg;
+	int ret;
+
+	if (ctx->visible) {
+		ret = spdk_nvmf_ns_add_host(subsystem, ctx->nsid, ctx->host, 0);
+	} else {
+		ret = spdk_nvmf_ns_remove_host(subsystem, ctx->nsid, ctx->host, 0);
+	}
+	if (ret < 0) {
+		SPDK_ERRLOG("Unable to add/remove %s to namespace ID %u\n", ctx->host, ctx->nsid);
+		spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "Invalid parameters");
+		ctx->response_sent = true;
+	}
+
+	if (spdk_nvmf_subsystem_resume(subsystem, nvmf_rpc_ns_visible_resumed, ctx)) {
+		if (!ctx->response_sent) {
+			spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
+		}
+		nvmf_rpc_ns_visible_ctx_free(ctx);
+	}
+}
+
+static void
+nvmf_rpc_ns_visible(struct spdk_jsonrpc_request *request,
+		    const struct spdk_json_val *params,
+		    bool visible)
+{
+	struct nvmf_rpc_ns_visible_ctx *ctx;
+	struct spdk_nvmf_subsystem *subsystem;
+	struct spdk_nvmf_tgt *tgt;
+	int rc;
+
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Out of memory");
+		return;
+	}
+	ctx->visible = visible;
+
+	if (spdk_json_decode_object(params, rpc_nvmf_ns_add_host_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_ns_add_host_decoders),
+				    ctx)) {
+		SPDK_ERRLOG("spdk_json_decode_object failed\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_ns_visible_ctx_free(ctx);
+		return;
+	}
+	ctx->request = request;
+
+	tgt = spdk_nvmf_get_tgt(ctx->tgt_name);
+	if (!tgt) {
+		SPDK_ERRLOG("Unable to find a target object.\n");
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		nvmf_rpc_ns_visible_ctx_free(ctx);
+		return;
+	}
+
+	subsystem = spdk_nvmf_tgt_find_subsystem(tgt, ctx->nqn);
+	if (!subsystem) {
+		SPDK_ERRLOG("Unable to find subsystem with NQN %s\n", ctx->nqn);
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+		nvmf_rpc_ns_visible_ctx_free(ctx);
+		return;
+	}
+
+	rc = spdk_nvmf_subsystem_pause(subsystem, ctx->nsid, nvmf_rpc_ns_visible_paused, ctx);
+	if (rc != 0) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
+		nvmf_rpc_ns_visible_ctx_free(ctx);
+	}
+}
+
+static void
+rpc_nvmf_ns_add_host(struct spdk_jsonrpc_request *request,
+		     const struct spdk_json_val *params)
+{
+	nvmf_rpc_ns_visible(request, params, true);
+}
+SPDK_RPC_REGISTER("nvmf_ns_add_host", rpc_nvmf_ns_add_host, SPDK_RPC_RUNTIME)
+
+static void
+rpc_nvmf_ns_remove_host(struct spdk_jsonrpc_request *request,
+			const struct spdk_json_val *params)
+{
+	nvmf_rpc_ns_visible(request, params, false);
+}
+SPDK_RPC_REGISTER("nvmf_ns_remove_host", rpc_nvmf_ns_remove_host, SPDK_RPC_RUNTIME)
 
 struct nvmf_rpc_host_ctx {
 	struct spdk_jsonrpc_request *request;
 	char *nqn;
 	char *host;
 	char *tgt_name;
+	char *dhchap_key;
+	char *dhchap_ctrlr_key;
 	bool allow_any_host;
+	bool keep_connections;
 };
 
-static const struct spdk_json_object_decoder nvmf_rpc_subsystem_host_decoder[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_add_host_decoders[] = {
 	{"nqn", offsetof(struct nvmf_rpc_host_ctx, nqn), spdk_json_decode_string},
 	{"host", offsetof(struct nvmf_rpc_host_ctx, host), spdk_json_decode_string},
 	{"tgt_name", offsetof(struct nvmf_rpc_host_ctx, tgt_name), spdk_json_decode_string, true},
+	{"dhchap_key", offsetof(struct nvmf_rpc_host_ctx, dhchap_key), spdk_json_decode_string, true},
+	{"dhchap_ctrlr_key", offsetof(struct nvmf_rpc_host_ctx, dhchap_ctrlr_key), spdk_json_decode_string, true},
 };
 
 static void
@@ -1442,6 +2402,8 @@ nvmf_rpc_host_ctx_free(struct nvmf_rpc_host_ctx *ctx)
 	free(ctx->nqn);
 	free(ctx->host);
 	free(ctx->tgt_name);
+	free(ctx->dhchap_key);
+	free(ctx->dhchap_ctrlr_key);
 }
 
 static void
@@ -1450,16 +2412,17 @@ rpc_nvmf_subsystem_add_host(struct spdk_jsonrpc_request *request,
 {
 	struct nvmf_rpc_host_ctx ctx = {};
 	struct spdk_nvmf_subsystem *subsystem;
+	struct spdk_nvmf_host_opts opts = {};
 	struct spdk_nvmf_tgt *tgt;
+	struct spdk_key *key = NULL, *ckey = NULL;
 	int rc;
 
-	if (spdk_json_decode_object(params, nvmf_rpc_subsystem_host_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_subsystem_host_decoder),
-				    &ctx)) {
+	if (spdk_json_decode_object_relaxed(params, rpc_nvmf_subsystem_add_host_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_subsystem_add_host_decoders),
+					    &ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
-		nvmf_rpc_host_ctx_free(&ctx);
-		return;
+		goto out;
 	}
 
 	tgt = spdk_nvmf_get_tgt(ctx.tgt_name);
@@ -1467,26 +2430,51 @@ rpc_nvmf_subsystem_add_host(struct spdk_jsonrpc_request *request,
 		SPDK_ERRLOG("Unable to find a target object.\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
 						 "Unable to find a target.");
-		nvmf_rpc_host_ctx_free(&ctx);
-		return;
+		goto out;
 	}
 
 	subsystem = spdk_nvmf_tgt_find_subsystem(tgt, ctx.nqn);
 	if (!subsystem) {
 		SPDK_ERRLOG("Unable to find subsystem with NQN %s\n", ctx.nqn);
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
-		nvmf_rpc_host_ctx_free(&ctx);
-		return;
+		goto out;
 	}
 
-	rc = spdk_nvmf_subsystem_add_host(subsystem, ctx.host);
+	if (ctx.dhchap_key != NULL) {
+		key = spdk_keyring_get_key(ctx.dhchap_key);
+		if (key == NULL) {
+			SPDK_ERRLOG("Unable to find DH-HMAC-CHAP key: %s\n", ctx.dhchap_key);
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			goto out;
+		}
+	}
+
+	if (ctx.dhchap_ctrlr_key != NULL) {
+		ckey = spdk_keyring_get_key(ctx.dhchap_ctrlr_key);
+		if (ckey == NULL) {
+			SPDK_ERRLOG("Unable to find DH-HMAC-CHAP ctrlr key: %s\n",
+				    ctx.dhchap_ctrlr_key);
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			goto out;
+		}
+	}
+
+	opts.size = SPDK_SIZEOF(&opts, dhchap_ctrlr_key);
+	opts.params = params;
+	opts.dhchap_key = key;
+	opts.dhchap_ctrlr_key = ckey;
+	rc = spdk_nvmf_subsystem_add_host_ext(subsystem, ctx.host, &opts);
 	if (rc != 0) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
-		nvmf_rpc_host_ctx_free(&ctx);
-		return;
+		goto out;
 	}
 
 	spdk_jsonrpc_send_bool_response(request, true);
+out:
+	spdk_keyring_put_key(ckey);
+	spdk_keyring_put_key(key);
 	nvmf_rpc_host_ctx_free(&ctx);
 }
 SPDK_RPC_REGISTER("nvmf_subsystem_add_host", rpc_nvmf_subsystem_add_host, SPDK_RPC_RUNTIME)
@@ -1500,6 +2488,13 @@ rpc_nvmf_subsystem_remove_host_done(void *_ctx, int status)
 	nvmf_rpc_host_ctx_free(ctx);
 	free(ctx);
 }
+
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_remove_host_decoders[] = {
+	{"nqn", offsetof(struct nvmf_rpc_host_ctx, nqn), spdk_json_decode_string},
+	{"host", offsetof(struct nvmf_rpc_host_ctx, host), spdk_json_decode_string},
+	{"keep_connections", offsetof(struct nvmf_rpc_host_ctx, keep_connections), spdk_json_decode_bool},
+	{"tgt_name", offsetof(struct nvmf_rpc_host_ctx, tgt_name), spdk_json_decode_string, true},
+};
 
 static void
 rpc_nvmf_subsystem_remove_host(struct spdk_jsonrpc_request *request,
@@ -1519,8 +2514,8 @@ rpc_nvmf_subsystem_remove_host(struct spdk_jsonrpc_request *request,
 
 	ctx->request = request;
 
-	if (spdk_json_decode_object(params, nvmf_rpc_subsystem_host_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_subsystem_host_decoder),
+	if (spdk_json_decode_object(params, rpc_nvmf_subsystem_remove_host_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_subsystem_remove_host_decoders),
 				    ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -1556,9 +2551,15 @@ rpc_nvmf_subsystem_remove_host(struct spdk_jsonrpc_request *request,
 		return;
 	}
 
-	rc = spdk_nvmf_subsystem_disconnect_host(subsystem, ctx->host,
-			rpc_nvmf_subsystem_remove_host_done,
-			ctx);
+	if (!ctx->keep_connections) {
+		rc = spdk_nvmf_subsystem_disconnect_host(subsystem, ctx->host,
+				rpc_nvmf_subsystem_remove_host_done,
+				ctx);
+	}
+	else {
+		SPDK_INFOLOG(nvmf, "Will not disconnect connections from host %s\n", ctx->host);
+		rpc_nvmf_subsystem_remove_host_done(ctx, 0);
+	}
 	if (rc != 0) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR, "Internal error");
 		nvmf_rpc_host_ctx_free(ctx);
@@ -1569,8 +2570,75 @@ rpc_nvmf_subsystem_remove_host(struct spdk_jsonrpc_request *request,
 SPDK_RPC_REGISTER("nvmf_subsystem_remove_host", rpc_nvmf_subsystem_remove_host,
 		  SPDK_RPC_RUNTIME)
 
+static void
+rpc_nvmf_subsystem_set_keys(struct spdk_jsonrpc_request *request,
+			    const struct spdk_json_val *params)
+{
+	struct nvmf_rpc_host_ctx ctx = {};
+	struct spdk_nvmf_subsystem *subsystem;
+	struct spdk_nvmf_subsystem_key_opts opts = {};
+	struct spdk_nvmf_tgt *tgt;
+	struct spdk_key *key = NULL, *ckey = NULL;
+	int rc;
 
-static const struct spdk_json_object_decoder nvmf_rpc_subsystem_any_host_decoder[] = {
+	if (spdk_json_decode_object(params, rpc_nvmf_subsystem_add_host_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_subsystem_add_host_decoders), &ctx)) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "Invalid parameters");
+		goto out;
+	}
+
+	tgt = spdk_nvmf_get_tgt(ctx.tgt_name);
+	if (!tgt) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Invalid parameters");
+		goto out;
+	}
+	subsystem = spdk_nvmf_tgt_find_subsystem(tgt, ctx.nqn);
+	if (!subsystem) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						 "Invalid parameters");
+		goto out;
+	}
+
+	if (ctx.dhchap_key != NULL) {
+		key = spdk_keyring_get_key(ctx.dhchap_key);
+		if (key == NULL) {
+			SPDK_ERRLOG("Unable to find DH-HMAC-CHAP key: %s\n", ctx.dhchap_key);
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			goto out;
+		}
+	}
+	if (ctx.dhchap_ctrlr_key != NULL) {
+		ckey = spdk_keyring_get_key(ctx.dhchap_ctrlr_key);
+		if (ckey == NULL) {
+			SPDK_ERRLOG("Unable to find DH-HMAC-CHAP ctrlr key: %s\n",
+				    ctx.dhchap_ctrlr_key);
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+							 "Invalid parameters");
+			goto out;
+		}
+	}
+
+	opts.size = SPDK_SIZEOF(&opts, dhchap_ctrlr_key);
+	opts.dhchap_key = key;
+	opts.dhchap_ctrlr_key = ckey;
+	rc = spdk_nvmf_subsystem_set_keys(subsystem, ctx.host, &opts);
+	if (rc != 0) {
+		spdk_jsonrpc_send_error_response(request, rc, spdk_strerror(-rc));
+		goto out;
+	}
+
+	spdk_jsonrpc_send_bool_response(request, true);
+out:
+	spdk_keyring_put_key(ckey);
+	spdk_keyring_put_key(key);
+	nvmf_rpc_host_ctx_free(&ctx);
+}
+SPDK_RPC_REGISTER("nvmf_subsystem_set_keys", rpc_nvmf_subsystem_set_keys, SPDK_RPC_RUNTIME)
+
+static const struct spdk_json_object_decoder rpc_nvmf_subsystem_allow_any_host_decoders[] = {
 	{"nqn", offsetof(struct nvmf_rpc_host_ctx, nqn), spdk_json_decode_string},
 	{"allow_any_host", offsetof(struct nvmf_rpc_host_ctx, allow_any_host), spdk_json_decode_bool},
 	{"tgt_name", offsetof(struct nvmf_rpc_host_ctx, tgt_name), spdk_json_decode_string, true},
@@ -1585,8 +2653,8 @@ rpc_nvmf_subsystem_allow_any_host(struct spdk_jsonrpc_request *request,
 	struct spdk_nvmf_tgt *tgt;
 	int rc;
 
-	if (spdk_json_decode_object(params, nvmf_rpc_subsystem_any_host_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_subsystem_any_host_decoder),
+	if (spdk_json_decode_object(params, rpc_nvmf_subsystem_allow_any_host_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_subsystem_allow_any_host_decoders),
 				    &ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -1627,16 +2695,17 @@ SPDK_RPC_REGISTER("nvmf_subsystem_allow_any_host", rpc_nvmf_subsystem_allow_any_
 struct nvmf_rpc_target_ctx {
 	char *name;
 	uint32_t max_subsystems;
-	char *discovery_filter;
+	uint32_t discovery_filter;
 };
 
 static int
 decode_discovery_filter(const struct spdk_json_val *val, void *out)
 {
-	enum spdk_nvmf_tgt_discovery_filter *_filter = (enum spdk_nvmf_tgt_discovery_filter *)out;
-	enum spdk_nvmf_tgt_discovery_filter filter = SPDK_NVMF_TGT_DISCOVERY_MATCH_ANY;
+	uint32_t *_filter = out;
+	uint32_t filter = SPDK_NVMF_TGT_DISCOVERY_MATCH_ANY;
 	char *tokens = spdk_json_strdup(val);
 	char *tok;
+	char *sp = NULL;
 	int rc = -EINVAL;
 	bool all_specified = false;
 
@@ -1644,7 +2713,7 @@ decode_discovery_filter(const struct spdk_json_val *val, void *out)
 		return -ENOMEM;
 	}
 
-	tok = strtok(tokens, ",");
+	tok = strtok_r(tokens, ",", &sp);
 	while (tok) {
 		if (strncmp(tok, "match_any", 9) == 0) {
 			if (filter != SPDK_NVMF_TGT_DISCOVERY_MATCH_ANY) {
@@ -1668,7 +2737,7 @@ decode_discovery_filter(const struct spdk_json_val *val, void *out)
 			}
 		}
 
-		tok = strtok(NULL, ",");
+		tok = strtok_r(NULL, ",", &sp);
 	}
 
 	rc = 0;
@@ -1680,7 +2749,7 @@ out:
 	return rc;
 }
 
-static const struct spdk_json_object_decoder nvmf_rpc_create_target_decoder[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_create_target_decoders[] = {
 	{"name", offsetof(struct nvmf_rpc_target_ctx, name), spdk_json_decode_string},
 	{"max_subsystems", offsetof(struct nvmf_rpc_target_ctx, max_subsystems), spdk_json_decode_uint32, true},
 	{"discovery_filter", offsetof(struct nvmf_rpc_target_ctx, discovery_filter), decode_discovery_filter, true}
@@ -1696,8 +2765,8 @@ rpc_nvmf_create_target(struct spdk_jsonrpc_request *request,
 	struct spdk_json_write_ctx	*w;
 
 	/* Decode parameters the first time to get the transport type */
-	if (spdk_json_decode_object(params, nvmf_rpc_create_target_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_create_target_decoder),
+	if (spdk_json_decode_object(params, rpc_nvmf_create_target_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_create_target_decoders),
 				    &ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -1706,6 +2775,8 @@ rpc_nvmf_create_target(struct spdk_jsonrpc_request *request,
 
 	snprintf(opts.name, NVMF_TGT_NAME_MAX_LENGTH, "%s", ctx.name);
 	opts.max_subsystems = ctx.max_subsystems;
+	opts.discovery_filter = ctx.discovery_filter;
+	opts.size = SPDK_SIZEOF(&opts, discovery_filter);
 
 	if (spdk_nvmf_get_tgt(opts.name) != NULL) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
@@ -1726,11 +2797,10 @@ rpc_nvmf_create_target(struct spdk_jsonrpc_request *request,
 	spdk_jsonrpc_end_result(request, w);
 out:
 	free(ctx.name);
-	free(ctx.discovery_filter);
 }
 /* private */ SPDK_RPC_REGISTER("nvmf_create_target", rpc_nvmf_create_target, SPDK_RPC_RUNTIME);
 
-static const struct spdk_json_object_decoder nvmf_rpc_destroy_target_decoder[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_delete_target_decoders[] = {
 	{"name", offsetof(struct nvmf_rpc_target_ctx, name), spdk_json_decode_string},
 };
 
@@ -1750,8 +2820,8 @@ rpc_nvmf_delete_target(struct spdk_jsonrpc_request *request,
 	struct spdk_nvmf_tgt		*tgt;
 
 	/* Decode parameters the first time to get the transport type */
-	if (spdk_json_decode_object(params, nvmf_rpc_destroy_target_decoder,
-				    SPDK_COUNTOF(nvmf_rpc_destroy_target_decoder),
+	if (spdk_json_decode_object(params, rpc_nvmf_delete_target_decoders,
+				    SPDK_COUNTOF(rpc_nvmf_delete_target_decoders),
 				    &ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -1834,60 +2904,100 @@ nvmf_rpc_decode_max_io_qpairs(const struct spdk_json_val *val, void *out)
 	return rc;
 }
 
-static const struct spdk_json_object_decoder nvmf_rpc_create_transport_decoder[] = {
-	{	"trtype", offsetof(struct nvmf_rpc_create_transport_ctx, trtype), spdk_json_decode_string},
-	{
-		"max_queue_depth", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_queue_depth),
-		spdk_json_decode_uint16, true
-	},
-	{
-		"max_io_qpairs_per_ctrlr", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_qpairs_per_ctrlr),
-		nvmf_rpc_decode_max_io_qpairs, true
-	},
-	{
-		"in_capsule_data_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.in_capsule_data_size),
-		spdk_json_decode_uint32, true
-	},
-	{
-		"max_io_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_io_size),
-		spdk_json_decode_uint32, true
-	},
-	{
-		"io_unit_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.io_unit_size),
-		spdk_json_decode_uint32, true
-	},
-	{
-		"max_aq_depth", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_aq_depth),
-		spdk_json_decode_uint32, true
-	},
-	{
-		"num_shared_buffers", offsetof(struct nvmf_rpc_create_transport_ctx, opts.num_shared_buffers),
-		spdk_json_decode_uint32, true
-	},
-	{
-		"buf_cache_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.buf_cache_size),
-		spdk_json_decode_uint32, true
-	},
-	{
-		"dif_insert_or_strip", offsetof(struct nvmf_rpc_create_transport_ctx, opts.dif_insert_or_strip),
-		spdk_json_decode_bool, true
-	},
-	{
-		"abort_timeout_sec", offsetof(struct nvmf_rpc_create_transport_ctx, opts.abort_timeout_sec),
-		spdk_json_decode_uint32, true
-	},
-	{
-		"zcopy", offsetof(struct nvmf_rpc_create_transport_ctx, opts.zcopy),
-		spdk_json_decode_bool, true
-	},
-	{
-		"tgt_name", offsetof(struct nvmf_rpc_create_transport_ctx, tgt_name),
-		spdk_json_decode_string, true
-	},
-	{
-		"acceptor_poll_rate", offsetof(struct nvmf_rpc_create_transport_ctx, opts.acceptor_poll_rate),
-		spdk_json_decode_uint32, true
-	},
+static int
+decode_masked_oncs(const struct spdk_json_val *val, void *out)
+{
+	struct spdk_nvme_cdata_oncs *oncs = out;
+	char *name = NULL;
+	int rc;
+
+	rc = spdk_json_decode_string(val, &name);
+	if (rc) {
+		return rc;
+	}
+
+	if (strcmp(name, "nvmcmps") == 0) {
+		oncs->nvmcmps = 0;
+	} else if (strcmp(name, "nvmdsmsv") == 0) {
+		oncs->nvmdsmsv = 0;
+	} else if (strcmp(name, "nvmwzsv") == 0) {
+		oncs->nvmwzsv = 0;
+	} else if (strcmp(name, "reservs") == 0) {
+		oncs->reservs = 0;
+	} else if (strcmp(name, "nvmcpys") == 0) {
+		oncs->nvmcpys = 0;
+	} else {
+		rc = -EINVAL;
+		goto out;
+	}
+
+out:
+	free(name);
+	return rc;
+}
+
+static int
+decode_masked_oncs_array(const struct spdk_json_val *val, void *out)
+{
+	size_t count;
+
+	return spdk_json_decode_array(val, decode_masked_oncs, out, 16, &count, 0);
+}
+
+static int
+decode_masked_fuses(const struct spdk_json_val *val, void *out)
+{
+	struct spdk_nvme_cdata_fuses *fuses = out;
+	char *name = NULL;
+	int rc;
+
+	rc = spdk_json_decode_string(val, &name);
+	if (rc) {
+		return rc;
+	}
+
+	if (strcmp(name, "fcws") == 0) {
+		fuses->fcws = 0;
+	} else {
+		rc = -EINVAL;
+		goto out;
+	}
+
+out:
+	free(name);
+	return rc;
+}
+
+static int
+decode_masked_fuses_array(const struct spdk_json_val *val, void *out)
+{
+	size_t count;
+
+	return spdk_json_decode_array(val, decode_masked_fuses, out, 16, &count, 0);
+}
+
+static const struct spdk_json_object_decoder rpc_nvmf_create_transport_decoders[] = {
+	{"trtype", offsetof(struct nvmf_rpc_create_transport_ctx, trtype), spdk_json_decode_string},
+	{"max_queue_depth", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_queue_depth), spdk_json_decode_uint16, true},
+	{"max_io_qpairs_per_ctrlr", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_qpairs_per_ctrlr), nvmf_rpc_decode_max_io_qpairs, true},
+	{"in_capsule_data_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.in_capsule_data_size), spdk_json_decode_uint32, true},
+	{"max_io_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_io_size), spdk_json_decode_uint32, true},
+	{"io_unit_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.io_unit_size), spdk_json_decode_uint32, true},
+	{"max_aq_depth", offsetof(struct nvmf_rpc_create_transport_ctx, opts.max_aq_depth), spdk_json_decode_uint32, true},
+	{"num_shared_buffers", offsetof(struct nvmf_rpc_create_transport_ctx, opts.num_shared_buffers), spdk_json_decode_uint32, true},
+	{"buf_cache_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.buf_cache_size), spdk_json_decode_uint32, true},
+	{"dif_insert_or_strip", offsetof(struct nvmf_rpc_create_transport_ctx, opts.dif_insert_or_strip), spdk_json_decode_bool, true},
+	{"abort_timeout_sec", offsetof(struct nvmf_rpc_create_transport_ctx, opts.abort_timeout_sec), spdk_json_decode_uint32, true},
+	{"zcopy", offsetof(struct nvmf_rpc_create_transport_ctx, opts.zcopy), spdk_json_decode_bool, true},
+	{"tgt_name", offsetof(struct nvmf_rpc_create_transport_ctx, tgt_name), spdk_json_decode_string, true},
+	{"acceptor_poll_rate", offsetof(struct nvmf_rpc_create_transport_ctx, opts.acceptor_poll_rate), spdk_json_decode_uint32, true},
+	{"ack_timeout", offsetof(struct nvmf_rpc_create_transport_ctx, opts.ack_timeout), spdk_json_decode_uint32, true},
+	{"data_wr_pool_size", offsetof(struct nvmf_rpc_create_transport_ctx, opts.data_wr_pool_size), spdk_json_decode_uint32, true},
+	{"disable_command_passthru", offsetof(struct nvmf_rpc_create_transport_ctx, opts.disable_command_passthru), spdk_json_decode_bool, true},
+	{"kas", offsetof(struct nvmf_rpc_create_transport_ctx, opts.kas), spdk_json_decode_uint16, true},
+	{"min_kato", offsetof(struct nvmf_rpc_create_transport_ctx, opts.min_kato), spdk_json_decode_uint32, true},
+	{"masked_oncs", offsetof(struct nvmf_rpc_create_transport_ctx, opts.oncs), decode_masked_oncs_array, true},
+	{"masked_fuses", offsetof(struct nvmf_rpc_create_transport_ctx, opts.fuses), decode_masked_fuses_array, true},
 };
 
 static void
@@ -1925,11 +3035,31 @@ nvmf_rpc_tgt_add_transport_done(void *cb_arg, int status)
 }
 
 static void
+nvmf_rpc_create_transport_done(void *cb_arg, struct spdk_nvmf_transport *transport)
+{
+	struct nvmf_rpc_create_transport_ctx *ctx = cb_arg;
+
+	if (!transport) {
+		SPDK_ERRLOG("Failed to create transport.\n");
+		spdk_jsonrpc_send_error_response(ctx->request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Failed to create transport.");
+		nvmf_rpc_create_transport_ctx_free(ctx);
+		return;
+	}
+
+	ctx->transport = transport;
+
+	spdk_nvmf_tgt_add_transport(spdk_nvmf_get_tgt(ctx->tgt_name), transport,
+				    nvmf_rpc_tgt_add_transport_done, ctx);
+}
+
+static void
 rpc_nvmf_create_transport(struct spdk_jsonrpc_request *request,
 			  const struct spdk_json_val *params)
 {
 	struct nvmf_rpc_create_transport_ctx *ctx;
 	struct spdk_nvmf_tgt *tgt;
+	int rc;
 
 	ctx = calloc(1, sizeof(*ctx));
 	if (!ctx) {
@@ -1938,8 +3068,8 @@ rpc_nvmf_create_transport(struct spdk_jsonrpc_request *request,
 	}
 
 	/* Decode parameters the first time to get the transport type */
-	if (spdk_json_decode_object_relaxed(params, nvmf_rpc_create_transport_decoder,
-					    SPDK_COUNTOF(nvmf_rpc_create_transport_decoder),
+	if (spdk_json_decode_object_relaxed(params, rpc_nvmf_create_transport_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_create_transport_decoders),
 					    ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object_relaxed failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -1970,8 +3100,8 @@ rpc_nvmf_create_transport(struct spdk_jsonrpc_request *request,
 		return;
 	}
 
-	if (spdk_json_decode_object_relaxed(params, nvmf_rpc_create_transport_decoder,
-					    SPDK_COUNTOF(nvmf_rpc_create_transport_decoder),
+	if (spdk_json_decode_object_relaxed(params, rpc_nvmf_create_transport_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_create_transport_decoders),
 					    ctx)) {
 		SPDK_ERRLOG("spdk_json_decode_object_relaxed failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -1989,20 +3119,15 @@ rpc_nvmf_create_transport(struct spdk_jsonrpc_request *request,
 
 	/* Transport can parse additional params themselves */
 	ctx->opts.transport_specific = params;
+	ctx->request = request;
 
-	ctx->transport = spdk_nvmf_transport_create(ctx->trtype, &ctx->opts);
-
-	if (!ctx->transport) {
+	rc = spdk_nvmf_transport_create_async(ctx->trtype, &ctx->opts, nvmf_rpc_create_transport_done, ctx);
+	if (rc) {
 		SPDK_ERRLOG("Transport type '%s' create failed\n", ctx->trtype);
 		spdk_jsonrpc_send_error_response_fmt(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
 						     "Transport type '%s' create failed", ctx->trtype);
 		nvmf_rpc_create_transport_ctx_free(ctx);
-		return;
 	}
-
-	/* add transport to target */
-	ctx->request = request;
-	spdk_nvmf_tgt_add_transport(tgt, ctx->transport, nvmf_rpc_tgt_add_transport_done, ctx);
 }
 SPDK_RPC_REGISTER("nvmf_create_transport", rpc_nvmf_create_transport, SPDK_RPC_RUNTIME)
 
@@ -2011,7 +3136,7 @@ struct rpc_get_transport {
 	char *tgt_name;
 };
 
-static const struct spdk_json_object_decoder rpc_get_transport_decoders[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_get_transports_decoders[] = {
 	{"trtype", offsetof(struct rpc_get_transport, trtype), spdk_json_decode_string, true},
 	{"tgt_name", offsetof(struct rpc_get_transport, tgt_name), spdk_json_decode_string, true},
 };
@@ -2026,8 +3151,8 @@ rpc_nvmf_get_transports(struct spdk_jsonrpc_request *request,
 	struct spdk_nvmf_tgt *tgt;
 
 	if (params) {
-		if (spdk_json_decode_object(params, rpc_get_transport_decoders,
-					    SPDK_COUNTOF(rpc_get_transport_decoders),
+		if (spdk_json_decode_object(params, rpc_nvmf_get_transports_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_get_transports_decoders),
 					    &req)) {
 			SPDK_ERRLOG("spdk_json_decode_object failed\n");
 			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -2081,7 +3206,7 @@ struct rpc_nvmf_get_stats_ctx {
 	struct spdk_json_write_ctx *w;
 };
 
-static const struct spdk_json_object_decoder rpc_get_stats_decoders[] = {
+static const struct spdk_json_object_decoder rpc_nvmf_get_stats_decoders[] = {
 	{"tgt_name", offsetof(struct rpc_nvmf_get_stats_ctx, tgt_name), spdk_json_decode_string, true},
 };
 
@@ -2135,8 +3260,8 @@ rpc_nvmf_get_stats(struct spdk_jsonrpc_request *request,
 	ctx->request = request;
 
 	if (params) {
-		if (spdk_json_decode_object(params, rpc_get_stats_decoders,
-					    SPDK_COUNTOF(rpc_get_stats_decoders),
+		if (spdk_json_decode_object(params, rpc_nvmf_get_stats_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_get_stats_decoders),
 					    ctx)) {
 			SPDK_ERRLOG("spdk_json_decode_object failed\n");
 			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -2166,20 +3291,32 @@ rpc_nvmf_get_stats(struct spdk_jsonrpc_request *request,
 
 SPDK_RPC_REGISTER("nvmf_get_stats", rpc_nvmf_get_stats, SPDK_RPC_RUNTIME)
 
+static const char *
+nvmf_cntrltype_str(enum spdk_nvme_ctrlr_type type)
+{
+	switch (type) {
+	case SPDK_NVME_CTRLR_IO:
+		return "io";
+	case SPDK_NVME_CTRLR_DISCOVERY:
+		return "discovery";
+	case SPDK_NVME_CTRLR_ADMINISTRATIVE:
+		return "administrative";
+	default:
+		return "unknown";
+	}
+}
+
 static void
 dump_nvmf_ctrlr(struct spdk_json_write_ctx *w, struct spdk_nvmf_ctrlr *ctrlr)
 {
-	char uuid_str[SPDK_UUID_STRING_LEN] = {};
 	uint32_t count;
 
 	spdk_json_write_object_begin(w);
 
 	spdk_json_write_named_uint32(w, "cntlid", ctrlr->cntlid);
-
+	spdk_json_write_named_string(w, "cntrltype", nvmf_cntrltype_str(ctrlr->cdata.cntrltype));
 	spdk_json_write_named_string(w, "hostnqn", ctrlr->hostnqn);
-
-	spdk_uuid_fmt_lower(uuid_str, sizeof(uuid_str), &ctrlr->hostid);
-	spdk_json_write_named_string(w, "hostid", uuid_str);
+	spdk_json_write_named_uuid(w, "hostid", &ctrlr->hostid);
 
 	count = spdk_bit_array_count_set(ctrlr->qpair_mask);
 	spdk_json_write_named_uint32(w, "num_io_qpairs", count);
@@ -2193,8 +3330,12 @@ nvmf_qpair_state_str(enum spdk_nvmf_qpair_state state)
 	switch (state) {
 	case SPDK_NVMF_QPAIR_UNINITIALIZED:
 		return "uninitialized";
-	case SPDK_NVMF_QPAIR_ACTIVE:
-		return "active";
+	case SPDK_NVMF_QPAIR_CONNECTING:
+		return "connecting";
+	case SPDK_NVMF_QPAIR_AUTHENTICATING:
+		return "authenticating";
+	case SPDK_NVMF_QPAIR_ENABLED:
+		return "enabled";
 	case SPDK_NVMF_QPAIR_DEACTIVATING:
 		return "deactivating";
 	case SPDK_NVMF_QPAIR_ERROR:
@@ -2207,18 +3348,33 @@ nvmf_qpair_state_str(enum spdk_nvmf_qpair_state state)
 static void
 dump_nvmf_qpair(struct spdk_json_write_ctx *w, struct spdk_nvmf_qpair *qpair)
 {
-	struct spdk_nvme_transport_id listen_trid = {};
+	struct spdk_nvme_transport_id trid = {};
 
 	spdk_json_write_object_begin(w);
 
 	spdk_json_write_named_uint32(w, "cntlid", qpair->ctrlr->cntlid);
 	spdk_json_write_named_uint32(w, "qid", qpair->qid);
 	spdk_json_write_named_string(w, "state", nvmf_qpair_state_str(qpair->state));
+	spdk_json_write_named_string(w, "thread", spdk_thread_get_name(spdk_get_thread()));
+	spdk_json_write_named_string(w, "hostnqn", qpair->ctrlr->hostnqn);
 
-	if (spdk_nvmf_qpair_get_listen_trid(qpair, &listen_trid) == 0) {
-		nvmf_transport_listen_dump_opts(qpair->transport, &listen_trid, w);
+	if (spdk_nvmf_qpair_get_listen_trid(qpair, &trid) == 0) {
+		spdk_json_write_named_object_begin(w, "listen_address");
+		nvmf_transport_listen_dump_trid(&trid, w);
+		spdk_json_write_object_end(w);
+		if (qpair->transport->ops->listen_dump_opts) {
+			qpair->transport->ops->listen_dump_opts(qpair->transport, &trid, w);
+		}
 	}
 
+	memset(&trid, 0, sizeof(trid));
+	if (spdk_nvmf_qpair_get_peer_trid(qpair, &trid) == 0) {
+		spdk_json_write_named_object_begin(w, "peer_address");
+		nvmf_transport_listen_dump_trid(&trid, w);
+		spdk_json_write_object_end(w);
+	}
+
+	nvmf_qpair_auth_dump(qpair, w);
 	spdk_json_write_object_end(w);
 }
 
@@ -2245,24 +3401,15 @@ static void
 dump_nvmf_subsystem_listener(struct spdk_json_write_ctx *w,
 			     struct spdk_nvmf_subsystem_listener *listener)
 {
-	const struct spdk_nvme_transport_id *trid = listener->trid;
-	const char *adrfam;
 	uint32_t i;
 
 	spdk_json_write_object_begin(w);
 
 	spdk_json_write_named_object_begin(w, "address");
-	adrfam = spdk_nvme_transport_id_adrfam_str(trid->adrfam);
-	if (adrfam == NULL) {
-		adrfam = "unknown";
-	}
-	spdk_json_write_named_string(w, "trtype", trid->trstring);
-	spdk_json_write_named_string(w, "adrfam", adrfam);
-	spdk_json_write_named_string(w, "traddr", trid->traddr);
-	spdk_json_write_named_string(w, "trsvcid", trid->trsvcid);
+	nvmf_transport_listen_dump_trid(listener->trid, w);
 	spdk_json_write_object_end(w);
 
-	if (nvmf_subsystem_get_ana_reporting(listener->subsystem)) {
+	if (spdk_nvmf_subsystem_get_ana_reporting(listener->subsystem)) {
 		spdk_json_write_named_array_begin(w, "ana_states");
 		for (i = 0; i < listener->subsystem->max_nsid; i++) {
 			spdk_json_write_object_begin(w);
@@ -2349,11 +3496,12 @@ rpc_nvmf_get_qpairs(struct spdk_io_channel_iter *i)
 	struct spdk_nvmf_qpair *qpair;
 
 	ch = spdk_io_channel_iter_get_channel(i);
-	group = spdk_io_channel_get_ctx(ch);
-
-	TAILQ_FOREACH(qpair, &group->qpairs, link) {
-		if (qpair->ctrlr->subsys == ctx->subsystem) {
-			dump_nvmf_qpair(ctx->w, qpair);
+	if (ch) {
+		group = spdk_io_channel_get_ctx(ch);
+		TAILQ_FOREACH(qpair, &group->qpairs, link) {
+			if (qpair->ctrlr && qpair->ctrlr->subsys == ctx->subsystem) {
+				dump_nvmf_qpair(ctx->w, qpair);
+			}
 		}
 	}
 
@@ -2388,9 +3536,11 @@ rpc_nvmf_get_listeners_paused(struct spdk_nvmf_subsystem *subsystem,
 
 	spdk_json_write_array_begin(w);
 
-	for (listener = spdk_nvmf_subsystem_get_first_listener(ctx->subsystem);
-	     listener != NULL;
-	     listener = spdk_nvmf_subsystem_get_next_listener(ctx->subsystem, listener)) {
+	TAILQ_FOREACH(listener, &subsystem->listeners, link) {
+		if (!nvmf_subsystem_listener_is_active(listener)) {
+			continue;
+		}
+
 		dump_nvmf_subsystem_listener(w, listener);
 	}
 	spdk_json_write_array_end(w);
@@ -2486,3 +3636,81 @@ rpc_nvmf_subsystem_get_listeners(struct spdk_jsonrpc_request *request,
 }
 SPDK_RPC_REGISTER("nvmf_subsystem_get_listeners", rpc_nvmf_subsystem_get_listeners,
 		  SPDK_RPC_RUNTIME);
+
+struct rpc_mdns_prr {
+	char *tgt_name;
+};
+
+static const struct spdk_json_object_decoder rpc_nvmf_publish_mdns_prr_decoders[] = {
+	{"tgt_name", offsetof(struct rpc_mdns_prr, tgt_name), spdk_json_decode_string, true},
+};
+
+static void
+rpc_nvmf_publish_mdns_prr(struct spdk_jsonrpc_request *request,
+			  const struct spdk_json_val *params)
+{
+	int rc;
+	struct rpc_mdns_prr req = { 0 };
+	struct spdk_nvmf_tgt *tgt;
+
+	if (params) {
+		if (spdk_json_decode_object(params, rpc_nvmf_publish_mdns_prr_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_publish_mdns_prr_decoders),
+					    &req)) {
+			SPDK_ERRLOG("spdk_json_decode_object failed\n");
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+			return;
+		}
+	}
+
+	tgt = spdk_nvmf_get_tgt(req.tgt_name);
+	if (!tgt) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		free(req.tgt_name);
+		return;
+	}
+
+	rc = nvmf_publish_mdns_prr(tgt);
+	if (rc) {
+		spdk_jsonrpc_send_error_response(request, rc, spdk_strerror(-rc));
+		free(req.tgt_name);
+		return;
+	}
+
+	spdk_jsonrpc_send_bool_response(request, true);
+	free(req.tgt_name);
+}
+SPDK_RPC_REGISTER("nvmf_publish_mdns_prr", rpc_nvmf_publish_mdns_prr, SPDK_RPC_RUNTIME);
+
+static void
+rpc_nvmf_stop_mdns_prr(struct spdk_jsonrpc_request *request,
+		       const struct spdk_json_val *params)
+{
+	struct rpc_mdns_prr req = { 0 };
+	struct spdk_nvmf_tgt *tgt;
+
+	if (params) {
+		if (spdk_json_decode_object(params, rpc_nvmf_publish_mdns_prr_decoders,
+					    SPDK_COUNTOF(rpc_nvmf_publish_mdns_prr_decoders),
+					    &req)) {
+			SPDK_ERRLOG("spdk_json_decode_object failed\n");
+			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
+			return;
+		}
+	}
+
+	tgt = spdk_nvmf_get_tgt(req.tgt_name);
+	if (!tgt) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "Unable to find a target.");
+		free(req.tgt_name);
+		return;
+	}
+
+	nvmf_tgt_stop_mdns_prr(tgt);
+
+	spdk_jsonrpc_send_bool_response(request, true);
+	free(req.tgt_name);
+}
+SPDK_RPC_REGISTER("nvmf_stop_mdns_prr", rpc_nvmf_stop_mdns_prr, SPDK_RPC_RUNTIME);

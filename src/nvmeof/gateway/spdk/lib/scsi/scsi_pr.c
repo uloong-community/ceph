@@ -55,7 +55,7 @@ static inline bool
 scsi_pr_registrant_is_holder(struct spdk_scsi_lun *lun,
 			     struct spdk_scsi_pr_registrant *reg)
 {
-	if (scsi_pr_is_all_registrants_type(lun)) {
+	if (reg != NULL && scsi_pr_is_all_registrants_type(lun)) {
 		return true;
 	}
 
@@ -111,15 +111,21 @@ static void
 scsi_pr_release_reservation(struct spdk_scsi_lun *lun, struct spdk_scsi_pr_registrant *reg)
 {
 	bool all_regs = false;
+	struct spdk_scsi_pr_registrant *curr_reg, *tmp;
 
 	SPDK_DEBUGLOG(scsi, "REGISTER: release reservation "
 		      "with type %u\n", lun->reservation.rtype);
 
 	/* TODO: Unit Attention */
 	all_regs = scsi_pr_is_all_registrants_type(lun);
-	if (all_regs && !TAILQ_EMPTY(&lun->reg_head)) {
-		lun->reservation.holder = TAILQ_FIRST(&lun->reg_head);
-		return;
+	if (all_regs) {
+		TAILQ_FOREACH_SAFE(curr_reg, &lun->reg_head, link, tmp) {
+			if (curr_reg != reg) {
+				lun->reservation.holder = curr_reg;
+				lun->reservation.crkey = curr_reg->rkey;
+				return;
+			}
+		}
 	}
 
 	memset(&lun->reservation, 0, sizeof(struct spdk_scsi_pr_reservation));
@@ -158,6 +164,9 @@ scsi_pr_replace_registrant_key(struct spdk_scsi_lun *lun,
 {
 	SPDK_DEBUGLOG(scsi, "REGISTER: replace with new "
 		      "reservation key 0x%"PRIx64"\n", sa_rkey);
+	if (lun->reservation.holder == reg) {
+		lun->reservation.crkey = sa_rkey;
+	}
 	reg->rkey = sa_rkey;
 	lun->pr_generation++;
 }
@@ -665,7 +674,7 @@ scsi_pr_in_read_full_status(struct spdk_scsi_task *task,
 			break;
 		}
 		add_len += sizeof(*desc);
-		desc->rkey = reg->rkey;
+		to_be64(&desc->rkey, reg->rkey);
 		if (all_regs || lun->reservation.holder == reg) {
 			desc->r_holder = true;
 			desc->type = lun->reservation.rtype;

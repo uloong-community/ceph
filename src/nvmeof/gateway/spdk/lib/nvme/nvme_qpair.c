@@ -9,6 +9,7 @@
 #include "spdk/string.h"
 
 #define NVME_CMD_DPTR_STR_SIZE 256
+#define NVME_CMD_STR_SIZE 1024
 
 static int nvme_qpair_resubmit_request(struct spdk_nvme_qpair *qpair, struct nvme_request *req);
 
@@ -139,7 +140,7 @@ nvme_get_string(const struct nvme_string *strings, uint16_t value)
 }
 
 static void
-nvme_get_sgl_unkeyed(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
+nvme_get_sgl_unkeyed_string(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 {
 	struct spdk_nvme_sgl_descriptor *sgl = &cmd->dptr.sgl1;
 
@@ -147,7 +148,7 @@ nvme_get_sgl_unkeyed(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 }
 
 static void
-nvme_get_sgl_keyed(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
+nvme_get_sgl_keyed_string(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 {
 	struct spdk_nvme_sgl_descriptor *sgl = &cmd->dptr.sgl1;
 
@@ -155,7 +156,7 @@ nvme_get_sgl_keyed(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 }
 
 static void
-nvme_get_sgl(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
+nvme_get_sgl_string(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 {
 	struct spdk_nvme_sgl_descriptor *sgl = &cmd->dptr.sgl1;
 	int c;
@@ -165,31 +166,31 @@ nvme_get_sgl(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 	assert(c >= 0 && (size_t)c < size);
 
 	if (sgl->generic.type == SPDK_NVME_SGL_TYPE_DATA_BLOCK) {
-		nvme_get_sgl_unkeyed(buf + c, size - c, cmd);
+		nvme_get_sgl_unkeyed_string(buf + c, size - c, cmd);
 	}
 
 	if (sgl->generic.type == SPDK_NVME_SGL_TYPE_KEYED_DATA_BLOCK) {
-		nvme_get_sgl_keyed(buf + c, size - c, cmd);
+		nvme_get_sgl_keyed_string(buf + c, size - c, cmd);
 	}
 }
 
 static void
-nvme_get_prp(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
+nvme_get_prp_string(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 {
 	snprintf(buf, size, "PRP1 0x%" PRIx64 " PRP2 0x%" PRIx64, cmd->dptr.prp.prp1, cmd->dptr.prp.prp2);
 }
 
 static void
-nvme_get_dptr(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
+nvme_get_dptr_string(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 {
 	if (spdk_nvme_opc_get_data_transfer(cmd->opc) != SPDK_NVME_DATA_NONE) {
 		switch (cmd->psdt) {
 		case SPDK_NVME_PSDT_PRP:
-			nvme_get_prp(buf, size, cmd);
+			nvme_get_prp_string(buf, size, cmd);
 			break;
 		case SPDK_NVME_PSDT_SGL_MPTR_CONTIG:
 		case SPDK_NVME_PSDT_SGL_MPTR_SGL:
-			nvme_get_sgl(buf, size, cmd);
+			nvme_get_sgl_string(buf, size, cmd);
 			break;
 		default:
 			;
@@ -198,64 +199,87 @@ nvme_get_dptr(char *buf, size_t size, struct spdk_nvme_cmd *cmd)
 }
 
 static void
-nvme_admin_qpair_print_command(uint16_t qid, struct spdk_nvme_cmd *cmd)
+nvme_get_admin_qpair_command_string(char *buf, size_t size, uint16_t qid, struct spdk_nvme_cmd *cmd)
 {
 	struct spdk_nvmf_capsule_cmd *fcmd = (void *)cmd;
 	char dptr[NVME_CMD_DPTR_STR_SIZE] = {'\0'};
 
 	assert(cmd != NULL);
 
-	nvme_get_dptr(dptr, sizeof(dptr), cmd);
+	nvme_get_dptr_string(dptr, sizeof(dptr), cmd);
 
 	switch ((int)cmd->opc) {
 	case SPDK_NVME_OPC_SET_FEATURES:
 	case SPDK_NVME_OPC_GET_FEATURES:
-		SPDK_NOTICELOG("%s %s cid:%d cdw10:%08x %s\n",
-			       nvme_get_string(admin_opcode, cmd->opc), nvme_get_string(feat_opcode,
-					       cmd->cdw10_bits.set_features.fid), cmd->cid, cmd->cdw10, dptr);
+		snprintf(buf, size,
+			 "%s %s cid:%" PRIu16 " cdw10:%08" PRIx32 " %s",
+			 nvme_get_string(admin_opcode, cmd->opc), nvme_get_string(feat_opcode,
+					 cmd->cdw10_bits.set_features.fid), cmd->cid, cmd->cdw10, dptr);
 		break;
 	case SPDK_NVME_OPC_FABRIC:
-		SPDK_NOTICELOG("%s %s qid:%d cid:%d %s\n",
-			       nvme_get_string(admin_opcode, cmd->opc), nvme_get_string(fabric_opcode, fcmd->fctype), qid,
-			       fcmd->cid, dptr);
+		snprintf(buf, size,
+			 "%s %s qid:%" PRIu16 " cid:%" PRIu16 " %s",
+			 nvme_get_string(admin_opcode, cmd->opc), nvme_get_string(fabric_opcode, fcmd->fctype), qid,
+			 fcmd->cid, dptr);
 		break;
 	default:
-		SPDK_NOTICELOG("%s (%02x) qid:%d cid:%d nsid:%x cdw10:%08x cdw11:%08x %s\n",
-			       nvme_get_string(admin_opcode, cmd->opc), cmd->opc, qid, cmd->cid, cmd->nsid, cmd->cdw10,
-			       cmd->cdw11, dptr);
+		snprintf(buf, size,
+			 "%s (%02" PRIu8 ") qid:%" PRIu16 " cid:%" PRIu16 " nsid:%" PRIu32 " cdw10:%08" PRIx32 " cdw11:%08"
+			 PRIx32 " %s",
+			 nvme_get_string(admin_opcode, cmd->opc), cmd->opc, qid, cmd->cid, cmd->nsid, cmd->cdw10, cmd->cdw11,
+			 dptr);
 	}
 }
 
 static void
-nvme_io_qpair_print_command(uint16_t qid, struct spdk_nvme_cmd *cmd)
+nvme_admin_qpair_print_command(uint16_t qid, struct spdk_nvme_cmd *cmd)
+{
+	char buf[NVME_CMD_STR_SIZE] = {'\0'};
+
+	nvme_get_admin_qpair_command_string(buf, sizeof(buf), qid, cmd);
+	SPDK_NOTICELOG("%s\n", buf);
+}
+
+static void
+nvme_get_io_qpair_command_string(char *buf, size_t size, uint16_t qid, struct spdk_nvme_cmd *cmd)
 {
 	char dptr[NVME_CMD_DPTR_STR_SIZE] = {'\0'};
 
 	assert(cmd != NULL);
 
-	nvme_get_dptr(dptr, sizeof(dptr), cmd);
+	nvme_get_dptr_string(dptr, sizeof(dptr), cmd);
 
 	switch ((int)cmd->opc) {
 	case SPDK_NVME_OPC_WRITE:
 	case SPDK_NVME_OPC_READ:
 	case SPDK_NVME_OPC_WRITE_UNCORRECTABLE:
 	case SPDK_NVME_OPC_COMPARE:
-		SPDK_NOTICELOG("%s sqid:%d cid:%d nsid:%d "
-			       "lba:%llu len:%d %s\n",
-			       nvme_get_string(io_opcode, cmd->opc), qid, cmd->cid, cmd->nsid,
-			       ((unsigned long long)cmd->cdw11 << 32) + cmd->cdw10,
-			       (cmd->cdw12 & 0xFFFF) + 1, dptr);
+		snprintf(buf, size,
+			 "%s sqid:%" PRIu16 " cid:%" PRIu16 " nsid:%" PRIu32 " lba:%" PRIu64 " len:%" PRIu32 " %s",
+			 nvme_get_string(io_opcode, cmd->opc), qid, cmd->cid, cmd->nsid,
+			 ((uint64_t)cmd->cdw11 << 32) + cmd->cdw10, (cmd->cdw12 & 0xFFFF) + 1, dptr);
 		break;
 	case SPDK_NVME_OPC_FLUSH:
 	case SPDK_NVME_OPC_DATASET_MANAGEMENT:
-		SPDK_NOTICELOG("%s sqid:%d cid:%d nsid:%d\n",
-			       nvme_get_string(io_opcode, cmd->opc), qid, cmd->cid, cmd->nsid);
+		snprintf(buf, size,
+			 "%s sqid:%" PRIu16 " cid:%" PRIu16 " nsid:%" PRIu32,
+			 nvme_get_string(io_opcode, cmd->opc), qid, cmd->cid, cmd->nsid);
 		break;
 	default:
-		SPDK_NOTICELOG("%s (%02x) sqid:%d cid:%d nsid:%d\n",
-			       nvme_get_string(io_opcode, cmd->opc), cmd->opc, qid, cmd->cid, cmd->nsid);
+		snprintf(buf, size,
+			 "%s (%02" PRIx8 ") sqid:%" PRIu16 " cid:%" PRIu16 " nsid:%" PRIu32,
+			 nvme_get_string(io_opcode, cmd->opc), cmd->opc, qid, cmd->cid, cmd->nsid);
 		break;
 	}
+}
+
+static void
+nvme_io_qpair_print_command(uint16_t qid, struct spdk_nvme_cmd *cmd)
+{
+	char buf[NVME_CMD_STR_SIZE] = {'\0'};
+
+	nvme_get_io_qpair_command_string(buf, sizeof(buf), qid, cmd);
+	SPDK_NOTICELOG("%s\n", buf);
 }
 
 void
@@ -273,10 +297,17 @@ spdk_nvme_print_command(uint16_t qid, struct spdk_nvme_cmd *cmd)
 void
 spdk_nvme_qpair_print_command(struct spdk_nvme_qpair *qpair, struct spdk_nvme_cmd *cmd)
 {
-	assert(qpair != NULL);
-	assert(cmd != NULL);
+	char buf[NVME_CMD_STR_SIZE] = {'\0'};
 
-	spdk_nvme_print_command(qpair->id, cmd);
+	assert(qpair != NULL);
+
+	if (qpair->id == 0 || cmd->opc == SPDK_NVME_OPC_FABRIC) {
+		nvme_get_admin_qpair_command_string(buf, sizeof(buf), qpair->id, cmd);
+	} else {
+		nvme_get_io_qpair_command_string(buf, sizeof(buf), qpair->id, cmd);
+	}
+
+	NVME_QPAIR_NOTICELOG(qpair, "%s\n", buf);
 }
 
 static const struct nvme_string status_type[] = {
@@ -460,10 +491,22 @@ spdk_nvme_cpl_get_status_type_string(const struct spdk_nvme_status *status)
 	return nvme_get_string(status_type, status->sct);
 }
 
+static void
+nvme_get_completion_string(char *buf, size_t size, uint16_t qid, struct spdk_nvme_cpl *cpl)
+{
+	assert(cpl != NULL);
+
+	snprintf(buf, size,
+		 "%s (%02" PRIx8 "/%02" PRIx8 ") qid:%" PRIu16 " cid:%" PRIu16 " cdw0:%08" PRIx32 " sqhd:%04" PRIx16
+		 " p:%" PRIx16 " m:%" PRIx16 " dnr:%" PRIx16,
+		 spdk_nvme_cpl_get_status_string(&cpl->status), cpl->status.sct, cpl->status.sc, qid, cpl->cid,
+		 cpl->cdw0, cpl->sqhd, cpl->status.p, cpl->status.m, cpl->status.dnr);
+}
+
 void
 spdk_nvme_print_completion(uint16_t qid, struct spdk_nvme_cpl *cpl)
 {
-	assert(cpl != NULL);
+	char buf[NVME_CMD_STR_SIZE] = {'\0'};
 
 	/* Check that sqid matches qid. Note that sqid is reserved
 	 * for fabrics so don't print an error when sqid is 0. */
@@ -471,16 +514,44 @@ spdk_nvme_print_completion(uint16_t qid, struct spdk_nvme_cpl *cpl)
 		SPDK_ERRLOG("sqid %u doesn't match qid\n", cpl->sqid);
 	}
 
-	SPDK_NOTICELOG("%s (%02x/%02x) qid:%d cid:%d cdw0:%x sqhd:%04x p:%x m:%x dnr:%x\n",
-		       spdk_nvme_cpl_get_status_string(&cpl->status),
-		       cpl->status.sct, cpl->status.sc, qid, cpl->cid, cpl->cdw0,
-		       cpl->sqhd, cpl->status.p, cpl->status.m, cpl->status.dnr);
+	nvme_get_completion_string(buf, sizeof(buf), qid, cpl);
+	SPDK_NOTICELOG("%s\n", buf);
 }
 
 void
 spdk_nvme_qpair_print_completion(struct spdk_nvme_qpair *qpair, struct spdk_nvme_cpl *cpl)
 {
-	spdk_nvme_print_completion(qpair->id, cpl);
+	char buf[NVME_CMD_STR_SIZE] = {'\0'};
+
+	if (cpl->sqid != qpair->id && cpl->sqid != 0) {
+		NVME_QPAIR_ERRLOG(qpair, "sqid %u doesn't match qid\n", cpl->sqid);
+	}
+
+	nvme_get_completion_string(buf, sizeof(buf), qpair->id, cpl);
+	NVME_QPAIR_NOTICELOG(qpair, "%s\n", buf);
+}
+
+const char *
+nvme_qpair_state_string(enum nvme_qpair_state state)
+{
+	switch (state) {
+	case NVME_QPAIR_DISCONNECTED:
+		return "DISCONNECTED";
+	case NVME_QPAIR_DISCONNECTING:
+		return "DISCONNECTING";
+	case NVME_QPAIR_CONNECTING:
+		return "CONNECTING";
+	case NVME_QPAIR_CONNECTED:
+		return "CONNECTED";
+	case NVME_QPAIR_ENABLING:
+		return "ENABLING";
+	case NVME_QPAIR_ENABLED:
+		return "ENABLED";
+	case NVME_QPAIR_DESTROYING:
+		return "DESTROYING";
+	default:
+		return "UNKNOWN";
+	}
 }
 
 bool
@@ -555,17 +626,16 @@ nvme_qpair_manual_complete_request(struct spdk_nvme_qpair *qpair,
 	error = spdk_nvme_cpl_is_error(&cpl);
 
 	if (error && print_on_error && !qpair->ctrlr->opts.disable_error_logging) {
-		SPDK_NOTICELOG("Command completed manually:\n");
+		NVME_QPAIR_NOTICELOG(qpair, "Command completed manually:\n");
 		spdk_nvme_qpair_print_command(qpair, &req->cmd);
 		spdk_nvme_qpair_print_completion(qpair, &cpl);
 	}
 
 	nvme_complete_request(req->cb_fn, req->cb_arg, qpair, req, &cpl);
-	nvme_free_request(req);
 }
 
 void
-nvme_qpair_abort_queued_reqs(struct spdk_nvme_qpair *qpair, uint32_t dnr)
+nvme_qpair_abort_queued_reqs(struct spdk_nvme_qpair *qpair)
 {
 	struct nvme_request		*req;
 	STAILQ_HEAD(, nvme_request)	tmp;
@@ -577,10 +647,10 @@ nvme_qpair_abort_queued_reqs(struct spdk_nvme_qpair *qpair, uint32_t dnr)
 		req = STAILQ_FIRST(&tmp);
 		STAILQ_REMOVE_HEAD(&tmp, stailq);
 		if (!qpair->ctrlr->opts.disable_error_logging) {
-			SPDK_ERRLOG("aborting queued i/o\n");
+			NVME_QPAIR_ERRLOG(qpair, "aborting queued i/o\n");
 		}
 		nvme_qpair_manual_complete_request(qpair, req, SPDK_NVME_SCT_GENERIC,
-						   SPDK_NVME_SC_ABORTED_SQ_DELETION, dnr, true);
+						   SPDK_NVME_SC_ABORTED_SQ_DELETION, qpair->abort_dnr, true);
 	}
 }
 
@@ -617,15 +687,14 @@ nvme_qpair_abort_queued_reqs_with_cbarg(struct spdk_nvme_qpair *qpair, void *cmd
 	uint32_t		aborting = 0;
 
 	STAILQ_FOREACH_SAFE(req, &qpair->queued_req, stailq, tmp) {
-		if ((req->cb_arg != cmd_cb_arg) &&
-		    (req->parent == NULL || req->parent->cb_arg != cmd_cb_arg)) {
+		if (!nvme_request_abort_match(req, cmd_cb_arg)) {
 			continue;
 		}
 
 		STAILQ_REMOVE(&qpair->queued_req, req, nvme_request, stailq);
 		STAILQ_INSERT_TAIL(&qpair->aborting_queued_req, req, stailq);
 		if (!qpair->ctrlr->opts.disable_error_logging) {
-			SPDK_ERRLOG("aborting queued i/o\n");
+			NVME_QPAIR_ERRLOG(qpair, "aborting queued i/o\n");
 		}
 		aborting++;
 	}
@@ -645,7 +714,8 @@ nvme_qpair_check_enabled(struct spdk_nvme_qpair *qpair)
 	 * from the old transport connection and encourage the application to retry them. We also need
 	 * to submit any queued requests that built up while we were in the connected or enabling state.
 	 */
-	if (nvme_qpair_get_state(qpair) == NVME_QPAIR_CONNECTED && !qpair->ctrlr->is_resetting) {
+	if (spdk_unlikely(nvme_qpair_get_state(qpair) == NVME_QPAIR_CONNECTED &&
+			  !qpair->ctrlr->is_resetting)) {
 		nvme_qpair_set_state(qpair, NVME_QPAIR_ENABLING);
 		/*
 		 * PCIe is special, for fabrics transports, we can abort requests before disconnect during reset
@@ -654,8 +724,8 @@ nvme_qpair_check_enabled(struct spdk_nvme_qpair *qpair)
 		 */
 		if (qpair->ctrlr->trid.trtype == SPDK_NVME_TRANSPORT_PCIE &&
 		    !qpair->is_new_qpair) {
-			nvme_qpair_abort_all_queued_reqs(qpair, 0);
-			nvme_transport_qpair_abort_reqs(qpair, 0);
+			nvme_qpair_abort_all_queued_reqs(qpair);
+			nvme_transport_qpair_abort_reqs(qpair);
 		}
 
 		nvme_qpair_set_state(qpair, NVME_QPAIR_ENABLED);
@@ -675,11 +745,18 @@ nvme_qpair_check_enabled(struct spdk_nvme_qpair *qpair)
 	 * controller thread and we can't disconnect I/O qpairs from the controller
 	 * thread.
 	 */
-	if (qpair->transport_failure_reason != SPDK_NVME_QPAIR_FAILURE_NONE &&
-	    nvme_qpair_get_state(qpair) == NVME_QPAIR_ENABLED) {
+	if (spdk_unlikely(qpair->transport_failure_reason != SPDK_NVME_QPAIR_FAILURE_NONE &&
+			  nvme_qpair_get_state(qpair) == NVME_QPAIR_ENABLED)) {
 		/* Don't disconnect PCIe qpairs. They are a special case for reset. */
 		if (qpair->ctrlr->trid.trtype != SPDK_NVME_TRANSPORT_PCIE) {
 			nvme_ctrlr_disconnect_qpair(qpair);
+		}
+		if (qpair->transport_failure_reason == SPDK_NVME_QPAIR_FAILURE_RESET) {
+			/*
+			 * For multi-process, a synchronous reset may not reconnect
+			 * foreign IO qpairs. So we will reconnect them here instead.
+			 */
+			nvme_ctrlr_reinitialize_io_qpair(qpair->ctrlr, qpair);
 		}
 		return false;
 	}
@@ -706,7 +783,7 @@ nvme_qpair_resubmit_requests(struct spdk_nvme_qpair *qpair, uint32_t num_request
 		STAILQ_REMOVE_HEAD(&qpair->queued_req, stailq);
 		resubmit_rc = nvme_qpair_resubmit_request(qpair, req);
 		if (spdk_unlikely(resubmit_rc != 0)) {
-			SPDK_DEBUGLOG(nvme, "Unable to resubmit as many requests as we completed.\n");
+			NVME_QPAIR_DEBUGLOG(qpair, "Unable to resubmit as many requests as we completed.\n");
 			break;
 		}
 	}
@@ -722,7 +799,7 @@ nvme_complete_register_operations(struct spdk_nvme_qpair *qpair)
 	STAILQ_HEAD(, nvme_register_completion) operations;
 
 	STAILQ_INIT(&operations);
-	nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
+	nvme_ctrlr_lock(ctrlr);
 	STAILQ_FOREACH_SAFE(ctx, &ctrlr->register_operations, stailq, tmp) {
 		/* We need to make sure we complete the register operation in
 		 * the correct process.
@@ -733,7 +810,7 @@ nvme_complete_register_operations(struct spdk_nvme_qpair *qpair)
 		STAILQ_REMOVE(&ctrlr->register_operations, ctx, nvme_register_completion, stailq);
 		STAILQ_INSERT_TAIL(&operations, ctx, stailq);
 	}
-	nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
+	nvme_ctrlr_unlock(ctrlr);
 
 	while (!STAILQ_EMPTY(&operations)) {
 		ctx = STAILQ_FIRST(&operations);
@@ -745,23 +822,33 @@ nvme_complete_register_operations(struct spdk_nvme_qpair *qpair)
 	}
 }
 
+int
+spdk_nvme_qpair_get_fd(struct spdk_nvme_qpair *qpair, struct spdk_event_handler_opts *opts)
+{
+	struct spdk_nvme_ctrlr *ctrlr = qpair->ctrlr;
+
+	return nvme_transport_qpair_get_fd(ctrlr, qpair, opts);
+}
+
 int32_t
 spdk_nvme_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_completions)
 {
 	int32_t ret;
 	struct nvme_request *req, *tmp;
 
-	/* Complete any pending register operations */
 	if (nvme_qpair_is_admin_queue(qpair)) {
+		/* Complete any pending register operations */
 		nvme_complete_register_operations(qpair);
+		/* Process transport-specific events */
+		nvme_transport_ctrlr_process_transport_events(qpair->ctrlr);
 	}
 
 	if (spdk_unlikely(qpair->ctrlr->is_failed &&
 			  nvme_qpair_get_state(qpair) != NVME_QPAIR_DISCONNECTING)) {
 		if (qpair->ctrlr->is_removed) {
 			nvme_qpair_set_state(qpair, NVME_QPAIR_DESTROYING);
-			nvme_qpair_abort_all_queued_reqs(qpair, 0);
-			nvme_transport_qpair_abort_reqs(qpair, 0);
+			nvme_qpair_abort_all_queued_reqs(qpair);
+			nvme_transport_qpair_abort_reqs(qpair);
 		}
 		return -ENXIO;
 	}
@@ -779,11 +866,12 @@ spdk_nvme_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 	/* error injection for those queued error requests */
 	if (spdk_unlikely(!STAILQ_EMPTY(&qpair->err_req_head))) {
 		STAILQ_FOREACH_SAFE(req, &qpair->err_req_head, stailq, tmp) {
-			if (spdk_get_ticks() - req->submit_tick > req->timeout_tsc) {
+			if (req->pid == getpid() &&
+			    spdk_get_ticks() - req->submit_tick > req->timeout_tsc) {
 				STAILQ_REMOVE(&qpair->err_req_head, req, nvme_request, stailq);
 				nvme_qpair_manual_complete_request(qpair, req,
 								   req->cpl.status.sct,
-								   req->cpl.status.sc, 0, true);
+								   req->cpl.status.sc, qpair->abort_dnr, true);
 			}
 		}
 	}
@@ -794,8 +882,7 @@ spdk_nvme_qpair_process_completions(struct spdk_nvme_qpair *qpair, uint32_t max_
 		if (ret == -ENXIO && nvme_qpair_get_state(qpair) == NVME_QPAIR_DISCONNECTING) {
 			ret = 0;
 		} else {
-			SPDK_ERRLOG("CQ transport error %d (%s) on qpair id %hu\n",
-				    ret, spdk_strerror(-ret), qpair->id);
+			NVME_QPAIR_ERRLOG(qpair, "CQ transport error %d (%s)\n", ret, spdk_strerror(-ret));
 			if (nvme_qpair_is_admin_queue(qpair)) {
 				nvme_ctrlr_fail(qpair->ctrlr, false);
 			}
@@ -830,12 +917,26 @@ spdk_nvme_qpair_get_failure_reason(struct spdk_nvme_qpair *qpair)
 	return qpair->transport_failure_reason;
 }
 
+void
+spdk_nvme_qpair_set_abort_dnr(struct spdk_nvme_qpair *qpair, bool dnr)
+{
+	qpair->abort_dnr = dnr ? 1 : 0;
+}
+
+bool
+spdk_nvme_qpair_is_connected(struct spdk_nvme_qpair *qpair)
+{
+	return nvme_qpair_get_state(qpair) >= NVME_QPAIR_CONNECTED &&
+	       nvme_qpair_get_state(qpair) <= NVME_QPAIR_ENABLED;
+}
+
 int
 nvme_qpair_init(struct spdk_nvme_qpair *qpair, uint16_t id,
 		struct spdk_nvme_ctrlr *ctrlr,
 		enum spdk_nvme_qprio qprio,
 		uint32_t num_requests, bool async)
 {
+	struct nvme_request *req;
 	size_t req_size_padded;
 	uint32_t i;
 
@@ -850,8 +951,10 @@ nvme_qpair_init(struct spdk_nvme_qpair *qpair, uint16_t id,
 	qpair->trtype = ctrlr->trid.trtype;
 	qpair->is_new_qpair = true;
 	qpair->async = async;
-	qpair->poll_status = NULL;
+	qpair->fabric_poll_status = NULL;
 	qpair->num_outstanding_reqs = 0;
+
+	qpair->poll_group = NULL;
 
 	STAILQ_INIT(&qpair->free_req);
 	STAILQ_INIT(&qpair->queued_req);
@@ -865,15 +968,14 @@ nvme_qpair_init(struct spdk_nvme_qpair *qpair, uint16_t id,
 	num_requests++;
 
 	qpair->req_buf = spdk_zmalloc(req_size_padded * num_requests, 64, NULL,
-				      SPDK_ENV_SOCKET_ID_ANY, SPDK_MALLOC_SHARE);
+				      SPDK_ENV_NUMA_ID_ANY, SPDK_MALLOC_SHARE);
 	if (qpair->req_buf == NULL) {
-		SPDK_ERRLOG("no memory to allocate qpair(cntlid:0x%x sqid:%d) req_buf with %d request\n",
-			    ctrlr->cntlid, qpair->id, num_requests);
+		NVME_QPAIR_ERRLOG(qpair, "no memory to allocate qpair req_buf with %d request\n", num_requests);
 		return -ENOMEM;
 	}
 
 	for (i = 0; i < num_requests; i++) {
-		struct nvme_request *req = qpair->req_buf + i * req_size_padded;
+		req = (void *)((uintptr_t)qpair->req_buf + i * req_size_padded);
 
 		req->qpair = qpair;
 		if (i == 0) {
@@ -893,10 +995,11 @@ nvme_qpair_complete_error_reqs(struct spdk_nvme_qpair *qpair)
 
 	while (!STAILQ_EMPTY(&qpair->err_req_head)) {
 		req = STAILQ_FIRST(&qpair->err_req_head);
+		assert(req->pid == getpid());
 		STAILQ_REMOVE_HEAD(&qpair->err_req_head, stailq);
 		nvme_qpair_manual_complete_request(qpair, req,
 						   req->cpl.status.sct,
-						   req->cpl.status.sc, 0, true);
+						   req->cpl.status.sc, qpair->abort_dnr, true);
 	}
 }
 
@@ -905,7 +1008,9 @@ nvme_qpair_deinit(struct spdk_nvme_qpair *qpair)
 {
 	struct nvme_error_cmd *cmd, *entry;
 
-	nvme_qpair_abort_queued_reqs(qpair, 0);
+	assert(!qpair->fabric_poll_status);
+
+	nvme_qpair_abort_queued_reqs(qpair);
 	_nvme_qpair_complete_abort_queued_reqs(qpair);
 	nvme_qpair_complete_error_reqs(qpair);
 
@@ -1001,7 +1106,7 @@ _nvme_qpair_submit_request(struct spdk_nvme_qpair *qpair, struct nvme_request *r
 	}
 
 	/* assign submit_tick before submitting req to specific transport */
-	if (spdk_unlikely(ctrlr->timeout_enabled)) {
+	if (ctrlr->timeout_enabled) {
 		if (req->submit_tick == 0) { /* req submitted for the first time */
 			req->submit_tick = spdk_get_ticks();
 			req->timed_out = false;
@@ -1028,7 +1133,7 @@ _nvme_qpair_submit_request(struct spdk_nvme_qpair *qpair, struct nvme_request *r
 
 	if (spdk_likely(rc == 0)) {
 		if (SPDK_DEBUGLOG_FLAG_ENABLED("nvme")) {
-			spdk_nvme_print_command(qpair->id, &req->cmd);
+			spdk_nvme_qpair_print_command(qpair, &req->cmd);
 		}
 		req->queued = false;
 		return 0;
@@ -1045,15 +1150,19 @@ error:
 
 	/* The request is from queued_req list we should trigger the callback from caller */
 	if (spdk_unlikely(req->queued)) {
-		nvme_qpair_manual_complete_request(qpair, req, SPDK_NVME_SCT_GENERIC,
-						   SPDK_NVME_SC_INTERNAL_DEVICE_ERROR, true, true);
+		if (rc == -ENXIO) {
+			nvme_qpair_manual_complete_request(qpair, req, SPDK_NVME_SCT_GENERIC,
+							   SPDK_NVME_SC_ABORTED_SQ_DELETION,
+							   qpair->abort_dnr, true);
+		} else {
+			nvme_qpair_manual_complete_request(qpair, req, SPDK_NVME_SCT_GENERIC,
+							   SPDK_NVME_SC_INTERNAL_DEVICE_ERROR,
+							   true, true);
+		}
 		return rc;
 	}
 
-	if (req->user_buffer && req->payload_size) {
-		spdk_free(req->payload.contig_or_cb_arg);
-	}
-
+	nvme_cleanup_user_req(req);
 	nvme_free_request(req);
 
 	return rc;
@@ -1111,10 +1220,10 @@ nvme_qpair_resubmit_request(struct spdk_nvme_qpair *qpair, struct nvme_request *
 }
 
 void
-nvme_qpair_abort_all_queued_reqs(struct spdk_nvme_qpair *qpair, uint32_t dnr)
+nvme_qpair_abort_all_queued_reqs(struct spdk_nvme_qpair *qpair)
 {
 	nvme_qpair_complete_error_reqs(qpair);
-	nvme_qpair_abort_queued_reqs(qpair, dnr);
+	nvme_qpair_abort_queued_reqs(qpair);
 	_nvme_qpair_complete_abort_queued_reqs(qpair);
 	if (nvme_qpair_is_admin_queue(qpair)) {
 		nvme_ctrlr_abort_queued_aborts(qpair->ctrlr);
@@ -1134,7 +1243,7 @@ spdk_nvme_qpair_add_cmd_error_injection(struct spdk_nvme_ctrlr *ctrlr,
 
 	if (qpair == NULL) {
 		qpair = ctrlr->adminq;
-		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
+		nvme_ctrlr_lock(ctrlr);
 	}
 
 	TAILQ_FOREACH(entry, &qpair->err_cmd_head, link) {
@@ -1161,7 +1270,7 @@ spdk_nvme_qpair_add_cmd_error_injection(struct spdk_nvme_ctrlr *ctrlr,
 	cmd->status.sc = sc;
 out:
 	if (nvme_qpair_is_admin_queue(qpair)) {
-		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
+		nvme_ctrlr_unlock(ctrlr);
 	}
 
 	return rc;
@@ -1176,7 +1285,7 @@ spdk_nvme_qpair_remove_cmd_error_injection(struct spdk_nvme_ctrlr *ctrlr,
 
 	if (qpair == NULL) {
 		qpair = ctrlr->adminq;
-		nvme_robust_mutex_lock(&ctrlr->ctrlr_lock);
+		nvme_ctrlr_lock(ctrlr);
 	}
 
 	TAILQ_FOREACH_SAFE(cmd, &qpair->err_cmd_head, link, entry) {
@@ -1188,7 +1297,7 @@ spdk_nvme_qpair_remove_cmd_error_injection(struct spdk_nvme_ctrlr *ctrlr,
 	}
 
 	if (nvme_qpair_is_admin_queue(qpair)) {
-		nvme_robust_mutex_unlock(&ctrlr->ctrlr_lock);
+		nvme_ctrlr_unlock(ctrlr);
 	}
 }
 

@@ -2,32 +2,27 @@
 #  Copyright (C) 2017 Intel Corporation.
 #  All rights reserved.
 
+import copy
+import ctypes
 import json
+import logging
+import os
 import socket
 import time
-import os
-import logging
-import copy
 
-
-def print_dict(d):
-    print(json.dumps(d, indent=2))
-
-
-def print_json(s):
-    print(json.dumps(s, indent=2).strip('"'))
+from .cmd_parser import remove_null
 
 
 def get_addr_type(addr):
     try:
         socket.inet_pton(socket.AF_INET, addr)
         return socket.AF_INET
-    except Exception as e:
+    except Exception:
         pass
     try:
         socket.inet_pton(socket.AF_INET6, addr)
         return socket.AF_INET6
-    except Exception as e:
+    except Exception:
         pass
     if os.path.exists(addr):
         return socket.AF_UNIX
@@ -39,18 +34,26 @@ class JSONRPCException(Exception):
         self.message = message
 
 
+class JSONRPCDryRunClient:
+    def __getattr__(self, name):
+        return lambda **kwargs: self.call(name, remove_null(kwargs))
+
+    def call(self, method, params=None):
+        print("Request:\n" + json.dumps({"method": method, "params": params}, indent=2))
+
+
 class JSONRPCClient(object):
-    def __init__(self, addr, port=None, timeout=60.0, **kwargs):
+    def __init__(self, addr, port=None, timeout=None, **kwargs):
         self.sock = None
         ch = logging.StreamHandler()
         ch.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))
         ch.setLevel(logging.DEBUG)
         self._logger = logging.getLogger("JSONRPCClient(%s)" % addr)
         self._logger.addHandler(ch)
-        self.log_set_level(kwargs.get('log_level', logging.ERROR))
+        self.set_log_level(kwargs.get('log_level', logging.ERROR))
         connect_retries = kwargs.get('conn_retries', 0)
 
-        self.timeout = timeout
+        self.timeout = timeout if timeout is not None else 60.0
         self._request_id = 0
         self._recv_buf = ""
         self._reqs = []
@@ -59,7 +62,7 @@ class JSONRPCClient(object):
             try:
                 self._connect(addr, port)
                 return
-            except Exception as e:
+            except Exception:
                 # ignore and retry in 200ms
                 time.sleep(0.2)
 
@@ -105,7 +108,7 @@ class JSONRPCClient(object):
     Args:
         lvl: Log level to set as accepted by logger.setLevel
     """
-    def log_set_level(self, lvl):
+    def set_log_level(self, lvl):
         self._logger.info("Setting log level to %s", lvl)
         self._logger.setLevel(lvl)
         self._logger.info("Log level set to %s", lvl)
@@ -121,7 +124,7 @@ class JSONRPCClient(object):
         req = {
             'jsonrpc': '2.0',
             'method': method,
-            'id': self._request_id
+            'id': self._request_id,
         }
 
         if params:
@@ -180,8 +183,17 @@ class JSONRPCClient(object):
         self._logger.info("response:\n%s\n", json.dumps(response, indent=2))
         return response
 
-    def call(self, method, params={}):
+    def __getattr__(self, name):
+        """Dynamically handle unknown attributes as JSON-RPC methods"""
+        def rpc_method(**kwargs):
+            return self.call(name, remove_null(kwargs))
+        return rpc_method
+
+    def call(self, method, params=None):
         self._logger.debug("call('%s')" % method)
+        params = {} if params is None else params
+        if self.timeout <= 0:
+            raise JSONRPCException("Timeout value is invalid: %s\n" % self.timeout)
         req_id = self.send(method, params)
         try:
             response = self.recv()
@@ -203,3 +215,75 @@ class JSONRPCClient(object):
             raise JSONRPCException(msg)
 
         return response['result']
+
+
+class JSONRPCGoClient(object):
+    INVALID_PARAMETER_ERROR = 1
+    CONNECTION_ERROR = 2
+    JSON_RPC_CALL_ERROR = 3
+    INVALID_RESPONSE_ERROR = 4
+
+    def __init__(self, addr, **kwargs):
+        self.addr = addr
+        ch = logging.StreamHandler()
+        ch.setFormatter(logging.Formatter('Go client - %(levelname)s: %(message)s'))
+        ch.setLevel(logging.DEBUG)
+        self._logger = logging.getLogger("JSONRPCGoClient(%s)" % addr)
+        self._logger.addHandler(ch)
+        self._logger.setLevel(kwargs.get('log_level', logging.ERROR))
+
+    def call(self, method, params=None):
+        self._logger.debug("call('%s')" % method)
+        params = {} if params is None else params
+
+        class GoClientResponse(ctypes.Structure):
+            _fields_ = [("response", ctypes.POINTER(ctypes.c_char)), ("error", ctypes.c_int)]
+
+        client_path = os.path.normpath(os.path.abspath(os.path.join(os.path.dirname(__file__),
+                                                                    os.path.pardir))
+                                       + '/../../build/go/rpc/libspdk_gorpc.so')
+        try:
+            lib = ctypes.cdll.LoadLibrary(client_path)
+        except OSError:
+            raise JSONRPCException(f'Failed to load the Go RPC client at {client_path}')
+        lib.spdk_gorpc_free_response.argtypes = [ctypes.POINTER(ctypes.c_char)]
+        lib.spdk_gorpc_call.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        lib.spdk_gorpc_call.restype = GoClientResponse
+
+        command_info = {
+            "method": method,
+            "params": params,
+        }
+        resp = lib.spdk_gorpc_call(json.dumps(command_info).encode('utf-8'),
+                                   self.addr.encode('utf-8'))
+        if resp.error > 0:
+            rpc_error = "\n".join(["request:", "%s" % json.dumps(command_info, indent=2),
+                                   "Got JSON-RPC error response"])
+            if resp.error == self.INVALID_PARAMETER_ERROR:
+                rpc_error = "\n".join([rpc_error, "GoRPCClient: error when decoding "
+                                                  "function arguments"])
+            elif resp.error == self.CONNECTION_ERROR:
+                rpc_error = "\n".join([rpc_error, "GoRPCClient: Error while connecting to "
+                                                  f"{self.addr}. Is SPDK application running?"])
+            elif resp.error == self.JSON_RPC_CALL_ERROR:
+                rpc_error = "\n".join([rpc_error, "GoRPCClient: error on JSON-RPC call"])
+            elif resp.error == self.INVALID_RESPONSE_ERROR:
+                rpc_error = "\n".join([rpc_error, "GoRPCClient: error on creating json "
+                                                  "representation of response"])
+            raise JSONRPCException(rpc_error)
+
+        try:
+            json_resp = json.loads(ctypes.c_char_p.from_buffer(resp.response).value)
+        finally:
+            lib.spdk_gorpc_free_response(resp.response)
+
+        if 'error' in json_resp:
+            params["method"] = method
+            params["req_id"] = json_resp['id']
+            msg = "\n".join(["request:", "%s" % json.dumps(params, indent=2),
+                             "Got JSON-RPC error response",
+                             "response:",
+                             json.dumps(json_resp['error'], indent=2)])
+            raise JSONRPCException(msg)
+
+        return json_resp['result']

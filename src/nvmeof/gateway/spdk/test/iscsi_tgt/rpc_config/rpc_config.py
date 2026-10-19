@@ -4,23 +4,16 @@
 #  All rights reserved.
 #
 
-import os
-import os.path
-import re
-import sys
-import time
 import json
-import random
-from subprocess import check_call, call, check_output, Popen, PIPE, CalledProcessError
+import sys
+from subprocess import check_output
 
-if (len(sys.argv) == 7):
+if (len(sys.argv) == 6):
     target_ip = sys.argv[2]
     initiator_ip = sys.argv[3]
     port = sys.argv[4]
     netmask = sys.argv[5]
-    namespace = sys.argv[6]
 
-ns_cmd = 'ip netns exec ' + namespace
 other_ip = '127.0.0.6'
 initiator_name = 'ANY'
 portal_tag = '1'
@@ -45,7 +38,7 @@ rpc_param = {
     'header_digest': False,
     'data_digest': False,
     'log_flag': 'rpc',
-    'cpumask': 0x1
+    'cpumask': 0x1,
 }
 
 

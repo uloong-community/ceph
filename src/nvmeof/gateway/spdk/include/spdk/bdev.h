@@ -1,7 +1,7 @@
 /*   SPDX-License-Identifier: BSD-3-Clause
  *   Copyright (C) 2016 Intel Corporation. All rights reserved.
  *   Copyright (c) 2019 Mellanox Technologies LTD. All rights reserved.
- *   Copyright (c) 2021 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *   Copyright (c) 2021, 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  */
 
 /** \file
@@ -13,6 +13,7 @@
 
 #include "spdk/stdinc.h"
 
+#include "spdk/accel.h"
 #include "spdk/scsi_spec.h"
 #include "spdk/nvme_spec.h"
 #include "spdk/json.h"
@@ -120,8 +121,28 @@ enum spdk_bdev_io_type {
 	SPDK_BDEV_IO_TYPE_SEEK_HOLE,
 	SPDK_BDEV_IO_TYPE_SEEK_DATA,
 	SPDK_BDEV_IO_TYPE_COPY,
+	SPDK_BDEV_IO_TYPE_NVME_IOV_MD,
+	SPDK_BDEV_IO_TYPE_NVME_NSSR,
+	SPDK_BDEV_IO_TYPE_WRITE_UNCORRECTABLE,
+	SPDK_BDEV_IO_TYPE_IO_CANCEL,
 	SPDK_BDEV_NUM_IO_TYPES /* Keep last */
 };
+
+/**
+ * Structure with optional enable histogram parameters
+ */
+struct spdk_bdev_enable_histogram_opts {
+	/** Size of this structure in bytes */
+	size_t size;
+
+	/** Min value in nanoseconds to track in histogram */
+	uint64_t min_nsec;
+	/** Max value in nanoseconds to track in histogram */
+	uint64_t max_nsec;
+	uint8_t io_type;
+	uint8_t granularity;
+} __attribute__((packed));
+SPDK_STATIC_ASSERT(sizeof(struct spdk_bdev_enable_histogram_opts) == 26, "Incorrect size");
 
 /** bdev QoS rate limit type */
 enum spdk_bdev_qos_rate_limit_type {
@@ -199,16 +220,63 @@ struct spdk_bdev_opts {
 	 */
 	size_t opts_size;
 
-	/** Deprecated, use spdk_iobuf_set_opts() instead */
-	uint32_t small_buf_pool_size;
-	/** Deprecated, use spdk_iobuf_set_opts() instead */
-	uint32_t large_buf_pool_size;
+	/* Size of the per-thread iobuf caches */
+	uint32_t iobuf_small_cache_size;
+	uint32_t iobuf_large_cache_size;
 } __attribute__((packed));
 SPDK_STATIC_ASSERT(sizeof(struct spdk_bdev_opts) == 32, "Incorrect size");
 
 /**
+ * Union for controller attributes field, to list whether bdev supports fdp etc.
+ * By convention we match the NVMe definition, allowing other bdevs to use this feature
+ */
+union spdk_bdev_nvme_ctratt {
+	uint32_t raw;
+
+	struct {
+		uint32_t reserved	: 19;
+		/* Supports flexible data placement */
+		uint32_t fdps		: 1;
+		uint32_t reserved2	: 12;
+	} bits;
+};
+SPDK_STATIC_ASSERT(sizeof(union spdk_bdev_nvme_ctratt) == 4, "Incorrect size");
+
+/**
+ * Union for command dword 12, which by convention matches the NVMe command dword 12 definition.
+ * This is used to pass NVMe specific fields to bdevs, that reports support for them as indicated
+ * by \ref spdk_bdev_get_nvme_ctratt
+ */
+union spdk_bdev_nvme_cdw12 {
+	uint32_t raw;
+
+	struct {
+		uint32_t reserved	: 20;
+		/* Directive type */
+		uint32_t dtype		: 4;
+		uint32_t reserved2	: 8;
+	} write;
+};
+SPDK_STATIC_ASSERT(sizeof(union spdk_bdev_nvme_cdw12) == 4, "Incorrect size");
+
+/**
+ * Union for command dword 13, which by convention matches the NVMe command dword 13 definition.
+ * This is used to pass NVMe specific fields to bdevs, that reports support for them as indicated
+ * by \ref spdk_bdev_get_nvme_ctratt
+ */
+union spdk_bdev_nvme_cdw13 {
+	uint32_t raw;
+
+	struct {
+		uint32_t reserved	: 16;
+		/* Directive specific */
+		uint32_t dspec		: 16;
+	} write;
+};
+SPDK_STATIC_ASSERT(sizeof(union spdk_bdev_nvme_cdw13) == 4, "Incorrect size");
+
+/**
  * Structure with optional IO request parameters
- * The content of this structure must be valid until the IO request is completed
  */
 struct spdk_bdev_ext_io_opts {
 	/** Size of this structure in bytes */
@@ -222,8 +290,27 @@ struct spdk_bdev_ext_io_opts {
 	void *memory_domain_ctx;
 	/** Metadata buffer, optional */
 	void *metadata;
+	/**
+	 * Sequence of accel operations to be executed before/after (depending on the IO type) the
+	 * request is submitted.
+	 */
+	struct spdk_accel_sequence *accel_sequence;
+	/**
+	 * Specify which DIF check flags to exclude on a per-IO basis. The default value is
+	 * all zeroes, which includes all of the flags set for this bdev. If any of the flags
+	 * is set, that flag will be excluded from any DIF operations for this IO.
+	 */
+	uint32_t dif_check_flags_exclude_mask;
+	/** defined by \ref spdk_bdev_nvme_cdw12 */
+	union spdk_bdev_nvme_cdw12 nvme_cdw12;
+	/** defined by \ref spdk_bdev_nvme_cdw13 */
+	union spdk_bdev_nvme_cdw13 nvme_cdw13;
+	/** precomputed CRC32C checksum for write operations */
+	uint32_t crc32c;
+	/** indicates whether the crc32c field contains a valid checksum */
+	bool has_crc32c;
 } __attribute__((packed));
-SPDK_STATIC_ASSERT(sizeof(struct spdk_bdev_ext_io_opts) == 32, "Incorrect size");
+SPDK_STATIC_ASSERT(sizeof(struct spdk_bdev_ext_io_opts) == 57, "Incorrect size");
 
 /**
  * Get the options for the bdev module.
@@ -236,6 +323,17 @@ void spdk_bdev_get_opts(struct spdk_bdev_opts *opts, size_t opts_size);
 int spdk_bdev_set_opts(struct spdk_bdev_opts *opts);
 
 typedef void (*spdk_bdev_wait_for_examine_cb)(void *arg);
+
+enum spdk_bdev_reset_stat_mode {
+	/** Reset all stats */
+	SPDK_BDEV_RESET_STAT_ALL,
+	/** Reset only max and min stats */
+	SPDK_BDEV_RESET_STAT_MAXMIN,
+	/** Reset i/o error stats */
+	SPDK_BDEV_RESET_STAT_ERROR,
+	/** Do not reset stats at all */
+	SPDK_BDEV_RESET_STAT_NONE,
+};
 
 /**
  * Report when all bdevs finished the examine process.
@@ -287,6 +385,9 @@ typedef void (*spdk_bdev_io_timeout_cb)(void *cb_arg, struct spdk_bdev_io *bdev_
 /**
  * Initialize block device modules.
  *
+ * Calling this function from any thread is deprecated and will be disallowed in the 26.05 release.
+ * This function should be called from the SPDK app thread.
+ *
  * \param cb_fn Called when the initialization is complete.
  * \param cb_arg Argument passed to function cb_fn.
  */
@@ -294,6 +395,9 @@ void spdk_bdev_initialize(spdk_bdev_init_cb cb_fn, void *cb_arg);
 
 /**
  * Perform cleanup work to remove the registered block device modules.
+ *
+ * Calling this function from any thread is deprecated and will be disallowed in the 26.05 release.
+ * This function should be called from the SPDK app thread.
  *
  * \param cb_fn Called when the removal is complete.
  * \param cb_arg Argument passed to function cb_fn.
@@ -361,6 +465,28 @@ struct spdk_bdev *spdk_bdev_first_leaf(void);
 struct spdk_bdev *spdk_bdev_next_leaf(struct spdk_bdev *prev);
 
 /**
+ * Structure with optional synchronous bdev open parameters.
+ */
+struct spdk_bdev_open_opts {
+	/* Size of this structure in bytes. */
+	size_t size;
+
+	/* To indicate that the upper layer do not want to use metadata
+	 * with this bdev.
+	 */
+	bool hide_metadata;
+};
+SPDK_STATIC_ASSERT(sizeof(struct spdk_bdev_open_opts) == 16, "Incorrect size");
+
+/**
+ * Initialize bdev open options.
+ *
+ * \param opts Bdev open options.
+ * \param opts_size Must be set to sizeof(struct spdk_bdev_open_opts).
+ */
+void spdk_bdev_open_opts_init(struct spdk_bdev_open_opts *opts, size_t opts_size);
+
+/**
  * Open a block device for I/O operations.
  *
  * \param bdev_name Block device name to open.
@@ -378,6 +504,72 @@ int spdk_bdev_open_ext(const char *bdev_name, bool write, spdk_bdev_event_cb_t e
 		       void *event_ctx, struct spdk_bdev_desc **desc);
 
 /**
+ * Open a block device for I/O operations with options.
+ *
+ * \param bdev_name Block device name to open.
+ * \param write true is read/write access requested, false if read-only
+ * \param event_cb notification callback to be called when the bdev triggers
+ * asynchronous event such as bdev removal. This will always be called on the
+ * same thread that spdk_bdev_open_ext() was called on. In case of removal event
+ * the descriptor will have to be manually closed to make the bdev unregister
+ * proceed.
+ * \param event_ctx param for event_cb.
+ * \param opts Option for block device open. If NULL, default values are used.
+ * \param desc output parameter for the descriptor when operation is successful
+ * \return 0 if operation is successful, suitable errno value otherwise
+ */
+int spdk_bdev_open_ext_v2(const char *bdev_name, bool write, spdk_bdev_event_cb_t event_cb,
+			  void *event_ctx, struct spdk_bdev_open_opts *opts,
+			  struct spdk_bdev_desc **desc);
+
+/**
+ * Block device asynchronous open callback.
+ *
+ * \param desc Output parameter for the descriptor when operation is successful.
+ * \param rc 0 if block device is opened successfully or negated errno if failed.
+ * \param cb_arg Callback argument.
+ */
+typedef void (*spdk_bdev_open_async_cb_t)(struct spdk_bdev_desc *desc, int rc, void *cb_arg);
+
+/**
+ * Structure with optional asynchronous bdev open parameters.
+ */
+struct spdk_bdev_open_async_opts {
+	/* Size of this structure in bytes. */
+	size_t size;
+	/*
+	 * Time in milliseconds to wait for the block device to appear.
+	 *
+	 * When the block device does not exist, wait until the block device appears or the timeout
+	 * is expired if nonzero, or return immediately otherwise.
+	 *
+	 * Default value is zero and is used when options are omitted.
+	 */
+	uint64_t timeout_ms;
+};
+SPDK_STATIC_ASSERT(sizeof(struct spdk_bdev_open_async_opts) == 16, "Incorrect size");
+
+/**
+ * Open a block device for I/O operations asynchronously with options.
+ *
+ * \param bdev_name Block device name to open.
+ * \param write true is read/write access requested, false if read-only
+ * \param event_cb Notification callback to be called when the bdev triggers
+ * asynchronous event such as bdev removal. This will always be called on the
+ * same thread that spdk_bdev_open_async() was called on. In case of removal event
+ * the descriptor will have to be manually closed to make the bdev unregister
+ * proceed.
+ * \param event_ctx param for event_cb.
+ * \param opts Options for asynchronous block device open. If NULL, default values are used.
+ * \param open_cb Open callback.
+ * \param open_cb_arg Parameter for open_cb.
+ * \return 0 if operation started successfully, suitable errno value otherwise
+ */
+int spdk_bdev_open_async(const char *bdev_name, bool write, spdk_bdev_event_cb_t event_cb,
+			 void *event_ctx, struct spdk_bdev_open_async_opts *opts,
+			 spdk_bdev_open_async_cb_t open_cb, void *open_cb_arg);
+
+/**
  * Close a previously opened block device.
  *
  * Must be called on the same thread that the spdk_bdev_open_ext()
@@ -386,6 +578,16 @@ int spdk_bdev_open_ext(const char *bdev_name, bool write, spdk_bdev_event_cb_t e
  * \param desc Block device descriptor to close.
  */
 void spdk_bdev_close(struct spdk_bdev_desc *desc);
+
+/**
+ * Get the NUMA node ID for the specified bdev.
+ *
+ * \param bdev Block device to get the NUMA node ID for
+ *
+ * \returns NUMA node ID for the bdev, SPDK_ENV_NODE_ID_ANY if the ID
+ *	    ID is unknown.
+ */
+int32_t spdk_bdev_get_numa_id(struct spdk_bdev *bdev);
 
 /**
  * Callback function for spdk_for_each_bdev() and spdk_for_each_bdev_leaf().
@@ -426,12 +628,110 @@ int spdk_for_each_bdev(void *ctx, spdk_for_each_bdev_fn fn);
 int spdk_for_each_bdev_leaf(void *ctx, spdk_for_each_bdev_fn fn);
 
 /**
+ * Call the provided callback function on block devices with provided names.
+ *
+ * spdk_for_each_bdev_by_name() stops iteration if bdev with one of provided names does not exist,
+ * or if fn returns negated errno.
+ *
+ * \param ctx Context passed to the callback function.
+ * \param fn Callback function for each block device.
+ * \param names Array of bdev names to iterate, all of them should exist to finish iteration successfully.
+ * \param count Count of bdevs to iterate.
+ *
+ * \return 0 if operation is successful, or suitable errno value one of the
+ * callback returned or -ENODEV if bdev with passed name is not present.
+ */
+int spdk_for_each_bdev_by_name(void *ctx, spdk_for_each_bdev_fn fn, const char **names,
+			       size_t count);
+
+/**
  * Get the bdev associated with a bdev descriptor.
  *
  * \param desc Open block device descriptor
  * \return bdev associated with the descriptor
  */
 struct spdk_bdev *spdk_bdev_desc_get_bdev(struct spdk_bdev_desc *desc);
+
+/**
+ * Get logical block size, specific to a bdev descriptor.
+ *
+ * \param desc Open block device descriptor.
+ * \return Size of logical block for this bdev in bytes.
+ */
+uint32_t spdk_bdev_desc_get_block_size(struct spdk_bdev_desc *desc);
+
+/**
+ * Get metadata size, specific to a bdev descriptor.
+ *
+ * \param desc Open block device descriptor
+ * \return Size of metadata for this bdev in bytes.
+ */
+uint32_t spdk_bdev_desc_get_md_size(struct spdk_bdev_desc *desc);
+
+/**
+ * Query whether metadata is interleaved with block data or separated
+ * with block data, specific to a bdev descriptor.
+ *
+ * Note this function is valid only if there is metadata.
+ *
+ * \param desc Open block device descriptor.
+ * \return true if metadata is interleaved with block data or false
+ * if metadata is separated with block data.
+ */
+bool spdk_bdev_desc_is_md_interleaved(struct spdk_bdev_desc *desc);
+
+/**
+ * Query whether metadata is interleaved with block data or separated
+ * from block data, specific to a bdev descriptor
+ *
+ * Note this function is valid only if there is metadata.
+ *
+ * \param desc Open block device descriptor.
+ * \return true if metadata is separated from block data, false
+ * otherwise.
+ */
+bool spdk_bdev_desc_is_md_separate(struct spdk_bdev_desc *desc);
+
+/**
+ * Get DIF type, specific to a bdev descriptor.
+ *
+ * \param desc Open block device descriptor.
+ * \return DIF type of the block device.
+ */
+enum spdk_dif_type spdk_bdev_desc_get_dif_type(struct spdk_bdev_desc *desc);
+
+/**
+ * Get DIF protection information format of the block device, specific to
+ * a bdev descriptor.
+ *
+ * Note that this function is valid only if DIF type is not SPDK_DIF_DISABLE.
+ *
+ * \param desc Open block device descriptor.
+ * \return DIF protection information format of the block device.
+ */
+enum spdk_dif_pi_format spdk_bdev_desc_get_dif_pi_format(struct spdk_bdev_desc *desc);
+
+/**
+ * Check whether DIF is set in the first 8/16 bytes or the last 8/16 bytes of metadata,
+ * specific to a bdev descriptor.
+ *
+ * Note that this function is valid only if DIF type is not SPDK_DIF_DISABLE.
+ *
+ * \param desc Open block device descriptor..
+ * \return true if DIF is set in the first 8/16 bytes of metadata, or false
+ * if DIF is set in the last 8/16 bytes of metadata.
+ */
+bool spdk_bdev_desc_is_dif_head_of_md(struct spdk_bdev_desc *desc);
+
+/**
+ * Check whether the DIF check type is enabled, specific to a bdev descriptor.
+ *
+ * \param desc Open block device descriptor.
+ * \param check_type The specific DIF check type.
+ * \return true if enabled, false otherwise.
+ */
+bool spdk_bdev_desc_is_dif_check_enabled(struct spdk_bdev_desc *desc,
+		enum spdk_dif_check_type check_type);
 
 /**
  * Set a time limit for the timeout IO of the bdev and timeout callback.
@@ -462,6 +762,23 @@ int spdk_bdev_set_timeout(struct spdk_bdev_desc *desc, uint64_t timeout_in_sec,
  * \return true if support, false otherwise.
  */
 bool spdk_bdev_io_type_supported(struct spdk_bdev *bdev, enum spdk_bdev_io_type io_type);
+
+/**
+ * return the name of an IO type based on the io_type.
+ *
+ * \param io_type The specific I/O type like read, write, flush, unmap.
+ * \return Name of the IO type as a null-terminated string.
+ */
+const char *spdk_bdev_get_io_type_name(enum spdk_bdev_io_type io_type);
+
+/**
+ * Return the io_type based on the io_type_string.
+ *
+ * \param io_type_string Name of the IO type as a null-terminated string.
+ * \return io_type The specific I/O type like read, write, flush, unmap etc.
+ * This will map to enum spdk_bdev_io_type.
+ */
+int spdk_bdev_get_io_type(const char *io_type_string);
 
 /**
  * Output driver-specific information to a JSON stream.
@@ -553,7 +870,7 @@ void spdk_bdev_get_qos_rate_limits(struct spdk_bdev *bdev, uint64_t *limits);
  *
  * The limits are ordered based on the @ref spdk_bdev_qos_rate_limit_type enum.
  */
-void spdk_bdev_set_qos_rate_limits(struct spdk_bdev *bdev, uint64_t *limits,
+void spdk_bdev_set_qos_rate_limits(struct spdk_bdev *bdev, uint64_t *limits, uint64_t timeslice_in_usecs,
 				   void (*cb_fn)(void *cb_arg, int status), void *cb_arg);
 
 /**
@@ -615,11 +932,11 @@ uint32_t spdk_bdev_get_md_size(const struct spdk_bdev *bdev);
  * Query whether metadata is interleaved with block data or separated
  * with block data.
  *
+ * Note this function is valid only if there is metadata.
+ *
  * \param bdev Block device to query.
  * \return true if metadata is interleaved with block data or false
  * if metadata is separated with block data.
- *
- * Note this function is valid only if there is metadata.
  */
 bool spdk_bdev_is_md_interleaved(const struct spdk_bdev *bdev);
 
@@ -627,11 +944,11 @@ bool spdk_bdev_is_md_interleaved(const struct spdk_bdev *bdev);
  * Query whether metadata is interleaved with block data or separated
  * from block data.
  *
+ * Note this function is valid only if there is metadata.
+ *
  * \param bdev Block device to query.
  * \return true if metadata is separated from block data, false
  * otherwise.
- *
- * Note this function is valid only if there is metadata.
  */
 bool spdk_bdev_is_md_separate(const struct spdk_bdev *bdev);
 
@@ -665,6 +982,46 @@ uint32_t spdk_bdev_get_data_block_size(const struct spdk_bdev *bdev);
 uint32_t spdk_bdev_get_physical_block_size(const struct spdk_bdev *bdev);
 
 /**
+ * Get block device preferred write alignment.
+ *
+ * \param bdev Block device to query.
+ * \return preferred write alignment for this bdev in blocks. Value 0 means there is no preferred write alignment.
+ */
+uint32_t spdk_bdev_get_preferred_write_alignment(const struct spdk_bdev *bdev);
+
+/**
+ * Get block device preferred write granularity.
+ *
+ * \param bdev Block device to query.
+ * \return preferred write granularity for this bdev in blocks. Value 0 means there is no preferred write granularity.
+ */
+uint32_t spdk_bdev_get_preferred_write_granularity(const struct spdk_bdev *bdev);
+
+/**
+ * Get block device optimal write size.
+ *
+ * \param bdev Block device to query.
+ * \return preferred write size for this bdev in blocks. Value 0 means there is no preferred write size.
+ */
+uint32_t spdk_bdev_get_optimal_write_size(const struct spdk_bdev *bdev);
+
+/**
+ * Get block device preferred unmap alignment.
+ *
+ * \param bdev Block device to query.
+ * \return preferred unmap alignment for this bdev in blocks. Value 0 means there is no preferred unmap alignment.
+ */
+uint32_t spdk_bdev_get_preferred_unmap_alignment(const struct spdk_bdev *bdev);
+
+/**
+ * Get block device preferred unmap granularity.
+ *
+ * \param bdev Block device to query.
+ * \return preferred unmap granularity for this bdev in blocks. Value 0 means there is no preferred unmap granularity.
+ */
+uint32_t spdk_bdev_get_preferred_unmap_granularity(const struct spdk_bdev *bdev);
+
+/**
  * Get DIF type of the block device.
  *
  * \param bdev Block device to query.
@@ -673,13 +1030,23 @@ uint32_t spdk_bdev_get_physical_block_size(const struct spdk_bdev *bdev);
 enum spdk_dif_type spdk_bdev_get_dif_type(const struct spdk_bdev *bdev);
 
 /**
- * Check whether DIF is set in the first 8 bytes or the last 8 bytes of metadata.
- *
- * \param bdev Block device to query.
- * \return true if DIF is set in the first 8 bytes of metadata, or false
- * if DIF is set in the last 8 bytes of metadata.
+ * Get DIF protection information format of the block device.
  *
  * Note that this function is valid only if DIF type is not SPDK_DIF_DISABLE.
+ *
+ * \param bdev Block device to query.
+ * \return DIF protection information format of the block device.
+ */
+enum spdk_dif_pi_format spdk_bdev_get_dif_pi_format(const struct spdk_bdev *bdev);
+
+/**
+ * Check whether DIF is set in the first 8/16 bytes or the last 8/16 bytes of metadata.
+ *
+ * Note that this function is valid only if DIF type is not SPDK_DIF_DISABLE.
+ *
+ * \param bdev Block device to query.
+ * \return true if DIF is set in the first 8/16 bytes of metadata, or false
+ * if DIF is set in the last 8/16 bytes of metadata.
  */
 bool spdk_bdev_is_dif_head_of_md(const struct spdk_bdev *bdev);
 
@@ -1034,9 +1401,8 @@ int spdk_bdev_readv_blocks_with_md(struct spdk_bdev_desc *desc, struct spdk_io_c
  * \param num_blocks The number of blocks to read.
  * \param cb Called when the request is complete.
  * \param cb_arg Argument passed to cb.
- * \param opts Optional structure with extended IO request options. If set, this structure must be
- * valid until the IO is completed. `size` member of this structure is used for ABI compatibility and
- * must be set to sizeof(struct spdk_bdev_ext_io_opts).
+ * \param opts Optional structure with extended IO request options. `size` member of this structure
+ *             is used for ABI compatibility and must be set to sizeof(struct spdk_bdev_ext_io_opts).
  *
  * \return 0 on success. On success, the callback will always
  * be called (even if the request ultimately failed). Return
@@ -1237,9 +1603,8 @@ int spdk_bdev_writev_blocks_with_md(struct spdk_bdev_desc *desc, struct spdk_io_
  * \param num_blocks The number of blocks to write.
  * \param cb Called when the request is complete.
  * \param cb_arg Argument passed to cb.
- * \param opts Optional structure with extended IO request options. If set, this structure must be
- * valid until the IO is completed. `size` member of this structure is used for ABI compatibility and
- * must be set to sizeof(struct spdk_bdev_ext_io_opts).
+ * \param opts Optional structure with extended IO request options. `size` member of this structure
+ *             is used for ABI compatibility and must be set to sizeof(struct spdk_bdev_ext_io_opts).
  *
  * \return 0 on success. On success, the callback will always
  * be called (even if the request ultimately failed). Return
@@ -1500,6 +1865,30 @@ int spdk_bdev_write_zeroes_blocks(struct spdk_bdev_desc *desc, struct spdk_io_ch
 				  spdk_bdev_io_completion_cb cb, void *cb_arg);
 
 /**
+ * Submit a write uncorrectable request to the bdev on the given channel. This command writes logical
+ * bad block to the device.
+ *
+ * \ingroup bdev_io_submit_functions
+ *
+ * \param desc Block device descriptor.
+ * \param ch I/O channel. Obtained by calling spdk_bdev_get_io_channel().
+ * \param offset_blocks The offset, in blocks, from the start of the block device.
+ * \param num_blocks The number of blocks to write bad block.
+ * \param cb Called when the request is complete.
+ * \param cb_arg Argument passed to cb.
+ *
+ * \return 0 on success. On success, the callback will always
+ * be called (even if the request ultimately failed). Return
+ * negated errno on failure, in which case the callback will not be called.
+ *   * -EINVAL - offset_blocks and/or num_blocks are out of range
+ *   * -ENOMEM - spdk_bdev_io buffer cannot be allocated
+ *   * -EBADF - desc not open for writing
+ *   * -ENOTSUP - the bdev does not support the command.
+ */
+int spdk_bdev_write_uncorrectable_blocks(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
+		uint64_t offset_blocks, uint64_t num_blocks, spdk_bdev_io_completion_cb cb, void *cb_arg);
+
+/**
  * Submit an unmap request to the block device. Unmap is sometimes also called trim or
  * deallocate. This notifies the device that the data in the blocks described is no
  * longer valid. Reading blocks that have been unmapped results in indeterminate data.
@@ -1618,6 +2007,24 @@ int spdk_bdev_reset(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
 		    spdk_bdev_io_completion_cb cb, void *cb_arg);
 
 /**
+ * Submit a NVMe Subsystem Reset request to the bdev on the given channel.
+ *
+ * \ingroup bdev_io_submit_functions
+ *
+ * \param desc Block device descriptor.
+ * \param ch I/O channel. Obtained by calling spdk_bdev_get_io_channel().
+ * \param cb Called when the request is complete.
+ * \param cb_arg Argument passed to cb.
+ *
+ * \return 0 on success. On success, the callback will always
+ * be called (even if the request ultimately failed). Return
+ * negated errno on failure, in which case the callback will not be called.
+ *   * -ENOMEM - spdk_bdev_io buffer cannot be allocated
+ */
+int spdk_bdev_nvme_nssr(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
+			spdk_bdev_io_completion_cb cb, void *cb_arg);
+
+/**
  * Submit abort requests to abort all I/Os which has bio_cb_arg as its callback
  * context to the bdev on the given channel.
  *
@@ -1628,7 +2035,7 @@ int spdk_bdev_reset(struct spdk_bdev_desc *desc, struct spdk_io_channel *ch,
  * SPDK_BDEV_IO_STATUS_FAILED indicates any I/O was failed to abort for any reason
  * or no I/O which has bio_cb_arg as its callback context was found.
  *
- * \ingroup bdev_io_submit functions
+ * \ingroup bdev_io_submit_functions
  *
  * \param desc Block device descriptor.
  * \param ch The I/O channel which the I/Os to be aborted are associated with.
@@ -1743,6 +2150,39 @@ int spdk_bdev_nvme_io_passthru_md(struct spdk_bdev_desc *bdev_desc,
 				  spdk_bdev_io_completion_cb cb, void *cb_arg);
 
 /**
+ * Submit an NVMe I/O command to the bdev. This passes directly through
+ * the block layer to the device. Support for NVMe passthru is optional,
+ * indicated by calling spdk_bdev_io_type_supported().
+ *
+ * \ingroup bdev_io_submit_functions
+ *
+ * The namespace id (nsid) will be populated automatically.
+ *
+ * \param desc Block device descriptor
+ * \param ch I/O channel. Obtained by calling spdk_bdev_get_io_channel().
+ * \param cmd The raw NVMe command. Must be in the NVM command set.
+ * \param iov A scatter gather list of buffers for the command to use.
+ * \param iovcnt The number of elements in iov.
+ * \param nbytes The number of bytes to transfer. The total size of the buffers in iov must be greater than or equal to this size.
+ * \param md_buf Meta data buffer to written from.
+ * \param md_len md_buf size to transfer. md_buf must be greater than or equal to this size.
+ * \param cb Called when the request is complete.
+ * \param cb_arg Argument passed to cb.
+ *
+ * \return 0 on success. On success, the callback will always
+ * be called (even if the request ultimately failed). Return
+ * negated errno on failure, in which case the callback will not be called.
+ *   * -ENOMEM - spdk_bdev_io buffer cannot be allocated
+ *   * -EBADF - desc not open for writing
+ */
+int spdk_bdev_nvme_iov_passthru_md(struct spdk_bdev_desc *desc,
+				   struct spdk_io_channel *ch,
+				   const struct spdk_nvme_cmd *cmd,
+				   struct iovec *iov, int iovcnt,
+				   size_t nbytes, void *md_buf, size_t md_len,
+				   spdk_bdev_io_completion_cb cb, void *cb_arg);
+
+/**
  * Submit a copy request to the block device.
  *
  * \ingroup bdev_io_submit_functions
@@ -1791,6 +2231,14 @@ struct spdk_bdev_io_wait_entry {
 	struct spdk_bdev			*bdev;
 	spdk_bdev_io_wait_cb			cb_fn;
 	void					*cb_arg;
+	/**
+	 * When true, this I/O is critical to unblock other I/Os that
+	 * holding resource and depend on the completion of this IO.
+	 * If resource allocation fails such as ENOMEM,
+	 * this entry should be queued at the head to avoid deadlock.
+	 */
+	bool					dep_unblock;
+	uint8_t					pad[7];
 	TAILQ_ENTRY(spdk_bdev_io_wait_entry)	link;
 };
 
@@ -1829,10 +2277,11 @@ int spdk_bdev_queue_io_wait(struct spdk_bdev *bdev, struct spdk_io_channel *ch,
  * \param bdev Block device.
  * \param ch I/O channel. Obtained by calling spdk_bdev_get_io_channel().
  * \param stat The per-channel statistics.
+ * \param reset_mode Mode to determine how I/O stat should be reset after obtaining it.
  *
  */
 void spdk_bdev_get_io_stat(struct spdk_bdev *bdev, struct spdk_io_channel *ch,
-			   struct spdk_bdev_io_stat *stat);
+			   struct spdk_bdev_io_stat *stat, enum spdk_bdev_reset_stat_mode reset_mode);
 
 
 /**
@@ -1841,11 +2290,12 @@ void spdk_bdev_get_io_stat(struct spdk_bdev *bdev, struct spdk_io_channel *ch,
  *
  * \param bdev Block device to query.
  * \param stat Structure for aggregating collected statistics.  Passed as argument to cb.
+ * \param reset_mode Mode to determine how I/O stat should be reset after obtaining it.
  * \param cb Called when this operation completes.
  * \param cb_arg Argument passed to callback function.
  */
 void spdk_bdev_get_device_stat(struct spdk_bdev *bdev, struct spdk_bdev_io_stat *stat,
-			       spdk_bdev_get_device_stat_cb cb, void *cb_arg);
+			       enum spdk_bdev_reset_stat_mode reset_mode, spdk_bdev_get_device_stat_cb cb, void *cb_arg);
 
 /**
  * Get the status of bdev_io as an NVMe status code and command specific
@@ -1945,6 +2395,30 @@ uint64_t spdk_bdev_io_get_seek_offset(const struct spdk_bdev_io *bdev_io);
  */
 void spdk_bdev_histogram_enable(struct spdk_bdev *bdev, spdk_bdev_histogram_status_cb cb_fn,
 				void *cb_arg, bool enable);
+
+/**
+ * Enable or disable collecting histogram data on a bdev. This differs from
+ * spdk_bdev_histogram_enable by allowing Optional structure with extended enable
+ * histogram options.
+ *
+ * \param bdev Block device.
+ * \param cb_fn Callback function to be called when histograms are enabled.
+ * \param cb_arg Argument to pass to cb_fn.
+ * \param enable Enable/disable flag
+ * \param opts Optional structure with extended enable histogram options. `size` member of this structure
+ *             is used for ABI compatibility and must be set to sizeof(struct spdk_bdev_enable_histogram_opts).
+ */
+void spdk_bdev_histogram_enable_ext(struct spdk_bdev *bdev, spdk_bdev_histogram_status_cb cb_fn,
+				    void *cb_arg, bool enable, struct spdk_bdev_enable_histogram_opts *opts);
+
+/**
+ * Initialize bdev enable histogram options structure.
+ *
+ * \param opts The structure to initialize.
+ * \param size The size of *opts.
+ */
+void
+spdk_bdev_enable_histogram_opts_init(struct spdk_bdev_enable_histogram_opts *opts, size_t size);
 
 /**
  * Get aggregated histogram data from a bdev. Callback provides merged histogram
@@ -2057,6 +2531,23 @@ void spdk_bdev_for_each_channel_continue(struct spdk_bdev_channel_iter *i, int s
  */
 void spdk_bdev_for_each_channel(struct spdk_bdev *bdev, spdk_bdev_for_each_channel_msg fn,
 				void *ctx, spdk_bdev_for_each_channel_done cpl);
+
+/**
+ * Get controller attributes for the bdev.
+ *
+ * \param bdev Block device to query.
+ * \return controller attributes for the bdev.
+ */
+union spdk_bdev_nvme_ctratt spdk_bdev_get_nvme_ctratt(struct spdk_bdev *bdev);
+
+/**
+ * Get NVMe namespace ID for a given bdev (only for NVMe bdevs).
+ *
+ * \param bdev Block device to query.
+ *
+ * \return Namespace ID or 0 if it's not available.
+ */
+uint32_t spdk_bdev_get_nvme_nsid(struct spdk_bdev *bdev);
 
 #ifdef __cplusplus
 }

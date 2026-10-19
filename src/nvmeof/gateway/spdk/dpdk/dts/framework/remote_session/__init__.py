@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright(c) 2022 PANTHEON.tech s.r.o.
+# Copyright(c) 2023 PANTHEON.tech s.r.o.
+# Copyright(c) 2023 University of New Hampshire
 
-from framework.config import NodeConfiguration
-from framework.logger import DTSLOG
+"""Remote interactive and non-interactive sessions.
 
-from .remote_session import RemoteSession
-from .ssh_session import SSHSession
+This package provides modules for managing remote connections to a remote host (node).
 
+The non-interactive sessions send commands and return their output and exit code.
 
-def create_remote_session(
-    node_config: NodeConfiguration, name: str, logger: DTSLOG
-) -> RemoteSession:
-    return SSHSession(node_config, name, logger)
+The interactive sessions open an interactive shell which is continuously open,
+allowing it to send and receive data within that particular shell.
+"""

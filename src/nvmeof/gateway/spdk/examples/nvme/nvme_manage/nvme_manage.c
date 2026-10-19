@@ -72,11 +72,6 @@ attach_cb(void *cb_ctx, const struct spdk_nvme_transport_id *trid,
 
 	/* add to dev list */
 	dev = &devs[num_devs];
-	if (spdk_pci_addr_parse(&dev->pci_addr, trid->traddr) != 0) {
-		fprintf(stderr, "spdk_pci_addr_parse failure\n");
-		assert(false);
-		return;
-	}
 	num_devs++;
 
 	dev->ctrlr = ctrlr;
@@ -161,8 +156,10 @@ display_namespace(struct spdk_nvme_ns *ns)
 {
 	const struct spdk_nvme_ns_data		*nsdata;
 	uint32_t				i;
+	uint32_t				format_index;
 
 	nsdata = spdk_nvme_ns_get_data(ns);
+	format_index = spdk_nvme_ns_get_format_index(nsdata);
 
 	printf("Namespace ID:%d\n", spdk_nvme_ns_get_id(ns));
 
@@ -176,13 +173,13 @@ display_namespace(struct spdk_nvme_ns *ns)
 	       (long long)nsdata->nuse,
 	       (long long)nsdata->nuse / 1024 / 1024);
 	printf("Format Progress Indicator:   %s\n",
-	       nsdata->fpi.fpi_supported ? "Supported" : "Not Supported");
-	if (nsdata->fpi.fpi_supported && nsdata->fpi.percentage_remaining) {
-		printf("Formatted Percentage:	%d%%\n", 100 - nsdata->fpi.percentage_remaining);
+	       nsdata->fpi.fpis ? "Supported" : "Not Supported");
+	if (nsdata->fpi.fpis && nsdata->fpi.rfnvm) {
+		printf("Formatted Percentage:	%d%%\n", 100 - nsdata->fpi.rfnvm);
 	}
 	printf("Number of LBA Formats:       %d\n", nsdata->nlbaf + 1);
 	printf("Current LBA Format:          LBA Format #%02d\n",
-	       nsdata->flbas.format);
+	       format_index);
 	for (i = 0; i <= nsdata->nlbaf; i++)
 		printf("LBA Format #%02d: Data Size: %5d  Metadata Size: %5d\n",
 		       i, 1 << nsdata->lbaf[i].lbads, nsdata->lbaf[i].ms);
@@ -195,7 +192,7 @@ display_namespace(struct spdk_nvme_ns *ns)
 		       nsdata->dps.pit, nsdata->dps.md_start ? "Head" : "Tail");
 	}
 	printf("Multipath IO and Sharing:    %s\n",
-	       nsdata->nmic.can_share ? "Supported" : "Not Supported");
+	       nsdata->nmic.shrns ? "Supported" : "Not Supported");
 	printf("\n");
 }
 
@@ -232,9 +229,9 @@ display_controller(struct dev *dev, int model)
 	printf("Admin Command Set Attributes\n");
 	printf("============================\n");
 	printf("Namespace Manage And Attach:		%s\n",
-	       cdata->oacs.ns_manage ? "Supported" : "Not Supported");
+	       cdata->oacs.nms ? "Supported" : "Not Supported");
 	printf("Namespace Format:			%s\n",
-	       cdata->oacs.format ? "Supported" : "Not Supported");
+	       cdata->oacs.fnvms ? "Supported" : "Not Supported");
 	printf("\n");
 	printf("NVM Command Set Attributes\n");
 	printf("============================\n");
@@ -292,7 +289,7 @@ get_line(char *buf, int buf_size, FILE *f, bool secret)
 	}
 
 	if (secret) {
-		ret = tcsetattr(STDIN_FILENO, TCSAFLUSH, &default_attr); /* restore default confing */
+		ret = tcsetattr(STDIN_FILENO, TCSAFLUSH, &default_attr); /* restore default config */
 		if (ret) {
 			return NULL;
 		}
@@ -467,12 +464,13 @@ ns_manage_add(struct dev *device, uint64_t ns_size, uint64_t ns_capacity, int ns
 
 	ndata->nsze = ns_size;
 	ndata->ncap = ns_capacity;
-	ndata->flbas.format = ns_lbasize;
+	ndata->flbas.format = ns_lbasize & 0xF;
+	ndata->flbas.msb_format = (ns_lbasize >> 4) & 0x3;
 	if (SPDK_NVME_FMT_NVM_PROTECTION_DISABLE != ns_dps_type) {
 		ndata->dps.pit = ns_dps_type;
 		ndata->dps.md_start = ns_dps_location;
 	}
-	ndata->nmic.can_share = ns_nmic;
+	ndata->nmic.shrns = ns_nmic;
 	nsid = spdk_nvme_ctrlr_create_ns(device->ctrlr, ndata);
 	if (nsid == 0) {
 		fprintf(stdout, "ns manage: Failed\n");
@@ -501,11 +499,12 @@ nvme_manage_format(struct dev *device, int ns_id, int ses, int pi, int pil, int 
 	int ret = 0;
 	struct spdk_nvme_format format = {};
 
-	format.lbaf	= lbaf;
+	format.lbaf	= lbaf & 0xF;
 	format.ms	= ms;
 	format.pi	= pi;
 	format.pil	= pil;
 	format.ses	= ses;
+	format.lbafu	= (lbaf >> 4) & 0x3;
 	ret = spdk_nvme_ctrlr_format(device->ctrlr, ns_id, &format);
 	if (ret) {
 		fprintf(stdout, "nvme format: Failed\n");
@@ -525,7 +524,7 @@ attach_and_detach_ns(int attachment_op)
 		return;
 	}
 
-	if (!ctrlr->cdata->oacs.ns_manage) {
+	if (!ctrlr->cdata->oacs.nms) {
 		printf("Controller does not support ns management\n");
 		return;
 	}
@@ -556,7 +555,7 @@ add_ns(void)
 		return;
 	}
 
-	if (!ctrlr->cdata->oacs.ns_manage) {
+	if (!ctrlr->cdata->oacs.nms) {
 		printf("Controller does not support ns management\n");
 		return;
 	}
@@ -625,7 +624,7 @@ delete_ns(void)
 		return;
 	}
 
-	if (!ctrlr->cdata->oacs.ns_manage) {
+	if (!ctrlr->cdata->oacs.nms) {
 		printf("Controller does not support ns management\n");
 		return;
 	}
@@ -663,7 +662,7 @@ format_nvm(void)
 
 	cdata = ctrlr->cdata;
 
-	if (!cdata->oacs.format) {
+	if (!cdata->oacs.fnvms) {
 		printf("Controller does not support Format NVM command\n");
 		return;
 	}
@@ -789,7 +788,7 @@ update_firmware_image(void)
 
 	cdata = ctrlr->cdata;
 
-	if (!cdata->oacs.firmware) {
+	if (!cdata->oacs.fwds) {
 		printf("Controller does not support firmware download and commit command\n");
 		return;
 	}
@@ -1603,6 +1602,7 @@ main(int argc, char **argv)
 		return rc;
 	}
 
+	opts.opts_size = sizeof(opts);
 	spdk_env_opts_init(&opts);
 	opts.name = "nvme_manage";
 	opts.core_mask = "0x1";

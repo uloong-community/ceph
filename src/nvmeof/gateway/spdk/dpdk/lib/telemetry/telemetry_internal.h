@@ -14,8 +14,7 @@
  *
  * @file
  * RTE Telemetry Legacy and internal definitions
- *
- ***/
+ */
 
 /**
  * @internal
@@ -25,6 +24,17 @@ enum rte_telemetry_legacy_data_req {
 	DATA_NOT_REQ = 0,
 	DATA_REQ
 };
+
+/**
+ * Used for handling data received over a telemetry socket.
+ *
+ * @param sock_id
+ * ID for the socket to be used by the handler.
+ *
+ * @return
+ * Void.
+ */
+typedef void * (*telemetry_sock_handler)(void *sock_id);
 
 /**
  * This telemetry callback is used when registering a legacy telemetry command.
@@ -109,7 +119,6 @@ typedef int (*rte_log_fn)(uint32_t level, uint32_t logtype, const char *format, 
  */
 __rte_internal
 int
-rte_telemetry_init(const char *runtime_dir, const char *rte_version, rte_cpuset_t *cpuset,
-		rte_log_fn log_fn, uint32_t registered_logtype);
+rte_telemetry_init(const char *runtime_dir, const char *rte_version, rte_cpuset_t *cpuset);
 
 #endif

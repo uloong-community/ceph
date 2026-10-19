@@ -1,5 +1,5 @@
 /**********************************************************************
-  Copyright(c) 2011-2016 Intel Corporation All rights reserved.
+  Copyright(c) 2011-2024 Intel Corporation All rights reserved.
 
   Redistribution and use in source and binary forms, with or without
   modification, are permitted provided that the following conditions
@@ -29,77 +29,101 @@
 
 #include <stdlib.h>
 #include <stdio.h>
-#include "xts_256_vect.h"
+#include <string.h>
 
-int main(void)
+#include <aes_xts.h>
+#include "aes_256_xts_test.json.h"
+
+int
+main(void)
 {
 
-	// Temporary array for the calculated vectors
-	uint8_t *ct_test;
-	uint8_t *pt_test;
+        // Temporary array for the calculated vectors
+        uint8_t *ct_test = NULL;
+        uint8_t *pt_test = NULL;
 
-	int i, j;
+        size_t j;
+        int retval, ret = -1;
 
-	// --- Encryption test ---
+        const struct cipher_test *v = xts_256_test_json;
 
-	// Loop over the vectors
-	for (i = 0; i < NVEC; i++) {
+        // --- Encryption test ---
 
-		// Allocate space for the calculated ciphertext
-		ct_test = malloc(vlist[i].ptlen);
-		if (ct_test == NULL) {
-			fprintf(stderr, "Can't allocate ciphertext memory\n");
-			return -1;
-		}
+        // Loop over the vectors
+        for (; v->msg != NULL; v++) {
+                const size_t buf_size = v->msgSize / 8;
 
-		XTS_AES_256_enc(vlist[i].key2, vlist[i].key1, vlist[i].TW,
-				vlist[i].ptlen, vlist[i].PTX, ct_test);
+                // Allocate space for the calculated ciphertext
+                ct_test = malloc(buf_size);
+                if (ct_test == NULL) {
+                        fprintf(stderr, "Can't allocate ciphertext memory\n");
+                        goto end;
+                }
 
-		// Carry out comparison of the calculated ciphertext with
-		// the reference
-		for (j = 0; j < vlist[i].ptlen; j++) {
+                isal_aes_xts_enc_256((const uint8_t *) v->key + 32, (const uint8_t *) v->key,
+                                     (const uint8_t *) v->iv, buf_size, v->msg, ct_test);
 
-			if (ct_test[j] != vlist[i].CTX[j]) {
-				printf("\nXTS_AES_256_enc: Vector %d: ", i + 10);
-				printf("failed at byte %d! \n", j);
-				return -1;
-			}
-		}
-		printf(".");
+                // Carry out comparison of the calculated ciphertext with
+                // the reference
+                retval = memcmp(ct_test, v->ct, buf_size);
 
-		ct_test = NULL;
-	}
+                if (retval != 0) {
+                        for (j = 0; j < buf_size; j++) {
+                                if (ct_test[j] != (const uint8_t) v->ct[j]) {
+                                        printf("\nXTS_AES_256_enc: Vector %zu: (size = %zu bytes) ",
+                                               v->tcId, buf_size);
+                                        printf("failed at byte %zu! \n", j);
+                                        goto end;
+                                }
+                        }
+                }
+                printf(".");
 
-	// --- Decryption test ---
+                free(ct_test);
+                ct_test = NULL;
+        }
 
-	// Loop over the vectors
-	for (i = 0; i < NVEC; i++) {
+        // --- Decryption test ---
 
-		// Allocate space for the calculated ciphertext
-		pt_test = malloc(vlist[i].ptlen);
-		if (pt_test == NULL) {
-			fprintf(stderr, "Can't allocate plaintext memory\n");
-			return -1;
-		}
+        // Loop over the vectors
+        for (v = xts_256_test_json; v->msg != NULL; v++) {
+                const size_t buf_size = v->msgSize / 8;
 
-		XTS_AES_256_dec(vlist[i].key2, vlist[i].key1, vlist[i].TW,
-				vlist[i].ptlen, vlist[i].CTX, pt_test);
+                // Allocate space for the calculated ciphertext
+                pt_test = malloc(buf_size);
+                if (pt_test == NULL) {
+                        fprintf(stderr, "Can't allocate plaintext memory\n");
+                        goto end;
+                }
 
-		// Carry out comparison of the calculated ciphertext with
-		// the reference
-		for (j = 0; j < vlist[i].ptlen; j++) {
+                isal_aes_xts_dec_256((const uint8_t *) v->key + 32, (const uint8_t *) v->key,
+                                     (const uint8_t *) v->iv, buf_size, v->ct, pt_test);
 
-			if (pt_test[j] != vlist[i].PTX[j]) {
-				printf("\nXTS_AES_256_dec: Vector %d: ", i + 10);
-				printf("failed at byte %d! \n", j);
-				return -1;
-			}
-		}
-		printf(".");
+                retval = memcmp(pt_test, v->msg, buf_size);
 
-		pt_test = NULL;
-	}
-	printf("Pass\n");
+                if (retval != 0) {
+                        for (j = 0; j < buf_size; j++) {
+                                if (pt_test[j] != (const uint8_t) v->msg[j]) {
+                                        printf("\nXTS_AES_256_dec: Vector %zu: (size = %zu bytes) ",
+                                               v->tcId, buf_size);
+                                        printf("failed at byte %zu! \n", j);
+                                        goto end;
+                                }
+                        }
+                }
+                printf(".");
 
-	return 0;
+                free(pt_test);
+                pt_test = NULL;
+        }
+        ret = 0;
+        printf("Pass\n");
+
+end:
+        if (ct_test != NULL)
+                free(ct_test);
+        if (pt_test != NULL)
+                free(pt_test);
+
+        return ret;
 }

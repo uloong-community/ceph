@@ -37,7 +37,7 @@ Synopsis
 
 | **ceph** **mon** [ *add* \| *dump* \| *enable_stretch_mode* \| *getmap* \| *remove* \| *stat* ] ...
 
-| **ceph** **osd** [ *blocklist* \| *blocked-by* \| *create* \| *new* \| *deep-scrub* \| *df* \| *down* \| *dump* \| *erasure-code-profile* \| *find* \| *getcrushmap* \| *getmap* \| *getmaxosd* \| *in* \| *ls* \| *lspools* \| *map* \| *metadata* \| *ok-to-stop* \| *out* \| *pause* \| *perf* \| *pg-temp* \| *force-create-pg* \| *primary-affinity* \| *primary-temp* \| *repair* \| *reweight* \| *reweight-by-pg* \| *rm* \| *destroy* \| *purge* \| *safe-to-destroy* \| *scrub* \| *set* \| *setcrushmap* \| *setmaxosd*  \| *stat* \| *tree* \| *unpause* \| *unset* ] ...
+| **ceph** **osd** [ *blocklist* \| *blocked-by* \| *create* \| *new* \| *deep-scrub* \| *df* \| *down* \| *dump* \| *erasure-code-profile* \| *find* \| *getcrushmap* \| *getmap* \| *getmaxosd* \| *in* \| *ls* \| *lspools* \| *map* \| *metadata* \| *ok-to-stop* \| *ok-to-upgrade* \| *out* \| *pause* \| *perf* \| *pg-temp* \| *force-create-pg* \| *primary-affinity* \| *primary-temp* \| *repair* \| *reweight* \| *reweight-by-pg* \| *rm* \| *destroy* \| *purge* \| *safe-to-destroy* \| *scrub* \| *set* \| *setcrushmap* \| *setmaxosd*  \| *stat* \| *tree* \| *unpause* \| *unset* ] ...
 
 | **ceph** **osd** **crush** [ *add* \| *add-bucket* \| *create-or-move* \| *dump* \| *get-tunable* \| *link* \| *move* \| *remove* \| *rename-bucket* \| *reweight* \| *reweight-all* \| *reweight-subtree* \| *rm* \| *rule* \| *set* \| *set-tunable* \| *show-tunables* \| *tunables* \| *unlink* ] ...
 
@@ -58,6 +58,8 @@ Synopsis
 | **ceph** **sync** **force** {--yes-i-really-mean-it} {--i-know-what-i-am-doing}
 
 | **ceph** **tell** *<name (type.id)> <command> [options...]*
+
+| **ceph** **tell** *<pgid> <command> [options...]*
 
 | **ceph** **version**
 
@@ -84,7 +86,9 @@ file, or random key if no input is given and/or any caps specified in the comman
 
 Usage::
 
-	ceph auth add <entity> {<caps> [<caps>...]}
+	  ceph auth add [--key-type=<cipher>] <entity> {<caps> [<caps>...]}
+
+No key information is output. If ``--key-type`` is omitted, the cluster's preferred cipher is used.
 
 Subcommand ``caps`` updates caps for **name** from caps specified in the command.
 
@@ -123,7 +127,9 @@ command.
 
 Usage::
 
-	ceph auth get-or-create <entity> {<caps> [<caps>...]}
+	  ceph auth get-or-create [--key-type=<cipher>] <entity> {<caps> [<caps>...]}
+
+The output is the new key in the ``.ini`` file format. If ``--key-type`` is omitted, the cluster's preferred cipher is used.
 
 Subcommand ``get-or-create-key`` gets or adds key for ``name`` from system/caps
 pairs specified in the command.  If key already exists, any given caps must match
@@ -132,6 +138,8 @@ the existing caps for that key.
 Usage::
 
 	ceph auth get-or-create-key <entity> {<caps> [<caps>...]}
+
+The output is the new key in plain text. If ``--key-type`` is omitted, the cluster's preferred cipher is used.
 
 Subcommand ``import`` reads keyring from input file.
 
@@ -155,8 +163,29 @@ Subcommand ``print_key`` displays requested key.
 
 Usage::
 
-	ceph auth print_key <entity>
+	  ceph auth print_key <entity>
 
+Subcommand ``rotate`` rotates the key for the given entity.
+
+Usage::
+
+	ceph auth rotate [--key-type=<cipher>] <entity>
+
+The output is the new key in the ``.ini`` file format. If ``--key-type`` is omitted, the cluster's preferred cipher is used.
+
+Subcommand ``dump-keys`` dumps the entire key database including rotating service keys.
+
+Usage::
+
+	ceph --format=json auth dump-keys
+
+The output format must be ``json`` or ``json-pretty``.
+
+Subcommand ``wipe-rotating-service-keys`` wipes all rotating service keys and forces the Monitors to refresh all keys. **Do not** run this command without understanding its full effects and purpose. Consult the Ceph documentation for more information.
+
+Usage::
+
+	ceph auth wipe-rotating-service-keys
 
 compact
 -------
@@ -305,6 +334,7 @@ Usage::
 
 	ceph config-key set <key> {<val>}
 
+.. _man-ceph-daemon:
 
 daemon
 ------
@@ -381,7 +411,9 @@ capability that client already holds.
 
 Usage::
 
-    ceph fs authorize <fs_name> client.<client_id> <path> <perms> [<path> <perms>...]
+    ceph fs authorize [--key-type=<cipher>] <fs_name> client.<client_id> <path> <perms> [<path> <perms>...]
+
+The output is the new key in the ``.ini`` file format with caps. If ``--key-type`` is omitted, the cluster's preferred cipher is used.
 
 Subcommand ``dump`` displays the FSMap at the given epoch (default: current).
 This includes all file system settings, MDS daemons and the ranks they hold
@@ -663,6 +695,17 @@ Usage::
 
 	ceph mon stat
 
+Subcommand ``set`` sets various Monitor map settings.
+
+Usage::
+
+	ceph mon set <name> <value>
+
+Valid names include ``auth_service_cipher``, ``auth_allowed_ciphers``, and
+``auth_preferred_cipher``. The meaning of these settings and the valid values
+are as described in :manpage:`monmaptool(8)`.
+
+
 mgr
 ---
 
@@ -768,10 +811,10 @@ Usage::
 
 Subcommand ``new`` can be used to create a new OSD or to recreate a previously
 destroyed OSD with a specific *id*. The new OSD will have the specified *uuid*,
-and the command expects a JSON file containing the base64 cephx key for auth
-entity *client.osd.<id>*, as well as optional base64 cepx key for dm-crypt
+and the command expects a JSON file containing the base64 CephX key for auth
+entity *client.osd.<id>*, as well as optional base64 CephX key for dm-crypt
 lockbox access and a dm-crypt key. Specifying a dm-crypt requires specifying
-the accompanying lockbox cephx key.
+the accompanying lockbox CephX key.
 
 Usage::
 
@@ -1110,6 +1153,51 @@ Usage::
 
   ceph osd ok-to-stop <id> [<ids>...] [--max <num>]
 
+Subcommand ``ok-to-upgrade`` determines a safe set of OSDs found within the
+specified CRUSH bucket to upgrade simultaneously without impacting cluster
+data availability and with all data remaining readable and writeable. Data
+redundancy may be reduced with some PGs in degraded (but active) state. The
+command checks the Ceph version running on the OSDs against the specified
+version and filters those still needing upgrade. The command returns a
+success code if it finds a safe set of OSD(s) to upgrade and shows the list
+of OSD(s) in the response, or an error code and informative message otherwise
+or if no conclusion can be drawn.
+
+The CRUSH bucket types passed to the command can be one of 'rack', 'chassis',
+'host' or 'osd'. This restriction is to avoid performance issues with larger
+failure domains where the number of OSDs to check could be very high and to
+help manage failures if any during upgrades.
+
+The expected format of the option ``<new_ceph_version_short>`` is the short form
+of the Ceph version string. The version string format is similar to the value of
+``ceph_version_short`` key seen in the output of the ``ceph osd metadata <id>``
+command where ``id`` is the OSD number.
+
+When ``--max <num>`` is provided, the command returns up to ``<num>`` OSD IDs
+from the specified CRUSH bucket that can be safely stopped for simultaneous
+upgrade. This is useful when only a subset of OSDs within the bucket needs to be
+upgraded for performance or other reasons.
+
+The command automatically determines a safe set of OSDs to upgrade found in the
+provided CRUSH bucket. If not all OSDs in the CRUSH bucket can be upgraded
+simultaneously, the command uses the config option
+``mgr_osd_upgrade_check_convergence_factor`` to progressively reduce the set of
+OSDs to check until a safe set is found. Note that the default value is on the
+higher side to help determine an optimal set of OSDs to upgrade. A higher
+convergence factor will help maximize the number of OSDs to upgrade at the cost
+of more iterations and time to find the set. The converse is true if a lower
+convergence factor is used. A lower value should be used only if the command is
+sluggish to respond.
+
+Note that this command leverages the underlying logic of the ``ok-to-stop``
+command. The key difference is that the ``ok-to-upgrade`` command operates
+strictly on the OSDs within the CRUSH bucket and, if possible, meets the
+``--max`` criteria when specified.
+
+Usage::
+
+  ceph osd ok-to-upgrade <crush_bucket_name> <new_ceph_version_short> [--max <num>]
+
 Subcommand ``pause`` pauses osd.
 
 Usage::
@@ -1322,7 +1410,7 @@ Usage::
 
 	ceph osd rm <ids> [<ids>...]
 
-Subcommand ``destroy`` marks OSD *id* as *destroyed*, removing its cephx
+Subcommand ``destroy`` marks OSD *id* as *destroyed*, removing its CephX
 entity's keys and all of its dm-crypt and daemon-private config key
 entries.
 
@@ -1562,6 +1650,32 @@ Subcommand ``stat`` shows placement group status.
 Usage::
 
 	ceph pg stat
+
+A second format for PG-directed commands is the following:
+
+Using the ``tell`` command with a PG identifier. This sends a command to the OSD
+that is currently acting as the primary for the specified PG.
+
+Subcommand ``scrub`` starts a scrub of <pgid>, similar
+to ``ceph pg scrub <pgid>``.
+
+Usage::
+
+	ceph tell <pgid> scrub
+
+Subcommand ``deep-scrub`` starts a deep-scrub of <pgid>, similar
+to ``ceph pg deep-scrub <pgid>``.
+
+Usage::
+
+	ceph tell <pgid> deep-scrub
+
+Subcommand ``scrub-abort`` aborts any ongoing scrub of <pgid>, and removes
+any previous scrub or deep scrub operator request for the PG.
+
+Usage::
+
+	ceph tell <pgid> scrub-abort
 
 
 quorum

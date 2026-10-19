@@ -3,7 +3,7 @@
  *   Copyright (c) 2021 Mellanox Technologies LTD. All rights reserved.
  */
 
-#include "spdk_cunit.h"
+#include "spdk_internal/cunit.h"
 
 #include "spdk/env.h"
 
@@ -13,11 +13,19 @@
 
 SPDK_LOG_REGISTER_COMPONENT(nvme)
 
-DEFINE_STUB(nvme_wait_for_completion_robust_lock, int,
-	    (struct spdk_nvme_qpair *qpair,
-	     struct nvme_completion_poll_status *status,
-	     pthread_mutex_t *robust_mutex), 0);
 DEFINE_STUB(nvme_ctrlr_multi_iocs_enabled, bool, (struct spdk_nvme_ctrlr *ctrlr), true);
+DEFINE_STUB(nvme_qpair_state_string, const char *, (enum nvme_qpair_state state), NULL);
+
+int
+nvme_wait_for_adminq_completion(struct spdk_nvme_ctrlr *ctrlr,
+				struct nvme_completion_poll_status *status, bool release)
+{
+	if (release && !status->timed_out) {
+		free(status);
+	}
+
+	return 0;
+}
 
 static struct spdk_nvme_cpl fake_cpl = {};
 static enum spdk_nvme_generic_command_status_code set_status_code = SPDK_NVME_SC_SUCCESS;
@@ -33,6 +41,14 @@ static struct spdk_nvme_ns_data *fake_nsdata;
 static struct spdk_nvme_zns_ns_data nsdata_zns = {
 	.mar = 1024,
 	.mor = 1024,
+};
+static struct spdk_nvme_nvm_ns_data nsdata_nvm = {
+	.lbstm = 0xFFFFFFFF,
+	.pic._16bpists = 1,
+	.pic._16bpistm = 1,
+	.pic.stcrs = 1,
+	.elbaf[0].sts = 32,
+	.elbaf[0].pif = 0,
 };
 
 struct spdk_nvme_cmd g_ut_cmd = {};
@@ -54,9 +70,15 @@ nvme_ctrlr_cmd_identify(struct spdk_nvme_ctrlr *ctrlr, uint8_t cns, uint16_t cnt
 		fake_cpl_sc(cb_fn, cb_arg);
 		return 0;
 	} else if (cns == SPDK_NVME_IDENTIFY_NS_IOCS) {
-		assert(payload_size == sizeof(struct spdk_nvme_zns_ns_data));
-		memcpy(payload, &nsdata_zns, sizeof(struct spdk_nvme_zns_ns_data));
-		return 0;
+		if (csi == SPDK_NVME_CSI_ZNS) {
+			assert(payload_size == sizeof(struct spdk_nvme_zns_ns_data));
+			memcpy(payload, &nsdata_zns, sizeof(struct spdk_nvme_zns_ns_data));
+			return 0;
+		} else if (csi == SPDK_NVME_CSI_NVM) {
+			assert(payload_size == sizeof(struct spdk_nvme_nvm_ns_data));
+			memcpy(payload, &nsdata_nvm, sizeof(struct spdk_nvme_nvm_ns_data));
+			return 0;
+		}
 	} else if (cns == SPDK_NVME_IDENTIFY_NS_ID_DESCRIPTOR_LIST) {
 		g_ut_cmd.cdw10_bits.identify.cns = cns;
 		g_ut_cmd.cdw10_bits.identify.cntid = cntid;
@@ -241,11 +263,11 @@ test_nvme_ns_set_identify_data(void)
 	ns.id = 1;
 	ns.ctrlr = &ctrlr;
 
-	ns.ctrlr->cdata.oncs.dsm = 1;
-	ns.ctrlr->cdata.oncs.compare = 1;
+	ns.ctrlr->cdata.oncs.nvmdsmsv = 1;
+	ns.ctrlr->cdata.oncs.nvmcmps = 1;
 	ns.ctrlr->cdata.vwc.present = 1;
-	ns.ctrlr->cdata.oncs.write_zeroes = 1;
-	ns.ctrlr->cdata.oncs.write_unc = 1;
+	ns.ctrlr->cdata.oncs.nvmwzsv = 1;
+	ns.ctrlr->cdata.oncs.nvmwusv = 1;
 	ns.ctrlr->min_page_size = 4096;
 	ns.ctrlr->max_xfer_size = 131072;
 
@@ -253,6 +275,7 @@ test_nvme_ns_set_identify_data(void)
 	ns.nsdata.nsrescap.raw = 1;
 	ns.nsdata.dps.pit = SPDK_NVME_FMT_NVM_PROTECTION_TYPE1;
 	ns.nsdata.flbas.format = 0;
+	ns.nsdata.flbas.msb_format = 0;
 	ns.nsdata.lbaf[0].lbads = 9;
 	ns.nsdata.lbaf[0].ms = 8;
 
@@ -268,6 +291,7 @@ test_nvme_ns_set_identify_data(void)
 	CU_ASSERT(ns.sectors_per_max_io == 252);
 	CU_ASSERT(ns.sectors_per_max_io_no_md == 256);
 	CU_ASSERT(spdk_nvme_ns_get_pi_type(&ns) == SPDK_NVME_FMT_NVM_PROTECTION_TYPE1);
+	CU_ASSERT(spdk_nvme_ns_get_pi_format(&ns) == SPDK_NVME_16B_GUARD_PI);
 
 	CU_ASSERT(spdk_nvme_ns_get_flags(&ns) & SPDK_NVME_NS_EXTENDED_LBA_SUPPORTED);
 	CU_ASSERT(spdk_nvme_ns_get_flags(&ns) & SPDK_NVME_NS_RESERVATION_SUPPORTED);
@@ -399,15 +423,23 @@ spdk_nvme_ns_supports(void)
 static void
 test_nvme_ns_has_supported_iocs_specific_data(void)
 {
-	struct spdk_nvme_ns ns = {};
+	struct spdk_nvme_ctrlr ctrlr = {};
+	struct spdk_nvme_ns ns = { .ctrlr = &ctrlr, };
 
-	/* case 1: ns.csi == SPDK_NVME_CSI_NVM. Expect: false */
+	/* case 1: ns.csi == SPDK_NVME_CSI_NVM && !ctrlr.cdata.ctratt.bits.elbas.
+	 * Expect: false */
 	ns.csi = SPDK_NVME_CSI_NVM;
+	ctrlr.cdata.ctratt.bits.elbas = false;
 	CU_ASSERT(nvme_ns_has_supported_iocs_specific_data(&ns) == false);
-	/* case 2: ns.csi == SPDK_NVME_CSI_ZNS. Expect: true */
+	/* case 2: ns.csi == SPDK_NVME_CSI_NVM && ctrlr.cdata.ctratt.bits.elbas.
+	 * Expect: true */
+	ctrlr.cdata.ctratt.bits.elbas = true;
+	CU_ASSERT(nvme_ns_has_supported_iocs_specific_data(&ns) == true);
+	/* case 3: ns.csi == SPDK_NVME_CSI_ZNS. Expect: true */
+	ctrlr.cdata.ctratt.bits.elbas = false;
 	ns.csi = SPDK_NVME_CSI_ZNS;
 	CU_ASSERT(nvme_ns_has_supported_iocs_specific_data(&ns) == true);
-	/* case 3: default ns.csi == SPDK_NVME_CSI_KV. Expect: false */
+	/* case 4: default ns.csi == SPDK_NVME_CSI_KV. Expect: false */
 	ns.csi = SPDK_NVME_CSI_KV;
 	CU_ASSERT(nvme_ns_has_supported_iocs_specific_data(&ns) == false);
 }
@@ -427,12 +459,31 @@ test_nvme_ctrlr_identify_ns_iocs_specific(void)
 	/* case 1: Test nvme_ctrlr_identify_ns_iocs_specific. Expect: PASS. */
 	rc = nvme_ctrlr_identify_ns_iocs_specific(&ns);
 	CU_ASSERT(rc == 0);
+	SPDK_CU_ASSERT_FATAL(ns.nsdata_zns != NULL);
 	CU_ASSERT(ns.nsdata_zns->mar == 1024);
 	CU_ASSERT(ns.nsdata_zns->mor == 1024);
 
 	/* case 2: Test nvme_ns_free_zns_specific_data. Expect: PASS. */
 	nvme_ns_free_zns_specific_data(&ns);
 	CU_ASSERT(ns.nsdata_zns == NULL);
+
+	ns.csi = SPDK_NVME_CSI_NVM;
+	ctrlr.cdata.ctratt.bits.elbas = true;
+
+	/* case 3: Test nvme_ctrlr_identify_ns_iocs_specific. Expect: PASS. */
+	rc = nvme_ctrlr_identify_ns_iocs_specific(&ns);
+	CU_ASSERT(rc == 0);
+	SPDK_CU_ASSERT_FATAL(ns.nsdata_nvm != NULL);
+	CU_ASSERT(ns.nsdata_nvm->lbstm == 0xFFFFFFFF);
+	CU_ASSERT(ns.nsdata_nvm->pic._16bpists == 1);
+	CU_ASSERT(ns.nsdata_nvm->pic._16bpistm == 1);
+	CU_ASSERT(ns.nsdata_nvm->pic.stcrs == 1);
+	CU_ASSERT(ns.nsdata_nvm->elbaf[0].sts == 32);
+	CU_ASSERT(ns.nsdata_nvm->elbaf[0].pif == 0);
+
+	/* case 4: Test vnme_ns_free_nvm_specific_data. Expect: PASS. */
+	nvme_ns_free_nvm_specific_data(&ns);
+	CU_ASSERT(ns.nsdata_nvm == NULL);
 }
 
 static void
@@ -499,7 +550,6 @@ main(int argc, char **argv)
 	CU_pSuite	suite = NULL;
 	unsigned int	num_failures;
 
-	CU_set_error_action(CUEA_ABORT);
 	CU_initialize_registry();
 
 	suite = CU_add_suite("nvme", NULL, NULL);
@@ -517,9 +567,7 @@ main(int argc, char **argv)
 	CU_ADD_TEST(suite, test_nvme_ctrlr_identify_id_desc);
 	CU_ADD_TEST(suite, test_nvme_ns_find_id_desc);
 
-	CU_basic_set_mode(CU_BRM_VERBOSE);
-	CU_basic_run_tests();
-	num_failures = CU_get_number_of_failures();
+	num_failures = spdk_ut_run_tests(argc, argv, NULL);
 	CU_cleanup_registry();
 	return num_failures;
 }

@@ -7,7 +7,7 @@ expect_optimized() {
   GW_NAME=$1
   EXPECTED_OPTIMIZED=$2
 
-  socket=$(docker exec "$GW_NAME" find /var/run/ceph -name spdk.sock)
+  socket=$(docker exec "$GW_NAME" find /var/tmp -name spdk.sock)
   # Verify expected number of "optimized"
   while true; do
     response=$(docker exec "$GW_NAME" "$rpc" "-s" "$socket" "$cmd" "$nqn")
@@ -65,6 +65,28 @@ verify_ana_groups() {
     fi
 }
 
+verify_blocklist() {
+  NODE_IP=$1
+  BLOCKLIST=$(docker compose exec -T ceph ceph osd blocklist ls)
+
+  echo "verifying there is at least 1 entry in the blocklist related to the stopped gateway"
+  if echo "$BLOCKLIST" | grep -q "$NODE_IP"; then
+    echo "ip $NODE_IP for the stopped gateway was found the blocklist."
+  else
+      echo "ip $NODE_IP for node the stopped gateway was not found in blocklist."
+      exit 1
+  fi
+
+  echo "verifying there are no entries in the blocklist which are not related to the stopped gateway"
+  if echo "$BLOCKLIST" | grep -qv "$NODE_IP"; then
+    echo "found at least 1 entry in blocklist which is not related to gateway in the stopped gateway. failing"
+    exit 1
+  else
+      echo "didn't find unexpected entries which are not relaetd to the stopped gateway."
+  fi
+  echo "blocklist verification successful"
+}
+
 #
 # MAIN
 #
@@ -85,7 +107,16 @@ verify_ana_groups "$gw1_ana" "$gw2_ana"
 #
 # Step 2 failover
 #
-echo "Stop gw $GW2_NAME"
+gw2_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $GW2_NAME)
+gw1_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $GW1_NAME)
+
+
+docker compose exec -T ceph ceph osd blocklist clear
+
+BL=$(docker compose exec -T ceph ceph osd blocklist ls -f json)
+echo "blocklist should be empty at this point  $BL"
+
+echo "Stop gw $GW2_NAME ip: $gw2_ip"
 docker stop $GW2_NAME
 
 docker ps
@@ -94,6 +125,7 @@ GW1_FAILOVER_OPTIMIZED=$(expect_optimized $GW1_NAME 2)
 gw1_ana1=$(access_number_by_index "$GW1_FAILOVER_OPTIMIZED" 0)
 gw1_ana2=$(access_number_by_index "$GW1_FAILOVER_OPTIMIZED" 1)
 verify_ana_groups "$gw1_ana1" "$gw1_ana2"
+verify_blocklist "$gw2_ip"
 
 #
 # Step 3 failback

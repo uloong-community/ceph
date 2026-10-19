@@ -46,7 +46,7 @@ if [ -n "$nv_cache" ]; then
 fi
 
 l2p_dram_size_mb=$(($(get_bdev_size $split_bdev) * 10 / 100 / 1024))
-ftl_construct_args="bdev_ftl_create -b ftl0 -d $split_bdev --l2p_dram_limit $l2p_dram_size_mb"
+ftl_construct_args="bdev_ftl_create -b ftl0 -d $split_bdev --l2p-dram-limit $l2p_dram_size_mb"
 
 [ -n "$uuid" ] && ftl_construct_args+=" -u $uuid"
 [ -n "$nv_cache" ] && ftl_construct_args+=" -c $nvc_bdev"
@@ -62,7 +62,7 @@ $rpc_py -t $timeout $ftl_construct_args
 	$rpc_py save_subsystem_config -n bdev
 	echo ']}'
 ) > $testdir/config/ftl.json
-$rpc_py bdev_ftl_unload -b ftl0
+$rpc_py bdev_ftl_delete -b ftl0
 killprocess $svcpid
 
 # Generate random data and calculate checksum
@@ -75,7 +75,7 @@ md5sum $testdir/testfile > $testdir/testfile.md5
 
 md5sum -c $testdir/testfile.md5
 
-# Write second time at overlapped sectors, read back and verify checkum
+# Write second time at overlapped sectors, read back and verify checksum
 "$SPDK_BIN_DIR/spdk_dd" --if=$testdir/testfile --ob=ftl0 --json=$testdir/config/ftl.json --seek=131072
 "$SPDK_BIN_DIR/spdk_dd" --ib=ftl0 --of=$testdir/testfile --json=$testdir/config/ftl.json --skip=131072 --count=262144
 

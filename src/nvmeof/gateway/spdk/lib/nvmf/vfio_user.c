@@ -76,23 +76,19 @@ SPDK_STATIC_ASSERT(NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR >= 2 &&
  * this.
  */
 
+#define NVMF_VFIO_USER_MSIX_NUM MAX(CHAR_BIT, NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR)
+
+#define NVMF_VFIO_USER_MSIX_TABLE_BIR (4)
+#define NVMF_VFIO_USER_BAR4_SIZE SPDK_ALIGN_CEIL((NVMF_VFIO_USER_MSIX_NUM * 16), 0x1000)
+SPDK_STATIC_ASSERT(NVMF_VFIO_USER_BAR4_SIZE > 0, "Incorrect size");
+
 /*
- * MSI-X Pending Bit Array Size
- *
  * TODO according to the PCI spec we need one bit per vector, document the
  * relevant section.
- *
- * If the first argument to SPDK_ALIGN_CEIL is 0 then the result is 0, so we
- * would end up with a 0-size BAR5.
  */
-#define NVME_IRQ_MSIX_NUM MAX(CHAR_BIT, NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR)
-#define NVME_BAR5_SIZE SPDK_ALIGN_CEIL((NVME_IRQ_MSIX_NUM / CHAR_BIT), 0x1000)
-SPDK_STATIC_ASSERT(NVME_BAR5_SIZE > 0, "Incorrect size");
-
-/* MSI-X Table Size */
-#define NVME_BAR4_SIZE SPDK_ALIGN_CEIL((NVME_IRQ_MSIX_NUM * 16), 0x1000)
-SPDK_STATIC_ASSERT(NVME_BAR4_SIZE > 0, "Incorrect size");
-
+#define NVMF_VFIO_USER_MSIX_PBA_BIR (5)
+#define NVMF_VFIO_USER_BAR5_SIZE SPDK_ALIGN_CEIL((NVMF_VFIO_USER_MSIX_NUM / CHAR_BIT), 0x1000)
+SPDK_STATIC_ASSERT(NVMF_VFIO_USER_BAR5_SIZE > 0, "Incorrect size");
 struct nvmf_vfio_user_req;
 
 typedef int (*nvmf_vfio_user_req_cb_fn)(struct nvmf_vfio_user_req *req, void *cb_arg);
@@ -103,116 +99,6 @@ typedef int (*nvmf_vfio_user_req_cb_fn)(struct nvmf_vfio_user_req *req, void *cb
 enum nvmf_vfio_user_req_state {
 	VFIO_USER_REQUEST_STATE_FREE = 0,
 	VFIO_USER_REQUEST_STATE_EXECUTING,
-};
-
-/*
- * Support for live migration in NVMf/vfio-user: live migration is implemented
- * by stopping the NVMf subsystem when the device is instructed to enter the
- * stop-and-copy state and then trivially, and most importantly safely,
- * collecting migration state and providing it to the vfio-user client. We
- * don't provide any migration state at the pre-copy state as that's too
- * complicated to do, we might support this in the future.
- */
-
-
-/* NVMe device state representation */
-struct nvme_migr_sq_state {
-	uint16_t	sqid;
-	uint16_t	cqid;
-	uint32_t	head;
-	uint32_t	size;
-	uint32_t	reserved;
-	uint64_t	dma_addr;
-};
-SPDK_STATIC_ASSERT(sizeof(struct nvme_migr_sq_state) == 0x18, "Incorrect size");
-
-struct nvme_migr_cq_state {
-	uint16_t	cqid;
-	uint16_t	phase;
-	uint32_t	tail;
-	uint32_t	size;
-	uint32_t	iv;
-	uint32_t	ien;
-	uint32_t	reserved;
-	uint64_t	dma_addr;
-};
-SPDK_STATIC_ASSERT(sizeof(struct nvme_migr_cq_state) == 0x20, "Incorrect size");
-
-#define VFIO_USER_NVME_MIGR_MAGIC	0xAFEDBC23
-
-/* The device state is in VFIO MIGRATION BAR(9) region, keep the device state page aligned.
- *
- * NVMe device migration region is defined as below:
- * -------------------------------------------------------------------------
- * | vfio_user_nvme_migr_header | nvmf controller data | queue pairs | BARs |
- * -------------------------------------------------------------------------
- *
- * Keep vfio_user_nvme_migr_header as a fixed 0x1000 length, all new added fields
- * can use the reserved space at the end of the data structure.
- */
-struct vfio_user_nvme_migr_header {
-	/* Magic value to validate migration data */
-	uint32_t	magic;
-	/* Version to check the data is same from source to destination */
-	uint32_t	version;
-
-	/* The library uses this field to know how many fields in this
-	 * structure are valid, starting at the beginning of this data
-	 * structure.  New added fields in future use `unused` memory
-	 * spaces.
-	 */
-	uint32_t	opts_size;
-	uint32_t	reserved0;
-
-	/* BARs information */
-	uint64_t	bar_offset[VFU_PCI_DEV_NUM_REGIONS];
-	uint64_t	bar_len[VFU_PCI_DEV_NUM_REGIONS];
-
-	/* Queue pair start offset, starting at the beginning of this
-	 * data structure.
-	 */
-	uint64_t	qp_offset;
-	uint64_t	qp_len;
-
-	/* Controller data structure */
-	uint32_t	num_io_queues;
-	uint32_t	reserved1;
-
-	/* NVMf controller data offset and length if exist, starting at
-	 * the beginning of this data structure.
-	 */
-	uint64_t	nvmf_data_offset;
-	uint64_t	nvmf_data_len;
-
-	/*
-	 * Whether or not shadow doorbells are used in the source. 0 is a valid DMA
-	 * address.
-	 */
-	uint32_t	sdbl;
-
-	/* Shadow doorbell DMA addresses. */
-	uint64_t	shadow_doorbell_buffer;
-	uint64_t	eventidx_buffer;
-
-	/* Reserved memory space for new added fields, the
-	 * field is always at the end of this data structure.
-	 */
-	uint8_t		unused[3856];
-};
-SPDK_STATIC_ASSERT(sizeof(struct vfio_user_nvme_migr_header) == 0x1000, "Incorrect size");
-
-struct vfio_user_nvme_migr_qp {
-	struct nvme_migr_sq_state	sq;
-	struct nvme_migr_cq_state	cq;
-};
-
-/* NVMe state definition used to load/restore from/to NVMe migration BAR region */
-struct vfio_user_nvme_migr_state {
-	struct vfio_user_nvme_migr_header	ctrlr_header;
-	struct spdk_nvmf_ctrlr_migr_data	nvmf_data;
-	struct vfio_user_nvme_migr_qp		qps[NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR];
-	uint8_t					doorbells[NVMF_VFIO_USER_DOORBELLS_SIZE];
-	uint8_t					cfg[NVME_REG_CFG_SIZE];
 };
 
 struct nvmf_vfio_user_req  {
@@ -236,6 +122,11 @@ struct nvmf_vfio_user_req  {
 	uint8_t					sg[];
 };
 
+#define MAP_R			(0)
+#define MAP_RW			(1 << 0)
+#define MAP_INITIALIZE		(1 << 1)
+#define MAP_QUIET		(1 << 2)
+
 /*
  * Mapping of an NVMe queue.
  *
@@ -249,6 +140,8 @@ struct nvme_q_mapping {
 	dma_sg_t *sg;
 	/* Client PRP of queue. */
 	uint64_t prp1;
+	/* Total length in bytes. */
+	uint64_t len;
 };
 
 enum nvmf_vfio_user_sq_state {
@@ -271,7 +164,7 @@ enum nvmf_vfio_user_ctrlr_state {
 	/* Quiesce requested by libvfio-user */
 	VFIO_USER_CTRLR_PAUSING,
 	/* NVMf subsystem is paused, it's safe to do PCI reset, memory register,
-	 * memory unergister, and vfio migration state transition in this state.
+	 * memory unregister, etc in this state.
 	 */
 	VFIO_USER_CTRLR_PAUSED,
 	/*
@@ -280,11 +173,6 @@ enum nvmf_vfio_user_ctrlr_state {
 	 * been restored).  NVMf subsystem resume has been requested.
 	 */
 	VFIO_USER_CTRLR_RESUMING,
-	/*
-	 * Implies that the NVMf subsystem is paused. Both controller in source VM and
-	 * destinatiom VM is in this state when doing live migration.
-	 */
-	VFIO_USER_CTRLR_MIGRATING
 };
 
 struct nvmf_vfio_user_sq {
@@ -346,6 +234,9 @@ struct nvmf_vfio_user_cq {
 	uint16_t				iv;
 	bool					ien;
 
+	/* Number of outstanding IOs that will complete in this queue. */
+	size_t					nr_outstanding;
+
 	uint32_t				last_head;
 	uint32_t				last_trigger_irq_tail;
 };
@@ -380,6 +271,11 @@ struct nvmf_vfio_user_poll_group {
 		uint64_t ctrlr_kicks;
 
 		/*
+		 * Number of times this poll group was kicked.
+		 */
+		uint64_t pg_kicks;
+
+		/*
 		 * How many times we won the race arming an SQ.
 		 */
 		uint64_t won;
@@ -401,6 +297,11 @@ struct nvmf_vfio_user_poll_group {
 		 */
 		uint64_t rearms;
 
+		/*
+		 * Number of times we had to apply flow control to this SQ.
+		 */
+		uint64_t cq_full;
+
 		uint64_t pg_process_count;
 		uint64_t intr;
 		uint64_t polls;
@@ -410,6 +311,9 @@ struct nvmf_vfio_user_poll_group {
 		uint64_t cqh_admin_writes;
 		uint64_t cqh_io_writes;
 	} stats;
+
+	/* Whether this PG needs kicking to wake up again. */
+	bool need_kick;
 };
 
 struct nvmf_vfio_user_shadow_doorbells {
@@ -426,16 +330,6 @@ struct nvmf_vfio_user_ctrlr {
 	/* Connected SQs list */
 	TAILQ_HEAD(, nvmf_vfio_user_sq)		connected_sqs;
 	enum nvmf_vfio_user_ctrlr_state		state;
-
-	/*
-	 * Tells whether live migration data have been prepared. This is used
-	 * by the get_pending_bytes callback to tell whether or not the
-	 * previous iteration finished.
-	 */
-	bool migr_data_prepared;
-
-	/* Controller is in source VM when doing live migration */
-	bool					in_source_vm;
 
 	struct spdk_thread			*thread;
 	struct spdk_poller			*vfu_ctx_poller;
@@ -481,10 +375,8 @@ struct nvmf_vfio_user_endpoint {
 	int					accept_intr_fd;
 	struct spdk_interrupt			*accept_intr;
 
+	volatile uint32_t			*bar0;
 	volatile uint32_t			*bar0_doorbells;
-
-	int					migr_fd;
-	void					*migr_data;
 
 	struct spdk_nvme_transport_id		trid;
 	struct spdk_nvmf_subsystem		*subsystem;
@@ -499,11 +391,6 @@ struct nvmf_vfio_user_endpoint {
 	pthread_mutex_t				lock;
 
 	bool					need_async_destroy;
-	/* The subsystem is in PAUSED state and need to be resumed, TRUE
-	 * only when migration is done successfully and the controller is
-	 * in source VM.
-	 */
-	bool					need_resume;
 	/* Start the accept poller again after destroying the controller */
 	bool					need_relisten;
 
@@ -533,7 +420,7 @@ struct nvmf_vfio_user_transport {
 /*
  * function prototypes
  */
-static int nvmf_vfio_user_req_free(struct spdk_nvmf_request *req);
+static void nvmf_vfio_user_req_free(struct spdk_nvmf_request *req);
 
 static struct nvmf_vfio_user_req *get_nvmf_vfio_user_req(struct nvmf_vfio_user_sq *sq);
 
@@ -607,38 +494,6 @@ cq_tail_advance(struct nvmf_vfio_user_cq *cq)
 	}
 }
 
-/*
- * As per NVMe Base spec 3.3.1.2.1, we are supposed to implement CQ flow
- * control: if there is no space in the CQ, we should wait until there is.
- *
- * In practice, we just fail the controller instead: as it happens, all host
- * implementations we care about right-size the CQ: this is required anyway for
- * NVMEoF support (see 3.3.2.8).
- *
- * Since reading the head doorbell is relatively expensive, we use the cached
- * value, so we only have to read it for real if it appears that we are full.
- */
-static inline bool
-cq_is_full(struct nvmf_vfio_user_cq *cq)
-{
-	uint32_t qindex;
-
-	assert(cq != NULL);
-
-	qindex = *cq_tailp(cq) + 1;
-	if (spdk_unlikely(qindex == cq->size)) {
-		qindex = 0;
-	}
-
-	if (qindex != cq->last_head) {
-		return false;
-	}
-
-	cq->last_head = *cq_dbl_headp(cq);
-
-	return qindex == cq->last_head;
-}
-
 static bool
 io_q_exists(struct nvmf_vfio_user_ctrlr *vu_ctrlr, const uint16_t qid, const bool is_cq)
 {
@@ -690,6 +545,13 @@ ctrlr_to_poll_group(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
 				group);
 }
 
+static inline struct nvmf_vfio_user_poll_group *
+sq_to_poll_group(struct nvmf_vfio_user_sq *sq)
+{
+	return SPDK_CONTAINEROF(sq->group, struct nvmf_vfio_user_poll_group,
+				group);
+}
+
 static inline struct spdk_thread *
 poll_group_to_thread(struct nvmf_vfio_user_poll_group *vu_pg)
 {
@@ -702,12 +564,6 @@ index_to_sg_t(void *arr, size_t i)
 	return (dma_sg_t *)((uintptr_t)arr + i * dma_sg_size());
 }
 
-static inline size_t
-vfio_user_migr_data_len(void)
-{
-	return SPDK_ALIGN_CEIL(sizeof(struct vfio_user_nvme_migr_state), PAGE_SIZE);
-}
-
 static inline bool
 in_interrupt_mode(struct nvmf_vfio_user_transport *vu_transport)
 {
@@ -718,13 +574,8 @@ in_interrupt_mode(struct nvmf_vfio_user_transport *vu_transport)
 static int vfio_user_ctrlr_intr(void *ctx);
 
 static void
-vfio_user_msg_ctrlr_intr(void *ctx)
+vfio_user_ctrlr_intr_msg(void *ctx)
 {
-	struct nvmf_vfio_user_ctrlr *vu_ctrlr = ctx;
-	struct nvmf_vfio_user_poll_group *vu_ctrlr_group = ctrlr_to_poll_group(vu_ctrlr);
-
-	vu_ctrlr_group->stats.ctrlr_kicks++;
-
 	vfio_user_ctrlr_intr(ctx);
 }
 
@@ -742,8 +593,22 @@ ctrlr_kick(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
 
 	vu_ctrlr_group = ctrlr_to_poll_group(vu_ctrlr);
 
+	vu_ctrlr_group->stats.ctrlr_kicks++;
+
 	spdk_thread_send_msg(poll_group_to_thread(vu_ctrlr_group),
-			     vfio_user_msg_ctrlr_intr, vu_ctrlr);
+			     vfio_user_ctrlr_intr_msg, vu_ctrlr);
+}
+
+/*
+ * Force a wake-up for this particular poll group and its contained SQs.
+ */
+static void
+poll_group_kick(struct nvmf_vfio_user_poll_group *vu_group)
+{
+	vu_group->stats.pg_kicks++;
+	assert(vu_group->need_kick);
+	vu_group->need_kick = false;
+	eventfd_write(vu_group->intr_fd, 1);
 }
 
 /*
@@ -751,9 +616,14 @@ ctrlr_kick(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
  */
 static void *
 map_one(vfu_ctx_t *ctx, uint64_t addr, uint64_t len, dma_sg_t *sg,
-	struct iovec *iov, int prot)
+	struct iovec *iov, int32_t flags)
 {
+	int prot = PROT_READ;
 	int ret;
+
+	if (flags & MAP_RW) {
+		prot |= PROT_WRITE;
+	}
 
 	assert(ctx != NULL);
 	assert(sg != NULL);
@@ -761,11 +631,22 @@ map_one(vfu_ctx_t *ctx, uint64_t addr, uint64_t len, dma_sg_t *sg,
 
 	ret = vfu_addr_to_sgl(ctx, (void *)(uintptr_t)addr, len, sg, 1, prot);
 	if (ret < 0) {
+		if (ret == -1) {
+			if (!(flags & MAP_QUIET)) {
+				SPDK_ERRLOG("failed to translate IOVA [%#lx, %#lx) (prot=%d) to local VA: %m\n",
+					    addr, addr + len, prot);
+			}
+		} else {
+			SPDK_ERRLOG("failed to translate IOVA [%#lx, %#lx) (prot=%d) to local VA: %d segments needed\n",
+				    addr, addr + len, prot, -(ret + 1));
+		}
 		return NULL;
 	}
 
 	ret = vfu_sgl_get(ctx, sg, iov, 1, 0);
 	if (ret != 0) {
+		SPDK_ERRLOG("failed to get iovec for IOVA [%#lx, %#lx): %m\n",
+			    addr, addr + len);
 		return NULL;
 	}
 
@@ -776,7 +657,7 @@ map_one(vfu_ctx_t *ctx, uint64_t addr, uint64_t len, dma_sg_t *sg,
 static int
 nvme_cmd_map_prps(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs,
 		  uint32_t max_iovcnt, uint32_t len, size_t mps,
-		  void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, int prot))
+		  void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, uint32_t flags))
 {
 	uint64_t prp1, prp2;
 	void *vva;
@@ -794,7 +675,7 @@ nvme_cmd_map_prps(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs,
 	residue_len = mps - (prp1 % mps);
 	residue_len = spdk_min(len, residue_len);
 
-	vva = gpa_to_vva(prv, prp1, residue_len, PROT_READ | PROT_WRITE);
+	vva = gpa_to_vva(prv, prp1, residue_len, MAP_RW);
 	if (spdk_unlikely(vva == NULL)) {
 		SPDK_ERRLOG("GPA to VVA failed\n");
 		return -EINVAL;
@@ -816,7 +697,7 @@ nvme_cmd_map_prps(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs,
 		if (len <= mps) {
 			/* 2 PRP used */
 			iovcnt = 2;
-			vva = gpa_to_vva(prv, prp2, len, PROT_READ | PROT_WRITE);
+			vva = gpa_to_vva(prv, prp2, len, MAP_RW);
 			if (spdk_unlikely(vva == NULL)) {
 				SPDK_ERRLOG("no VVA for %#" PRIx64 ", len%#x\n",
 					    prp2, len);
@@ -832,7 +713,7 @@ nvme_cmd_map_prps(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs,
 				return -ERANGE;
 			}
 
-			vva = gpa_to_vva(prv, prp2, nents * sizeof(*prp_list), PROT_READ);
+			vva = gpa_to_vva(prv, prp2, nents * sizeof(*prp_list), MAP_R);
 			if (spdk_unlikely(vva == NULL)) {
 				SPDK_ERRLOG("no VVA for %#" PRIx64 ", nents=%#x\n",
 					    prp2, nents);
@@ -842,7 +723,7 @@ nvme_cmd_map_prps(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs,
 			i = 0;
 			while (len != 0) {
 				residue_len = spdk_min(len, mps);
-				vva = gpa_to_vva(prv, prp_list[i], residue_len, PROT_READ | PROT_WRITE);
+				vva = gpa_to_vva(prv, prp_list[i], residue_len, MAP_RW);
 				if (spdk_unlikely(vva == NULL)) {
 					SPDK_ERRLOG("no VVA for %#" PRIx64 ", residue_len=%#x\n",
 						    prp_list[i], residue_len);
@@ -867,7 +748,7 @@ nvme_cmd_map_prps(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs,
 static int
 nvme_cmd_map_sgls_data(void *prv, struct spdk_nvme_sgl_descriptor *sgls, uint32_t num_sgls,
 		       struct iovec *iovs, uint32_t max_iovcnt,
-		       void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, int prot))
+		       void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, uint32_t flags))
 {
 	uint32_t i;
 	void *vva;
@@ -881,7 +762,7 @@ nvme_cmd_map_sgls_data(void *prv, struct spdk_nvme_sgl_descriptor *sgls, uint32_
 			SPDK_ERRLOG("Invalid SGL type %u\n", sgls[i].unkeyed.type);
 			return -EINVAL;
 		}
-		vva = gpa_to_vva(prv, sgls[i].address, sgls[i].unkeyed.length, PROT_READ | PROT_WRITE);
+		vva = gpa_to_vva(prv, sgls[i].address, sgls[i].unkeyed.length, MAP_RW);
 		if (spdk_unlikely(vva == NULL)) {
 			SPDK_ERRLOG("GPA to VVA failed\n");
 			return -EINVAL;
@@ -896,7 +777,7 @@ nvme_cmd_map_sgls_data(void *prv, struct spdk_nvme_sgl_descriptor *sgls, uint32_
 static int
 nvme_cmd_map_sgls(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs, uint32_t max_iovcnt,
 		  uint32_t len, size_t mps,
-		  void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, int prot))
+		  void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, uint32_t flags))
 {
 	struct spdk_nvme_sgl_descriptor *sgl, *last_sgl;
 	uint32_t num_sgls, seg_len;
@@ -910,7 +791,7 @@ nvme_cmd_map_sgls(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs, uint
 	/* only one SGL segment */
 	if (sgl->unkeyed.type == SPDK_NVME_SGL_TYPE_DATA_BLOCK) {
 		assert(max_iovcnt > 0);
-		vva = gpa_to_vva(prv, sgl->address, sgl->unkeyed.length, PROT_READ | PROT_WRITE);
+		vva = gpa_to_vva(prv, sgl->address, sgl->unkeyed.length, MAP_RW);
 		if (spdk_unlikely(vva == NULL)) {
 			SPDK_ERRLOG("GPA to VVA failed\n");
 			return -EINVAL;
@@ -936,7 +817,7 @@ nvme_cmd_map_sgls(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs, uint
 		}
 
 		num_sgls = seg_len / sizeof(struct spdk_nvme_sgl_descriptor);
-		vva = gpa_to_vva(prv, sgl->address, sgl->unkeyed.length, PROT_READ);
+		vva = gpa_to_vva(prv, sgl->address, sgl->unkeyed.length, MAP_R);
 		if (spdk_unlikely(vva == NULL)) {
 			SPDK_ERRLOG("GPA to VVA failed\n");
 			return -EINVAL;
@@ -979,7 +860,7 @@ nvme_cmd_map_sgls(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs, uint
 static int
 nvme_map_cmd(void *prv, struct spdk_nvme_cmd *cmd, struct iovec *iovs, uint32_t max_iovcnt,
 	     uint32_t len, size_t mps,
-	     void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, int prot))
+	     void *(*gpa_to_vva)(void *prv, uint64_t addr, uint64_t len, uint32_t flags))
 {
 	if (cmd->psdt == SPDK_NVME_PSDT_PRP) {
 		return nvme_cmd_map_prps(prv, cmd, iovs, max_iovcnt, len, mps, gpa_to_vva);
@@ -1086,8 +967,7 @@ map_sdbl(vfu_ctx_t *vfu_ctx, uint64_t prp1, uint64_t prp2, size_t len)
 	}
 
 	/* Map shadow doorbell buffer (PRP1). */
-	p = map_one(vfu_ctx, prp1, len, sdbl->sgs, sdbl->iovs,
-		    PROT_READ | PROT_WRITE);
+	p = map_one(vfu_ctx, prp1, len, sdbl->sgs, sdbl->iovs, MAP_RW);
 
 	if (p == NULL) {
 		goto err;
@@ -1100,8 +980,7 @@ map_sdbl(vfu_ctx_t *vfu_ctx, uint64_t prp1, uint64_t prp2, size_t len)
 
 	sg2 = index_to_sg_t(sdbl->sgs, 1);
 
-	p = map_one(vfu_ctx, prp2, len, sg2, sdbl->iovs + 1,
-		    PROT_READ | PROT_WRITE);
+	p = map_one(vfu_ctx, prp2, len, sg2, sdbl->iovs + 1, MAP_RW);
 
 	if (p == NULL) {
 		goto err;
@@ -1118,7 +997,7 @@ err:
 }
 
 /*
- * Copy doorbells from one buffer to the other, during switches betweeen BAR0
+ * Copy doorbells from one buffer to the other, during switches between BAR0
  * doorbells and shadow doorbells.
  */
 static void
@@ -1180,20 +1059,14 @@ nvmf_vfio_user_destroy_endpoint(struct nvmf_vfio_user_endpoint *endpoint)
 	spdk_interrupt_unregister(&endpoint->accept_intr);
 	spdk_poller_unregister(&endpoint->accept_poller);
 
-	if (endpoint->bar0_doorbells) {
-		munmap((void *)endpoint->bar0_doorbells, NVMF_VFIO_USER_DOORBELLS_SIZE);
+	if (endpoint->bar0) {
+		munmap((void *)endpoint->bar0, NVME_REG_BAR0_SIZE);
+		endpoint->bar0 = NULL;
+		endpoint->bar0_doorbells = NULL;
 	}
 
 	if (endpoint->devmem_fd > 0) {
 		close(endpoint->devmem_fd);
-	}
-
-	if (endpoint->migr_data) {
-		munmap(endpoint->migr_data, vfio_user_migr_data_len());
-	}
-
-	if (endpoint->migr_fd > 0) {
-		close(endpoint->migr_fd);
 	}
 
 	if (endpoint->vfu_ctx) {
@@ -1205,7 +1078,7 @@ nvmf_vfio_user_destroy_endpoint(struct nvmf_vfio_user_endpoint *endpoint)
 }
 
 /* called when process exits */
-static int
+static void
 nvmf_vfio_user_destroy(struct spdk_nvmf_transport *transport,
 		       spdk_nvmf_transport_destroy_done_cb cb_fn, void *cb_arg)
 {
@@ -1230,8 +1103,6 @@ nvmf_vfio_user_destroy(struct spdk_nvmf_transport *transport,
 	if (cb_fn) {
 		cb_fn(cb_arg);
 	}
-
-	return 0;
 }
 
 static const struct spdk_json_object_decoder vfio_user_transport_opts_decoder[] = {
@@ -1261,6 +1132,8 @@ static const struct spdk_json_object_decoder vfio_user_transport_opts_decoder[] 
 		spdk_json_decode_bool, true
 	},
 };
+
+SPDK_LOG_DEPRECATION_REGISTER(disable_compare, "", "v26.05", SPDK_LOG_DEPRECATION_EVERY_24H);
 
 static struct spdk_nvmf_transport *
 nvmf_vfio_user_create(struct spdk_nvmf_transport_opts *opts)
@@ -1301,6 +1174,10 @@ nvmf_vfio_user_create(struct spdk_nvmf_transport_opts *opts)
 					    vu_transport)) {
 		SPDK_ERRLOG("spdk_json_decode_object_relaxed failed\n");
 		goto cleanup;
+	}
+
+	if (vu_transport->transport_opts.disable_compare) {
+		SPDK_LOG_DEPRECATED(disable_compare);
 	}
 
 	/*
@@ -1384,29 +1261,21 @@ memory_page_mask(const struct nvmf_vfio_user_ctrlr *ctrlr)
 
 static int
 map_q(struct nvmf_vfio_user_ctrlr *vu_ctrlr, struct nvme_q_mapping *mapping,
-      uint32_t q_size, bool is_cq, bool unmap)
+      uint32_t flags)
 {
-	uint64_t len;
 	void *ret;
 
-	assert(q_size);
+	assert(mapping->len != 0);
 	assert(q_addr(mapping) == NULL);
 
-	if (is_cq) {
-		len = q_size * sizeof(struct spdk_nvme_cpl);
-	} else {
-		len = q_size * sizeof(struct spdk_nvme_cmd);
-	}
-
-	ret = map_one(vu_ctrlr->endpoint->vfu_ctx, mapping->prp1, len,
-		      mapping->sg, &mapping->iov,
-		      is_cq ? PROT_READ | PROT_WRITE : PROT_READ);
+	ret = map_one(vu_ctrlr->endpoint->vfu_ctx, mapping->prp1, mapping->len,
+		      mapping->sg, &mapping->iov, flags);
 	if (ret == NULL) {
 		return -EFAULT;
 	}
 
-	if (unmap) {
-		memset(q_addr(mapping), 0, len);
+	if (flags & MAP_INITIALIZE) {
+		memset(q_addr(mapping), 0, mapping->len);
 	}
 
 	return 0;
@@ -1441,10 +1310,11 @@ asq_setup(struct nvmf_vfio_user_ctrlr *ctrlr)
 	sq->qid = 0;
 	sq->size = regs->aqa.bits.asqs + 1;
 	sq->mapping.prp1 = regs->asq;
+	sq->mapping.len = sq->size * sizeof(struct spdk_nvme_cmd);
 	*sq_headp(sq) = 0;
 	sq->cqid = 0;
 
-	ret = map_q(ctrlr, &sq->mapping, sq->size, false, true);
+	ret = map_q(ctrlr, &sq->mapping, MAP_INITIALIZE);
 	if (ret) {
 		return ret;
 	}
@@ -1573,22 +1443,14 @@ vfio_user_sq_rearm(struct nvmf_vfio_user_ctrlr *ctrlr,
 		ret = nvmf_vfio_user_sq_poll(sq);
 
 		count += (ret < 0) ? 1 : ret;
-
-		/*
-		 * set_sq_eventidx() hit the race, so we expected
-		 * to process at least one command from this queue.
-		 * If there were no new commands waiting for us, then
-		 * we must have hit an unexpected race condition.
-		 */
-		if (ret == 0) {
-			SPDK_ERRLOG("%s: unexpected race condition detected "
-				    "while updating the shadow doorbell buffer\n",
-				    ctrlr_id(ctrlr));
-
-			fail_ctrlr(ctrlr);
-			return count;
-		}
 	}
+
+	/*
+	 * We couldn't arrange an eventidx guaranteed to cause a BAR0 write, as
+	 * we raced with the producer too many times; force ourselves to wake up
+	 * instead. We'll process all queues at that point.
+	 */
+	vu_group->need_kick = true;
 
 	SPDK_DEBUGLOG(vfio_user_db,
 		      "%s: set_sq_eventidx() lost the race %zu times\n",
@@ -1596,13 +1458,6 @@ vfio_user_sq_rearm(struct nvmf_vfio_user_ctrlr *ctrlr,
 
 	vu_group->stats.lost++;
 	vu_group->stats.lost_count += count;
-
-	/*
-	 * We couldn't arrange an eventidx guaranteed to cause a BAR0 write, as
-	 * we raced with the producer too many times; force ourselves to wake up
-	 * instead. We'll process all queues at that point.
-	 */
-	ctrlr_kick(ctrlr);
 
 	return count;
 }
@@ -1633,6 +1488,10 @@ vfio_user_poll_group_rearm(struct nvmf_vfio_user_poll_group *vu_group)
 		}
 	}
 
+	if (vu_group->need_kick) {
+		poll_group_kick(vu_group);
+	}
+
 	return count;
 }
 
@@ -1656,11 +1515,13 @@ acq_setup(struct nvmf_vfio_user_ctrlr *ctrlr)
 	cq->qid = 0;
 	cq->size = regs->aqa.bits.acqs + 1;
 	cq->mapping.prp1 = regs->acq;
+	cq->mapping.len = cq->size * sizeof(struct spdk_nvme_cpl);
 	*cq_tailp(cq) = 0;
 	cq->ien = true;
 	cq->phase = true;
+	cq->nr_outstanding = 0;
 
-	ret = map_q(ctrlr, &cq->mapping, cq->size, true, true);
+	ret = map_q(ctrlr, &cq->mapping, MAP_RW | MAP_INITIALIZE);
 	if (ret) {
 		return ret;
 	}
@@ -1674,7 +1535,7 @@ acq_setup(struct nvmf_vfio_user_ctrlr *ctrlr)
 }
 
 static void *
-_map_one(void *prv, uint64_t addr, uint64_t len, int prot)
+_map_one(void *prv, uint64_t addr, uint64_t len, uint32_t flags)
 {
 	struct spdk_nvmf_request *req = (struct spdk_nvmf_request *)prv;
 	struct spdk_nvmf_qpair *qpair;
@@ -1690,7 +1551,7 @@ _map_one(void *prv, uint64_t addr, uint64_t len, int prot)
 	assert(vu_req->iovcnt < NVMF_VFIO_USER_MAX_IOVECS);
 	ret = map_one(sq->ctrlr->endpoint->vfu_ctx, addr, len,
 		      index_to_sg_t(vu_req->sg, vu_req->iovcnt),
-		      &vu_req->iov[vu_req->iovcnt], prot);
+		      &vu_req->iov[vu_req->iovcnt], flags);
 	if (spdk_likely(ret != NULL)) {
 		vu_req->iovcnt++;
 	}
@@ -1710,6 +1571,46 @@ vfio_user_map_cmd(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvmf_request *
 
 static int handle_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvme_cmd *cmd,
 			  struct nvmf_vfio_user_sq *sq);
+
+static uint32_t
+cq_free_slots(struct nvmf_vfio_user_cq *cq)
+{
+	uint32_t free_slots;
+
+	assert(cq != NULL);
+
+	if (cq->tail == cq->last_head) {
+		free_slots = cq->size;
+	} else if (cq->tail > cq->last_head) {
+		free_slots = cq->size - (cq->tail - cq->last_head);
+	} else {
+		free_slots = cq->last_head - cq->tail;
+	}
+	assert(free_slots > 0);
+
+	return free_slots - 1;
+}
+
+/*
+ * Since reading the head doorbell is relatively expensive, we use the cached
+ * value, so we only have to read it for real if it appears that we are full.
+ */
+static inline bool
+cq_is_full(struct nvmf_vfio_user_cq *cq)
+{
+	uint32_t free_cq_slots;
+
+	assert(cq != NULL);
+
+	free_cq_slots = cq_free_slots(cq);
+
+	if (spdk_unlikely(free_cq_slots == 0)) {
+		cq->last_head = *cq_dbl_headp(cq);
+		free_cq_slots = cq_free_slots(cq);
+	}
+
+	return free_cq_slots == 0;
+}
 
 /*
  * Posts a CQE in the completion queue.
@@ -1740,6 +1641,13 @@ post_completion(struct nvmf_vfio_user_ctrlr *ctrlr, struct nvmf_vfio_user_cq *cq
 		assert(spdk_get_thread() == cq->group->group->thread);
 	}
 
+	/*
+	 * As per NVMe Base spec 3.3.1.2.1, we are supposed to implement CQ flow
+	 * control: that is, we should handle running out of free CQ slots.
+	 *
+	 * Instead, we implement this by applying flow control on the submission
+	 * side: see handle_sq_tdbl_write().
+	 */
 	if (cq_is_full(cq)) {
 		SPDK_ERRLOG("%s: cqid:%d full (tail=%d, head=%d)\n",
 			    ctrlr_id(ctrlr), cq->qid, *cq_tailp(cq),
@@ -1770,6 +1678,8 @@ post_completion(struct nvmf_vfio_user_ctrlr *ctrlr, struct nvmf_vfio_user_cq *cq
 	cpl_status.sc = sc;
 	cpl_status.p = cq->phase;
 	cpl->status = cpl_status;
+
+	cq->nr_outstanding--;
 
 	/* Ensure the Completion Queue Entry is visible. */
 	spdk_wmb();
@@ -1806,6 +1716,7 @@ delete_cq_done(struct nvmf_vfio_user_ctrlr *ctrlr, struct nvmf_vfio_user_cq *cq)
 	cq->size = 0;
 	cq->cq_state = VFIO_USER_CQ_DELETED;
 	cq->group = NULL;
+	cq->nr_outstanding = 0;
 }
 
 /* Deletes a SQ, if this SQ is the last user of the associated CQ
@@ -2028,8 +1939,9 @@ handle_create_io_sq(struct nvmf_vfio_user_ctrlr *ctrlr,
 		      qid, cqid);
 
 	sq->mapping.prp1 = cmd->dptr.prp.prp1;
+	sq->mapping.len = sq->size * sizeof(struct spdk_nvme_cmd);
 
-	err = map_q(ctrlr, &sq->mapping, sq->size, false, true);
+	err = map_q(ctrlr, &sq->mapping, MAP_INITIALIZE);
 	if (err) {
 		SPDK_ERRLOG("%s: failed to map I/O queue: %m\n", ctrlr_id(ctrlr));
 		*sct = SPDK_NVME_SCT_GENERIC;
@@ -2081,7 +1993,7 @@ handle_create_io_sq(struct nvmf_vfio_user_ctrlr *ctrlr,
 	/*
 	 * Create our new I/O qpair. This asynchronously invokes, on a suitable
 	 * poll group, the nvmf_vfio_user_poll_group_add() callback, which will
-	 * call spdk_nvmf_request_exec_fabrics() with a generated fabrics
+	 * call spdk_nvmf_request_exec() with a generated fabrics
 	 * connect command. This command is then eventually completed via
 	 * handle_queue_connect_rsp().
 	 */
@@ -2121,7 +2033,7 @@ handle_create_io_cq(struct nvmf_vfio_user_ctrlr *ctrlr,
 		return SPDK_NVME_SC_INVALID_FIELD;
 	}
 
-	if (cmd->cdw11_bits.create_io_cq.iv > NVME_IRQ_MSIX_NUM - 1) {
+	if (cmd->cdw11_bits.create_io_cq.iv > NVMF_VFIO_USER_MSIX_NUM - 1) {
 		SPDK_ERRLOG("%s: IV is too big\n", ctrlr_id(ctrlr));
 		*sct = SPDK_NVME_SCT_COMMAND_SPECIFIC;
 		return SPDK_NVME_SC_INVALID_INTERRUPT_VECTOR;
@@ -2131,10 +2043,11 @@ handle_create_io_cq(struct nvmf_vfio_user_ctrlr *ctrlr,
 	cq->size = qsize;
 
 	cq->mapping.prp1 = cmd->dptr.prp.prp1;
+	cq->mapping.len = cq->size * sizeof(struct spdk_nvme_cpl);
 
 	cq->dbl_headp = ctrlr_doorbell_ptr(ctrlr) + queue_index(qid, true);
 
-	err = map_q(ctrlr, &cq->mapping, cq->size, true, true);
+	err = map_q(ctrlr, &cq->mapping, MAP_RW | MAP_INITIALIZE);
 	if (err) {
 		SPDK_ERRLOG("%s: failed to map I/O queue: %m\n", ctrlr_id(ctrlr));
 		*sct = SPDK_NVME_SCT_GENERIC;
@@ -2307,7 +2220,7 @@ handle_del_io_q(struct nvmf_vfio_user_ctrlr *ctrlr,
 		assert(ctrlr->cqs[sq->cqid]->cq_ref);
 		ctrlr->cqs[sq->cqid]->cq_ref--;
 
-		spdk_nvmf_qpair_disconnect(&sq->qpair, NULL, NULL);
+		spdk_nvmf_qpair_disconnect(&sq->qpair);
 		return 0;
 	}
 
@@ -2459,6 +2372,9 @@ consume_admin_cmd(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvme_cmd *cmd)
 		return handle_del_io_q(ctrlr, cmd,
 				       cmd->opc == SPDK_NVME_OPC_DELETE_IO_CQ);
 	case SPDK_NVME_OPC_DOORBELL_BUFFER_CONFIG:
+		SPDK_NOTICELOG("%s: requested shadow doorbells (supported: %d)\n",
+			       ctrlr_id(ctrlr),
+			       !ctrlr->transport->transport_opts.disable_shadow_doorbells);
 		if (!ctrlr->transport->transport_opts.disable_shadow_doorbells) {
 			return handle_doorbell_buffer_config(ctrlr, cmd);
 		}
@@ -2513,7 +2429,9 @@ handle_sq_tdbl_write(struct nvmf_vfio_user_ctrlr *ctrlr, const uint32_t new_tail
 		     struct nvmf_vfio_user_sq *sq)
 {
 	struct spdk_nvme_cmd *queue;
+	struct nvmf_vfio_user_cq *cq = ctrlr->cqs[sq->cqid];
 	int count = 0;
+	uint32_t free_cq_slots;
 
 	assert(ctrlr != NULL);
 	assert(sq != NULL);
@@ -2526,12 +2444,56 @@ handle_sq_tdbl_write(struct nvmf_vfio_user_ctrlr *ctrlr, const uint32_t new_tail
 		sq->need_rearm = true;
 	}
 
+	free_cq_slots = cq_free_slots(cq);
 	queue = q_addr(&sq->mapping);
 	while (*sq_headp(sq) != new_tail) {
 		int err;
-		struct spdk_nvme_cmd *cmd = &queue[*sq_headp(sq)];
+		struct spdk_nvme_cmd *cmd;
 
+		/*
+		 * At least the Linux nvme driver can submit more requests than
+		 * our current view of the available free CQ slots, although it
+		 * is not clear exactly why or how; it is relatively rare even
+		 * under high load.
+		 *
+		 * As we need to make sure we have free CQ slots (see
+		 * post_completion()), we implement flow control here: if the
+		 * number of currently outstanding requests for this SQ would
+		 * use all the available CQ slots, then we cannot submit this
+		 * new request.
+		 *
+		 * Instead we back off until the driver has informed us that CQ
+		 * slots are available.
+		 */
+		if ((free_cq_slots-- <= cq->nr_outstanding)) {
+			struct nvmf_vfio_user_poll_group *vu_group;
+			cq->last_head = *cq_dbl_headp(cq);
+
+			free_cq_slots = cq_free_slots(cq);
+			if (free_cq_slots > cq->nr_outstanding) {
+				continue;
+			}
+
+			vu_group = sq_to_poll_group(sq);
+
+			vu_group->stats.cq_full++;
+
+			/*
+			 * There are no free CQ slots, so stop processing
+			 * submissions for this SQ until "a later time". In
+			 * interrupt mode, we need to kick ourselves, so that we
+			 * are guaranteed to wake up and come back here.
+			 */
+			if (in_interrupt_mode(ctrlr->transport)) {
+				vu_group->need_kick = true;
+			}
+			break;
+		}
+
+		cmd = &queue[*sq_headp(sq)];
 		count++;
+
+		cq->nr_outstanding++;
 
 		/*
 		 * SQHD must contain the new head pointer, so we must increase
@@ -2627,21 +2589,21 @@ memory_region_add_cb(vfu_ctx_t *vfu_ctx, vfu_dma_info_t *info)
 
 		/* For shared CQ case, we will use q_addr() to avoid mapping CQ multiple times */
 		if (cq->size && q_addr(&cq->mapping) == NULL) {
-			ret = map_q(ctrlr, &cq->mapping, cq->size, true, false);
+			ret = map_q(ctrlr, &cq->mapping, MAP_RW | MAP_QUIET);
 			if (ret) {
 				SPDK_DEBUGLOG(nvmf_vfio, "Memory isn't ready to remap cqid:%d %#lx-%#lx\n",
 					      cq->qid, cq->mapping.prp1,
-					      cq->mapping.prp1 + cq->size * sizeof(struct spdk_nvme_cpl));
+					      cq->mapping.prp1 + cq->mapping.len);
 				continue;
 			}
 		}
 
 		if (sq->size) {
-			ret = map_q(ctrlr, &sq->mapping, sq->size, false, false);
+			ret = map_q(ctrlr, &sq->mapping, MAP_R | MAP_QUIET);
 			if (ret) {
 				SPDK_DEBUGLOG(nvmf_vfio, "Memory isn't ready to remap sqid:%d %#lx-%#lx\n",
 					      sq->qid, sq->mapping.prp1,
-					      sq->mapping.prp1 + sq->size * sizeof(struct spdk_nvme_cmd));
+					      sq->mapping.prp1 + sq->mapping.len);
 				continue;
 			}
 		}
@@ -2729,8 +2691,7 @@ memory_region_remove_cb(vfu_ctx_t *vfu_ctx, vfu_dma_info_t *info)
 static void
 disable_ctrlr(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
 {
-	SPDK_DEBUGLOG(nvmf_vfio, "%s: disabling controller\n",
-		      ctrlr_id(vu_ctrlr));
+	SPDK_NOTICELOG("%s: disabling controller\n", ctrlr_id(vu_ctrlr));
 
 	/* Unmap Admin queue. */
 
@@ -2752,7 +2713,7 @@ disable_ctrlr(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
 	 * For PCIe controller reset or shutdown, we will drop all AER
 	 * responses.
 	 */
-	nvmf_ctrlr_abort_aer(vu_ctrlr->ctrlr);
+	spdk_nvmf_ctrlr_abort_aer(vu_ctrlr->ctrlr);
 
 	/* Free the shadow doorbell buffer. */
 	vfio_user_ctrlr_switch_doorbells(vu_ctrlr, false);
@@ -2768,8 +2729,7 @@ enable_ctrlr(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
 
 	assert(vu_ctrlr != NULL);
 
-	SPDK_DEBUGLOG(nvmf_vfio, "%s: enabling controller\n",
-		      ctrlr_id(vu_ctrlr));
+	SPDK_NOTICELOG("%s: enabling controller\n", ctrlr_id(vu_ctrlr));
 
 	err = acq_setup(vu_ctrlr);
 	if (err != 0) {
@@ -2841,7 +2801,7 @@ nvmf_vfio_user_prop_req_rsp(struct nvmf_vfio_user_req *req, void *cb_arg)
 		assert(sq->ctrlr != NULL);
 		assert(req != NULL);
 
-		memcpy(req->req.data,
+		memcpy(req->req.iov[0].iov_base,
 		       &req->req.rsp->prop_get_rsp.value.u64,
 		       req->req.length);
 		return 0;
@@ -2960,9 +2920,9 @@ vfio_user_property_access(struct nvmf_vfio_user_ctrlr *vu_ctrlr,
 		req->req.cmd->prop_get_cmd.fctype = SPDK_NVMF_FABRIC_COMMAND_PROPERTY_GET;
 	}
 	req->req.length = count;
-	req->req.data = buf;
+	SPDK_IOV_ONE(req->req.iov, &req->req.iovcnt, buf, req->req.length);
 
-	spdk_nvmf_request_exec_fabrics(&req->req);
+	spdk_nvmf_request_exec(&req->req);
 
 	return count;
 }
@@ -3091,8 +3051,6 @@ _vfio_user_endpoint_resume_done_msg(void *ctx)
 	struct nvmf_vfio_user_endpoint *endpoint = ctx;
 	struct nvmf_vfio_user_ctrlr *vu_ctrlr = endpoint->ctrlr;
 
-	endpoint->need_resume = false;
-
 	if (!vu_ctrlr) {
 		return;
 	}
@@ -3116,7 +3074,7 @@ _vfio_user_endpoint_resume_done_msg(void *ctx)
 	 * Basically, once we call `vfu_device_quiesced` the device is
 	 * unquiesced from libvfio-user's perspective so from the moment
 	 * `vfio_user_quiesce_done` returns libvfio-user might quiesce the device
-	 * again. However, because the NVMf subsytem is an asynchronous
+	 * again. However, because the NVMf subsystem is an asynchronous
 	 * operation, this quiesce might come _before_ the NVMf subsystem has
 	 * been resumed, so in the callback of `spdk_nvmf_subsystem_resume` we
 	 * need to check whether a quiesce was requested.
@@ -3162,14 +3120,6 @@ vfio_user_quiesce_done(void *ctx)
 	vfu_device_quiesced(endpoint->vfu_ctx, quiesce_ctx->status);
 	vu_ctrlr->queued_quiesce = false;
 	free(quiesce_ctx);
-
-	/* `vfu_device_quiesced` can change the migration state,
-	 * so we need to re-check `vu_ctrlr->state`.
-	 */
-	if (vu_ctrlr->state == VFIO_USER_CTRLR_MIGRATING) {
-		SPDK_DEBUGLOG(nvmf_vfio, "%s is in MIGRATION state\n", ctrlr_id(vu_ctrlr));
-		return;
-	}
 
 	SPDK_DEBUGLOG(nvmf_vfio, "%s start to resume\n", ctrlr_id(vu_ctrlr));
 	vu_ctrlr->state = VFIO_USER_CTRLR_RESUMING;
@@ -3302,7 +3252,6 @@ vfio_user_dev_quiesce_cb(vfu_ctx_t *vfu_ctx)
 
 	switch (vu_ctrlr->state) {
 	case VFIO_USER_CTRLR_PAUSED:
-	case VFIO_USER_CTRLR_MIGRATING:
 		return 0;
 	case VFIO_USER_CTRLR_RUNNING:
 		ctrlr_quiesce(vu_ctrlr);
@@ -3319,218 +3268,6 @@ vfio_user_dev_quiesce_cb(vfu_ctx_t *vfu_ctx)
 
 	errno = EBUSY;
 	return -1;
-}
-
-static void
-vfio_user_ctrlr_dump_migr_data(const char *name,
-			       struct vfio_user_nvme_migr_state *migr_data,
-			       struct nvmf_vfio_user_shadow_doorbells *sdbl)
-{
-	struct spdk_nvmf_registers *regs;
-	struct nvme_migr_sq_state *sq;
-	struct nvme_migr_cq_state *cq;
-	uint32_t *doorbell_base;
-	uint32_t i;
-
-	SPDK_NOTICELOG("Dump %s\n", name);
-
-	regs = &migr_data->nvmf_data.regs;
-	doorbell_base = (uint32_t *)&migr_data->doorbells;
-
-	SPDK_NOTICELOG("Registers\n");
-	SPDK_NOTICELOG("CSTS 0x%x\n", regs->csts.raw);
-	SPDK_NOTICELOG("CAP  0x%"PRIx64"\n", regs->cap.raw);
-	SPDK_NOTICELOG("VS   0x%x\n", regs->vs.raw);
-	SPDK_NOTICELOG("CC   0x%x\n", regs->cc.raw);
-	SPDK_NOTICELOG("AQA  0x%x\n", regs->aqa.raw);
-	SPDK_NOTICELOG("ASQ  0x%"PRIx64"\n", regs->asq);
-	SPDK_NOTICELOG("ACQ  0x%"PRIx64"\n", regs->acq);
-
-	SPDK_NOTICELOG("Number of IO Queues %u\n", migr_data->ctrlr_header.num_io_queues);
-
-	if (sdbl != NULL) {
-		SPDK_NOTICELOG("shadow doorbell buffer=%#lx\n",
-			       migr_data->ctrlr_header.shadow_doorbell_buffer);
-		SPDK_NOTICELOG("eventidx buffer=%#lx\n",
-			       migr_data->ctrlr_header.eventidx_buffer);
-	}
-
-	for (i = 0; i < NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR; i++) {
-		sq = &migr_data->qps[i].sq;
-		cq = &migr_data->qps[i].cq;
-
-		if (sq->size) {
-			SPDK_NOTICELOG("sqid:%u, bar0_doorbell:%u\n", sq->sqid, doorbell_base[i * 2]);
-			if (i > 0 && sdbl != NULL) {
-				SPDK_NOTICELOG("sqid:%u, shadow_doorbell:%u, eventidx:%u\n",
-					       sq->sqid,
-					       sdbl->shadow_doorbells[queue_index(i, false)],
-					       sdbl->eventidxs[queue_index(i, false)]);
-			}
-			SPDK_NOTICELOG("SQ sqid:%u, cqid:%u, sqhead:%u, size:%u, dma_addr:0x%"PRIx64"\n",
-				       sq->sqid, sq->cqid, sq->head, sq->size, sq->dma_addr);
-		}
-
-		if (cq->size) {
-			SPDK_NOTICELOG("cqid:%u, bar0_doorbell:%u\n", cq->cqid, doorbell_base[i * 2 + 1]);
-			if (i > 0 && sdbl != NULL) {
-				SPDK_NOTICELOG("cqid:%u, shadow_doorbell:%u, eventidx:%u\n",
-					       cq->cqid,
-					       sdbl->shadow_doorbells[queue_index(i, true)],
-					       sdbl->eventidxs[queue_index(i, true)]);
-			}
-			SPDK_NOTICELOG("CQ cqid:%u, phase:%u, cqtail:%u, size:%u, iv:%u, ien:%u, dma_addr:0x%"PRIx64"\n",
-				       cq->cqid, cq->phase, cq->tail, cq->size, cq->iv, cq->ien, cq->dma_addr);
-		}
-	}
-
-	SPDK_NOTICELOG("%s Dump Done\n", name);
-}
-
-/* Read region 9 content and restore it to migration data structures */
-static int
-vfio_user_migr_stream_to_data(struct nvmf_vfio_user_endpoint *endpoint,
-			      struct vfio_user_nvme_migr_state *migr_state)
-{
-	void *data_ptr = endpoint->migr_data;
-
-	/* Load vfio_user_nvme_migr_header first */
-	memcpy(&migr_state->ctrlr_header, data_ptr, sizeof(struct vfio_user_nvme_migr_header));
-	/* TODO: version check */
-	if (migr_state->ctrlr_header.magic != VFIO_USER_NVME_MIGR_MAGIC) {
-		SPDK_ERRLOG("%s: bad magic number %x\n", endpoint_id(endpoint), migr_state->ctrlr_header.magic);
-		return -EINVAL;
-	}
-
-	/* Load nvmf controller data */
-	data_ptr = endpoint->migr_data + migr_state->ctrlr_header.nvmf_data_offset;
-	memcpy(&migr_state->nvmf_data, data_ptr, migr_state->ctrlr_header.nvmf_data_len);
-
-	/* Load queue pairs */
-	data_ptr = endpoint->migr_data + migr_state->ctrlr_header.qp_offset;
-	memcpy(&migr_state->qps, data_ptr, migr_state->ctrlr_header.qp_len);
-
-	/* Load doorbells */
-	data_ptr = endpoint->migr_data + migr_state->ctrlr_header.bar_offset[VFU_PCI_DEV_BAR0_REGION_IDX];
-	memcpy(&migr_state->doorbells, data_ptr,
-	       migr_state->ctrlr_header.bar_len[VFU_PCI_DEV_BAR0_REGION_IDX]);
-
-	/* Load CFG */
-	data_ptr = endpoint->migr_data + migr_state->ctrlr_header.bar_offset[VFU_PCI_DEV_CFG_REGION_IDX];
-	memcpy(&migr_state->cfg, data_ptr, migr_state->ctrlr_header.bar_len[VFU_PCI_DEV_CFG_REGION_IDX]);
-
-	return 0;
-}
-
-
-static void
-vfio_user_migr_ctrlr_save_data(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
-{
-	struct spdk_nvmf_ctrlr *ctrlr = vu_ctrlr->ctrlr;
-	struct nvmf_vfio_user_endpoint *endpoint = vu_ctrlr->endpoint;
-	struct nvmf_vfio_user_sq *sq;
-	struct nvmf_vfio_user_cq *cq;
-	uint64_t data_offset;
-	void *data_ptr;
-	uint32_t *doorbell_base;
-	uint32_t i = 0;
-	uint16_t sqid, cqid;
-	struct vfio_user_nvme_migr_state migr_state = {
-		.nvmf_data = {
-			.data_size = offsetof(struct spdk_nvmf_ctrlr_migr_data, unused),
-			.regs_size = sizeof(struct spdk_nvmf_registers),
-			.feat_size = sizeof(struct spdk_nvmf_ctrlr_feat)
-		}
-	};
-
-	/* Save all data to vfio_user_nvme_migr_state first, then we will
-	 * copy it to device migration region at last.
-	 */
-
-	/* save magic number */
-	migr_state.ctrlr_header.magic = VFIO_USER_NVME_MIGR_MAGIC;
-
-	/* save controller data */
-	spdk_nvmf_ctrlr_save_migr_data(ctrlr, &migr_state.nvmf_data);
-
-	/* save connected queue pairs */
-	TAILQ_FOREACH(sq, &vu_ctrlr->connected_sqs, tailq) {
-		/* save sq */
-		sqid = sq->qid;
-		migr_state.qps[sqid].sq.sqid = sq->qid;
-		migr_state.qps[sqid].sq.cqid = sq->cqid;
-		migr_state.qps[sqid].sq.head = *sq_headp(sq);
-		migr_state.qps[sqid].sq.size = sq->size;
-		migr_state.qps[sqid].sq.dma_addr = sq->mapping.prp1;
-
-		/* save cq, for shared cq case, cq may be saved multiple times */
-		cqid = sq->cqid;
-		cq = vu_ctrlr->cqs[cqid];
-		migr_state.qps[cqid].cq.cqid = cqid;
-		migr_state.qps[cqid].cq.tail = *cq_tailp(cq);
-		migr_state.qps[cqid].cq.ien = cq->ien;
-		migr_state.qps[cqid].cq.iv = cq->iv;
-		migr_state.qps[cqid].cq.size = cq->size;
-		migr_state.qps[cqid].cq.phase = cq->phase;
-		migr_state.qps[cqid].cq.dma_addr = cq->mapping.prp1;
-		i++;
-	}
-
-	assert(i > 0);
-	migr_state.ctrlr_header.num_io_queues = i - 1;
-
-	/* Save doorbells */
-	doorbell_base = (uint32_t *)&migr_state.doorbells;
-	memcpy(doorbell_base, (void *)vu_ctrlr->bar0_doorbells, NVMF_VFIO_USER_DOORBELLS_SIZE);
-
-	/* Save PCI configuration space */
-	memcpy(&migr_state.cfg, (void *)endpoint->pci_config_space, NVME_REG_CFG_SIZE);
-
-	/* Save all data to device migration region */
-	data_ptr = endpoint->migr_data;
-
-	/* Copy nvmf controller data */
-	data_offset = sizeof(struct vfio_user_nvme_migr_header);
-	data_ptr += data_offset;
-	migr_state.ctrlr_header.nvmf_data_offset = data_offset;
-	migr_state.ctrlr_header.nvmf_data_len = sizeof(struct spdk_nvmf_ctrlr_migr_data);
-	memcpy(data_ptr, &migr_state.nvmf_data, sizeof(struct spdk_nvmf_ctrlr_migr_data));
-
-	/* Copy queue pairs */
-	data_offset += sizeof(struct spdk_nvmf_ctrlr_migr_data);
-	data_ptr += sizeof(struct spdk_nvmf_ctrlr_migr_data);
-	migr_state.ctrlr_header.qp_offset = data_offset;
-	migr_state.ctrlr_header.qp_len = i * (sizeof(struct nvme_migr_sq_state) + sizeof(
-			struct nvme_migr_cq_state));
-	memcpy(data_ptr, &migr_state.qps, migr_state.ctrlr_header.qp_len);
-
-	/* Copy doorbells */
-	data_offset += migr_state.ctrlr_header.qp_len;
-	data_ptr += migr_state.ctrlr_header.qp_len;
-	migr_state.ctrlr_header.bar_offset[VFU_PCI_DEV_BAR0_REGION_IDX] = data_offset;
-	migr_state.ctrlr_header.bar_len[VFU_PCI_DEV_BAR0_REGION_IDX] = NVMF_VFIO_USER_DOORBELLS_SIZE;
-	memcpy(data_ptr, &migr_state.doorbells, NVMF_VFIO_USER_DOORBELLS_SIZE);
-
-	/* Copy CFG */
-	data_offset += NVMF_VFIO_USER_DOORBELLS_SIZE;
-	data_ptr += NVMF_VFIO_USER_DOORBELLS_SIZE;
-	migr_state.ctrlr_header.bar_offset[VFU_PCI_DEV_CFG_REGION_IDX] = data_offset;
-	migr_state.ctrlr_header.bar_len[VFU_PCI_DEV_CFG_REGION_IDX] = NVME_REG_CFG_SIZE;
-	memcpy(data_ptr, &migr_state.cfg, NVME_REG_CFG_SIZE);
-
-	/* copy shadow doorbells */
-	if (vu_ctrlr->sdbl != NULL) {
-		migr_state.ctrlr_header.sdbl = true;
-		migr_state.ctrlr_header.shadow_doorbell_buffer = vu_ctrlr->shadow_doorbell_buffer;
-		migr_state.ctrlr_header.eventidx_buffer = vu_ctrlr->eventidx_buffer;
-	}
-
-	/* Copy nvme migration header finally */
-	memcpy(endpoint->migr_data, &migr_state.ctrlr_header, sizeof(struct vfio_user_nvme_migr_header));
-
-	if (SPDK_DEBUGLOG_FLAG_ENABLED("nvmf_vfio")) {
-		vfio_user_ctrlr_dump_migr_data("SAVE", &migr_state, vu_ctrlr->sdbl);
-	}
 }
 
 /*
@@ -3566,470 +3303,12 @@ vfio_user_device_reset(vfu_ctx_t *vfu_ctx, vfu_reset_type_t type)
 }
 
 static int
-vfio_user_migr_ctrlr_construct_qps(struct nvmf_vfio_user_ctrlr *vu_ctrlr,
-				   struct vfio_user_nvme_migr_state *migr_state)
-{
-	uint32_t i, qsize = 0;
-	uint16_t sqid, cqid;
-	struct vfio_user_nvme_migr_qp migr_qp;
-	void *addr;
-	uint32_t cqs_ref[NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR] = {};
-	int ret;
-
-	if (SPDK_DEBUGLOG_FLAG_ENABLED("nvmf_vfio")) {
-		vfio_user_ctrlr_dump_migr_data("RESUME", migr_state, vu_ctrlr->sdbl);
-	}
-
-	/* restore submission queues */
-	for (i = 0; i < NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR; i++) {
-		migr_qp =  migr_state->qps[i];
-
-		qsize = migr_qp.sq.size;
-		if (qsize) {
-			struct nvmf_vfio_user_sq *sq;
-
-			sqid = migr_qp.sq.sqid;
-			if (sqid != i) {
-				SPDK_ERRLOG("Expected sqid %u while got %u", i, sqid);
-				return -EINVAL;
-			}
-
-			/* allocate sq if necessary */
-			if (vu_ctrlr->sqs[sqid] == NULL) {
-				ret = init_sq(vu_ctrlr, &vu_ctrlr->transport->transport, sqid);
-				if (ret) {
-					SPDK_ERRLOG("Construct qpair with qid %u failed\n", sqid);
-					return -EFAULT;
-				}
-			}
-
-			sq = vu_ctrlr->sqs[sqid];
-			sq->size = qsize;
-
-			ret = alloc_sq_reqs(vu_ctrlr, sq);
-			if (ret) {
-				SPDK_ERRLOG("Construct sq with qid %u failed\n", sqid);
-				return -EFAULT;
-			}
-
-			/* restore sq */
-			sq->sq_state = VFIO_USER_SQ_CREATED;
-			sq->cqid = migr_qp.sq.cqid;
-			*sq_headp(sq) = migr_qp.sq.head;
-			sq->mapping.prp1 = migr_qp.sq.dma_addr;
-			addr = map_one(vu_ctrlr->endpoint->vfu_ctx,
-				       sq->mapping.prp1, sq->size * 64,
-				       sq->mapping.sg, &sq->mapping.iov,
-				       PROT_READ);
-			if (addr == NULL) {
-				SPDK_ERRLOG("Restore sq with qid %u PRP1 0x%"PRIx64" with size %u failed\n",
-					    sqid, sq->mapping.prp1, sq->size);
-				return -EFAULT;
-			}
-			cqs_ref[sq->cqid]++;
-		}
-	}
-
-	/* restore completion queues */
-	for (i = 0; i < NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR; i++) {
-		migr_qp =  migr_state->qps[i];
-
-		qsize = migr_qp.cq.size;
-		if (qsize) {
-			struct nvmf_vfio_user_cq *cq;
-
-			/* restore cq */
-			cqid = migr_qp.sq.cqid;
-			assert(cqid == i);
-
-			/* allocate cq if necessary */
-			if (vu_ctrlr->cqs[cqid] == NULL) {
-				ret = init_cq(vu_ctrlr, cqid);
-				if (ret) {
-					SPDK_ERRLOG("Construct qpair with qid %u failed\n", cqid);
-					return -EFAULT;
-				}
-			}
-
-			cq = vu_ctrlr->cqs[cqid];
-
-			cq->size = qsize;
-
-			cq->cq_state = VFIO_USER_CQ_CREATED;
-			cq->cq_ref = cqs_ref[cqid];
-			*cq_tailp(cq) = migr_qp.cq.tail;
-			cq->mapping.prp1 = migr_qp.cq.dma_addr;
-			cq->ien = migr_qp.cq.ien;
-			cq->iv = migr_qp.cq.iv;
-			cq->phase = migr_qp.cq.phase;
-			addr = map_one(vu_ctrlr->endpoint->vfu_ctx,
-				       cq->mapping.prp1, cq->size * 16,
-				       cq->mapping.sg, &cq->mapping.iov,
-				       PROT_READ | PROT_WRITE);
-			if (addr == NULL) {
-				SPDK_ERRLOG("Restore cq with qid %u PRP1 0x%"PRIx64" with size %u failed\n",
-					    cqid, cq->mapping.prp1, cq->size);
-				return -EFAULT;
-			}
-		}
-	}
-
-	return 0;
-}
-
-static int
-vfio_user_migr_ctrlr_restore(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
-{
-	struct nvmf_vfio_user_endpoint *endpoint = vu_ctrlr->endpoint;
-	struct spdk_nvmf_ctrlr *ctrlr = vu_ctrlr->ctrlr;
-	uint32_t *doorbell_base;
-	struct spdk_nvme_cmd cmd;
-	uint16_t i;
-	int rc = 0;
-	struct vfio_user_nvme_migr_state migr_state = {
-		.nvmf_data = {
-			.data_size = offsetof(struct spdk_nvmf_ctrlr_migr_data, unused),
-			.regs_size = sizeof(struct spdk_nvmf_registers),
-			.feat_size = sizeof(struct spdk_nvmf_ctrlr_feat)
-		}
-	};
-
-	assert(endpoint->migr_data != NULL);
-	assert(ctrlr != NULL);
-	rc = vfio_user_migr_stream_to_data(endpoint, &migr_state);
-	if (rc) {
-		return rc;
-	}
-
-	/* restore shadow doorbells */
-	if (migr_state.ctrlr_header.sdbl) {
-		struct nvmf_vfio_user_shadow_doorbells *sdbl;
-		sdbl = map_sdbl(vu_ctrlr->endpoint->vfu_ctx,
-				migr_state.ctrlr_header.shadow_doorbell_buffer,
-				migr_state.ctrlr_header.eventidx_buffer,
-				memory_page_size(vu_ctrlr));
-		if (sdbl == NULL) {
-			SPDK_ERRLOG("%s: failed to re-map shadow doorbell buffers\n",
-				    ctrlr_id(vu_ctrlr));
-			return -1;
-		}
-
-		vu_ctrlr->shadow_doorbell_buffer = migr_state.ctrlr_header.shadow_doorbell_buffer;
-		vu_ctrlr->eventidx_buffer = migr_state.ctrlr_header.eventidx_buffer;
-
-		SWAP(vu_ctrlr->sdbl, sdbl);
-	}
-
-	rc = vfio_user_migr_ctrlr_construct_qps(vu_ctrlr, &migr_state);
-	if (rc) {
-		return rc;
-	}
-
-	/* restore PCI configuration space */
-	memcpy((void *)endpoint->pci_config_space, &migr_state.cfg, NVME_REG_CFG_SIZE);
-
-	doorbell_base = (uint32_t *)&migr_state.doorbells;
-	/* restore doorbells from saved registers */
-	memcpy((void *)vu_ctrlr->bar0_doorbells, doorbell_base, NVMF_VFIO_USER_DOORBELLS_SIZE);
-
-	/* restore nvmf controller data */
-	rc = spdk_nvmf_ctrlr_restore_migr_data(ctrlr, &migr_state.nvmf_data);
-	if (rc) {
-		return rc;
-	}
-
-	/* resubmit pending AERs */
-	for (i = 0; i < migr_state.nvmf_data.num_aer_cids; i++) {
-		SPDK_DEBUGLOG(nvmf_vfio, "%s AER resubmit, CID %u\n", ctrlr_id(vu_ctrlr),
-			      migr_state.nvmf_data.aer_cids[i]);
-		memset(&cmd, 0, sizeof(cmd));
-		cmd.opc = SPDK_NVME_OPC_ASYNC_EVENT_REQUEST;
-		cmd.cid = migr_state.nvmf_data.aer_cids[i];
-		rc = handle_cmd_req(vu_ctrlr, &cmd, vu_ctrlr->sqs[0]);
-		if (spdk_unlikely(rc)) {
-			break;
-		}
-	}
-
-	return rc;
-}
-
-static void
-vfio_user_migr_ctrlr_enable_sqs(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
-{
-	uint32_t i;
-	struct nvmf_vfio_user_sq *sq;
-
-	/* The Admin queue (qid: 0) does not ever use shadow doorbells. */
-
-	if (vu_ctrlr->sqs[0] != NULL) {
-		vu_ctrlr->sqs[0]->dbl_tailp = vu_ctrlr->bar0_doorbells +
-					      queue_index(0, false);
-	}
-
-	if (vu_ctrlr->cqs[0] != NULL) {
-		vu_ctrlr->cqs[0]->dbl_headp = vu_ctrlr->bar0_doorbells +
-					      queue_index(0, true);
-	}
-
-	vfio_user_ctrlr_switch_doorbells(vu_ctrlr, vu_ctrlr->sdbl != NULL);
-
-	for (i = 0; i < NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR; i++) {
-		sq = vu_ctrlr->sqs[i];
-		if (!sq || !sq->size) {
-			continue;
-		}
-
-		if (nvmf_qpair_is_admin_queue(&sq->qpair)) {
-			/* ADMIN queue pair is always in the poll group, just enable it */
-			sq->sq_state = VFIO_USER_SQ_ACTIVE;
-		} else {
-			spdk_nvmf_tgt_new_qpair(vu_ctrlr->transport->transport.tgt, &sq->qpair);
-		}
-	}
-}
-
-/*
- * We are in stop-and-copy state, but still potentially have some current dirty
- * sgls: while we're quiesced and thus should have no active requests, we still
- * have potentially dirty maps of the shadow doorbells and the CQs (SQs are
- * mapped read only).
- *
- * Since we won't be calling vfu_sgl_put() for them, we need to explicitly
- * mark them dirty now.
- */
-static void
-vfio_user_migr_ctrlr_mark_dirty(struct nvmf_vfio_user_ctrlr *vu_ctrlr)
-{
-	struct nvmf_vfio_user_endpoint *endpoint = vu_ctrlr->endpoint;
-
-	assert(vu_ctrlr->state == VFIO_USER_CTRLR_MIGRATING);
-
-	for (size_t i = 0; i < NVMF_VFIO_USER_MAX_QPAIRS_PER_CTRLR; i++) {
-		struct nvmf_vfio_user_cq *cq = vu_ctrlr->cqs[i];
-
-		if (cq == NULL || q_addr(&cq->mapping) == NULL) {
-			continue;
-		}
-
-		vfu_sgl_mark_dirty(endpoint->vfu_ctx, cq->mapping.sg, 1);
-	}
-
-	if (vu_ctrlr->sdbl != NULL) {
-		dma_sg_t *sg;
-		size_t i;
-
-		for (i = 0; i < NVMF_VFIO_USER_SHADOW_DOORBELLS_BUFFER_COUNT;
-		     ++i) {
-
-			if (!vu_ctrlr->sdbl->iovs[i].iov_len) {
-				continue;
-			}
-
-			sg = index_to_sg_t(vu_ctrlr->sdbl->sgs, i);
-
-			vfu_sgl_mark_dirty(endpoint->vfu_ctx, sg, 1);
-		}
-	}
-}
-
-static int
-vfio_user_migration_device_state_transition(vfu_ctx_t *vfu_ctx, vfu_migr_state_t state)
-{
-	struct nvmf_vfio_user_endpoint *endpoint = vfu_get_private(vfu_ctx);
-	struct nvmf_vfio_user_ctrlr *vu_ctrlr = endpoint->ctrlr;
-	struct nvmf_vfio_user_sq *sq;
-	int ret = 0;
-
-	SPDK_DEBUGLOG(nvmf_vfio, "%s controller state %u, migration state %u\n", endpoint_id(endpoint),
-		      vu_ctrlr->state, state);
-
-	switch (state) {
-	case VFU_MIGR_STATE_STOP_AND_COPY:
-		vu_ctrlr->in_source_vm = true;
-		vu_ctrlr->state = VFIO_USER_CTRLR_MIGRATING;
-		vfio_user_migr_ctrlr_mark_dirty(vu_ctrlr);
-		vfio_user_migr_ctrlr_save_data(vu_ctrlr);
-		break;
-	case VFU_MIGR_STATE_STOP:
-		vu_ctrlr->state = VFIO_USER_CTRLR_MIGRATING;
-		/* The controller associates with source VM is dead now, we will resume
-		 * the subsystem after destroying the controller data structure, then the
-		 * subsystem can be re-used for another new client.
-		 */
-		if (vu_ctrlr->in_source_vm) {
-			endpoint->need_resume = true;
-		}
-		break;
-	case VFU_MIGR_STATE_PRE_COPY:
-		assert(vu_ctrlr->state == VFIO_USER_CTRLR_PAUSED);
-		break;
-	case VFU_MIGR_STATE_RESUME:
-		/*
-		 * Destination ADMIN queue pair is connected when starting the VM,
-		 * but the ADMIN queue pair isn't enabled in destination VM, the poll
-		 * group will do nothing to ADMIN queue pair for now.
-		 */
-		if (vu_ctrlr->state != VFIO_USER_CTRLR_RUNNING) {
-			break;
-		}
-
-		assert(!vu_ctrlr->in_source_vm);
-		vu_ctrlr->state = VFIO_USER_CTRLR_MIGRATING;
-
-		sq = TAILQ_FIRST(&vu_ctrlr->connected_sqs);
-		assert(sq != NULL);
-		assert(sq->qpair.qid == 0);
-		sq->sq_state = VFIO_USER_SQ_INACTIVE;
-
-		/* Free ADMIN SQ resources first, SQ resources will be
-		 * allocated based on queue size from source VM.
-		 */
-		free_sq_reqs(sq);
-		sq->size = 0;
-		break;
-	case VFU_MIGR_STATE_RUNNING:
-
-		if (vu_ctrlr->state != VFIO_USER_CTRLR_MIGRATING) {
-			break;
-		}
-
-		if (!vu_ctrlr->in_source_vm) {
-			/* Restore destination VM from BAR9 */
-			ret = vfio_user_migr_ctrlr_restore(vu_ctrlr);
-			if (ret) {
-				break;
-			}
-
-			vfio_user_ctrlr_switch_doorbells(vu_ctrlr, false);
-			vfio_user_migr_ctrlr_enable_sqs(vu_ctrlr);
-			vu_ctrlr->state = VFIO_USER_CTRLR_RUNNING;
-			/* FIXME where do we resume nvmf? */
-		} else {
-			/* Rollback source VM */
-			vu_ctrlr->state = VFIO_USER_CTRLR_RESUMING;
-			ret = spdk_nvmf_subsystem_resume((struct spdk_nvmf_subsystem *)endpoint->subsystem,
-							 vfio_user_endpoint_resume_done, endpoint);
-			if (ret < 0) {
-				/* TODO: fail controller with CFS bit set */
-				vu_ctrlr->state = VFIO_USER_CTRLR_PAUSED;
-				SPDK_ERRLOG("%s: failed to resume, ret=%d\n", endpoint_id(endpoint), ret);
-			}
-		}
-		vu_ctrlr->migr_data_prepared = false;
-		vu_ctrlr->in_source_vm = false;
-		break;
-
-	default:
-		return -EINVAL;
-	}
-
-	return ret;
-}
-
-static uint64_t
-vfio_user_migration_get_pending_bytes(vfu_ctx_t *vfu_ctx)
-{
-	struct nvmf_vfio_user_endpoint *endpoint = vfu_get_private(vfu_ctx);
-	struct nvmf_vfio_user_ctrlr *ctrlr = endpoint->ctrlr;
-	uint64_t pending_bytes;
-
-	if (ctrlr->migr_data_prepared) {
-		assert(ctrlr->state == VFIO_USER_CTRLR_MIGRATING);
-		pending_bytes = 0;
-	} else {
-		pending_bytes = vfio_user_migr_data_len();
-	}
-
-	SPDK_DEBUGLOG(nvmf_vfio,
-		      "%s current state %u, pending bytes 0x%"PRIx64"\n",
-		      endpoint_id(endpoint), ctrlr->state, pending_bytes);
-
-	return pending_bytes;
-}
-
-static int
-vfio_user_migration_prepare_data(vfu_ctx_t *vfu_ctx, uint64_t *offset, uint64_t *size)
-{
-	struct nvmf_vfio_user_endpoint *endpoint = vfu_get_private(vfu_ctx);
-	struct nvmf_vfio_user_ctrlr *ctrlr = endpoint->ctrlr;
-
-	/*
-	 * When transitioning to pre-copy state we set pending_bytes to 0,
-	 * so the vfio-user client shouldn't attempt to read any migration
-	 * data. This is not yet guaranteed by libvfio-user.
-	 */
-	if (ctrlr->state != VFIO_USER_CTRLR_MIGRATING) {
-		assert(size != NULL);
-		*offset = 0;
-		*size = 0;
-		return 0;
-	}
-
-	if (ctrlr->in_source_vm) { /* migration source */
-		assert(size != NULL);
-		*size = vfio_user_migr_data_len();
-		vfio_user_migr_ctrlr_save_data(ctrlr);
-	} else { /* migration destination */
-		assert(size == NULL);
-		assert(!ctrlr->migr_data_prepared);
-	}
-	*offset = 0;
-	ctrlr->migr_data_prepared = true;
-
-	SPDK_DEBUGLOG(nvmf_vfio, "%s current state %u\n", endpoint_id(endpoint), ctrlr->state);
-
-	return 0;
-}
-
-static ssize_t
-vfio_user_migration_read_data(vfu_ctx_t *vfu_ctx __attribute__((unused)),
-			      void *buf __attribute__((unused)),
-			      uint64_t count __attribute__((unused)),
-			      uint64_t offset __attribute__((unused)))
-{
-	SPDK_DEBUGLOG(nvmf_vfio, "%s: migration read data not supported\n",
-		      endpoint_id(vfu_get_private(vfu_ctx)));
-	errno = ENOTSUP;
-	return -1;
-}
-
-static ssize_t
-vfio_user_migration_write_data(vfu_ctx_t *vfu_ctx __attribute__((unused)),
-			       void *buf __attribute__((unused)),
-			       uint64_t count __attribute__((unused)),
-			       uint64_t offset __attribute__((unused)))
-{
-	SPDK_DEBUGLOG(nvmf_vfio, "%s: migration write data not supported\n",
-		      endpoint_id(vfu_get_private(vfu_ctx)));
-	errno = ENOTSUP;
-	return -1;
-}
-
-static int
-vfio_user_migration_data_written(vfu_ctx_t *vfu_ctx __attribute__((unused)),
-				 uint64_t count)
-{
-	SPDK_DEBUGLOG(nvmf_vfio, "write 0x%"PRIx64"\n", (uint64_t)count);
-
-	if (count != vfio_user_migr_data_len()) {
-		SPDK_DEBUGLOG(nvmf_vfio, "%s bad count %#lx\n",
-			      endpoint_id(vfu_get_private(vfu_ctx)), count);
-		errno = EINVAL;
-		return -1;
-	}
-
-	return 0;
-}
-
-static int
 vfio_user_dev_info_fill(struct nvmf_vfio_user_transport *vu_transport,
 			struct nvmf_vfio_user_endpoint *endpoint)
 {
 	int ret;
 	ssize_t cap_offset;
 	vfu_ctx_t *vfu_ctx = endpoint->vfu_ctx;
-	struct iovec migr_sparse_mmap = {};
 
 	struct pmcap pmcap = { .hdr.id = PCI_CAP_ID_PM, .pmcs.nsfrst = 0x1 };
 	struct pxcap pxcap = {
@@ -4041,9 +3320,9 @@ vfio_user_dev_info_fill(struct nvmf_vfio_user_transport *vu_transport,
 
 	struct msixcap msixcap = {
 		.hdr.id = PCI_CAP_ID_MSIX,
-		.mxc.ts = NVME_IRQ_MSIX_NUM - 1,
-		.mtab = {.tbir = 0x4, .to = 0x0},
-		.mpba = {.pbir = 0x5, .pbao = 0x0}
+		.mxc.ts = NVMF_VFIO_USER_MSIX_NUM - 1,
+		.mtab = {.tbir = NVMF_VFIO_USER_MSIX_TABLE_BIR, .to = 0x0},
+		.mpba = {.pbir = NVMF_VFIO_USER_MSIX_PBA_BIR, .pbao = 0x0}
 	};
 
 	struct iovec sparse_mmap[] = {
@@ -4051,16 +3330,6 @@ vfio_user_dev_info_fill(struct nvmf_vfio_user_transport *vu_transport,
 			.iov_base = (void *)NVME_DOORBELLS_OFFSET,
 			.iov_len = NVMF_VFIO_USER_DOORBELLS_SIZE,
 		},
-	};
-
-	const vfu_migration_callbacks_t migr_callbacks = {
-		.version = VFU_MIGR_CALLBACKS_VERS,
-		.transition = &vfio_user_migration_device_state_transition,
-		.get_pending_bytes = &vfio_user_migration_get_pending_bytes,
-		.prepare_data = &vfio_user_migration_prepare_data,
-		.read_data = &vfio_user_migration_read_data,
-		.data_written = &vfio_user_migration_data_written,
-		.write_data = &vfio_user_migration_write_data
 	};
 
 	ret = vfu_pci_init(vfu_ctx, VFU_PCI_TYPE_EXPRESS, PCI_HEADER_TYPE_NORMAL, 0);
@@ -4116,14 +3385,14 @@ vfio_user_dev_info_fill(struct nvmf_vfio_user_transport *vu_transport,
 		return ret;
 	}
 
-	ret = vfu_setup_region(vfu_ctx, VFU_PCI_DEV_BAR4_REGION_IDX, NVME_BAR4_SIZE,
+	ret = vfu_setup_region(vfu_ctx, VFU_PCI_DEV_BAR4_REGION_IDX, NVMF_VFIO_USER_BAR4_SIZE,
 			       NULL, VFU_REGION_FLAG_RW, NULL, 0, -1, 0);
 	if (ret < 0) {
 		SPDK_ERRLOG("vfu_ctx %p failed to setup bar 4\n", vfu_ctx);
 		return ret;
 	}
 
-	ret = vfu_setup_region(vfu_ctx, VFU_PCI_DEV_BAR5_REGION_IDX, NVME_BAR5_SIZE,
+	ret = vfu_setup_region(vfu_ctx, VFU_PCI_DEV_BAR5_REGION_IDX, NVMF_VFIO_USER_BAR5_SIZE,
 			       NULL, VFU_REGION_FLAG_RW, NULL, 0, -1, 0);
 	if (ret < 0) {
 		SPDK_ERRLOG("vfu_ctx %p failed to setup bar 5\n", vfu_ctx);
@@ -4148,31 +3417,13 @@ vfio_user_dev_info_fill(struct nvmf_vfio_user_transport *vu_transport,
 		return ret;
 	}
 
-	ret = vfu_setup_device_nr_irqs(vfu_ctx, VFU_DEV_MSIX_IRQ, NVME_IRQ_MSIX_NUM);
+	ret = vfu_setup_device_nr_irqs(vfu_ctx, VFU_DEV_MSIX_IRQ, NVMF_VFIO_USER_MSIX_NUM);
 	if (ret < 0) {
 		SPDK_ERRLOG("vfu_ctx %p failed to setup MSIX\n", vfu_ctx);
 		return ret;
 	}
 
 	vfu_setup_device_quiesce_cb(vfu_ctx, vfio_user_dev_quiesce_cb);
-
-	migr_sparse_mmap.iov_base = (void *)4096;
-	migr_sparse_mmap.iov_len = vfio_user_migr_data_len();
-	ret = vfu_setup_region(vfu_ctx, VFU_PCI_DEV_MIGR_REGION_IDX,
-			       vfu_get_migr_register_area_size() + vfio_user_migr_data_len(),
-			       NULL, VFU_REGION_FLAG_RW | VFU_REGION_FLAG_MEM, &migr_sparse_mmap,
-			       1, endpoint->migr_fd, 0);
-	if (ret < 0) {
-		SPDK_ERRLOG("vfu_ctx %p failed to setup migration region\n", vfu_ctx);
-		return ret;
-	}
-
-	ret = vfu_setup_device_migration_callbacks(vfu_ctx, &migr_callbacks,
-			vfu_get_migr_register_area_size());
-	if (ret < 0) {
-		SPDK_ERRLOG("vfu_ctx %p failed to setup migration callbacks\n", vfu_ctx);
-		return ret;
-	}
 
 	ret = vfu_realize_ctx(vfu_ctx);
 	if (ret < 0) {
@@ -4191,12 +3442,6 @@ vfio_user_dev_info_fill(struct nvmf_vfio_user_transport *vu_transport,
 }
 
 static int nvmf_vfio_user_accept(void *ctx);
-
-static void
-set_intr_mode_noop(struct spdk_poller *poller, void *arg, bool interrupt_mode)
-{
-	/* Nothing for us to do here. */
-}
 
 /*
  * Register an "accept" poller: this is polling for incoming vfio-user socket
@@ -4234,8 +3479,7 @@ vfio_user_register_accept_poller(struct nvmf_vfio_user_endpoint *endpoint)
 
 	assert(endpoint->accept_intr != NULL);
 
-	spdk_poller_register_interrupt(endpoint->accept_poller,
-				       set_intr_mode_noop, NULL);
+	spdk_poller_register_interrupt(endpoint->accept_poller, NULL, NULL);
 	return 0;
 }
 
@@ -4272,8 +3516,11 @@ _free_ctrlr(void *ctx)
 static void
 free_ctrlr(struct nvmf_vfio_user_ctrlr *ctrlr)
 {
+	struct spdk_thread *thread;
 	int i;
+
 	assert(ctrlr != NULL);
+	thread = ctrlr->thread ? ctrlr->thread : spdk_get_thread();
 
 	SPDK_DEBUGLOG(nvmf_vfio, "free %s\n", ctrlr_id(ctrlr));
 
@@ -4281,7 +3528,7 @@ free_ctrlr(struct nvmf_vfio_user_ctrlr *ctrlr)
 		free_qp(ctrlr, i);
 	}
 
-	spdk_thread_exec_msg(ctrlr->thread, _free_ctrlr, ctrlr);
+	spdk_thread_exec_msg(thread, _free_ctrlr, ctrlr);
 }
 
 static int
@@ -4299,8 +3546,11 @@ nvmf_vfio_user_create_ctrlr(struct nvmf_vfio_user_transport *transport,
 		err = -ENOMEM;
 		goto out;
 	}
-	/* We can only support one connection for now */
-	ctrlr->cntlid = 0x1;
+	/*
+	 * We can only support one connection for now, but generate a unique cntlid in case vfio-user
+	 * transport is used together with RDMA or TCP transports in the same target
+	 */
+	ctrlr->cntlid = nvmf_subsystem_gen_cntlid(endpoint->subsystem);
 	ctrlr->intr_fd = -1;
 	ctrlr->transport = transport;
 	ctrlr->endpoint = endpoint;
@@ -4402,47 +3652,22 @@ nvmf_vfio_user_listen(struct spdk_nvmf_transport *transport,
 		goto out;
 	}
 
-	endpoint->bar0_doorbells = mmap(NULL, NVMF_VFIO_USER_DOORBELLS_SIZE,
-					PROT_READ | PROT_WRITE, MAP_SHARED, endpoint->devmem_fd, NVME_DOORBELLS_OFFSET);
-	if (endpoint->bar0_doorbells == MAP_FAILED) {
+	/*
+	 * The doorbell offset is fixed at 0x1000.
+	 * But mmap requires the offset must be a multiple of the page size as returned by
+	 * sysconf(_SC_PAGE_SIZE).
+	 * In order to avoid the mmap failure in non-4K page size kernel,
+	 * set 0 to mmap's offset, and then change to doorbell offset manually.
+	 */
+	endpoint->bar0 = mmap(NULL, NVME_REG_BAR0_SIZE, PROT_READ | PROT_WRITE,
+			      MAP_SHARED, endpoint->devmem_fd, 0);
+	if (endpoint->bar0 == MAP_FAILED) {
 		SPDK_ERRLOG("%s: error to mmap file %s: %s.\n", endpoint_id(endpoint), path, spdk_strerror(errno));
-		endpoint->bar0_doorbells = NULL;
+		endpoint->bar0 = NULL;
 		ret = -1;
 		goto out;
 	}
-
-	ret = snprintf(path, PATH_MAX, "%s/migr", endpoint_id(endpoint));
-	if (ret < 0 || ret >= PATH_MAX) {
-		SPDK_ERRLOG("%s: error to get migration file path: %s.\n", endpoint_id(endpoint),
-			    spdk_strerror(errno));
-		ret = -1;
-		goto out;
-	}
-	ret = open(path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR);
-	if (ret == -1) {
-		SPDK_ERRLOG("%s: failed to open device memory at %s: %s.\n",
-			    endpoint_id(endpoint), path, spdk_strerror(errno));
-		goto out;
-	}
-	unlink(path);
-
-	endpoint->migr_fd = ret;
-	ret = ftruncate(endpoint->migr_fd,
-			vfu_get_migr_register_area_size() + vfio_user_migr_data_len());
-	if (ret != 0) {
-		SPDK_ERRLOG("%s: error to ftruncate migration file %s: %s.\n", endpoint_id(endpoint), path,
-			    spdk_strerror(errno));
-		goto out;
-	}
-
-	endpoint->migr_data = mmap(NULL, vfio_user_migr_data_len(),
-				   PROT_READ | PROT_WRITE, MAP_SHARED, endpoint->migr_fd, vfu_get_migr_register_area_size());
-	if (endpoint->migr_data == MAP_FAILED) {
-		SPDK_ERRLOG("%s: error to mmap file %s: %s.\n", endpoint_id(endpoint), path, spdk_strerror(errno));
-		endpoint->migr_data = NULL;
-		ret = -1;
-		goto out;
-	}
+	endpoint->bar0_doorbells = (uint32_t *)(((unsigned long)endpoint->bar0) + NVME_DOORBELLS_OFFSET);
 
 	ret = snprintf(uuid, PATH_MAX, "%s/cntrl", endpoint_id(endpoint));
 	if (ret < 0 || ret >= PATH_MAX) {
@@ -4548,11 +3773,13 @@ nvmf_vfio_user_cdata_init(struct spdk_nvmf_transport *transport,
 	cdata->ieee[2] = 0x50;
 	memset(&cdata->sgls, 0, sizeof(struct spdk_nvme_cdata_sgls));
 	cdata->sgls.supported = SPDK_NVME_SGLS_SUPPORTED_DWORD_ALIGNED;
-	cdata->oncs.compare = !vu_transport->transport_opts.disable_compare;
+	cdata->oncs.nvmcmps = !vu_transport->transport_opts.disable_compare &&
+			      vu_transport->transport.opts.oncs.nvmcmps;
 	/* libvfio-user can only support 1 connection for now */
-	cdata->oncs.reservations = 0;
-	cdata->oacs.doorbell_buffer_config = !vu_transport->transport_opts.disable_shadow_doorbells;
-	cdata->fuses.compare_and_write = !vu_transport->transport_opts.disable_compare;
+	cdata->oncs.reservs = 0;
+	cdata->oacs.dbcs = !vu_transport->transport_opts.disable_shadow_doorbells;
+	cdata->fuses.fcws = !vu_transport->transport_opts.disable_compare &&
+			    vu_transport->transport.opts.oncs.nvmcmps && vu_transport->transport.opts.fuses.fcws;
 }
 
 static int
@@ -4604,14 +3831,6 @@ nvmf_vfio_user_accept(void *ctx)
 		return SPDK_POLLER_IDLE;
 	}
 
-	/* While we're here, the controller is already destroyed,
-	 * subsystem may still be in RESUMING state, we will wait
-	 * until the subsystem is in RUNNING state.
-	 */
-	if (endpoint->need_resume) {
-		return SPDK_POLLER_IDLE;
-	}
-
 	err = vfu_attach_ctx(endpoint->vfu_ctx);
 	if (err == 0) {
 		SPDK_DEBUGLOG(nvmf_vfio, "attach succeeded\n");
@@ -4654,9 +3873,6 @@ vfio_user_poll_group_add_intr(struct nvmf_vfio_user_poll_group *vu_group,
 	vu_group->intr = SPDK_INTERRUPT_REGISTER(vu_group->intr_fd,
 			 vfio_user_poll_group_intr, vu_group);
 	assert(vu_group->intr != NULL);
-
-	spdk_poller_register_interrupt(group->poller, set_intr_mode_noop,
-				       vu_group);
 }
 
 static struct spdk_nvmf_transport_poll_group *
@@ -4803,7 +4019,7 @@ _vfio_user_qpair_disconnect(void *ctx)
 {
 	struct nvmf_vfio_user_sq *sq = ctx;
 
-	spdk_nvmf_qpair_disconnect(&sq->qpair, NULL, NULL);
+	spdk_nvmf_qpair_disconnect(&sq->qpair);
 }
 
 /* The function is used when socket connection is destroyed */
@@ -5126,10 +4342,17 @@ handle_queue_connect_rsp(struct nvmf_vfio_user_req *req, void *cb_arg)
 	TAILQ_INSERT_TAIL(&vu_ctrlr->connected_sqs, sq, tailq);
 	pthread_mutex_unlock(&endpoint->lock);
 
-	free(req->req.data);
-	req->req.data = NULL;
+	free(req->req.iov[0].iov_base);
+	req->req.iov[0].iov_base = NULL;
+	req->req.iovcnt = 0;
 
 	return 0;
+}
+
+static void
+_nvmf_vfio_user_poll_group_add(void *req)
+{
+	spdk_nvmf_request_exec(req);
 }
 
 /*
@@ -5173,13 +4396,15 @@ nvmf_vfio_user_poll_group_add(struct spdk_nvmf_transport_poll_group *group,
 	req->cmd->connect_cmd.qid = admin ? 0 : qpair->qid;
 
 	req->length = sizeof(struct spdk_nvmf_fabric_connect_data);
-	req->data = calloc(1, req->length);
-	if (req->data == NULL) {
+
+	data = calloc(1, req->length);
+	if (data == NULL) {
 		nvmf_vfio_user_req_free(req);
 		return -ENOMEM;
 	}
 
-	data = (struct spdk_nvmf_fabric_connect_data *)req->data;
+	SPDK_IOV_ONE(req->iov, &req->iovcnt, data, req->length);
+
 	data->cntlid = ctrlr->cntlid;
 	snprintf(data->subnqn, sizeof(data->subnqn), "%s",
 		 spdk_nvmf_subsystem_get_nqn(ctrlr->endpoint->subsystem));
@@ -5191,7 +4416,14 @@ nvmf_vfio_user_poll_group_add(struct spdk_nvmf_transport_poll_group *group,
 		      "%s: sending connect fabrics command for qid:%#x cntlid=%#x\n",
 		      ctrlr_id(ctrlr), qpair->qid, data->cntlid);
 
-	spdk_nvmf_request_exec_fabrics(req);
+	/*
+	 * By the time transport's poll_group_add() callback is executed, the
+	 * qpair isn't in the ACTIVE state yet, so spdk_nvmf_request_exec()
+	 * would fail.  The state changes to ACTIVE immediately after the
+	 * callback finishes, so delay spdk_nvmf_request_exec() by sending a
+	 * message.
+	 */
+	spdk_thread_send_msg(spdk_get_thread(), _nvmf_vfio_user_poll_group_add, req);
 	return 0;
 }
 
@@ -5221,12 +4453,16 @@ _nvmf_vfio_user_req_free(struct nvmf_vfio_user_sq *sq, struct nvmf_vfio_user_req
 	memset(&vu_req->cmd, 0, sizeof(vu_req->cmd));
 	memset(&vu_req->rsp, 0, sizeof(vu_req->rsp));
 	vu_req->iovcnt = 0;
+	vu_req->req.iovcnt = 0;
+	vu_req->req.length = 0;
+	vu_req->req.raw = 0; /* clear all flags */
+	vu_req->req.cmd_cb_fn = NULL;
 	vu_req->state = VFIO_USER_REQUEST_STATE_FREE;
 
 	TAILQ_INSERT_TAIL(&sq->free_reqs, vu_req, link);
 }
 
-static int
+static void
 nvmf_vfio_user_req_free(struct spdk_nvmf_request *req)
 {
 	struct nvmf_vfio_user_sq *sq;
@@ -5238,11 +4474,9 @@ nvmf_vfio_user_req_free(struct spdk_nvmf_request *req)
 	sq = SPDK_CONTAINEROF(req->qpair, struct nvmf_vfio_user_sq, qpair);
 
 	_nvmf_vfio_user_req_free(sq, vu_req);
-
-	return 0;
 }
 
-static int
+static void
 nvmf_vfio_user_req_complete(struct spdk_nvmf_request *req)
 {
 	struct nvmf_vfio_user_sq *sq;
@@ -5260,8 +4494,6 @@ nvmf_vfio_user_req_complete(struct spdk_nvmf_request *req)
 	}
 
 	_nvmf_vfio_user_req_free(sq, vu_req);
-
-	return 0;
 }
 
 static void
@@ -5285,14 +4517,6 @@ nvmf_vfio_user_close_qpair(struct spdk_nvmf_qpair *qpair,
 	delete_sq_done(vu_ctrlr, sq);
 	if (TAILQ_EMPTY(&vu_ctrlr->connected_sqs)) {
 		endpoint->ctrlr = NULL;
-		if (vu_ctrlr->in_source_vm && endpoint->need_resume) {
-			/* The controller will be freed, we can resume the subsystem
-			 * now so that the endpoint can be ready to accept another
-			 * new connection.
-			 */
-			spdk_nvmf_subsystem_resume((struct spdk_nvmf_subsystem *)endpoint->subsystem,
-						   vfio_user_endpoint_resume_done, endpoint);
-		}
 		free_ctrlr(vu_ctrlr);
 	}
 	pthread_mutex_unlock(&endpoint->lock);
@@ -5349,8 +4573,13 @@ get_nvmf_io_req_length(struct spdk_nvmf_request *req)
 		return nr * sizeof(struct spdk_nvme_dsm_range);
 	}
 
+	if (cmd->opc == SPDK_NVME_OPC_COPY) {
+		nr = (cmd->cdw12 & 0x000000ffu) + 1;
+		return nr * sizeof(struct spdk_nvme_scc_source_range);
+	}
+
 	nlb = (cmd->cdw12 & 0x0000ffffu) + 1;
-	return nlb * spdk_bdev_get_block_size(ns->bdev);
+	return nlb * spdk_bdev_desc_get_block_size(ns->desc);
 }
 
 static int
@@ -5362,8 +4591,6 @@ map_admin_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvmf_request *
 	int iovcnt;
 
 	req->xfer = spdk_nvme_opc_get_data_transfer(cmd->opc);
-	req->length = 0;
-	req->data = NULL;
 
 	if (req->xfer == SPDK_NVME_DATA_NONE) {
 		return 0;
@@ -5408,6 +4635,8 @@ map_admin_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvmf_request *
 			return 0;
 		}
 		break;
+	case SPDK_NVME_OPC_FABRIC:
+		return -ENOTSUP;
 	default:
 		return 0;
 	}
@@ -5424,7 +4653,6 @@ map_admin_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvmf_request *
 		return -1;
 	}
 	req->length = len;
-	req->data = req->iov[0].iov_base;
 	req->iovcnt = iovcnt;
 
 	return 0;
@@ -5446,8 +4674,6 @@ map_io_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvmf_request *req
 
 	cmd = &req->cmd->nvme_cmd;
 	req->xfer = spdk_nvme_opc_get_data_transfer(cmd->opc);
-	req->length = 0;
-	req->data = NULL;
 
 	if (spdk_unlikely(req->xfer == SPDK_NVME_DATA_NONE)) {
 		return 0;
@@ -5464,7 +4690,6 @@ map_io_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvmf_request *req
 		SPDK_ERRLOG("%s: failed to map IO OPC %u\n", ctrlr_id(ctrlr), cmd->opc);
 		return -EFAULT;
 	}
-	req->data = req->iov[0].iov_base;
 	req->iovcnt = iovcnt;
 
 	return 0;
@@ -5506,6 +4731,7 @@ handle_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvme_cmd *cmd,
 		case SPDK_NVME_OPC_RESERVATION_REPORT:
 		case SPDK_NVME_OPC_RESERVATION_ACQUIRE:
 		case SPDK_NVME_OPC_RESERVATION_RELEASE:
+		case SPDK_NVME_OPC_FABRIC:
 			err = -ENOTSUP;
 			break;
 		default:
@@ -5517,8 +4743,10 @@ handle_cmd_req(struct nvmf_vfio_user_ctrlr *ctrlr, struct spdk_nvme_cmd *cmd,
 	if (spdk_unlikely(err < 0)) {
 		SPDK_ERRLOG("%s: process NVMe command opc 0x%x failed\n",
 			    ctrlr_id(ctrlr), cmd->opc);
-		req->rsp->nvme_cpl.status.sc = SPDK_NVME_SC_INTERNAL_DEVICE_ERROR;
 		req->rsp->nvme_cpl.status.sct = SPDK_NVME_SCT_GENERIC;
+		req->rsp->nvme_cpl.status.sc = err == -ENOTSUP ?
+					       SPDK_NVME_SC_INVALID_OPCODE :
+					       SPDK_NVME_SC_INTERNAL_DEVICE_ERROR;
 		err = handle_cmd_rsp(vu_req, vu_req->cb_arg);
 		_nvmf_vfio_user_req_free(sq, vu_req);
 		return err;
@@ -5611,13 +4839,9 @@ nvmf_vfio_user_sq_poll(struct nvmf_vfio_user_sq *sq)
 
 	new_tail = new_tail & 0xffffu;
 	if (spdk_unlikely(new_tail >= sq->size)) {
-		union spdk_nvme_async_event_completion event = {};
-
 		SPDK_DEBUGLOG(nvmf_vfio, "%s: invalid sqid:%u doorbell value %u\n", ctrlr_id(ctrlr), sq->qid,
 			      new_tail);
-		event.bits.async_event_type = SPDK_NVME_ASYNC_EVENT_TYPE_ERROR;
-		event.bits.async_event_info = SPDK_NVME_ASYNC_EVENT_INVALID_DB_WRITE;
-		nvmf_ctrlr_async_event_error_event(ctrlr->ctrlr, event);
+		spdk_nvmf_ctrlr_async_event_error_event(ctrlr->ctrlr, SPDK_NVME_ASYNC_EVENT_INVALID_DB_WRITE);
 
 		return -1;
 	}
@@ -5693,6 +4917,10 @@ nvmf_vfio_user_poll_group_poll(struct spdk_nvmf_transport_poll_group *group)
 	vu_group->stats.poll_reqs_squared += count * count;
 	if (count == 0) {
 		vu_group->stats.polls_spurious++;
+	}
+
+	if (vu_group->need_kick) {
+		poll_group_kick(vu_group);
 	}
 
 	return count;
@@ -5773,10 +5001,12 @@ nvmf_vfio_user_poll_group_dump_stat(struct spdk_nvmf_transport_poll_group *group
 
 	spdk_json_write_named_uint64(w, "ctrlr_intr", vu_group->stats.ctrlr_intr);
 	spdk_json_write_named_uint64(w, "ctrlr_kicks", vu_group->stats.ctrlr_kicks);
+	spdk_json_write_named_uint64(w, "pg_kicks", vu_group->stats.pg_kicks);
 	spdk_json_write_named_uint64(w, "won", vu_group->stats.won);
 	spdk_json_write_named_uint64(w, "lost", vu_group->stats.lost);
 	spdk_json_write_named_uint64(w, "lost_count", vu_group->stats.lost_count);
 	spdk_json_write_named_uint64(w, "rearms", vu_group->stats.rearms);
+	spdk_json_write_named_uint64(w, "cq_full", vu_group->stats.cq_full);
 	spdk_json_write_named_uint64(w, "pg_process_count", vu_group->stats.pg_process_count);
 	spdk_json_write_named_uint64(w, "intr", vu_group->stats.intr);
 	spdk_json_write_named_uint64(w, "polls", vu_group->stats.polls);

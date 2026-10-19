@@ -2,6 +2,7 @@
  *   Copyright (C) 2016 Intel Corporation. All rights reserved.
  *   Copyright (c) 2018-2019, 2021 Mellanox Technologies LTD. All rights reserved.
  *   Copyright (c) 2021, 2023 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ *   Copyright (c) 2025, Oracle and/or its affiliates.
  */
 
 #include "spdk/stdinc.h"
@@ -14,15 +15,18 @@
 #include "spdk/string.h"
 #include "spdk/log.h"
 #include "spdk_internal/usdt.h"
-
+#include "nvmf_controller_stats.h"
 #include "nvmf_internal.h"
 #include "transport.h"
 
 SPDK_LOG_REGISTER_COMPONENT(nvmf)
+SPDK_LOG_REGISTER_COMPONENT(io_cancel)
 
 #define SPDK_NVMF_DEFAULT_MAX_SUBSYSTEMS 1024
 
 static TAILQ_HEAD(, spdk_nvmf_tgt) g_nvmf_tgts = TAILQ_HEAD_INITIALIZER(g_nvmf_tgts);
+
+spdk_nvmf_custom_discovery_filter g_custom_discovery_filter;
 
 typedef void (*nvmf_qpair_disconnect_cpl)(void *ctx, int status);
 
@@ -30,9 +34,6 @@ typedef void (*nvmf_qpair_disconnect_cpl)(void *ctx, int status);
 struct nvmf_qpair_disconnect_ctx {
 	struct spdk_nvmf_qpair *qpair;
 	struct spdk_nvmf_ctrlr *ctrlr;
-	nvmf_qpair_disconnect_cb cb_fn;
-	struct spdk_thread *thread;
-	void *ctx;
 	uint16_t qid;
 };
 
@@ -48,7 +49,267 @@ struct nvmf_qpair_disconnect_many_ctx {
 	void *cpl_ctx;
 };
 
+static struct spdk_nvmf_referral *
+nvmf_tgt_find_referral(struct spdk_nvmf_tgt *tgt,
+		       const struct spdk_nvme_transport_id *trid)
+{
+	struct spdk_nvmf_referral *referral;
+
+	TAILQ_FOREACH(referral, &tgt->referrals, link) {
+		if (spdk_nvme_transport_id_compare(&referral->trid, trid) == 0) {
+			return referral;
+		}
+	}
+
+	return NULL;
+}
+
+int
+spdk_nvmf_tgt_add_referral(struct spdk_nvmf_tgt *tgt,
+			   const struct spdk_nvmf_referral_opts *uopts)
+{
+	struct spdk_nvmf_referral *referral;
+	struct spdk_nvmf_referral_opts opts = {};
+	struct spdk_nvme_transport_id *trid = &opts.trid;
+
+	assert(spdk_thread_is_app_thread(NULL));
+
+	memcpy(&opts, uopts, spdk_min(uopts->size, sizeof(opts)));
+	if (trid->subnqn[0] == '\0') {
+		snprintf(trid->subnqn, sizeof(trid->subnqn), "%s", SPDK_NVMF_DISCOVERY_NQN);
+	}
+
+	if (!nvmf_nqn_is_valid(trid->subnqn)) {
+		SPDK_ERRLOG("Invalid subsystem NQN\n");
+		return -EINVAL;
+	}
+
+	/* If the entry already exists, just ignore it. */
+	if (nvmf_tgt_find_referral(tgt, trid)) {
+		return 0;
+	}
+
+	referral = calloc(1, sizeof(*referral));
+	if (!referral) {
+		SPDK_ERRLOG("Failed to allocate memory for a referral\n");
+		return -ENOMEM;
+	}
+
+	referral->tgt = tgt;
+	referral->entry.subtype = nvmf_nqn_is_discovery(trid->subnqn) ?
+				  SPDK_NVMF_SUBTYPE_DISCOVERY :
+				  SPDK_NVMF_SUBTYPE_NVME;
+	referral->entry.treq.secure_channel = opts.secure_channel ?
+					      SPDK_NVMF_TREQ_SECURE_CHANNEL_REQUIRED :
+					      SPDK_NVMF_TREQ_SECURE_CHANNEL_NOT_REQUIRED;
+	referral->entry.cntlid = 0xffff;
+	referral->entry.trtype = trid->trtype;
+	referral->entry.adrfam = trid->adrfam;
+	memcpy(&referral->trid, trid, sizeof(struct spdk_nvme_transport_id));
+	spdk_strcpy_pad(referral->entry.subnqn, trid->subnqn, sizeof(trid->subnqn), '\0');
+	spdk_strcpy_pad(referral->entry.trsvcid, trid->trsvcid, sizeof(referral->entry.trsvcid), ' ');
+	spdk_strcpy_pad(referral->entry.traddr, trid->traddr, sizeof(referral->entry.traddr), ' ');
+
+	referral->allow_any_host = opts.allow_any_host;
+	TAILQ_INIT(&referral->hosts);
+
+	TAILQ_INSERT_HEAD(&tgt->referrals, referral, link);
+	spdk_nvmf_send_discovery_log_notice(tgt, NULL);
+
+	return 0;
+}
+
 static void
+nvmf_referral_remove_host(struct spdk_nvmf_referral *referral, struct spdk_nvmf_host *host)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+
+	TAILQ_REMOVE(&referral->hosts, host, link);
+	free(host);
+}
+
+int
+spdk_nvmf_tgt_remove_referral(struct spdk_nvmf_tgt *tgt,
+			      const struct spdk_nvmf_referral_opts *uopts)
+{
+	struct spdk_nvmf_referral *referral;
+	struct spdk_nvmf_referral_opts opts = {};
+	struct spdk_nvme_transport_id *trid = &opts.trid;
+	struct spdk_nvmf_host *host, *host_tmp;
+
+	assert(spdk_thread_is_app_thread(NULL));
+
+	memcpy(&opts, uopts, spdk_min(uopts->size, sizeof(opts)));
+	if (trid->subnqn[0] == '\0') {
+		snprintf(trid->subnqn, sizeof(trid->subnqn), "%s", SPDK_NVMF_DISCOVERY_NQN);
+	}
+
+	referral = nvmf_tgt_find_referral(tgt, &opts.trid);
+	if (referral == NULL) {
+		return -ENOENT;
+	}
+
+	TAILQ_FOREACH_SAFE(host, &referral->hosts, link, host_tmp) {
+		nvmf_referral_remove_host(referral, host);
+	}
+
+	TAILQ_REMOVE(&tgt->referrals, referral, link);
+	spdk_nvmf_send_discovery_log_notice(tgt, NULL);
+
+	free(referral);
+
+	return 0;
+}
+
+static struct spdk_nvmf_host *
+nvmf_referral_find_host(struct spdk_nvmf_referral *referral, const char *hostnqn)
+{
+	struct spdk_nvmf_host *host;
+
+	TAILQ_FOREACH(host, &referral->hosts, link) {
+		if (strcmp(hostnqn, host->nqn) == 0) {
+			return host;
+		}
+	}
+
+	return NULL;
+}
+
+int
+spdk_nvmf_referral_add_host(struct spdk_nvmf_referral *referral,
+			    const char *hostnqn)
+{
+	struct spdk_nvmf_host *host;
+
+	assert(spdk_thread_is_app_thread(NULL));
+
+	if (referral == NULL) {
+		return -EINVAL;
+	}
+
+	if (!nvmf_nqn_is_valid(hostnqn)) {
+		return -EINVAL;
+	}
+
+	if (nvmf_referral_find_host(referral, hostnqn)) {
+		return -EEXIST;
+	}
+
+	host = calloc(1, sizeof(*host));
+	if (!host) {
+		return -ENOMEM;
+	}
+
+	snprintf(host->nqn, sizeof(host->nqn), "%s", hostnqn);
+	TAILQ_INSERT_HEAD(&referral->hosts, host, link);
+
+	spdk_nvmf_send_discovery_log_notice(referral->tgt, hostnqn);
+	return 0;
+}
+
+int
+spdk_nvmf_referral_remove_host(struct spdk_nvmf_referral *referral,
+			       const char *hostnqn)
+{
+	struct spdk_nvmf_host *host;
+
+	assert(spdk_thread_is_app_thread(NULL));
+
+	if (referral == NULL) {
+		return -EINVAL;
+	}
+
+	if (!nvmf_nqn_is_valid(hostnqn)) {
+		return -EINVAL;
+	}
+
+	host = nvmf_referral_find_host(referral, hostnqn);
+	if (!host) {
+		return -ENOENT;
+	}
+
+	nvmf_referral_remove_host(referral, host);
+
+	spdk_nvmf_send_discovery_log_notice(referral->tgt, hostnqn);
+	return 0;
+}
+
+int
+spdk_nvmf_referral_set_allow_any_host(struct spdk_nvmf_referral *referral,
+				      bool allow_any_host)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+
+	if (referral->allow_any_host == allow_any_host) {
+		return 0;
+	}
+
+	referral->allow_any_host = allow_any_host;
+
+	spdk_nvmf_send_discovery_log_notice(referral->tgt, NULL);
+	return 0;
+}
+
+bool
+spdk_nvmf_referral_get_allow_any_host(struct spdk_nvmf_referral *referral)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+	return referral->allow_any_host;
+}
+
+bool
+spdk_nvmf_referral_host_allowed(struct spdk_nvmf_referral *referral,
+				const char *hostnqn)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+
+	if (!nvmf_nqn_is_valid(hostnqn)) {
+		return false;
+	}
+
+	return referral->allow_any_host || nvmf_referral_find_host(referral, hostnqn);
+}
+
+
+struct spdk_nvmf_host *
+spdk_nvmf_referral_get_first_host(struct spdk_nvmf_referral *referral)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+	return TAILQ_FIRST(&referral->hosts);
+}
+
+struct spdk_nvmf_host *
+spdk_nvmf_referral_get_next_host(struct spdk_nvmf_referral *referral,
+				 struct spdk_nvmf_host *prev_host)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+	return TAILQ_NEXT(prev_host, link);
+}
+
+
+struct spdk_nvmf_referral *
+spdk_nvmf_tgt_get_first_referral(struct spdk_nvmf_tgt *tgt)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+	return TAILQ_FIRST(&tgt->referrals);
+}
+
+struct spdk_nvmf_referral *
+spdk_nvmf_tgt_referral_get_next(struct spdk_nvmf_tgt *tgt,
+				struct spdk_nvmf_referral *prev_referral)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+	return TAILQ_NEXT(prev_referral, link);
+}
+
+const struct spdk_nvme_transport_id *
+spdk_nvmf_referral_get_trid(struct spdk_nvmf_referral *referral)
+{
+	assert(spdk_thread_is_app_thread(NULL));
+	return &referral->trid;
+}
+
+void
 nvmf_qpair_set_state(struct spdk_nvmf_qpair *qpair,
 		     enum spdk_nvmf_qpair_state state)
 {
@@ -56,25 +317,6 @@ nvmf_qpair_set_state(struct spdk_nvmf_qpair *qpair,
 	assert(qpair->group->thread == spdk_get_thread());
 
 	qpair->state = state;
-}
-
-static int
-nvmf_poll_group_poll(void *ctx)
-{
-	struct spdk_nvmf_poll_group *group = ctx;
-	int rc;
-	int count = 0;
-	struct spdk_nvmf_transport_poll_group *tgroup;
-
-	TAILQ_FOREACH(tgroup, &group->tgroups, link) {
-		rc = nvmf_transport_poll_group_poll(tgroup);
-		if (rc < 0) {
-			return SPDK_POLLER_BUSY;
-		}
-		count += rc;
-	}
-
-	return count > 0 ? SPDK_POLLER_BUSY : SPDK_POLLER_IDLE;
 }
 
 /*
@@ -110,8 +352,6 @@ nvmf_tgt_cleanup_poll_group(struct spdk_nvmf_poll_group *group)
 
 	free(group->sgroups);
 
-	spdk_poller_unregister(&group->poller);
-
 	if (group->destroy_cb_fn) {
 		group->destroy_cb_fn(group->destroy_cb_arg, 0);
 	}
@@ -126,10 +366,11 @@ nvmf_tgt_destroy_poll_group(void *io_device, void *ctx_buf)
 	struct spdk_nvmf_tgt *tgt = io_device;
 	struct spdk_nvmf_poll_group *group = ctx_buf;
 
-	SPDK_DTRACE_PROBE1(nvmf_destroy_poll_group, spdk_thread_get_id(group->thread));
+	SPDK_DTRACE_PROBE1_TICKS(nvmf_destroy_poll_group, spdk_thread_get_id(group->thread));
 
 	pthread_mutex_lock(&tgt->mutex);
 	TAILQ_REMOVE(&tgt->poll_groups, group, link);
+	tgt->num_poll_groups--;
 	pthread_mutex_unlock(&tgt->mutex);
 
 	assert(!(tgt->state == NVMF_TGT_PAUSING || tgt->state == NVMF_TGT_RESUMING));
@@ -140,13 +381,11 @@ static int
 nvmf_poll_group_add_transport(struct spdk_nvmf_poll_group *group,
 			      struct spdk_nvmf_transport *transport)
 {
-	struct spdk_nvmf_transport_poll_group *tgroup;
+	struct spdk_nvmf_transport_poll_group *tgroup = nvmf_get_transport_poll_group(group, transport);
 
-	TAILQ_FOREACH(tgroup, &group->tgroups, link) {
-		if (tgroup->transport == transport) {
-			/* Transport already in the poll group */
-			return 0;
-		}
+	if (tgroup != NULL) {
+		/* Transport already in the poll group */
+		return 0;
 	}
 
 	tgroup = nvmf_transport_poll_group_create(transport, group);
@@ -154,7 +393,8 @@ nvmf_poll_group_add_transport(struct spdk_nvmf_poll_group *group,
 		SPDK_ERRLOG("Unable to create poll group for transport\n");
 		return -1;
 	}
-	SPDK_DTRACE_PROBE2(nvmf_transport_poll_group_create, transport, spdk_thread_get_id(group->thread));
+	SPDK_DTRACE_PROBE2_TICKS(nvmf_transport_poll_group_create, transport,
+				 spdk_thread_get_id(group->thread));
 
 	tgroup->group = group;
 	TAILQ_INSERT_TAIL(&group->tgroups, tgroup, link);
@@ -168,18 +408,18 @@ nvmf_tgt_create_poll_group(void *io_device, void *ctx_buf)
 	struct spdk_nvmf_tgt *tgt = io_device;
 	struct spdk_nvmf_poll_group *group = ctx_buf;
 	struct spdk_nvmf_transport *transport;
+	struct spdk_nvmf_subsystem *subsystem;
 	struct spdk_thread *thread = spdk_get_thread();
-	uint32_t sid;
+	uint32_t i;
 	int rc;
 
+	group->tgt = tgt;
 	TAILQ_INIT(&group->tgroups);
 	TAILQ_INIT(&group->qpairs);
 	group->thread = thread;
 	pthread_mutex_init(&group->mutex, NULL);
 
-	group->poller = SPDK_POLLER_REGISTER(nvmf_poll_group_poll, group, 0);
-
-	SPDK_DTRACE_PROBE1(nvmf_create_poll_group, spdk_thread_get_id(thread));
+	SPDK_DTRACE_PROBE1_TICKS(nvmf_create_poll_group, spdk_thread_get_id(thread));
 
 	TAILQ_FOREACH(transport, &tgt->transports, link) {
 		rc = nvmf_poll_group_add_transport(group, transport);
@@ -196,14 +436,13 @@ nvmf_tgt_create_poll_group(void *io_device, void *ctx_buf)
 		return -ENOMEM;
 	}
 
-	for (sid = 0; sid < tgt->max_subsystems; sid++) {
-		struct spdk_nvmf_subsystem *subsystem;
+	for (i = 0; i < tgt->max_subsystems; i++) {
+		TAILQ_INIT(&group->sgroups[i].queued);
+	}
 
-		subsystem = tgt->subsystems[sid];
-		if (!subsystem) {
-			continue;
-		}
-
+	for (subsystem = spdk_nvmf_subsystem_get_first(tgt);
+	     subsystem != NULL;
+	     subsystem = spdk_nvmf_subsystem_get_next(subsystem)) {
 		if (nvmf_poll_group_add_subsystem(group, subsystem, NULL, NULL) != 0) {
 			nvmf_tgt_cleanup_poll_group(group);
 			return -1;
@@ -211,6 +450,7 @@ nvmf_tgt_create_poll_group(void *io_device, void *ctx_buf)
 	}
 
 	pthread_mutex_lock(&tgt->mutex);
+	tgt->num_poll_groups++;
 	TAILQ_INSERT_TAIL(&tgt->poll_groups, group, link);
 	pthread_mutex_unlock(&tgt->mutex);
 
@@ -227,7 +467,7 @@ _nvmf_tgt_disconnect_qpairs(void *ctx)
 	int rc;
 
 	TAILQ_FOREACH_SAFE(qpair, &group->qpairs, link, qpair_tmp) {
-		rc = spdk_nvmf_qpair_disconnect(qpair, NULL, NULL);
+		rc = spdk_nvmf_qpair_disconnect(qpair);
 		if (rc && rc != -EINPROGRESS) {
 			break;
 		}
@@ -250,7 +490,7 @@ nvmf_tgt_destroy_poll_group_qpairs(struct spdk_nvmf_poll_group *group)
 {
 	struct nvmf_qpair_disconnect_many_ctx *ctx;
 
-	SPDK_DTRACE_PROBE1(nvmf_destroy_poll_group_qpairs, spdk_thread_get_id(group->thread));
+	SPDK_DTRACE_PROBE1_TICKS(nvmf_destroy_poll_group_qpairs, spdk_thread_get_id(group->thread));
 
 	ctx = calloc(1, sizeof(struct nvmf_qpair_disconnect_many_ctx));
 	if (!ctx) {
@@ -262,21 +502,38 @@ nvmf_tgt_destroy_poll_group_qpairs(struct spdk_nvmf_poll_group *group)
 	_nvmf_tgt_disconnect_qpairs(ctx);
 }
 
+void
+spdk_nvmf_set_custom_discovery_filter(spdk_nvmf_custom_discovery_filter filter)
+{
+	g_custom_discovery_filter = filter;
+}
+
 struct spdk_nvmf_tgt *
-spdk_nvmf_tgt_create(struct spdk_nvmf_target_opts *opts)
+spdk_nvmf_tgt_create(struct spdk_nvmf_target_opts *_opts)
 {
 	struct spdk_nvmf_tgt *tgt, *tmp_tgt;
+	struct spdk_nvmf_target_opts opts = {
+		.max_subsystems = SPDK_NVMF_DEFAULT_MAX_SUBSYSTEMS,
+		.discovery_filter = SPDK_NVMF_TGT_DISCOVERY_MATCH_ANY,
+	};
 
-	if (strnlen(opts->name, NVMF_TGT_NAME_MAX_LENGTH) == NVMF_TGT_NAME_MAX_LENGTH) {
+	memcpy(&opts, _opts, _opts->size);
+	if (strnlen(opts.name, NVMF_TGT_NAME_MAX_LENGTH) == NVMF_TGT_NAME_MAX_LENGTH) {
 		SPDK_ERRLOG("Provided target name exceeds the max length of %u.\n", NVMF_TGT_NAME_MAX_LENGTH);
 		return NULL;
 	}
 
 	TAILQ_FOREACH(tmp_tgt, &g_nvmf_tgts, link) {
-		if (!strncmp(opts->name, tmp_tgt->name, NVMF_TGT_NAME_MAX_LENGTH)) {
+		if (!strncmp(opts.name, tmp_tgt->name, NVMF_TGT_NAME_MAX_LENGTH)) {
 			SPDK_ERRLOG("Provided target name must be unique.\n");
 			return NULL;
 		}
+	}
+
+	if ((opts.discovery_filter & SPDK_NVMF_TGT_DISCOVERY_MATCH_CUSTOM) &&
+	    !g_custom_discovery_filter) {
+		SPDK_ERRLOG("Custom discovery filter callback is NULL.\n");
+		return NULL;
 	}
 
 	tgt = calloc(1, sizeof(*tgt));
@@ -284,39 +541,33 @@ spdk_nvmf_tgt_create(struct spdk_nvmf_target_opts *opts)
 		return NULL;
 	}
 
-	snprintf(tgt->name, NVMF_TGT_NAME_MAX_LENGTH, "%s", opts->name);
+	snprintf(tgt->name, NVMF_TGT_NAME_MAX_LENGTH, "%s", opts.name);
 
-	if (!opts || !opts->max_subsystems) {
+	if (!opts.max_subsystems) {
 		tgt->max_subsystems = SPDK_NVMF_DEFAULT_MAX_SUBSYSTEMS;
 	} else {
-		tgt->max_subsystems = opts->max_subsystems;
+		tgt->max_subsystems = opts.max_subsystems;
 	}
 
-	if (!opts) {
-		tgt->crdt[0] = 0;
-		tgt->crdt[1] = 0;
-		tgt->crdt[2] = 0;
-	} else {
-		tgt->crdt[0] = opts->crdt[0];
-		tgt->crdt[1] = opts->crdt[1];
-		tgt->crdt[2] = opts->crdt[2];
-	}
-
-	if (!opts) {
-		tgt->discovery_filter = SPDK_NVMF_TGT_DISCOVERY_MATCH_ANY;
-	} else {
-		tgt->discovery_filter = opts->discovery_filter;
-	}
-
+	tgt->crdt[0] = opts.crdt[0];
+	tgt->crdt[1] = opts.crdt[1];
+	tgt->crdt[2] = opts.crdt[2];
+	tgt->discovery_filter = opts.discovery_filter;
 	tgt->discovery_genctr = 0;
+	tgt->dhchap_digests = opts.dhchap_digests;
+	tgt->dhchap_dhgroups = opts.dhchap_dhgroups;
 	TAILQ_INIT(&tgt->transports);
 	TAILQ_INIT(&tgt->poll_groups);
+	TAILQ_INIT(&tgt->referrals);
+	tgt->num_poll_groups = 0;
 
-	tgt->subsystems = calloc(tgt->max_subsystems, sizeof(struct spdk_nvmf_subsystem *));
-	if (!tgt->subsystems) {
+	tgt->subsystem_ids = spdk_bit_array_create(tgt->max_subsystems);
+	if (tgt->subsystem_ids == NULL) {
 		free(tgt);
 		return NULL;
 	}
+
+	RB_INIT(&tgt->subsystems);
 
 	pthread_mutex_init(&tgt->mutex, NULL);
 
@@ -360,29 +611,39 @@ static void
 nvmf_tgt_destroy_cb(void *io_device)
 {
 	struct spdk_nvmf_tgt *tgt = io_device;
-	uint32_t i;
+	struct spdk_nvmf_subsystem *subsystem, *subsystem_next;
 	int rc;
+	struct spdk_nvmf_referral *referral;
 
-	if (tgt->subsystems) {
-		for (i = 0; i < tgt->max_subsystems; i++) {
-			if (tgt->subsystems[i]) {
-				nvmf_subsystem_remove_all_listeners(tgt->subsystems[i], true);
-
-				rc = spdk_nvmf_subsystem_destroy(tgt->subsystems[i], nvmf_tgt_destroy_cb, tgt);
-				if (rc) {
-					if (rc == -EINPROGRESS) {
-						/* If rc is -EINPROGRESS, nvmf_tgt_destroy_cb will be called again when subsystem #i
-						 * is destroyed, nvmf_tgt_destroy_cb will continue to destroy other subsystems if any */
-						return;
-					} else {
-						SPDK_ERRLOG("Failed to destroy subsystem %s, rc %d\n", tgt->subsystems[i]->subnqn, rc);
-					}
-				}
-			}
-		}
-		free(tgt->subsystems);
+	while ((referral = TAILQ_FIRST(&tgt->referrals))) {
+		TAILQ_REMOVE(&tgt->referrals, referral, link);
+		free(referral);
 	}
 
+	nvmf_tgt_stop_mdns_prr(tgt);
+
+	/* We will be freeing subsystems in this loop, so we always need to get the next one
+	 * ahead of time, since we can't call get_next() on a subsystem that's been freed.
+	 */
+	for (subsystem = spdk_nvmf_subsystem_get_first(tgt),
+	     subsystem_next = spdk_nvmf_subsystem_get_next(subsystem);
+	     subsystem != NULL;
+	     subsystem = subsystem_next,
+	     subsystem_next = spdk_nvmf_subsystem_get_next(subsystem_next)) {
+		nvmf_subsystem_remove_all_listeners(subsystem, true);
+
+		rc = spdk_nvmf_subsystem_destroy(subsystem, nvmf_tgt_destroy_cb, tgt);
+		if (rc) {
+			if (rc == -EINPROGRESS) {
+				/* If rc is -EINPROGRESS, nvmf_tgt_destroy_cb will be called again when subsystem #i
+				 * is destroyed, nvmf_tgt_destroy_cb will continue to destroy other subsystems if any */
+				return;
+			} else {
+				SPDK_ERRLOG("Failed to destroy subsystem %s, rc %d\n", subsystem->subnqn, rc);
+			}
+		}
+	}
+	spdk_bit_array_free(&tgt->subsystem_ids);
 	_nvmf_tgt_destroy_next_transport(tgt);
 }
 
@@ -448,20 +709,16 @@ spdk_nvmf_get_next_tgt(struct spdk_nvmf_tgt *prev)
 }
 
 static void
-nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
+nvmf_write_nvme_subsystem_config(struct spdk_json_write_ctx *w,
 				 struct spdk_nvmf_subsystem *subsystem)
 {
 	struct spdk_nvmf_host *host;
-	struct spdk_nvmf_subsystem_listener *listener;
-	const struct spdk_nvme_transport_id *trid;
 	struct spdk_nvmf_ns *ns;
 	struct spdk_nvmf_ns_opts ns_opts;
 	uint32_t max_namespaces;
-	char uuid_str[SPDK_UUID_STRING_LEN];
+	struct spdk_nvmf_transport *transport;
 
-	if (spdk_nvmf_subsystem_get_type(subsystem) != SPDK_NVMF_SUBTYPE_NVME) {
-		return;
-	}
+	assert(spdk_nvmf_subsystem_get_type(subsystem) == SPDK_NVMF_SUBTYPE_NVME);
 
 	/* { */
 	spdk_json_write_object_begin(w);
@@ -481,7 +738,11 @@ nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
 
 	spdk_json_write_named_uint32(w, "min_cntlid", spdk_nvmf_subsystem_get_min_cntlid(subsystem));
 	spdk_json_write_named_uint32(w, "max_cntlid", spdk_nvmf_subsystem_get_max_cntlid(subsystem));
-	spdk_json_write_named_bool(w, "ana_reporting", nvmf_subsystem_get_ana_reporting(subsystem));
+	spdk_json_write_named_bool(w, "ana_reporting", spdk_nvmf_subsystem_get_ana_reporting(subsystem));
+	spdk_json_write_named_uint64(w, "max_discard_size_kib", subsystem->max_discard_size_kib);
+	spdk_json_write_named_uint64(w, "max_write_zeroes_size_kib", subsystem->max_write_zeroes_size_kib);
+	spdk_json_write_named_bool(w, "passthrough", subsystem->passthrough);
+	spdk_json_write_named_bool(w, "enable_nssr", subsystem->nssr_enabled);
 
 	/*     } "params" */
 	spdk_json_write_object_end(w);
@@ -500,6 +761,19 @@ nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
 
 		spdk_json_write_named_string(w, "nqn", spdk_nvmf_subsystem_get_nqn(subsystem));
 		spdk_json_write_named_string(w, "host", spdk_nvmf_host_get_nqn(host));
+		if (host->dhchap_key != NULL) {
+			spdk_json_write_named_string(w, "dhchap_key",
+						     spdk_key_get_name(host->dhchap_key));
+		}
+		if (host->dhchap_ctrlr_key != NULL) {
+			spdk_json_write_named_string(w, "dhchap_ctrlr_key",
+						     spdk_key_get_name(host->dhchap_ctrlr_key));
+		}
+		TAILQ_FOREACH(transport, &subsystem->tgt->transports, link) {
+			if (transport->ops->subsystem_dump_host != NULL) {
+				transport->ops->subsystem_dump_host(transport, subsystem, host->nqn, w);
+			}
+		}
 
 		/*     } "params" */
 		spdk_json_write_object_end(w);
@@ -526,6 +800,10 @@ nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
 		spdk_json_write_named_uint32(w, "nsid", spdk_nvmf_ns_get_id(ns));
 		spdk_json_write_named_string(w, "bdev_name", spdk_bdev_get_name(spdk_nvmf_ns_get_bdev(ns)));
 
+		if (ns->ptpl_file != NULL) {
+			spdk_json_write_named_string(w, "ptpl_file", ns->ptpl_file);
+		}
+
 		if (!spdk_mem_all_zero(ns_opts.nguid, sizeof(ns_opts.nguid))) {
 			SPDK_STATIC_ASSERT(sizeof(ns_opts.nguid) == sizeof(uint64_t) * 2, "size mismatch");
 			spdk_json_write_named_string_fmt(w, "nguid", "%016"PRIX64"%016"PRIX64, from_be64(&ns_opts.nguid[0]),
@@ -537,14 +815,15 @@ nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
 			spdk_json_write_named_string_fmt(w, "eui64", "%016"PRIX64, from_be64(&ns_opts.eui64));
 		}
 
-		if (!spdk_mem_all_zero(&ns_opts.uuid, sizeof(ns_opts.uuid))) {
-			spdk_uuid_fmt_lower(uuid_str, sizeof(uuid_str), &ns_opts.uuid);
-			spdk_json_write_named_string(w, "uuid",  uuid_str);
+		if (!spdk_uuid_is_null(&ns_opts.uuid)) {
+			spdk_json_write_named_uuid(w, "uuid",  &ns_opts.uuid);
 		}
 
-		if (nvmf_subsystem_get_ana_reporting(subsystem)) {
+		if (spdk_nvmf_subsystem_get_ana_reporting(subsystem)) {
 			spdk_json_write_named_uint32(w, "anagrpid", ns_opts.anagrpid);
 		}
+
+		spdk_json_write_named_bool(w, "no_auto_visible", !ns->always_visible);
 
 		/*     "namespace" */
 		spdk_json_write_object_end(w);
@@ -554,11 +833,37 @@ nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
 
 		/* } */
 		spdk_json_write_object_end(w);
+
+		TAILQ_FOREACH(host, &ns->hosts, link) {
+			spdk_json_write_object_begin(w);
+			spdk_json_write_named_string(w, "method", "nvmf_ns_add_host");
+			spdk_json_write_named_object_begin(w, "params");
+			spdk_json_write_named_string(w, "nqn", spdk_nvmf_subsystem_get_nqn(subsystem));
+			spdk_json_write_named_uint32(w, "nsid", spdk_nvmf_ns_get_id(ns));
+			spdk_json_write_named_string(w, "host", spdk_nvmf_host_get_nqn(host));
+			spdk_json_write_object_end(w);
+			spdk_json_write_object_end(w);
+		}
+	}
+}
+
+static void
+nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
+				 struct spdk_nvmf_subsystem *subsystem)
+{
+	struct spdk_nvmf_subsystem_listener *listener;
+	struct spdk_nvmf_transport *transport;
+
+	if (spdk_nvmf_subsystem_get_type(subsystem) == SPDK_NVMF_SUBTYPE_NVME) {
+		nvmf_write_nvme_subsystem_config(w, subsystem);
 	}
 
-	for (listener = spdk_nvmf_subsystem_get_first_listener(subsystem); listener != NULL;
-	     listener = spdk_nvmf_subsystem_get_next_listener(subsystem, listener)) {
-		trid = spdk_nvmf_subsystem_listener_get_trid(listener);
+	TAILQ_FOREACH(listener, &subsystem->listeners, link) {
+		if (!nvmf_subsystem_listener_is_active(listener)) {
+			continue;
+		}
+
+		transport = listener->transport;
 
 		spdk_json_write_object_begin(w);
 		spdk_json_write_named_string(w, "method", "nvmf_subsystem_add_listener");
@@ -567,7 +872,19 @@ nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
 		spdk_json_write_named_object_begin(w, "params");
 
 		spdk_json_write_named_string(w, "nqn", spdk_nvmf_subsystem_get_nqn(subsystem));
-		nvmf_transport_listen_dump_opts(listener->transport, trid, w);
+
+		spdk_json_write_named_object_begin(w, "listen_address");
+		nvmf_transport_listen_dump_trid(listener->trid, w);
+		spdk_json_write_object_end(w);
+		if (transport->ops->listen_dump_opts) {
+			transport->ops->listen_dump_opts(transport, listener->trid, w);
+		}
+
+		spdk_json_write_named_bool(w, "secure_channel", listener->opts.secure_channel);
+
+		if (listener->opts.sock_impl) {
+			spdk_json_write_named_string(w, "sock_impl", listener->opts.sock_impl);
+		}
 
 		/*     } "params" */
 		spdk_json_write_object_end(w);
@@ -575,7 +892,6 @@ nvmf_write_subsystem_config_json(struct spdk_json_write_ctx *w,
 		/* } */
 		spdk_json_write_object_end(w);
 	}
-
 }
 
 void
@@ -583,6 +899,7 @@ spdk_nvmf_tgt_write_config_json(struct spdk_json_write_ctx *w, struct spdk_nvmf_
 {
 	struct spdk_nvmf_subsystem *subsystem;
 	struct spdk_nvmf_transport *transport;
+	struct spdk_nvmf_referral *referral;
 
 	spdk_json_write_object_begin(w);
 	spdk_json_write_named_string(w, "method", "nvmf_set_max_subsystems");
@@ -610,6 +927,23 @@ spdk_nvmf_tgt_write_config_json(struct spdk_json_write_ctx *w, struct spdk_nvmf_
 		spdk_json_write_object_end(w);
 	}
 
+	TAILQ_FOREACH(referral, &tgt->referrals, link) {
+		spdk_json_write_object_begin(w);
+		spdk_json_write_named_string(w, "method", "nvmf_discovery_add_referral");
+
+		spdk_json_write_named_object_begin(w, "params");
+		spdk_json_write_named_object_begin(w, "address");
+		nvmf_transport_listen_dump_trid(&referral->trid, w);
+		spdk_json_write_object_end(w);
+		spdk_json_write_named_bool(w, "secure_channel",
+					   referral->entry.treq.secure_channel ==
+					   SPDK_NVMF_TREQ_SECURE_CHANNEL_REQUIRED);
+		spdk_json_write_named_string(w, "subnqn", referral->trid.subnqn);
+		spdk_json_write_object_end(w);
+
+		spdk_json_write_object_end(w);
+	}
+
 	subsystem = spdk_nvmf_subsystem_get_first(tgt);
 	while (subsystem) {
 		nvmf_write_subsystem_config_json(w, subsystem);
@@ -632,11 +966,14 @@ nvmf_listen_opts_copy(struct spdk_nvmf_listen_opts *opts,
     } \
 
 	SET_FIELD(transport_specific);
+	SET_FIELD(secure_channel);
+	SET_FIELD(ana_state);
+	SET_FIELD(sock_impl);
 #undef SET_FIELD
 
 	/* Do not remove this statement, you should always update this statement when you adding a new field,
 	 * and do not forget to add the SET_FIELD statement for your added field. */
-	SPDK_STATIC_ASSERT(sizeof(struct spdk_nvmf_listen_opts) == 16, "Incorrect size");
+	SPDK_STATIC_ASSERT(sizeof(struct spdk_nvmf_listen_opts) == 32, "Incorrect size");
 }
 
 void
@@ -645,7 +982,7 @@ spdk_nvmf_listen_opts_init(struct spdk_nvmf_listen_opts *opts, size_t opts_size)
 	struct spdk_nvmf_listen_opts opts_local = {};
 
 	/* local version of opts should have defaults set here */
-
+	opts_local.ana_state = SPDK_NVME_ANA_OPTIMIZED_STATE;
 	nvmf_listen_opts_copy(opts, &opts_local, opts_size);
 }
 
@@ -685,7 +1022,7 @@ spdk_nvmf_tgt_listen_ext(struct spdk_nvmf_tgt *tgt, const struct spdk_nvme_trans
 
 int
 spdk_nvmf_tgt_stop_listen(struct spdk_nvmf_tgt *tgt,
-			  struct spdk_nvme_transport_id *trid)
+			  const struct spdk_nvme_transport_id *trid)
 {
 	struct spdk_nvmf_transport *transport;
 	int rc;
@@ -780,7 +1117,7 @@ spdk_nvmf_tgt_add_transport(struct spdk_nvmf_tgt *tgt,
 {
 	struct spdk_nvmf_tgt_add_transport_ctx *ctx;
 
-	SPDK_DTRACE_PROBE2(nvmf_tgt_add_transport, transport, tgt->name);
+	SPDK_DTRACE_PROBE2_TICKS(nvmf_tgt_add_transport, transport, tgt->name);
 
 	if (spdk_nvmf_tgt_get_transport(tgt, transport->ops->name)) {
 		cb_fn(cb_arg, -EEXIST);
@@ -826,8 +1163,11 @@ _nvmf_tgt_pause_polling(struct spdk_io_channel_iter *i)
 {
 	struct spdk_io_channel *ch = spdk_io_channel_iter_get_channel(i);
 	struct spdk_nvmf_poll_group *group = spdk_io_channel_get_ctx(ch);
+	struct spdk_nvmf_transport_poll_group *tgroup;
 
-	spdk_poller_unregister(&group->poller);
+	TAILQ_FOREACH(tgroup, &group->tgroups, link) {
+		nvmf_transport_poll_group_pause(tgroup);
+	}
 
 	spdk_for_each_channel_continue(i, 0);
 }
@@ -838,7 +1178,7 @@ spdk_nvmf_tgt_pause_polling(struct spdk_nvmf_tgt *tgt, spdk_nvmf_tgt_pause_polli
 {
 	struct nvmf_tgt_pause_ctx *ctx;
 
-	SPDK_DTRACE_PROBE2(nvmf_tgt_pause_polling, tgt, tgt->name);
+	SPDK_DTRACE_PROBE2_TICKS(nvmf_tgt_pause_polling, tgt, tgt->name);
 
 	switch (tgt->state) {
 	case NVMF_TGT_PAUSING:
@@ -885,9 +1225,11 @@ _nvmf_tgt_resume_polling(struct spdk_io_channel_iter *i)
 {
 	struct spdk_io_channel *ch = spdk_io_channel_iter_get_channel(i);
 	struct spdk_nvmf_poll_group *group = spdk_io_channel_get_ctx(ch);
+	struct spdk_nvmf_transport_poll_group *tgroup;
 
-	assert(group->poller == NULL);
-	group->poller = SPDK_POLLER_REGISTER(nvmf_poll_group_poll, group, 0);
+	TAILQ_FOREACH(tgroup, &group->tgroups, link) {
+		nvmf_transport_poll_group_resume(tgroup);
+	}
 
 	spdk_for_each_channel_continue(i, 0);
 }
@@ -898,7 +1240,7 @@ spdk_nvmf_tgt_resume_polling(struct spdk_nvmf_tgt *tgt, spdk_nvmf_tgt_resume_pol
 {
 	struct nvmf_tgt_pause_ctx *ctx;
 
-	SPDK_DTRACE_PROBE2(nvmf_tgt_resume_polling, tgt, tgt->name);
+	SPDK_DTRACE_PROBE2_TICKS(nvmf_tgt_resume_polling, tgt, tgt->name);
 
 	switch (tgt->state) {
 	case NVMF_TGT_PAUSING:
@@ -931,8 +1273,7 @@ spdk_nvmf_tgt_resume_polling(struct spdk_nvmf_tgt *tgt, spdk_nvmf_tgt_resume_pol
 struct spdk_nvmf_subsystem *
 spdk_nvmf_tgt_find_subsystem(struct spdk_nvmf_tgt *tgt, const char *subnqn)
 {
-	struct spdk_nvmf_subsystem	*subsystem;
-	uint32_t sid;
+	struct spdk_nvmf_subsystem subsystem;
 
 	if (!subnqn) {
 		return NULL;
@@ -944,18 +1285,8 @@ spdk_nvmf_tgt_find_subsystem(struct spdk_nvmf_tgt *tgt, const char *subnqn)
 		return NULL;
 	}
 
-	for (sid = 0; sid < tgt->max_subsystems; sid++) {
-		subsystem = tgt->subsystems[sid];
-		if (subsystem == NULL) {
-			continue;
-		}
-
-		if (strcmp(subnqn, subsystem->subnqn) == 0) {
-			return subsystem;
-		}
-	}
-
-	return NULL;
+	snprintf(subsystem.subnqn, sizeof(subsystem.subnqn), "%s", subnqn);
+	return RB_FIND(subsystem_tree, &tgt->subsystems, &subsystem);
 }
 
 struct spdk_nvmf_transport *
@@ -987,7 +1318,14 @@ _nvmf_poll_group_add(void *_ctx)
 
 	if (spdk_nvmf_poll_group_add(group, qpair) != 0) {
 		SPDK_ERRLOG("Unable to add the qpair to a poll group.\n");
-		spdk_nvmf_qpair_disconnect(qpair, NULL, NULL);
+
+		assert(qpair->state == SPDK_NVMF_QPAIR_UNINITIALIZED);
+		pthread_mutex_lock(&group->mutex);
+		assert(group->current_unassociated_qpairs > 0);
+		group->current_unassociated_qpairs--;
+		pthread_mutex_unlock(&group->mutex);
+
+		spdk_nvmf_qpair_disconnect(qpair);
 	}
 }
 
@@ -1003,7 +1341,7 @@ spdk_nvmf_tgt_new_qpair(struct spdk_nvmf_tgt *tgt, struct spdk_nvmf_qpair *qpair
 			tgt->next_poll_group = TAILQ_FIRST(&tgt->poll_groups);
 			if (tgt->next_poll_group == NULL) {
 				SPDK_ERRLOG("No poll groups exist.\n");
-				spdk_nvmf_qpair_disconnect(qpair, NULL, NULL);
+				spdk_nvmf_qpair_disconnect(qpair);
 				return;
 			}
 		}
@@ -1014,7 +1352,7 @@ spdk_nvmf_tgt_new_qpair(struct spdk_nvmf_tgt *tgt, struct spdk_nvmf_qpair *qpair
 	ctx = calloc(1, sizeof(*ctx));
 	if (!ctx) {
 		SPDK_ERRLOG("Unable to send message to poll group.\n");
-		spdk_nvmf_qpair_disconnect(qpair, NULL, NULL);
+		spdk_nvmf_qpair_disconnect(qpair);
 		return;
 	}
 
@@ -1059,7 +1397,7 @@ int
 spdk_nvmf_poll_group_add(struct spdk_nvmf_poll_group *group,
 			 struct spdk_nvmf_qpair *qpair)
 {
-	int rc = -1;
+	int rc;
 	struct spdk_nvmf_transport_poll_group *tgroup;
 
 	TAILQ_INIT(&qpair->outstanding);
@@ -1067,18 +1405,18 @@ spdk_nvmf_poll_group_add(struct spdk_nvmf_poll_group *group,
 	qpair->ctrlr = NULL;
 	qpair->disconnect_started = false;
 
-	TAILQ_FOREACH(tgroup, &group->tgroups, link) {
-		if (tgroup->transport == qpair->transport) {
-			rc = nvmf_transport_poll_group_add(tgroup, qpair);
-			break;
-		}
+	tgroup = nvmf_get_transport_poll_group(group, qpair->transport);
+	if (tgroup == NULL) {
+		return -1;
 	}
+
+	rc = nvmf_transport_poll_group_add(tgroup, qpair);
 
 	/* We add the qpair to the group only it is successfully added into the tgroup */
 	if (rc == 0) {
-		SPDK_DTRACE_PROBE2(nvmf_poll_group_add_qpair, qpair, spdk_thread_get_id(group->thread));
+		SPDK_DTRACE_PROBE2_TICKS(nvmf_poll_group_add_qpair, qpair, spdk_thread_get_id(group->thread));
 		TAILQ_INSERT_TAIL(&group->qpairs, qpair, link);
-		nvmf_qpair_set_state(qpair, SPDK_NVMF_QPAIR_ACTIVE);
+		nvmf_qpair_set_state(qpair, SPDK_NVMF_QPAIR_CONNECTING);
 	}
 
 	return rc;
@@ -1100,6 +1438,7 @@ _nvmf_ctrlr_free_from_qpair(void *ctx)
 	uint32_t count;
 
 	spdk_bit_array_clear(ctrlr->qpair_mask, qpair_ctx->qid);
+	SPDK_DEBUGLOG(nvmf, "qpair_mask cleared, qid %u\n", qpair_ctx->qid);
 	count = spdk_bit_array_count_set(ctrlr->qpair_mask);
 	if (count == 0) {
 		assert(!ctrlr->in_destruct);
@@ -1115,10 +1454,6 @@ _nvmf_transport_qpair_fini_complete(void *cb_ctx)
 {
 	struct nvmf_qpair_disconnect_ctx *qpair_ctx = cb_ctx;
 	struct spdk_nvmf_ctrlr *ctrlr;
-	/* Store cb args since cb_ctx can be freed in _nvmf_ctrlr_free_from_qpair */
-	nvmf_qpair_disconnect_cb cb_fn = qpair_ctx->cb_fn;
-	void *cb_arg = qpair_ctx->ctx;
-	struct spdk_thread *cb_thread = qpair_ctx->thread;
 
 	ctrlr = qpair_ctx->ctrlr;
 	SPDK_DEBUGLOG(nvmf, "Finish destroying qid %u\n", qpair_ctx->qid);
@@ -1140,10 +1475,6 @@ _nvmf_transport_qpair_fini_complete(void *cb_ctx)
 	} else {
 		free(qpair_ctx);
 	}
-
-	if (cb_fn) {
-		spdk_thread_send_msg(cb_thread, cb_fn, cb_arg);
-	}
 }
 
 void
@@ -1152,19 +1483,17 @@ spdk_nvmf_poll_group_remove(struct spdk_nvmf_qpair *qpair)
 	struct spdk_nvmf_transport_poll_group *tgroup;
 	int rc;
 
-	SPDK_DTRACE_PROBE2(nvmf_poll_group_remove_qpair, qpair,
-			   spdk_thread_get_id(qpair->group->thread));
+	SPDK_DTRACE_PROBE2_TICKS(nvmf_poll_group_remove_qpair, qpair,
+				 spdk_thread_get_id(qpair->group->thread));
 	nvmf_qpair_set_state(qpair, SPDK_NVMF_QPAIR_ERROR);
 
 	/* Find the tgroup and remove the qpair from the tgroup */
-	TAILQ_FOREACH(tgroup, &qpair->group->tgroups, link) {
-		if (tgroup->transport == qpair->transport) {
-			rc = nvmf_transport_poll_group_remove(tgroup, qpair);
-			if (rc && (rc != ENOTSUP)) {
-				SPDK_ERRLOG("Cannot remove qpair=%p from transport group=%p\n",
-					    qpair, tgroup);
-			}
-			break;
+	tgroup = nvmf_get_transport_poll_group(qpair->group, qpair->transport);
+	if (tgroup != NULL) {
+		rc = nvmf_transport_poll_group_remove(tgroup, qpair);
+		if (rc && (rc != ENOTSUP)) {
+			SPDK_ERRLOG("Cannot remove qpair=%p from transport group=%p\n",
+				    qpair, tgroup);
 		}
 	}
 
@@ -1173,13 +1502,26 @@ spdk_nvmf_poll_group_remove(struct spdk_nvmf_qpair *qpair)
 }
 
 static void
+_nvmf_qpair_sgroup_req_clean(struct spdk_nvmf_subsystem_poll_group *sgroup,
+			     const struct spdk_nvmf_qpair *qpair)
+{
+	struct spdk_nvmf_request *req, *tmp;
+	TAILQ_FOREACH_SAFE(req, &sgroup->queued, link, tmp) {
+		if (req->qpair == qpair) {
+			TAILQ_REMOVE(&sgroup->queued, req, link);
+			nvmf_transport_req_free(req);
+		}
+	}
+}
+
+static void
 _nvmf_qpair_destroy(void *ctx, int status)
 {
 	struct nvmf_qpair_disconnect_ctx *qpair_ctx = ctx;
 	struct spdk_nvmf_qpair *qpair = qpair_ctx->qpair;
 	struct spdk_nvmf_ctrlr *ctrlr = qpair->ctrlr;
-	struct spdk_nvmf_request *req, *tmp;
 	struct spdk_nvmf_subsystem_poll_group *sgroup;
+	uint32_t sid;
 
 	assert(qpair->state == SPDK_NVMF_QPAIR_DEACTIVATING);
 	qpair_ctx->qid = qpair->qid;
@@ -1194,22 +1536,23 @@ _nvmf_qpair_destroy(void *ctx, int status)
 		}
 	} else {
 		pthread_mutex_lock(&qpair->group->mutex);
+		assert(qpair->group->current_unassociated_qpairs > 0);
 		qpair->group->current_unassociated_qpairs--;
 		pthread_mutex_unlock(&qpair->group->mutex);
 	}
 
 	if (ctrlr) {
 		sgroup = &qpair->group->sgroups[ctrlr->subsys->id];
-		TAILQ_FOREACH_SAFE(req, &sgroup->queued, link, tmp) {
-			if (req->qpair == qpair) {
-				TAILQ_REMOVE(&sgroup->queued, req, link);
-				if (nvmf_transport_req_free(req)) {
-					SPDK_ERRLOG("Transport request free error!/n");
-				}
-			}
+		_nvmf_qpair_sgroup_req_clean(sgroup, qpair);
+	} else {
+		for (sid = 0; sid < qpair->group->num_sgroups; sid++) {
+			sgroup = &qpair->group->sgroups[sid];
+			assert(sgroup != NULL);
+			_nvmf_qpair_sgroup_req_clean(sgroup, qpair);
 		}
 	}
 
+	nvmf_qpair_auth_destroy(qpair);
 	qpair_ctx->ctrlr = ctrlr;
 	spdk_nvmf_poll_group_remove(qpair);
 	nvmf_transport_qpair_fini(qpair, _nvmf_transport_qpair_fini_complete, qpair_ctx);
@@ -1220,15 +1563,12 @@ _nvmf_qpair_disconnect_msg(void *ctx)
 {
 	struct nvmf_qpair_disconnect_ctx *qpair_ctx = ctx;
 
-	spdk_nvmf_qpair_disconnect(qpair_ctx->qpair, qpair_ctx->cb_fn, qpair_ctx->ctx);
+	spdk_nvmf_qpair_disconnect(qpair_ctx->qpair);
 	free(ctx);
 }
 
-SPDK_LOG_DEPRECATION_REGISTER(spdk_nvmf_qpair_disconnect, "cb_fn and ctx are deprecated", "v23.09",
-			      0);
-
 int
-spdk_nvmf_qpair_disconnect(struct spdk_nvmf_qpair *qpair, nvmf_qpair_disconnect_cb cb_fn, void *ctx)
+spdk_nvmf_qpair_disconnect(struct spdk_nvmf_qpair *qpair)
 {
 	struct spdk_nvmf_poll_group *group = qpair->group;
 	struct nvmf_qpair_disconnect_ctx *qpair_ctx;
@@ -1237,16 +1577,9 @@ spdk_nvmf_qpair_disconnect(struct spdk_nvmf_qpair *qpair, nvmf_qpair_disconnect_
 		return -EINPROGRESS;
 	}
 
-	if (cb_fn || ctx) {
-		SPDK_LOG_DEPRECATED(spdk_nvmf_qpair_disconnect);
-	}
-
 	/* If we get a qpair in the uninitialized state, we can just destroy it immediately */
 	if (qpair->state == SPDK_NVMF_QPAIR_UNINITIALIZED) {
 		nvmf_transport_qpair_fini(qpair, NULL, NULL);
-		if (cb_fn) {
-			cb_fn(ctx);
-		}
 		return 0;
 	}
 
@@ -1260,15 +1593,12 @@ spdk_nvmf_qpair_disconnect(struct spdk_nvmf_qpair *qpair, nvmf_qpair_disconnect_
 			return -ENOMEM;
 		}
 		qpair_ctx->qpair = qpair;
-		qpair_ctx->cb_fn = cb_fn;
-		qpair_ctx->thread = group->thread;
-		qpair_ctx->ctx = ctx;
 		spdk_thread_send_msg(group->thread, _nvmf_qpair_disconnect_msg, qpair_ctx);
 		return 0;
 	}
 
-	SPDK_DTRACE_PROBE2(nvmf_qpair_disconnect, qpair, spdk_thread_get_id(group->thread));
-	assert(qpair->state == SPDK_NVMF_QPAIR_ACTIVE);
+	SPDK_DTRACE_PROBE2_TICKS(nvmf_qpair_disconnect, qpair, spdk_thread_get_id(group->thread));
+	assert(spdk_nvmf_qpair_is_active(qpair));
 	nvmf_qpair_set_state(qpair, SPDK_NVMF_QPAIR_DEACTIVATING);
 
 	qpair_ctx = calloc(1, sizeof(struct nvmf_qpair_disconnect_ctx));
@@ -1278,13 +1608,10 @@ spdk_nvmf_qpair_disconnect(struct spdk_nvmf_qpair *qpair, nvmf_qpair_disconnect_
 	}
 
 	qpair_ctx->qpair = qpair;
-	qpair_ctx->cb_fn = cb_fn;
-	qpair_ctx->thread = group->thread;
-	qpair_ctx->ctx = ctx;
 
 	/* Check for outstanding I/O */
 	if (!TAILQ_EMPTY(&qpair->outstanding)) {
-		SPDK_DTRACE_PROBE2(nvmf_poll_group_drain_qpair, qpair, spdk_thread_get_id(group->thread));
+		SPDK_DTRACE_PROBE2_TICKS(nvmf_poll_group_drain_qpair, qpair, spdk_thread_get_id(group->thread));
 		qpair->state_cb = _nvmf_qpair_destroy;
 		qpair->state_cb_arg = qpair_ctx;
 		nvmf_qpair_abort_pending_zcopy_reqs(qpair);
@@ -1326,14 +1653,12 @@ poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
 			    struct spdk_nvmf_subsystem *subsystem)
 {
 	struct spdk_nvmf_subsystem_poll_group *sgroup;
-	uint32_t new_num_ns, old_num_ns;
-	uint32_t i, j;
+	uint32_t i;
 	struct spdk_nvmf_ns *ns;
-	struct spdk_nvmf_registrant *reg, *tmp;
 	struct spdk_io_channel *ch;
 	struct spdk_nvmf_subsystem_pg_ns_info *ns_info;
 	struct spdk_nvmf_ctrlr *ctrlr;
-	bool ns_changed;
+	bool ns_changed, ana_changed;
 
 	/* Make sure our poll group has memory for this subsystem allocated */
 	if (subsystem->id >= group->num_sgroups) {
@@ -1343,61 +1668,17 @@ poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
 	sgroup = &group->sgroups[subsystem->id];
 
 	/* Make sure the array of namespace information is the correct size */
-	new_num_ns = subsystem->max_nsid;
-	old_num_ns = sgroup->num_ns;
-
-	ns_changed = false;
-
-	if (old_num_ns == 0) {
-		if (new_num_ns > 0) {
-			/* First allocation */
-			sgroup->ns_info = calloc(new_num_ns, sizeof(struct spdk_nvmf_subsystem_pg_ns_info));
-			if (!sgroup->ns_info) {
-				return -ENOMEM;
-			}
-		}
-	} else if (new_num_ns > old_num_ns) {
-		void *buf;
-
-		/* Make the array larger */
-		buf = realloc(sgroup->ns_info, new_num_ns * sizeof(struct spdk_nvmf_subsystem_pg_ns_info));
-		if (!buf) {
+	if (sgroup->num_ns == 0 && subsystem->max_nsid > 0) {
+		/* First allocation */
+		sgroup->ns_info = calloc(subsystem->max_nsid, sizeof(struct spdk_nvmf_subsystem_pg_ns_info));
+		if (!sgroup->ns_info) {
 			return -ENOMEM;
 		}
-
-		sgroup->ns_info = buf;
-
-		/* Null out the new namespace information slots */
-		for (i = old_num_ns; i < new_num_ns; i++) {
-			memset(&sgroup->ns_info[i], 0, sizeof(struct spdk_nvmf_subsystem_pg_ns_info));
-		}
-	} else if (new_num_ns < old_num_ns) {
-		void *buf;
-
-		/* Free the extra I/O channels */
-		for (i = new_num_ns; i < old_num_ns; i++) {
-			ns_info = &sgroup->ns_info[i];
-
-			if (ns_info->channel) {
-				spdk_put_io_channel(ns_info->channel);
-				ns_info->channel = NULL;
-			}
-		}
-
-		/* Make the array smaller */
-		if (new_num_ns > 0) {
-			buf = realloc(sgroup->ns_info, new_num_ns * sizeof(struct spdk_nvmf_subsystem_pg_ns_info));
-			if (!buf) {
-				return -ENOMEM;
-			}
-			sgroup->ns_info = buf;
-		} else {
-			free(sgroup->ns_info);
-			sgroup->ns_info = NULL;
-		}
+		sgroup->num_ns = subsystem->max_nsid;
 	}
 
-	sgroup->num_ns = new_num_ns;
+	ns_changed = false;
+	ana_changed = false;
 
 	/* Detect bdevs that were added or removed */
 	for (i = 0; i < sgroup->num_ns; i++) {
@@ -1443,6 +1724,16 @@ poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
 				      ns_info->num_blocks,
 				      spdk_bdev_get_num_blocks(ns->bdev));
 			ns_changed = true;
+		} else if (ns_info->anagrpid != ns->anagrpid) {
+			/* Namespace is still there but ANA group ID has changed */
+			SPDK_DEBUGLOG(nvmf, "ANA group ID changed: subsystem_id %u,"
+				      "nsid %u, pg %p, old %u, new %u\n",
+				      subsystem->id,
+				      ns->nsid,
+				      group,
+				      ns_info->anagrpid,
+				      ns->anagrpid);
+			ana_changed = true;
 		}
 
 		if (ns == NULL) {
@@ -1450,26 +1741,16 @@ poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
 		} else {
 			ns_info->uuid = *spdk_bdev_get_uuid(ns->bdev);
 			ns_info->num_blocks = spdk_bdev_get_num_blocks(ns->bdev);
-			ns_info->crkey = ns->crkey;
-			ns_info->rtype = ns->rtype;
-			if (ns->holder) {
-				ns_info->holder_id = ns->holder->hostid;
-			}
-
-			memset(&ns_info->reg_hostid, 0, SPDK_NVMF_MAX_NUM_REGISTRANTS * sizeof(struct spdk_uuid));
-			j = 0;
-			TAILQ_FOREACH_SAFE(reg, &ns->registrants, link, tmp) {
-				if (j >= SPDK_NVMF_MAX_NUM_REGISTRANTS) {
-					SPDK_ERRLOG("Maximum %u registrants can support.\n", SPDK_NVMF_MAX_NUM_REGISTRANTS);
-					return -EINVAL;
-				}
-				ns_info->reg_hostid[j++] = reg->hostid;
-			}
+			ns_info->anagrpid = ns->anagrpid;
+			nvmf_subsystem_poll_group_update_ns_reservation(ns, ns_info);
 		}
 	}
 
-	if (ns_changed) {
+	if (ns_changed || ana_changed) {
 		TAILQ_FOREACH(ctrlr, &subsystem->ctrlrs, link) {
+			if (ctrlr->thread != spdk_get_thread()) {
+				continue;
+			}
 			/* It is possible that a ctrlr was added but the admin_qpair hasn't been
 			 * assigned yet.
 			 */
@@ -1477,8 +1758,12 @@ poll_group_update_subsystem(struct spdk_nvmf_poll_group *group,
 				continue;
 			}
 			if (ctrlr->admin_qpair->group == group) {
-				nvmf_ctrlr_async_event_ns_notice(ctrlr);
-				nvmf_ctrlr_async_event_ana_change_notice(ctrlr);
+				if (ns_changed) {
+					nvmf_ctrlr_async_event_ns_notice(ctrlr);
+				}
+				if (ana_changed) {
+					nvmf_ctrlr_async_event_ana_change_notice(ctrlr);
+				}
 			}
 		}
 	}
@@ -1500,9 +1785,16 @@ nvmf_poll_group_add_subsystem(struct spdk_nvmf_poll_group *group,
 {
 	int rc = 0;
 	struct spdk_nvmf_subsystem_poll_group *sgroup = &group->sgroups[subsystem->id];
+	struct spdk_nvmf_request *req, *tmp;
 	uint32_t i;
 
-	TAILQ_INIT(&sgroup->queued);
+	if (!TAILQ_EMPTY(&sgroup->queued)) {
+		SPDK_ERRLOG("sgroup->queued not empty when adding subsystem\n");
+		TAILQ_FOREACH_SAFE(req, &sgroup->queued, link, tmp) {
+			TAILQ_REMOVE(&sgroup->queued, req, link);
+			nvmf_transport_req_free(req);
+		}
+	}
 
 	rc = poll_group_update_subsystem(group, subsystem);
 	if (rc) {
@@ -1521,8 +1813,8 @@ fini:
 		cb_fn(cb_arg, rc);
 	}
 
-	SPDK_DTRACE_PROBE2(nvmf_poll_group_add_subsystem, spdk_thread_get_id(group->thread),
-			   subsystem->subnqn);
+	SPDK_DTRACE_PROBE2_TICKS(nvmf_poll_group_add_subsystem, spdk_thread_get_id(group->thread),
+				 subsystem->subnqn);
 
 	return rc;
 }
@@ -1583,7 +1875,7 @@ nvmf_poll_group_remove_subsystem_msg(void *ctx)
 	TAILQ_FOREACH_SAFE(qpair, &group->qpairs, link, qpair_tmp) {
 		if ((qpair->ctrlr != NULL) && (qpair->ctrlr->subsys == subsystem)) {
 			qpairs_found = true;
-			rc = spdk_nvmf_qpair_disconnect(qpair, NULL, NULL);
+			rc = spdk_nvmf_qpair_disconnect(qpair);
 			if (rc && rc != -EINPROGRESS) {
 				break;
 			}
@@ -1608,8 +1900,8 @@ nvmf_poll_group_remove_subsystem(struct spdk_nvmf_poll_group *group,
 	struct nvmf_qpair_disconnect_many_ctx *ctx;
 	uint32_t i;
 
-	SPDK_DTRACE_PROBE3(nvmf_poll_group_remove_subsystem, group, spdk_thread_get_id(group->thread),
-			   subsystem->subnqn);
+	SPDK_DTRACE_PROBE3_TICKS(nvmf_poll_group_remove_subsystem, group, spdk_thread_get_id(group->thread),
+				 subsystem->subnqn);
 
 	ctx = calloc(1, sizeof(struct nvmf_qpair_disconnect_many_ctx));
 	if (!ctx) {
@@ -1803,6 +2095,144 @@ spdk_nvmf_poll_group_dump_stat(struct spdk_nvmf_poll_group *group, struct spdk_j
 		spdk_json_write_object_end(w);
 	}
 
+	spdk_json_write_array_end(w);
+	spdk_json_write_object_end(w);
+}
+
+
+/* RPC  handlers for IO statistics */
+static uint32_t bucket_2_size[IO_SIZE_BUCKETS] = {2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096};
+#define MIN_NUMBER_IOS_TO_IGNORE 10
+static void
+accumulate_latency(struct latency_stats *accum_latency_stats,
+		   const struct latency_stats *qp_latency_stats)
+{
+	accum_latency_stats->mean += qp_latency_stats->mean;
+	if (accum_latency_stats->max < qp_latency_stats->max) {
+		accum_latency_stats->max = qp_latency_stats->max;
+	}
+	if (accum_latency_stats->min > qp_latency_stats->min) {
+		accum_latency_stats->min = qp_latency_stats->min;
+	}
+}
+
+void
+spdk_nvmf_accumulate_stats(struct qp_io_stats *accum_stats,
+		 const struct qp_io_stats *qp_stats)
+{
+	int i, j;
+	if (qp_stats->total_num_ios < MIN_NUMBER_IOS_TO_IGNORE) { /* dont take into account QPs with no IOs */
+		return;
+	}
+	accum_stats->total_num_ios += qp_stats->total_num_ios;
+	for (i = 0; i < IO_SIZE_BUCKETS; i++) {
+		for (j = 0; j < IO_DIR_MAX; j++) {
+			/* Do not take into account buckets with no IOs - it could ruin minimum of statistics */
+			if (qp_stats->buckets[i].dir[j].io_count) {
+				accum_stats->buckets[i].dir[j].io_count +=  qp_stats->buckets[i].dir[j].io_count;
+				accumulate_latency(&accum_stats->buckets[i].dir[j].total, &qp_stats->buckets[i].dir[j].total);
+				accumulate_latency(&accum_stats->buckets[i].dir[j].bdev,  &qp_stats->buckets[i].dir[j].bdev);
+				accumulate_latency(&accum_stats->buckets[i].dir[j].net,   &qp_stats->buckets[i].dir[j].net);
+				accumulate_latency(&accum_stats->buckets[i].dir[j].qos,   &qp_stats->buckets[i].dir[j].qos);
+			}
+		}
+	}
+}
+
+static void
+dump_latency_stats(struct spdk_json_write_ctx *w,
+		   const struct latency_stats *s, uint64_t ticks_hz, uint64_t io_cnt)
+{
+	spdk_json_write_named_uint64(w, "min", s->min * 1000000ULL / ticks_hz);
+	spdk_json_write_named_uint64(w, "max", s->max * 1000000ULL / ticks_hz);
+	spdk_json_write_named_uint64(w, "mean",
+				     (uint64_t)((s->mean / io_cnt) * 1000000ULL / ticks_hz));
+}
+
+static void
+dump_latency_group(struct spdk_json_write_ctx *w,
+		   const struct io_latency_group *g, uint64_t ticks_hz)
+{
+	spdk_json_write_named_uint64(w, "io_count", g->io_count);
+
+	spdk_json_write_named_object_begin(w, "latency");
+
+	spdk_json_write_named_object_begin(w, "total");
+	dump_latency_stats(w, &g->total, ticks_hz, g->io_count);
+	spdk_json_write_object_end(w);
+
+	spdk_json_write_named_object_begin(w, "bdev");
+	dump_latency_stats(w, &g->bdev, ticks_hz, g->io_count);
+	spdk_json_write_object_end(w);
+
+	spdk_json_write_named_object_begin(w, "net");
+	dump_latency_stats(w, &g->net, ticks_hz, g->io_count);
+	spdk_json_write_object_end(w);
+
+	spdk_json_write_named_object_begin(w, "qos");
+	dump_latency_stats(w, &g->qos, ticks_hz, g->io_count);
+	spdk_json_write_object_end(w);
+
+	spdk_json_write_object_end(w); /* latency */
+}
+
+void
+spdk_nvmf_stats_reset_qp(struct qp_io_stats *qp_stats)
+{
+	memset(qp_stats, 0, sizeof(*qp_stats));
+	int i,j;
+	for (i = 0; i < IO_SIZE_BUCKETS; i++) {
+		for(j = 0; j < IO_DIR_MAX; j++) {
+			qp_stats->buckets[i].dir[j].bdev.min = UINT64_MAX;
+			qp_stats->buckets[i].dir[j].net.min = UINT64_MAX;
+			qp_stats->buckets[i].dir[j].qos.min = UINT64_MAX;
+			qp_stats->buckets[i].dir[j].total.min = UINT64_MAX;
+		}
+	}
+}
+
+void
+spdk_nvmf_dump_empty_ctrl_stats(struct spdk_json_write_ctx *w)
+{
+	spdk_json_write_object_begin(w);
+	spdk_json_write_named_uint64(w, "total_num_ios", 0);
+	spdk_json_write_named_array_begin(w, "buckets");
+	spdk_json_write_array_end(w);
+	spdk_json_write_object_end(w);
+}
+
+void
+spdk_nvmf_dump_ctrl_stats(struct spdk_json_write_ctx *w,
+		const struct qp_io_stats *stats)
+{
+	uint32_t i;
+	uint64_t ticks_hz = spdk_get_ticks_hz();
+	spdk_json_write_object_begin(w);
+	spdk_json_write_named_uint64(w, "total_num_ios",
+					stats->total_num_ios);
+	spdk_json_write_named_array_begin(w, "buckets");
+
+	for (i = 0; i < IO_SIZE_BUCKETS; i++) {
+		const struct io_size_bucket *b = &stats->buckets[i];
+		/* Skip empty buckets */
+		if (b->dir[IO_READ].io_count == 0 &&
+			b->dir[IO_WRITE].io_count == 0) {
+			continue;
+		}
+		spdk_json_write_object_begin(w);
+		spdk_json_write_named_uint32(w, "bucket-size (KB)", bucket_2_size[i]);
+		if (b->dir[IO_READ].io_count) {
+			spdk_json_write_named_object_begin(w, "read");
+			dump_latency_group(w, &b->dir[IO_READ], ticks_hz);
+			spdk_json_write_object_end(w);
+		}
+		if (b->dir[IO_WRITE].io_count) {
+			spdk_json_write_named_object_begin(w, "write");
+			dump_latency_group(w, &b->dir[IO_WRITE], ticks_hz);
+			spdk_json_write_object_end(w);
+		}
+		spdk_json_write_object_end(w);
+	}
 	spdk_json_write_array_end(w);
 	spdk_json_write_object_end(w);
 }

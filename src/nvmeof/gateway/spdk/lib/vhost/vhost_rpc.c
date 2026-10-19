@@ -10,7 +10,6 @@
 #include "spdk/util.h"
 #include "spdk/string.h"
 #include "spdk/env.h"
-#include "spdk/log.h"
 #include "spdk/scsi.h"
 #include "spdk/vhost.h"
 #include "vhost_internal.h"
@@ -19,6 +18,7 @@
 struct rpc_vhost_scsi_ctrlr {
 	char *ctrlr;
 	char *cpumask;
+	bool delay;
 };
 
 static void
@@ -28,9 +28,10 @@ free_rpc_vhost_scsi_ctrlr(struct rpc_vhost_scsi_ctrlr *req)
 	free(req->cpumask);
 }
 
-static const struct spdk_json_object_decoder rpc_vhost_create_scsi_ctrlr[] = {
+static const struct spdk_json_object_decoder rpc_vhost_create_scsi_controller_decoders[] = {
 	{"ctrlr", offsetof(struct rpc_vhost_scsi_ctrlr, ctrlr), spdk_json_decode_string },
 	{"cpumask", offsetof(struct rpc_vhost_scsi_ctrlr, cpumask), spdk_json_decode_string, true},
+	{"delay", offsetof(struct rpc_vhost_scsi_ctrlr, delay), spdk_json_decode_bool, true},
 };
 
 static void
@@ -40,15 +41,19 @@ rpc_vhost_create_scsi_controller(struct spdk_jsonrpc_request *request,
 	struct rpc_vhost_scsi_ctrlr req = {0};
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_vhost_create_scsi_ctrlr,
-				    SPDK_COUNTOF(rpc_vhost_create_scsi_ctrlr),
+	if (spdk_json_decode_object(params, rpc_vhost_create_scsi_controller_decoders,
+				    SPDK_COUNTOF(rpc_vhost_create_scsi_controller_decoders),
 				    &req)) {
 		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
 		rc = -EINVAL;
 		goto invalid;
 	}
 
-	rc = spdk_vhost_scsi_dev_construct(req.ctrlr, req.cpumask);
+	if (req.delay) {
+		rc = spdk_vhost_scsi_dev_construct_no_start(req.ctrlr, req.cpumask);
+	} else {
+		rc = spdk_vhost_scsi_dev_construct(req.ctrlr, req.cpumask);
+	}
 	if (rc < 0) {
 		goto invalid;
 	}
@@ -66,6 +71,53 @@ invalid:
 SPDK_RPC_REGISTER("vhost_create_scsi_controller", rpc_vhost_create_scsi_controller,
 		  SPDK_RPC_RUNTIME)
 
+struct rpc_start_vhost_scsi_ctrlr {
+	char *ctrlr;
+};
+
+static void
+free_rpc_start_vhost_scsi_ctrlr(struct rpc_start_vhost_scsi_ctrlr *req)
+{
+	free(req->ctrlr);
+}
+
+static const struct spdk_json_object_decoder rpc_vhost_start_scsi_controller_decoders[] = {
+	{"ctrlr", offsetof(struct rpc_start_vhost_scsi_ctrlr, ctrlr), spdk_json_decode_string },
+};
+
+static void
+rpc_vhost_start_scsi_controller(struct spdk_jsonrpc_request *request,
+				const struct spdk_json_val *params)
+{
+	struct rpc_start_vhost_scsi_ctrlr req = {0};
+	int rc;
+
+	if (spdk_json_decode_object(params, rpc_vhost_start_scsi_controller_decoders,
+				    SPDK_COUNTOF(rpc_vhost_start_scsi_controller_decoders),
+				    &req)) {
+		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
+		rc = -EINVAL;
+		goto invalid;
+	}
+
+	rc = vhost_scsi_controller_start(req.ctrlr);
+	if (rc < 0) {
+		goto invalid;
+	}
+
+	free_rpc_start_vhost_scsi_ctrlr(&req);
+
+	spdk_jsonrpc_send_bool_response(request, true);
+	return;
+
+invalid:
+	free_rpc_start_vhost_scsi_ctrlr(&req);
+	spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+					 spdk_strerror(-rc));
+}
+SPDK_RPC_REGISTER("vhost_start_scsi_controller", rpc_vhost_start_scsi_controller,
+		  SPDK_RPC_RUNTIME)
+
 struct rpc_vhost_scsi_ctrlr_add_target {
 	char *ctrlr;
 	int32_t scsi_target_num;
@@ -79,7 +131,7 @@ free_rpc_vhost_scsi_ctrlr_add_target(struct rpc_vhost_scsi_ctrlr_add_target *req
 	free(req->bdev_name);
 }
 
-static const struct spdk_json_object_decoder rpc_vhost_scsi_ctrlr_add_target[] = {
+static const struct spdk_json_object_decoder rpc_vhost_scsi_controller_add_target_decoders[] = {
 	{"ctrlr", offsetof(struct rpc_vhost_scsi_ctrlr_add_target, ctrlr), spdk_json_decode_string },
 	{"scsi_target_num", offsetof(struct rpc_vhost_scsi_ctrlr_add_target, scsi_target_num), spdk_json_decode_int32},
 	{"bdev_name", offsetof(struct rpc_vhost_scsi_ctrlr_add_target, bdev_name), spdk_json_decode_string },
@@ -94,8 +146,8 @@ rpc_vhost_scsi_controller_add_target(struct spdk_jsonrpc_request *request,
 	struct spdk_vhost_dev *vdev;
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_vhost_scsi_ctrlr_add_target,
-				    SPDK_COUNTOF(rpc_vhost_scsi_ctrlr_add_target),
+	if (spdk_json_decode_object(params, rpc_vhost_scsi_controller_add_target_decoders,
+				    SPDK_COUNTOF(rpc_vhost_scsi_controller_add_target_decoders),
 				    &req)) {
 		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
 		rc = -EINVAL;
@@ -142,7 +194,7 @@ free_rpc_remove_vhost_scsi_ctrlr_target(struct rpc_remove_vhost_scsi_ctrlr_targe
 	free(req->ctrlr);
 }
 
-static const struct spdk_json_object_decoder rpc_vhost_remove_target[] = {
+static const struct spdk_json_object_decoder rpc_vhost_scsi_controller_remove_target_decoders[] = {
 	{"ctrlr", offsetof(struct rpc_remove_vhost_scsi_ctrlr_target, ctrlr), spdk_json_decode_string },
 	{"scsi_target_num", offsetof(struct rpc_remove_vhost_scsi_ctrlr_target, scsi_target_num), spdk_json_decode_uint32},
 };
@@ -164,8 +216,8 @@ rpc_vhost_scsi_controller_remove_target(struct spdk_jsonrpc_request *request,
 	struct spdk_vhost_dev *vdev;
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_vhost_remove_target,
-				    SPDK_COUNTOF(rpc_vhost_remove_target),
+	if (spdk_json_decode_object(params, rpc_vhost_scsi_controller_remove_target_decoders,
+				    SPDK_COUNTOF(rpc_vhost_scsi_controller_remove_target_decoders),
 				    &req)) {
 		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
 		rc = -EINVAL;
@@ -207,7 +259,7 @@ struct rpc_vhost_blk_ctrlr {
 	char *transport;
 };
 
-static const struct spdk_json_object_decoder rpc_construct_vhost_blk_ctrlr[] = {
+static const struct spdk_json_object_decoder rpc_vhost_create_blk_controller_decoders[] = {
 	{"ctrlr", offsetof(struct rpc_vhost_blk_ctrlr, ctrlr), spdk_json_decode_string },
 	{"dev_name", offsetof(struct rpc_vhost_blk_ctrlr, dev_name), spdk_json_decode_string },
 	{"cpumask", offsetof(struct rpc_vhost_blk_ctrlr, cpumask), spdk_json_decode_string, true},
@@ -230,8 +282,8 @@ rpc_vhost_create_blk_controller(struct spdk_jsonrpc_request *request,
 	struct rpc_vhost_blk_ctrlr req = {0};
 	int rc;
 
-	if (spdk_json_decode_object_relaxed(params, rpc_construct_vhost_blk_ctrlr,
-					    SPDK_COUNTOF(rpc_construct_vhost_blk_ctrlr),
+	if (spdk_json_decode_object_relaxed(params, rpc_vhost_create_blk_controller_decoders,
+					    SPDK_COUNTOF(rpc_vhost_create_blk_controller_decoders),
 					    &req)) {
 		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
 		rc = -EINVAL;
@@ -261,7 +313,7 @@ struct rpc_delete_vhost_ctrlr {
 	char *ctrlr;
 };
 
-static const struct spdk_json_object_decoder rpc_delete_vhost_ctrlr_decoder[] = {
+static const struct spdk_json_object_decoder rpc_vhost_delete_controller_decoders[] = {
 	{"ctrlr", offsetof(struct rpc_delete_vhost_ctrlr, ctrlr), spdk_json_decode_string },
 };
 
@@ -271,6 +323,13 @@ free_rpc_delete_vhost_ctrlr(struct rpc_delete_vhost_ctrlr *req)
 	free(req->ctrlr);
 }
 
+struct vhost_delete_ctrlr_context {
+	struct spdk_jsonrpc_request *request;
+	const struct spdk_json_val *params;
+};
+
+static void _rpc_vhost_delete_controller(void *arg);
+
 static void
 rpc_vhost_delete_controller(struct spdk_jsonrpc_request *request,
 			    const struct spdk_json_val *params)
@@ -279,8 +338,8 @@ rpc_vhost_delete_controller(struct spdk_jsonrpc_request *request,
 	struct spdk_vhost_dev *vdev;
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_delete_vhost_ctrlr_decoder,
-				    SPDK_COUNTOF(rpc_delete_vhost_ctrlr_decoder), &req)) {
+	if (spdk_json_decode_object(params, rpc_vhost_delete_controller_decoders,
+				    SPDK_COUNTOF(rpc_vhost_delete_controller_decoders), &req)) {
 		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
 		rc = -EINVAL;
 		goto invalid;
@@ -297,6 +356,21 @@ rpc_vhost_delete_controller(struct spdk_jsonrpc_request *request,
 
 	rc = spdk_vhost_dev_remove(vdev);
 	if (rc < 0) {
+		if (rc == -EBUSY) {
+			struct vhost_delete_ctrlr_context *ctx;
+
+			ctx = calloc(1, sizeof(*ctx));
+			if (ctx == NULL) {
+				SPDK_ERRLOG("Failed to allocate memory for vhost_delete_ctrlr context\n");
+				rc = -ENOMEM;
+				goto invalid;
+			}
+			ctx->request = request;
+			ctx->params = params;
+			spdk_thread_send_msg(spdk_get_thread(), _rpc_vhost_delete_controller, ctx);
+			free_rpc_delete_vhost_ctrlr(&req);
+			return;
+		}
 		goto invalid;
 	}
 
@@ -312,6 +386,14 @@ invalid:
 
 }
 SPDK_RPC_REGISTER("vhost_delete_controller", rpc_vhost_delete_controller, SPDK_RPC_RUNTIME)
+
+static void _rpc_vhost_delete_controller(void *arg)
+{
+	struct vhost_delete_ctrlr_context *ctx = arg;
+
+	rpc_vhost_delete_controller(ctx->request, ctx->params);
+	free(ctx);
+}
 
 struct rpc_get_vhost_ctrlrs {
 	char *name;
@@ -332,6 +414,9 @@ _rpc_get_vhost_controller(struct spdk_json_write_ctx *w, struct spdk_vhost_dev *
 	spdk_json_write_named_uint32(w, "delay_base_us", delay_base_us);
 	spdk_json_write_named_uint32(w, "iops_threshold", iops_threshold);
 	spdk_json_write_named_string(w, "socket", vdev->path);
+	spdk_json_write_named_array_begin(w, "sessions");
+	vhost_session_info_json(vdev, w);
+	spdk_json_write_array_end(w);
 
 	spdk_json_write_named_object_begin(w, "backend_specific");
 	vhost_dump_info_json(vdev, w);
@@ -340,7 +425,7 @@ _rpc_get_vhost_controller(struct spdk_json_write_ctx *w, struct spdk_vhost_dev *
 	spdk_json_write_object_end(w);
 }
 
-static const struct spdk_json_object_decoder rpc_get_vhost_ctrlrs_decoders[] = {
+static const struct spdk_json_object_decoder rpc_vhost_get_controllers_decoders[] = {
 	{"name", offsetof(struct rpc_get_vhost_ctrlrs, name), spdk_json_decode_string, true},
 };
 
@@ -359,8 +444,8 @@ rpc_vhost_get_controllers(struct spdk_jsonrpc_request *request,
 	struct spdk_vhost_dev *vdev;
 	int rc;
 
-	if (params && spdk_json_decode_object(params, rpc_get_vhost_ctrlrs_decoders,
-					      SPDK_COUNTOF(rpc_get_vhost_ctrlrs_decoders), &req)) {
+	if (params && spdk_json_decode_object(params, rpc_vhost_get_controllers_decoders,
+					      SPDK_COUNTOF(rpc_vhost_get_controllers_decoders), &req)) {
 		SPDK_ERRLOG("spdk_json_decode_object failed\n");
 		rc = -EINVAL;
 		goto invalid;
@@ -418,7 +503,7 @@ struct rpc_vhost_ctrlr_coalescing {
 	uint32_t iops_threshold;
 };
 
-static const struct spdk_json_object_decoder rpc_set_vhost_ctrlr_coalescing[] = {
+static const struct spdk_json_object_decoder rpc_vhost_controller_set_coalescing_decoders[] = {
 	{"ctrlr", offsetof(struct rpc_vhost_ctrlr_coalescing, ctrlr), spdk_json_decode_string },
 	{"delay_base_us", offsetof(struct rpc_vhost_ctrlr_coalescing, delay_base_us), spdk_json_decode_uint32},
 	{"iops_threshold", offsetof(struct rpc_vhost_ctrlr_coalescing, iops_threshold), spdk_json_decode_uint32},
@@ -438,8 +523,8 @@ rpc_vhost_controller_set_coalescing(struct spdk_jsonrpc_request *request,
 	struct spdk_vhost_dev *vdev;
 	int rc;
 
-	if (spdk_json_decode_object(params, rpc_set_vhost_ctrlr_coalescing,
-				    SPDK_COUNTOF(rpc_set_vhost_ctrlr_coalescing), &req)) {
+	if (spdk_json_decode_object(params, rpc_vhost_controller_set_coalescing_decoders,
+				    SPDK_COUNTOF(rpc_vhost_controller_set_coalescing_decoders), &req)) {
 		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
 		rc = -EINVAL;
 		goto invalid;
@@ -476,7 +561,7 @@ struct rpc_get_transport {
 	char *name;
 };
 
-static const struct spdk_json_object_decoder rpc_get_transport_decoders[] = {
+static const struct spdk_json_object_decoder rpc_virtio_blk_get_transports_decoders[] = {
 	{"name", offsetof(struct rpc_get_transport, name), spdk_json_decode_string, true},
 };
 
@@ -489,8 +574,8 @@ rpc_virtio_blk_get_transports(struct spdk_jsonrpc_request *request,
 	struct spdk_virtio_blk_transport *transport = NULL;
 
 	if (params) {
-		if (spdk_json_decode_object(params, rpc_get_transport_decoders,
-					    SPDK_COUNTOF(rpc_get_transport_decoders),
+		if (spdk_json_decode_object(params, rpc_virtio_blk_get_transports_decoders,
+					    SPDK_COUNTOF(rpc_virtio_blk_get_transports_decoders),
 					    &req)) {
 			SPDK_ERRLOG("spdk_json_decode_object failed\n");
 			spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS, "Invalid parameters");
@@ -530,7 +615,7 @@ struct rpc_virtio_blk_create_transport {
 	char *name;
 };
 
-static const struct spdk_json_object_decoder rpc_create_virtio_blk_transport[] = {
+static const struct spdk_json_object_decoder rpc_virtio_blk_create_transport_decoders[] = {
 	{"name", offsetof(struct rpc_virtio_blk_create_transport, name), spdk_json_decode_string},
 };
 
@@ -547,8 +632,8 @@ rpc_virtio_blk_create_transport(struct spdk_jsonrpc_request *request,
 	struct rpc_virtio_blk_create_transport req = {0};
 	int rc;
 
-	if (spdk_json_decode_object_relaxed(params, rpc_create_virtio_blk_transport,
-					    SPDK_COUNTOF(rpc_create_virtio_blk_transport), &req)) {
+	if (spdk_json_decode_object_relaxed(params, rpc_virtio_blk_create_transport_decoders,
+					    SPDK_COUNTOF(rpc_virtio_blk_create_transport_decoders), &req)) {
 		SPDK_DEBUGLOG(vhost_rpc, "spdk_json_decode_object failed\n");
 		rc = -EINVAL;
 		goto invalid;

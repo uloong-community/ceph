@@ -678,7 +678,7 @@ vfu_virtio_vq_flush_irq(struct vfu_virtio_dev *dev, struct vfu_virtio_vq *vq)
 }
 
 int
-vfu_virito_dev_process_split_ring(struct vfu_virtio_dev *dev, struct vfu_virtio_vq *vq)
+vfu_virtio_dev_process_split_ring(struct vfu_virtio_dev *dev, struct vfu_virtio_vq *vq)
 {
 	struct vfu_virtio_endpoint *virtio_endpoint = dev->virtio_endpoint;
 	struct vfu_virtio_req *req;
@@ -850,7 +850,7 @@ virtio_dev_packed_iovs_setup(struct vfu_virtio_dev *dev, struct vfu_virtio_vq *v
 }
 
 int
-vfu_virito_dev_process_packed_ring(struct vfu_virtio_dev *dev, struct vfu_virtio_vq *vq)
+vfu_virtio_dev_process_packed_ring(struct vfu_virtio_dev *dev, struct vfu_virtio_vq *vq)
 {
 	struct vfu_virtio_endpoint *virtio_endpoint = dev->virtio_endpoint;
 	struct vring_packed_desc *desc;
@@ -945,13 +945,12 @@ virtio_vfu_pci_common_cfg(struct vfu_virtio_endpoint *virtio_endpoint, char *buf
 				      value);
 			break;
 		case VIRTIO_PCI_COMMON_GF:
-			assert(dev->cfg.guest_feature_select <= 1);
-			if (dev->cfg.guest_feature_select) {
+			if (dev->cfg.guest_feature_select == 1) {
 				dev->cfg.guest_feat_hi = value;
 				SPDK_DEBUGLOG(vfu_virtio, "%s: WRITE PCI_COMMON_GF_HI with 0x%x\n",
 					      spdk_vfu_get_endpoint_id(virtio_endpoint->endpoint),
 					      value);
-			} else {
+			} else if (dev->cfg.guest_feature_select == 0) {
 				dev->cfg.guest_feat_lo = value;
 				SPDK_DEBUGLOG(vfu_virtio, "%s: WRITE PCI_COMMON_GF_LO with 0x%x\n",
 					      spdk_vfu_get_endpoint_id(virtio_endpoint->endpoint),
@@ -1061,17 +1060,18 @@ virtio_vfu_pci_common_cfg(struct vfu_virtio_endpoint *virtio_endpoint, char *buf
 				      value);
 			break;
 		case VIRTIO_PCI_COMMON_DF:
-			assert(dev->cfg.host_feature_select <= 1);
-			if (dev->cfg.host_feature_select) {
+			if (dev->cfg.host_feature_select == 1) {
 				value = dev->host_features >> 32;
 				SPDK_DEBUGLOG(vfu_virtio, "%s: READ PCI_COMMON_DF_HI with 0x%x\n",
 					      spdk_vfu_get_endpoint_id(virtio_endpoint->endpoint),
 					      value);
-			} else {
+			} else if (dev->cfg.host_feature_select == 0) {
 				value = dev->host_features;
 				SPDK_DEBUGLOG(vfu_virtio, "%s: READ PCI_COMMON_DF_LO with 0x%x\n",
 					      spdk_vfu_get_endpoint_id(virtio_endpoint->endpoint),
 					      value);
+			} else {
+				value = 0;
 			}
 			break;
 		case VIRTIO_PCI_COMMON_GFSELECT:
@@ -1081,17 +1081,18 @@ virtio_vfu_pci_common_cfg(struct vfu_virtio_endpoint *virtio_endpoint, char *buf
 				      value);
 			break;
 		case VIRTIO_PCI_COMMON_GF:
-			assert(dev->cfg.guest_feature_select <= 1);
-			if (dev->cfg.guest_feature_select) {
+			if (dev->cfg.guest_feature_select == 1) {
 				value = dev->cfg.guest_feat_hi;
 				SPDK_DEBUGLOG(vfu_virtio, "%s: READ PCI_COMMON_GF_HI with 0x%x\n",
 					      spdk_vfu_get_endpoint_id(virtio_endpoint->endpoint),
 					      value);
-			} else {
+			} else if (dev->cfg.guest_feature_select == 0) {
 				value = dev->cfg.guest_feat_lo;
 				SPDK_DEBUGLOG(vfu_virtio, "%s: READ PCI_COMMON_GF_LO with 0x%x\n",
 					      spdk_vfu_get_endpoint_id(virtio_endpoint->endpoint),
 					      value);
+			} else {
+				value = 0;
 			}
 			break;
 		case VIRTIO_PCI_COMMON_MSIX:

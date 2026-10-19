@@ -7,6 +7,7 @@
 
 #include "spdk/log.h"
 #include "spdk/nvme.h"
+#include "spdk_internal/nvme_util.h"
 #include "spdk/env.h"
 #include "spdk/string.h"
 
@@ -252,37 +253,36 @@ usage(const char *program_name)
 	AER_PRINTF("%s [options]", program_name);
 	AER_PRINTF("\n");
 	AER_PRINTF("options:\n");
-	AER_PRINTF(" -g         use single file descriptor for DPDK memory segments]\n");
-	AER_PRINTF(" -T         enable temperature tests\n");
-	AER_PRINTF(" -n         expected Namespace attribute notice ID\n");
-	AER_PRINTF(" -t <file>  touch specified file when ready to receive AER\n");
-	AER_PRINTF(" -r trid    remote NVMe over Fabrics target address\n");
-	AER_PRINTF("    Format: 'key:value [key:value] ...'\n");
-	AER_PRINTF("    Keys:\n");
-	AER_PRINTF("     trtype      Transport type (e.g. RDMA)\n");
-	AER_PRINTF("     adrfam      Address family (e.g. IPv4, IPv6)\n");
-	AER_PRINTF("     traddr      Transport address (e.g. 192.168.100.8)\n");
-	AER_PRINTF("     trsvcid     Transport service identifier (e.g. 4420)\n");
-	AER_PRINTF("     subnqn      Subsystem NQN (default: %s)\n", SPDK_NVMF_DISCOVERY_NQN);
-	AER_PRINTF("    Example: -r 'trtype:RDMA adrfam:IPv4 traddr:192.168.100.8 trsvcid:4420'\n");
-
+	AER_PRINTF("\t-g         use single file descriptor for DPDK memory segments]\n");
+	AER_PRINTF("\t-T         enable temperature tests\n");
+	AER_PRINTF("\t-n         expected Namespace attribute notice ID\n");
+	AER_PRINTF("\t-t <file>  touch specified file when ready to receive AER\n");
+	spdk_nvme_transport_id_usage(stdout, 0);
 	spdk_log_usage(stdout, "-L");
-
-	AER_PRINTF(" -i <id>    shared memory group ID\n");
-	AER_PRINTF(" -m         Multi-Process AER Test (only with Temp Test)\n");
-	AER_PRINTF(" -H         show this usage\n");
+	AER_PRINTF("\t-i <id>    shared memory group ID\n");
+	AER_PRINTF("\t-m         Multi-Process AER Test (only with Temp Test)\n");
+	AER_PRINTF("\t-s         memory size in MB for DPDK\n");
+	AER_PRINTF("\t--no-huge  SPDK is run without hugepages\n");
+	AER_PRINTF("\t-H         show this usage\n");
 }
 
+#define AER_GETOPT_STRING "gi:mn:r:t:HL:Ts:"
+static const struct option g_aer_cmdline_opts[] = {
+#define AER_NO_HUGE        257
+	{"no-huge", no_argument, NULL, AER_NO_HUGE},
+	{0, 0, 0, 0}
+};
 static int
 parse_args(int argc, char **argv, struct spdk_env_opts *env_opts)
 {
-	int op, rc;
+	int op, rc, opt_index;
 	long int val;
 
 	spdk_nvme_trid_populate_transport(&g_trid, SPDK_NVME_TRANSPORT_PCIE);
 	snprintf(g_trid.subnqn, sizeof(g_trid.subnqn), "%s", SPDK_NVMF_DISCOVERY_NQN);
 
-	while ((op = getopt(argc, argv, "gi:mn:r:t:HL:T")) != -1) {
+	while ((op = getopt_long(argc, argv, AER_GETOPT_STRING, g_aer_cmdline_opts,
+				 &opt_index)) != -1) {
 		switch (op) {
 		case 'n':
 			val = spdk_strtol(optarg, 10);
@@ -330,6 +330,17 @@ parse_args(int argc, char **argv, struct spdk_env_opts *env_opts)
 			break;
 		case 'm':
 			g_multi_process_test = 1;
+			break;
+		case 's':
+			val = spdk_strtol(optarg, 10);
+			if (val < 0) {
+				fprintf(stderr, "converting a string to integer failed\n");
+				return -EINVAL;
+			}
+			env_opts->mem_size = val;
+			break;
+		case AER_NO_HUGE:
+			env_opts->no_huge = true;
 			break;
 		default:
 			usage(argv[0]);
@@ -576,6 +587,7 @@ main(int argc, char **argv)
 	int			rc;
 	struct spdk_nvme_detach_ctx *detach_ctx = NULL;
 
+	opts.opts_size = sizeof(opts);
 	spdk_env_opts_init(&opts);
 	rc = parse_args(argc, argv, &opts);
 	if (rc != 0) {

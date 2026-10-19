@@ -13,11 +13,16 @@ struct rpc_create_rbd {
 	char *name;
 	char *user_id;
 	char *pool_name;
+	char *namespace_name;
 	char *rbd_name;
 	uint32_t block_size;
 	char **config;
 	char *cluster_name;
-	char *uuid;
+	struct spdk_uuid uuid;
+	bool read_only;
+	uint32_t encryption_entries_count;
+	uint32_t *encryption_format;
+	char **passphrase;
 };
 
 static void
@@ -26,10 +31,12 @@ free_rpc_create_rbd(struct rpc_create_rbd *req)
 	free(req->name);
 	free(req->user_id);
 	free(req->pool_name);
+	free(req->namespace_name);
 	free(req->rbd_name);
 	bdev_rbd_free_config(req->config);
 	free(req->cluster_name);
-	free(req->uuid);
+	free(req->encryption_format);
+	bdev_rbd_free_passphrase(req->passphrase);
 }
 
 static int
@@ -74,15 +81,55 @@ bdev_rbd_decode_config(const struct spdk_json_val *values, void *out)
 	return 0;
 }
 
-static const struct spdk_json_object_decoder rpc_create_rbd_decoders[] = {
+static int
+bdev_rbd_decode_passphrase(const struct spdk_json_val *values, void *out)
+{
+	char ***phrases = out;
+	size_t out_size;
+
+	*phrases = calloc(values->len + 1, sizeof(**phrases));
+	if (!*phrases) {
+		return -1;
+	}
+	if (spdk_json_decode_array(values, spdk_json_decode_string, *phrases, values->len, &out_size, sizeof(char *)) != 0) {
+		free(*phrases);
+		*phrases = NULL;
+		return -1;
+	}
+	return 0;
+}
+
+static int
+bdev_rbd_decode_encryption_format(const struct spdk_json_val *values, void *out)
+{
+	uint32_t **formats = out;
+	size_t out_size;
+
+	*formats = calloc(values->len + 1, sizeof(**formats));
+	if (!*formats) {
+		return -1;
+	}
+	if (spdk_json_decode_array(values, spdk_json_decode_uint32, *formats, values->len, &out_size, sizeof(uint32_t)) != 0) {
+		free(*formats);
+		*formats = NULL;
+		return -1;
+	}
+	return 0;
+}
+
+static const struct spdk_json_object_decoder rpc_bdev_rbd_create_decoders[] = {
 	{"name", offsetof(struct rpc_create_rbd, name), spdk_json_decode_string, true},
 	{"user_id", offsetof(struct rpc_create_rbd, user_id), spdk_json_decode_string, true},
 	{"pool_name", offsetof(struct rpc_create_rbd, pool_name), spdk_json_decode_string},
+	{"namespace_name", offsetof(struct rpc_create_rbd, namespace_name), spdk_json_decode_string, true},
 	{"rbd_name", offsetof(struct rpc_create_rbd, rbd_name), spdk_json_decode_string},
 	{"block_size", offsetof(struct rpc_create_rbd, block_size), spdk_json_decode_uint32},
 	{"config", offsetof(struct rpc_create_rbd, config), bdev_rbd_decode_config, true},
 	{"cluster_name", offsetof(struct rpc_create_rbd, cluster_name), spdk_json_decode_string, true},
-	{"uuid", offsetof(struct rpc_create_rbd, uuid), spdk_json_decode_string, true}
+	{"uuid", offsetof(struct rpc_create_rbd, uuid), spdk_json_decode_uuid, true},
+	{"read_only", offsetof(struct rpc_create_rbd, read_only), spdk_json_decode_bool, true},
+	{"encryption_format", offsetof(struct rpc_create_rbd, encryption_format), bdev_rbd_decode_encryption_format, true},
+	{"passphrase", offsetof(struct rpc_create_rbd, passphrase), bdev_rbd_decode_passphrase, true}
 };
 
 static void
@@ -93,11 +140,9 @@ rpc_bdev_rbd_create(struct spdk_jsonrpc_request *request,
 	struct spdk_json_write_ctx *w;
 	struct spdk_bdev *bdev;
 	int rc = 0;
-	struct spdk_uuid *uuid = NULL;
-	struct spdk_uuid decoded_uuid;
 
-	if (spdk_json_decode_object(params, rpc_create_rbd_decoders,
-				    SPDK_COUNTOF(rpc_create_rbd_decoders),
+	if (spdk_json_decode_object(params, rpc_bdev_rbd_create_decoders,
+				    SPDK_COUNTOF(rpc_bdev_rbd_create_decoders),
 				    &req)) {
 		SPDK_DEBUGLOG(bdev_rbd, "spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
@@ -105,19 +150,16 @@ rpc_bdev_rbd_create(struct spdk_jsonrpc_request *request,
 		goto cleanup;
 	}
 
-	if (req.uuid) {
-		if (spdk_uuid_parse(&decoded_uuid, req.uuid)) {
-			spdk_jsonrpc_send_error_response(request, -EINVAL,
-							 "Failed to parse bdev UUID");
-			goto cleanup;
-		}
-		uuid = &decoded_uuid;
+	req.encryption_entries_count = 0;
+	while (req.passphrase[req.encryption_entries_count]) {
+		req.encryption_entries_count++;
 	}
-
-	rc = bdev_rbd_create(&bdev, req.name, req.user_id, req.pool_name,
+	rc = bdev_rbd_create(&bdev, req.name, req.user_id, req.pool_name, req.namespace_name,
 			     (const char *const *)req.config,
 			     req.rbd_name,
-			     req.block_size, req.cluster_name, uuid);
+			     req.block_size, req.cluster_name, &req.uuid, req.read_only,
+			     req.encryption_entries_count, req.encryption_format,
+			     (const char **)req.passphrase);
 	if (rc) {
 		spdk_jsonrpc_send_error_response(request, rc, spdk_strerror(-rc));
 		goto cleanup;
@@ -131,6 +173,53 @@ cleanup:
 	free_rpc_create_rbd(&req);
 }
 SPDK_RPC_REGISTER("bdev_rbd_create", rpc_bdev_rbd_create, SPDK_RPC_RUNTIME)
+
+/**
+ * RPC function to get the current rbd_with_crc32c setting
+ */
+static void
+rpc_bdev_rbd_get_with_crc32c(struct spdk_jsonrpc_request *request,
+			      const struct spdk_json_val *params)
+{
+	struct spdk_json_write_ctx *w;
+
+	w = spdk_jsonrpc_begin_result(request);
+	spdk_json_write_bool(w, bdev_rbd_get_with_crc32c());
+	spdk_jsonrpc_end_result(request, w);
+}
+
+/**
+ * RPC function to set the rbd_with_crc32c parameter
+ */
+struct rpc_bdev_rbd_set_with_crc32c {
+	bool enable;
+};
+
+static const struct spdk_json_object_decoder rpc_bdev_rbd_set_with_crc32c_decoders[] = {
+	{"enable", offsetof(struct rpc_bdev_rbd_set_with_crc32c, enable), spdk_json_decode_bool},
+};
+
+static void
+rpc_bdev_rbd_set_with_crc32c(struct spdk_jsonrpc_request *request,
+			      const struct spdk_json_val *params)
+{
+	struct rpc_bdev_rbd_set_with_crc32c req = {};
+	struct spdk_json_write_ctx *w;
+
+	if (spdk_json_decode_object(params, rpc_bdev_rbd_set_with_crc32c_decoders,
+				    SPDK_COUNTOF(rpc_bdev_rbd_set_with_crc32c_decoders),
+				    &req)) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INVALID_PARAMS,
+						"Missing or invalid enable parameter");
+		return;
+	}
+
+	bdev_rbd_set_with_crc32c(req.enable);
+
+	w = spdk_jsonrpc_begin_result(request);
+	spdk_json_write_bool(w, bdev_rbd_get_with_crc32c());
+	spdk_jsonrpc_end_result(request, w);
+}
 
 struct rpc_bdev_rbd_delete {
 	char *name;
@@ -233,7 +322,7 @@ free_rpc_register_cluster(struct cluster_register_info *req)
 	free(req->core_mask);
 }
 
-static const struct spdk_json_object_decoder rpc_register_cluster_decoders[] = {
+static const struct spdk_json_object_decoder rpc_bdev_rbd_register_cluster_decoders[] = {
 	{"name", offsetof(struct cluster_register_info, name), spdk_json_decode_string, true},
 	{"user_id", offsetof(struct cluster_register_info, user_id), spdk_json_decode_string, true},
 	{"config_param", offsetof(struct cluster_register_info, config_param), bdev_rbd_decode_config, true},
@@ -250,8 +339,8 @@ rpc_bdev_rbd_register_cluster(struct spdk_jsonrpc_request *request,
 	int rc = 0;
 	struct spdk_json_write_ctx *w;
 
-	if (spdk_json_decode_object(params, rpc_register_cluster_decoders,
-				    SPDK_COUNTOF(rpc_register_cluster_decoders),
+	if (spdk_json_decode_object(params, rpc_bdev_rbd_register_cluster_decoders,
+				    SPDK_COUNTOF(rpc_bdev_rbd_register_cluster_decoders),
 				    &req)) {
 		SPDK_DEBUGLOG(bdev_rbd, "spdk_json_decode_object failed\n");
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
@@ -324,7 +413,7 @@ free_rpc_bdev_rbd_get_cluster_info(struct rpc_bdev_rbd_get_cluster_info *req)
 	free(req->name);
 }
 
-static const struct spdk_json_object_decoder rpc_bdev_rbd_get_cluster_info_decoders[] = {
+static const struct spdk_json_object_decoder rpc_bdev_rbd_get_clusters_info_decoders[] = {
 	{"name", offsetof(struct rpc_bdev_rbd_get_cluster_info, name), spdk_json_decode_string, true},
 };
 
@@ -335,8 +424,8 @@ rpc_bdev_rbd_get_clusters_info(struct spdk_jsonrpc_request *request,
 	struct rpc_bdev_rbd_get_cluster_info req = {NULL};
 	int rc;
 
-	if (params && spdk_json_decode_object(params, rpc_bdev_rbd_get_cluster_info_decoders,
-					      SPDK_COUNTOF(rpc_bdev_rbd_get_cluster_info_decoders),
+	if (params && spdk_json_decode_object(params, rpc_bdev_rbd_get_clusters_info_decoders,
+					      SPDK_COUNTOF(rpc_bdev_rbd_get_clusters_info_decoders),
 					      &req)) {
 		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
 						 "spdk_json_decode_object failed");
@@ -353,3 +442,48 @@ cleanup:
 	free_rpc_bdev_rbd_get_cluster_info(&req);
 }
 SPDK_RPC_REGISTER("bdev_rbd_get_clusters_info", rpc_bdev_rbd_get_clusters_info, SPDK_RPC_RUNTIME)
+
+struct rpc_bdev_rbd_wait_for_latest_osdmap_cluster {
+	char *name;
+};
+
+static void
+free_rpc_bdev_rbd_wait_for_latest_osdmap_cluster(struct rpc_bdev_rbd_wait_for_latest_osdmap_cluster *req)
+{
+	free(req->name);
+}
+
+static const struct spdk_json_object_decoder rpc_bdev_rbd_wait_for_latest_osdmap_cluster_decoders[] = {
+	{"name", offsetof(struct rpc_bdev_rbd_wait_for_latest_osdmap_cluster, name), spdk_json_decode_string, true},
+};
+
+static void
+rpc_bdev_rbd_wait_for_latest_osdmap(struct spdk_jsonrpc_request *request,
+				const struct spdk_json_val *params)
+{
+	struct rpc_bdev_rbd_wait_for_latest_osdmap_cluster req = {NULL};
+	int rc;
+
+	if (spdk_json_decode_object(params, rpc_bdev_rbd_wait_for_latest_osdmap_cluster_decoders,
+				    SPDK_COUNTOF(rpc_bdev_rbd_wait_for_latest_osdmap_cluster_decoders),
+				    &req)) {
+		spdk_jsonrpc_send_error_response(request, SPDK_JSONRPC_ERROR_INTERNAL_ERROR,
+						 "spdk_json_decode_object failed");
+		goto cleanup;
+	}
+
+	rc = bdev_rbd_wait_for_latest_osdmap(req.name);
+	if (rc) {
+		spdk_jsonrpc_send_error_response(request, rc, spdk_strerror(-rc));
+		goto cleanup;
+	}
+
+	spdk_jsonrpc_send_bool_response(request, true);
+
+cleanup:
+	free_rpc_bdev_rbd_wait_for_latest_osdmap_cluster(&req);
+}
+SPDK_RPC_REGISTER("bdev_rbd_wait_for_latest_osdmap", rpc_bdev_rbd_wait_for_latest_osdmap, SPDK_RPC_RUNTIME)
+
+SPDK_RPC_REGISTER("bdev_rbd_get_with_crc32c", rpc_bdev_rbd_get_with_crc32c, SPDK_RPC_RUNTIME)
+SPDK_RPC_REGISTER("bdev_rbd_set_with_crc32c", rpc_bdev_rbd_set_with_crc32c, SPDK_RPC_STARTUP)

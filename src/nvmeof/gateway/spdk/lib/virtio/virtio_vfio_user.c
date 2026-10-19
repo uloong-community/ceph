@@ -226,30 +226,16 @@ virtio_vfio_user_setup_queue(struct virtio_dev *vdev, struct virtqueue *vq)
 	uint32_t addr_lo, addr_hi;
 	uint16_t notify_off, queue_enable;
 	void *queue_mem;
-	uint64_t queue_mem_phys_addr;
 	int rc;
 
-	/* To ensure physical address contiguity we make the queue occupy
-	 * only a single hugepage (2MB). As of Virtio 1.0, the queue size
-	 * always falls within this limit.
-	 */
-	if (vq->vq_ring_size > VALUE_2MB) {
-		return -ENOMEM;
-	}
-
-	queue_mem = spdk_zmalloc(vq->vq_ring_size, VALUE_2MB, NULL,
+	queue_mem = spdk_zmalloc(vq->vq_ring_size, VIRTIO_PCI_VRING_ALIGN, NULL,
 				 SPDK_ENV_LCORE_ID_ANY, SPDK_MALLOC_DMA);
 	if (queue_mem == NULL) {
 		return -ENOMEM;
 	}
 
-	queue_mem_phys_addr = spdk_vtophys(queue_mem, NULL);
-	if (queue_mem_phys_addr == SPDK_VTOPHYS_ERROR) {
-		spdk_free(queue_mem);
-		return -EFAULT;
-	}
-
-	vq->vq_ring_mem = queue_mem_phys_addr;
+	/* vfio-user address translation uses `IOVA=VA` mode */
+	vq->vq_ring_mem = (uint64_t)(uintptr_t)queue_mem;
 	vq->vq_ring_virt_mem = queue_mem;
 
 	desc_addr = vq->vq_ring_mem;
@@ -403,7 +389,7 @@ virtio_vfio_user_dev_init(struct virtio_dev *vdev, const char *name, const char 
 	int rc;
 
 	if (name == NULL) {
-		SPDK_ERRLOG("No name gived for controller: %s\n", path);
+		SPDK_ERRLOG("No name given for controller: %s\n", path);
 		return -EINVAL;
 	}
 
