@@ -1,3 +1,9 @@
+ceph (20.2.4+ds1-0ubuntu2) tenacious; urgency=medium
+
+  * No change rebuild for the new boost
+
+ -- Sebastien Bacher <seb128@ubuntu.com>  Tue, 27 Oct 2026 09:20:53 -0500
+
 ceph (20.2.4+ds1-0ubuntu1) stonking; urgency=medium
 
   * Repack orig tarball, due to it being packed incorrectly
