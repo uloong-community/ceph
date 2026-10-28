@@ -19,7 +19,7 @@ libceph-common.so.2 librados2 #MINVER#
  XXH64_reset@Base 12.0.3
  XXH64_update@Base 12.0.3
  XXH_versionNumber@Base 12.0.3
- boost_asio_detail_posix_thread_function@Base 12.0.3
+ asio_detail_posix_thread_function@Base 20.2.4+ds1-0ubuntu3
  (arch=amd64 i386)ceph_arch_intel_aesni@Base 12.0.3
  (arch=amd64 i386)ceph_arch_intel_pclmul@Base 12.0.3
  (arch=amd64 i386)ceph_arch_intel_probe@Base 12.0.3

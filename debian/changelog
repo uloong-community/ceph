@@ -1,3 +1,11 @@
+ceph (20.2.4+ds1-0ubuntu3) tenacious; urgency=medium
+
+  * d/librados2.symbols: boost 1.92's asio renamed
+    boost_asio_detail_posix_thread_function to
+    asio_detail_posix_thread_function, update the symbol, fixes the build
+
+ -- Sebastien Bacher <seb128@ubuntu.com>  Wed, 28 Oct 2026 15:21:45 +0100
+
 ceph (20.2.4+ds1-0ubuntu2) tenacious; urgency=medium
 
   * No change rebuild for the new boost
