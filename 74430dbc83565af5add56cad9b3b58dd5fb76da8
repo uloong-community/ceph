@@ -1,0 +1,3 @@
+  * d/librados2.symbols: boost 1.92's asio renamed
+    boost_asio_detail_posix_thread_function to
+    asio_detail_posix_thread_function, update the symbol, fixes the build
