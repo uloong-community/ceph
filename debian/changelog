@@ -1,3 +1,10 @@
+ceph (19.2.6-0ubuntu0.24.04.2) noble; urgency=medium
+
+  * d/p/restore-auth-supported.patch: Restore auth_supported (LP: #2172324).
+    Needed by libvirt and other systems.
+
+ -- John Ramsden <john.ramsden@canonical.com>  Wed, 04 Nov 2026 22:15:01 +0000
+
 ceph (19.2.6-0ubuntu0.24.04.1) noble; urgency=medium
 
   * New upstream stable release (LP: #2161000)

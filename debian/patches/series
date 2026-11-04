@@ -21,3 +21,4 @@ pass-build-flags.patch
 snapshot-upgrade-fix.patch
 pyo3-fix.patch
 patch-out-libnbd.patch
+restore-auth-supported.patch
