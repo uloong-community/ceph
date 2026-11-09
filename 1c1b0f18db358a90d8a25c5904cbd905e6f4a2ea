@@ -1,0 +1,9 @@
+  [ Gioele Barabucci ]
+  * d/rules: Install sysctl snippet in /usr/lib (Closes: #1153387)
+  [ Maximiliano Curia ]
+  * Build against python3-all-dev (Closes: #1145647).
+  * Actually build the python extensions for all the supported versions.
+  [ Daniel Baumann ]
+  * Adding some whitespace cleanups, taken from maxy's patch submitted in
+    #1145647.
+  * Merging upstream version 20.2.5+ds.
