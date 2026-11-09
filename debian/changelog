@@ -1,3 +1,19 @@
+ceph (20.2.5+ds-1) sid; urgency=medium
+
+  [ Gioele Barabucci ]
+  * d/rules: Install sysctl snippet in /usr/lib (Closes: #1153387)
+
+  [ Maximiliano Curia ]
+  * Build against python3-all-dev (Closes: #1145647).
+  * Actually build the python extensions for all the supported versions.
+
+  [ Daniel Baumann ]
+  * Adding some whitespace cleanups, taken from maxy's patch submitted in
+    #1145647.
+  * Merging upstream version 20.2.5+ds.
+
+ -- Daniel Baumann <daniel@debian.org>  Mon, 09 Nov 2026 10:14:21 +0100
+
 ceph (20.2.4+ds-2) sid; urgency=medium
 
   [ Daniel Baumann ]
@@ -2417,7 +2433,7 @@ ceph (0.27-1.1) unstable; urgency=low
 
   * Non-maintainer upload.
   * Remove references to other libraries from dependency_libs field
-    (closes: #621208). 
+    (closes: #621208).
 
  -- Luk Claes <luk@debian.org>  Sat, 28 May 2011 22:28:48 +0200
 
