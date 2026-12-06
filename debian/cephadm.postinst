@@ -30,19 +30,19 @@ if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 	if [ ! -d ${CEPHADM_HOME} ] ; then
 		mkdir -p ${CEPHADM_HOME}
 	fi
-	if ! dpkg-statoverride ${CEPHADM_HOME} ; then
-		chown $CEPHADM_USER:$CEPHADM_GROUP ${CEPHADM_HOME}
+	if ! dpkg-statoverride --list ${CEPHADM_HOME} >/dev/null; then
+		chown -h $CEPHADM_USER:$CEPHADM_GROUP ${CEPHADM_HOME}
 		chmod 0755 ${CEPHADM_HOME}
 	fi
 
 	if ! [ -d ${CEPHADM_HOME}/.ssh ] ; then
 		mkdir ${CEPHADM_HOME}/.ssh
-		chown --reference ${CEPHADM_HOME} ${CEPHADM_HOME}/.ssh
+		chown -h --reference ${CEPHADM_HOME} ${CEPHADM_HOME}/.ssh
 		chmod 0700 ${CEPHADM_HOME}/.ssh
 	fi
 	if ! [ -e ${CEPHADM_HOME}/.ssh/authorized_keys ] ; then
 		touch ${CEPHADM_HOME}/.ssh/authorized_keys
-		chown --reference ${CEPHADM_HOME} ${CEPHADM_HOME}/.ssh/authorized_keys
+		chown -h --reference ${CEPHADM_HOME} ${CEPHADM_HOME}/.ssh/authorized_keys
 		chmod 0600 ${CEPHADM_HOME}/.ssh/authorized_keys
 	fi
 fi

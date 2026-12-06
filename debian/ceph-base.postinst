@@ -8,10 +8,10 @@ set -e
 [ -z "$SERVER_HOME" ] && SERVER_HOME=/var/lib/ceph
 
 if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
-	if ! dpkg-statoverride $SERVER_HOME ; then
+	if ! dpkg-statoverride --list $SERVER_HOME >/dev/null; then
 		for DIR in $(ls -1 $SERVER_HOME) ; do
 			if ! dpkg-statoverride --list $SERVER_HOME/$DIR >/dev/null; then
-				chown $SERVER_USER:$SERVER_GROUP $SERVER_HOME/$DIR
+				chown -h $SERVER_USER:$SERVER_GROUP $SERVER_HOME/$DIR
 			fi
 		done
 	fi

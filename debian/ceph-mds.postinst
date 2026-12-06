@@ -11,12 +11,12 @@ if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 	if ! dpkg-statoverride --list $SERVER_HOME >/dev/null ; then
 		if ! [ -d $SERVER_HOME/mds ]; then
 			mkdir -p $SERVER_HOME/mds
-			chown $SERVER_USER:$SERVER_GROUP $SERVER_HOME/mds
+			chown -h $SERVER_USER:$SERVER_GROUP $SERVER_HOME/mds
 		fi
 		if ! dpkg-statoverride --list $SERVER_HOME/mds >/dev/null; then
-			chown $SERVER_USER:$SERVER_GROUP $SERVER_HOME/mds
+			chown -h $SERVER_USER:$SERVER_GROUP $SERVER_HOME/mds
 		fi
-		chown $SERVER_USER:$SERVER_GROUP /var/run/ceph
+		chown -h $SERVER_USER:$SERVER_GROUP /var/run/ceph
 	fi
 fi
 

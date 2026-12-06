@@ -60,11 +60,11 @@ if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 
 	# adjust file and directory permissions
 	if ! dpkg-statoverride --list $SERVER_HOME >/dev/null ; then
-		chown $SERVER_USER:$SERVER_GROUP $SERVER_HOME
+		chown -h $SERVER_USER:$SERVER_GROUP $SERVER_HOME
 		chmod u=rwx,g=rx,o= $SERVER_HOME
 	fi
 	if ! dpkg-statoverride --list /var/log/ceph >/dev/null ; then
-		chown $SERVER_USER:adm /var/log/ceph
+		chown -h $SERVER_USER:adm /var/log/ceph
 		# members of group ceph can log here, but cannot remove
 		# others' files.  non-members cannot read any logs.
 		chmod u=rwx,g=rwxs,o=t /var/log/ceph
@@ -72,7 +72,7 @@ if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 
 	# fix /var/run/ceph
 	if [ -d /var/run/ceph ]; then
-		chown $SERVER_USER:$SERVER_GROUP /var/run/ceph
+		chown -h $SERVER_USER:$SERVER_GROUP /var/run/ceph
 	fi
 
 	# create /run/ceph.  fail softly if systemd isn't present or something.
