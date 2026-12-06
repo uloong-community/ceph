@@ -10,7 +10,7 @@ set -e
 if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 	if ! dpkg-statoverride --list $SERVER_HOME >/dev/null ; then
 		if ! dpkg-statoverride --list $SERVER_HOME/mgr >/dev/null ; then
-			chown $SERVER_USER:$SERVER_GROUP $SERVER_HOME/mgr
+			chown -h $SERVER_USER:$SERVER_GROUP $SERVER_HOME/mgr
 		fi
 	fi
 fi

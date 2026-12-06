@@ -10,7 +10,7 @@ set -e
 if [ "${1}" = "configure" ] || [ "${1}" = "reconfigure" ] ; then
 	if ! dpkg-statoverride --list $SERVER_HOME >/dev/null; then
 		if ! dpkg-statoverride --list $SERVER_HOME/radosgw >/dev/null; then
-			chown $SERVER_USER:$SERVER_GROUP $SERVER_HOME/radosgw
+			chown -h $SERVER_USER:$SERVER_GROUP $SERVER_HOME/radosgw
 		fi
 	fi
 fi
