@@ -1,0 +1,4 @@
+  * Updating all chown commands in postinst scripts to not dereference
+    symlinks, thanks to Özgün Kültekin <ozgunkultekin@gmail.com>.
+  * Correcting missing argument when calling dpkg-statoverride in postinst
+    scripts.
