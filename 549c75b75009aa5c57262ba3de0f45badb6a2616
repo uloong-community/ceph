@@ -1,0 +1,2 @@
+  * d/p/restore-auth-supported.patch: Restore auth_supported (LP: #2172324).
+    Needed by libvirt and other systems.
