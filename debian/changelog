@@ -1,3 +1,12 @@
+ceph (20.2.6+ds-1) sid; urgency=high
+
+  * Merging upstream version 20.2.6+ds:
+    - fixes security flaw in rgw by adding HTTP_X_COPY_FROM to the list of
+      disallowed headers when a tempurl is used, as the tempurl has not
+      authenticated and authorized against any source.
+
+ -- Daniel Baumann <daniel@debian.org>  Tue, 22 Dec 2026 10:41:42 +0100
+
 ceph (20.2.5+ds-2) sid; urgency=high
 
   * Updating all chown commands in postinst scripts to not dereference
