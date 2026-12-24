@@ -1,0 +1,4 @@
+  * Merging upstream version 20.2.6+ds:
+    - fixes security flaw in rgw by adding HTTP_X_COPY_FROM to the list of
+      disallowed headers when a tempurl is used, as the tempurl has not
+      authenticated and authorized against any source.
