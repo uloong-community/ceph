@@ -85,7 +85,7 @@
   },
   "devDependencies": {
     "@angular-devkit/core": "20.3.34",
-    "@angular-devkit/schematics": "20.3.34",
+    "@angular-devkit/schematics": "22.3.2",
     "@applitools/eyes-cypress": "3.22.5",
     "@angular-eslint/builder": "20.7.0",
     "@angular-eslint/schematics": "20.7.0",
